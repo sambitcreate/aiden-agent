@@ -46,6 +46,7 @@ use aiden_bots::runtime_authority::{
 };
 use aiden_bots::subagent_bot_runtime::SubagentInferenceIsolation;
 use aiden_limits::dispatch_ledger::{DispatchErrorCode, DispatchState};
+use aiden_limits::spending_core::SpendingOwner;
 use aiden_limits::spending_service::{DispatchAdmission, SpendingService};
 use aiden_pi_ai::event::AssistantMessageEvent;
 use aiden_pi_ai::types::{AssistantMessage, Content, Message, Model, StopReason, TextContent, Tool};
@@ -684,16 +685,7 @@ impl DesktopBotExecutionDeps {
     fn reconcile_pending(&self, spending: &SpendingService, claim: &BotExecutionClaim) -> Result<(), String> {
         let owner = to_limits_spending_owner(&bot_execution_spending_owner(claim));
         let Some(pending) = spending.pending_dispatch(&owner).map_err(|e| e.to_string())? else { return Ok(()) };
-        if let Some(proof) =
-            self.routine_models.response_cost_for_dispatch(claim, &from_limits_dispatch_input(&pending))?
-        {
-            record_known_bot_execution_cost(
-                spending,
-                &to_limits_dispatch_input(&proof.dispatch),
-                proof.reported_cost_usd,
-            )?;
-        }
-        Ok(())
+        settle_known_cost(&self.routine_models, spending, claim, &from_limits_dispatch_input(&pending))
     }
 
     fn pending_id(&self, claim: &BotExecutionClaim) -> Result<Option<String>, String> {
@@ -713,6 +705,31 @@ impl DesktopBotExecutionDeps {
         let spending = self.spending()?;
         self.reconcile_pending(&spending, claim)?;
         bot_unknown_cost_receipt(&spending, bot_id, claim, submission_id, scope_id, Some(&self.routine_models))
+    }
+}
+
+fn settle_known_cost(
+    models: &BotRoutineModelService,
+    spending: &SpendingService,
+    claim: &BotExecutionClaim,
+    pending: &SpendingDispatchInput,
+) -> Result<(), String> {
+    let Some(proof) = models.response_cost_for_dispatch(claim, pending)? else { return Ok(()) };
+    record_known_bot_execution_cost(spending, &to_limits_dispatch_input(&proof.dispatch), proof.reported_cost_usd)
+}
+
+/// Before work on `owner`'s budget outside a reply: settles the request a crash left between its
+/// saved answer and its record, as main does before a review (`bot-session-main.ts:778`).
+pub(super) fn settle_cost_of_last_answer(
+    models: &BotRoutineModelService,
+    spending: &SpendingService,
+    owner: &SpendingOwner,
+) -> Result<(), String> {
+    let Some(pending) = spending.pending_dispatch(owner).map_err(|error| error.to_string())? else { return Ok(()) };
+    let pending = from_limits_dispatch_input(&pending);
+    match models.claim_of_dispatch(&pending)? {
+        Some(claim) => settle_known_cost(models, spending, &claim, &pending),
+        None => Ok(()),
     }
 }
 
@@ -796,6 +813,7 @@ impl DesktopBotExecutionPort {
             });
             let mut runtime = BotExecutionRuntimeV2::simple(provider_id.clone(), model_id.clone(), transport);
             runtime.thinking_level = Some(thinking);
+            runtime.answers_cost = counts;
             runtime.image_input = model.input.iter().any(|kind| kind == "image");
             if model.context_window >= 1.0 {
                 runtime.context_window = model.context_window as usize;

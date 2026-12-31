@@ -263,7 +263,11 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     let approve_key = focused.key().to_owned();
     let effects = dispatch_pane(
         &mut app,
-        BotChatPaneAction::AnswerPlan { plan_id: "weekly-report".to_owned(), decision: "approve".to_owned() },
+        BotChatPaneAction::AnswerPlan {
+            plan_id: "weekly-report".to_owned(),
+            revision: None,
+            decision: "approve".to_owned(),
+        },
     );
     assert_eq!(
         effects,
@@ -276,7 +280,11 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     let mut second = Vec::new();
     app.h.update(|s, _| {
         second = s.bots_ui.chat_pane.dispatch(
-            BotChatPaneAction::AnswerPlan { plan_id: "weekly-report".to_owned(), decision: "approve".to_owned() },
+            BotChatPaneAction::AnswerPlan {
+                plan_id: "weekly-report".to_owned(),
+                revision: None,
+                decision: "approve".to_owned(),
+            },
             &mut s.bots_ui.chat_edits,
         );
     });

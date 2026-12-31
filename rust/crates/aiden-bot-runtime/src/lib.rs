@@ -33,6 +33,7 @@ pub mod bot_browser_tools;
 pub mod bot_browser_types;
 pub mod bot_call_decision;
 pub mod bot_claim_check;
+pub mod bot_command_output;
 pub mod bot_compaction;
 pub mod bot_computer_approval;
 pub mod bot_computer_candidates;

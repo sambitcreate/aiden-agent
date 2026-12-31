@@ -207,6 +207,12 @@ fn streak_sentence(kind: BotRoutineFailureKind) -> &'static str {
     }
 }
 
+/// Dedupe key of the card for a routine whose run was stopped before its model was asked. A good run
+/// answers it.
+pub fn routine_blocked_key(task_id: &str) -> String {
+    format!("execution:routine:{task_id}")
+}
+
 /// Issue key for routine failure (`routineFailedKey`).
 pub fn routine_failed_key(task_id: &str) -> String {
     format!("routine_failed:{task_id}")
@@ -342,7 +348,9 @@ impl BotRoutineRecovery {
 
         let is_tool_error = run.failure.as_ref().is_some_and(|f| f.kind == BotRoutineFailureKind::ToolError);
         if run.result == "success" && !is_tool_error {
-            let _ = (self.deps.resolve_issue)(bot_id, &routine_failed_key(&task.id), BotIssueResolution::Fixed)?;
+            for key in [routine_failed_key(&task.id), routine_blocked_key(&task.id)] {
+                let _ = (self.deps.resolve_issue)(bot_id, &key, BotIssueResolution::Fixed)?;
+            }
             if task.enabled {
                 let _ = (self.deps.resolve_issue)(bot_id, &routine_paused_key(&task.id), BotIssueResolution::Fixed)?;
             }
@@ -413,6 +421,7 @@ impl BotRoutineRecovery {
                 actions: vec![BotIssueAction::OpenSettings { section: section.to_owned() }],
                 quiet: false,
             })?;
+            let _ = (self.deps.resolve_issue)(bot_id, &routine_blocked_key(&task.id), BotIssueResolution::Superseded)?;
             if matches!(failure.kind, BotRoutineFailureKind::SignIn | BotRoutineFailureKind::AccessChanged)
                 && let Some(ref cb) = self.deps.after_person_failure
             {

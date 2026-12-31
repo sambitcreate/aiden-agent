@@ -67,7 +67,7 @@ fn asked(app: &AppHarness, question: &str) -> String {
 }
 
 /// About 7,000 tokens: the model's window is full after the fourth.
-fn long_exchange(app: &mut AppHarness, garden: usize) {
+pub(super) fn long_exchange(app: &mut AppHarness, garden: usize) {
     let answer = format!("Garden {garden} is large. {}", "It has roses and pears. ".repeat(1_200));
     exchange(app, &format!("Tell me about garden {garden}"), &answer);
 }

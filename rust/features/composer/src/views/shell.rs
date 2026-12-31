@@ -2737,29 +2737,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         out = out.child(queued_edit_dialog(host, m, p, t));
     }
     if state.drop_hover && surfaces.attachments {
-        shell = shell.child(
-            row()
-                .key("composer-drop-overlay")
-                .a11y_hidden()
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .gap(8.0)
-                .squircle(aiden_theme::generated::RADII.composer)
-                // `bg-popover` covers the draft; the 8% accent tint sits over it.
-                .fill(p.popover)
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .squircle(aiden_theme::generated::RADII.composer)
-                        .fill(p.status(Tone::Accent).surface),
-                )
-                .child(icon(&lucide::PAPERCLIP, 16.0).color(p.accent_text))
-                .child(text("Drop to attach").font(t.small_strong).color(p.accent_text)),
-        );
+        shell = shell.child(aiden_ui::components::shell::drop_to_attach("composer-drop-overlay", p, t));
     }
     // The context bar sits directly on the card, which overlaps it by 4 (`-mt-1`, `z-10`).
     let card = shadows(shell, p.elevation.composer);

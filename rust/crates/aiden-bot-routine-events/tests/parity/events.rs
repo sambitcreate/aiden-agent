@@ -145,6 +145,8 @@ fn request_id(routine: &BotEventRoutine, event_id: &str) -> String {
     bot_routine_request_id(&routine.id, &trigger)
 }
 
+mod damaged_file;
+
 type Run = Arc<
     dyn Fn(BotEventRoutine, DispatchedRunEvent, Option<AbortSignal>) -> BoxFuture<'static, Result<bool, String>>
         + Send
@@ -264,6 +266,8 @@ struct Session {
     used: Mutex<Vec<String>>,
     sent: Mutex<Vec<String>>,
     reply: Option<&'static str>,
+    /// The routine's own conversation file can't be read.
+    damaged: bool,
 }
 
 impl BotRoutineExecutorPorts for Session {
@@ -274,7 +278,7 @@ impl BotRoutineExecutorPorts for Session {
         Ok(None)
     }
     fn filed_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
-        Ok(BotRoutineFiled::Nowhere)
+        Ok(if self.damaged { BotRoutineFiled::Unreadable } else { BotRoutineFiled::Nowhere })
     }
     fn send(&self, _: &str, request: BotRoutineSendRequest, _: &BotAbortSignal) -> BotRoutineSent {
         let mut sent = self.sent.lock().unwrap();
@@ -335,9 +339,12 @@ fn runner(schedule: &ScheduleStore, session: &Arc<Session>, delivered: &Arc<Mute
             let aborting = signal.clone();
             drop(cancel);
             options.signal.on_abort(move |reason| aborting.abort(reason));
+            let first = options.first_run;
             let options = BotRoutineRunOptions { run_id: Some(options.run_id), trigger: Some(options.trigger), signal };
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || executor.run(&task, options)).await.map_err(|e| e.to_string())?
+                let run =
+                    move || if first { executor.run_new_event(&task, options) } else { executor.run(&task, options) };
+                tokio::task::spawn_blocking(run).await.map_err(|e| e.to_string())?
             })
         }),
         undelivered: Arc::new(|_| false),

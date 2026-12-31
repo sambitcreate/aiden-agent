@@ -1,14 +1,17 @@
 //! The question that takes the message box's place (`AskUserQuestionComposer`).
 
+use aiden_composer_core::ask_user_question::parse_recommended_option_label;
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Variant};
+use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Pal, ShapeExt, Type};
 use rune::{El, Key, KeyEvent, Tx, col, el, icon, row};
 
 use super::words;
 use crate::chat_pane::BotAskQuestion;
 use crate::composer_extras::approval_key;
+use crate::question_draft::BotQuestionDraft;
 
 /// What the person can do on the card.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,6 +19,8 @@ pub(crate) enum QuestionStep {
     /// Opens or closes the written answer.
     ToggleCustom,
     Submit,
+    /// Shows one of several questions.
+    Show(usize),
     /// Moves on without an answer.
     Skip,
     /// Closes the whole questionnaire.
@@ -25,13 +30,13 @@ pub(crate) enum QuestionStep {
 pub(crate) struct QuestionCard<'a, S> {
     /// Starts every key: `bcp` or `rb`.
     pub(crate) prefix: &'static str,
+    /// The Needs-you slot the question belongs to.
+    pub(crate) slot: &'static str,
     pub(crate) questions: &'a [BotAskQuestion],
-    pub(crate) index: usize,
-    pub(crate) chosen: Box<dyn Fn(&str) -> bool + 'a>,
+    pub(crate) draft: &'a BotQuestionDraft,
     /// The open box for a written answer.
     pub(crate) custom: Option<El>,
     pub(crate) answering: bool,
-    pub(crate) can_submit: bool,
     pub(crate) choose: crate::ActionCallback<S, String>,
     pub(crate) step: crate::ActionCallback<S, QuestionStep>,
 }
@@ -55,7 +60,8 @@ fn plain<S: 'static>(button: Button<S>, p: &Pal, t: &Type) -> El {
 }
 
 pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &Type) -> Option<El> {
-    let QuestionCard { prefix, questions, index, chosen, custom, answering, can_submit, choose, step } = card;
+    let QuestionCard { prefix, slot, questions, draft, custom, answering, choose, step } = card;
+    let index = draft.index;
     let question = questions.get(index)?;
     let press = |what: QuestionStep| {
         let step = step.clone();
@@ -63,22 +69,8 @@ pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &
     };
     let last = index + 1 >= questions.len();
     let written = custom.is_some();
-
-    // The questions' names; the one on show is filled. Answers go forward only, so none is pressed.
-    let mut names = row().grow(1.0).min_w(0.0).flex_wrap().gap(4.0);
-    for (i, asked) in questions.iter().enumerate() {
-        let name = if asked.header.is_empty() { "Question" } else { asked.header.as_str() };
-        let on = i == index;
-        names = names.child(
-            row()
-                .min_h(32.0)
-                .px(12.0)
-                .items_center()
-                .button_shape()
-                .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
-                .child(words(format!("{}. {name}", i + 1), t.button, if on { p.text } else { p.text2 }).nowrap()),
-        );
-    }
+    let can_submit = draft.answer().is_some();
+    let names = tabs(prefix, questions, draft, answering, &step, p, t);
     let close = Button::<S>::new(format!("{prefix}-question-close"), "Close questionnaire")
         .icon(&lucide::X)
         .icon_only()
@@ -91,38 +83,59 @@ pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &
 
     let mode = if question.multi_select { "Select all that apply" } else { "Choose an option or write an answer" };
     // The card takes the box's place, so each question gives the keyboard to its chosen answer, else to
-    // its first, and to the field while the person writes an answer.
-    let first = question.options.iter().find(|option| chosen(&option.label)).or(question.options.first());
+    // its first (in a question with several answers always to the first: Enter takes a row back there),
+    // and to the field while the person writes an answer.
+    let chosen_one = question.options.iter().find(|option| !question.multi_select && draft.is_chosen(&option.label));
+    let first = chosen_one.or(question.options.first());
     let takes = match first {
         Some(option) if !written => format!("{prefix}-question-option-{}", option.label),
         _ => format!("{prefix}-question-custom"),
     };
+    let (title_key, tab_keys) = (format!("{prefix}-question-title"), format!("{prefix}-question-tab-"));
     let mut options = col()
         .key(format!("{prefix}-question-answers-{index}-{written}-{}", question.question))
-        .on_mount(move |_: &mut S, tx: &mut Tx| tx.focus(takes.clone(), true))
+        // The keyboard stays on the tab that was pressed, and on the question itself when it takes the
+        // place of a card just answered: a second Return then answers nothing unread.
+        .on_mount(move |_: &mut S, tx: &mut Tx| {
+            let stays = tx.focused().is_some_and(|key| key == title_key || key.starts_with(&tab_keys));
+            if !stays {
+                tx.focus(takes.clone(), true);
+            }
+        })
         .w_full()
         .min_w(0.0)
         .mt(16.0)
         .gap(6.0);
     for (i, option) in question.options.iter().enumerate() {
-        let on = !written && chosen(&option.label);
+        let on = !written && draft.is_chosen(&option.label);
+        let shown = parse_recommended_option_label(&option.label);
         let mark = if on {
             icon(&lucide::CHECK, 16.0).color(p.text2)
         } else {
             words(format!("{}", i + 1), t.regular, p.text2)
         };
-        let mut lines = col().grow(1.0).min_w(0.0).child(words(option.label.clone(), t.strong, p.text).wrap());
+        let mut lines = col().grow(1.0).min_w(0.0).child(
+            row()
+                .flex_wrap()
+                .items_center()
+                .gap(8.0)
+                .child(words(shown.text.clone(), t.strong, p.text).wrap())
+                .children(shown.recommended.then(|| badge("Recommended", BadgeColor::Blue, false, p, t))),
+        );
         if let Some(description) = &option.description {
             lines = lines.child(words(description.clone(), t.regular, p.text2).wrap().mt(2.0));
         }
-        let name = match &option.description {
-            Some(description) => format!("{} {description}", option.label),
-            None => option.label.clone(),
-        };
+        let mut name = shown.text.clone();
+        if shown.recommended {
+            name.push_str(" Recommended");
+        }
+        if let Some(description) = &option.description {
+            name = format!("{name} {description}");
+        }
         let (choose, label) = (choose.clone(), option.label.clone());
         // Enter on the chosen answer goes on.
         let (go_on, goes_on) = (step.clone(), on && !question.multi_select && !answering);
-        let choice = Button::<S>::new(format!("{prefix}-question-option-{}", option.label), option.label.clone())
+        let choice = Button::<S>::new(format!("{prefix}-question-option-{}", option.label), shown.text)
             .aria_label(name)
             .variant(Variant::Transparent)
             .content(row().w_full().min_w(0.0).items_center().gap(12.0).child(well(mark, p)).child(lines))
@@ -193,6 +206,14 @@ pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &
         .child(plain(skip, p, t));
 
     let labels: Vec<String> = question.options.iter().take(NUMBER_KEYS).map(|option| option.label.clone()).collect();
+    let title = row()
+        .key(format!("{prefix}-question-title"))
+        .role("heading")
+        .label(question.question.clone())
+        .focusable(true)
+        .tab_index(-1)
+        .w_full()
+        .child(words(question.question.clone(), t.strong, p.text).min_w(0.0).wrap());
     let mut shell = col()
         .key(format!("{prefix}-question-card"))
         .w_full()
@@ -229,15 +250,7 @@ pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &
                 .w_full()
                 .min_w(0.0)
                 .px(6.0)
-                .child(
-                    row()
-                        .key(format!("{prefix}-question-title"))
-                        .role("heading")
-                        .label(question.question.clone())
-                        .w_full()
-                        .mt(12.0)
-                        .child(words(question.question.clone(), t.strong, p.text).min_w(0.0).wrap()),
-                )
+                .child(col().key(crate::needs_you_card_key(slot)).w_full().min_w(0.0).mt(12.0).child(title))
                 .child(words(format!("{} of {} · {mode}", index + 1, questions.len()), t.small, p.text2).wrap().mt(4.0))
                 .child(options)
                 .child(row().mt(6.0).child(toggle))
@@ -252,6 +265,70 @@ pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &
         out = out.child(key_hints(question, last, p, t));
     }
     Some(out)
+}
+
+/// The questions' names (`role="tablist"`): the one on show is filled, one with an answer has a check.
+fn tabs<S: 'static>(
+    prefix: &'static str,
+    questions: &[BotAskQuestion],
+    draft: &BotQuestionDraft,
+    answering: bool,
+    step: &crate::ActionCallback<S, QuestionStep>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let key = move |index: usize| format!("{prefix}-question-tab-{index}");
+    let count = questions.len();
+    let mut names = row()
+        .key(format!("{prefix}-question-tabs"))
+        .role("tablist")
+        .label("Questions")
+        .focus_group()
+        .grow(1.0)
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(4.0);
+    for (i, asked) in questions.iter().enumerate() {
+        let header = if asked.header.is_empty() { "Question" } else { asked.header.as_str() };
+        let name = format!("{}. {header}", i + 1);
+        let (on, answered) = (i == draft.index, draft.has_answer(i));
+        let ink = if on { p.text } else { p.text2 };
+        let mut content = row().items_center().child(words(name.clone(), t.button, ink).nowrap());
+        if answered {
+            content = content.child(icon(&lucide::CHECK, 12.0).color(ink).ml(10.0).a11y_hidden());
+        }
+        let (show, move_on) = (step.clone(), step.clone());
+        let tab = Button::<S>::new(key(i), name.clone())
+            .variant(Variant::Transparent)
+            .aria_label(if answered { format!("{name} Has an answer") } else { name })
+            .content(content)
+            .disabled(answering)
+            .on_press(move |s: &mut S, _tx: &mut Tx| show(s, QuestionStep::Show(i)))
+            .build(p, t)
+            .role("tab")
+            // The arrows show the question and keep the keyboard on its tab.
+            .on_key_preview(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+                if answering || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+                    return false;
+                }
+                let next = match ev.key {
+                    Key::Right => (i + 1) % count,
+                    Key::Left => (i + count - 1) % count,
+                    Key::Home => 0,
+                    Key::End => count - 1,
+                    _ => return false,
+                };
+                move_on(s, QuestionStep::Show(next));
+                tx.focus(key(next), true);
+                true
+            })
+            .focus_selected(on)
+            .min_h(32.0)
+            .px(12.0)
+            .fill(if on { p.control } else { aiden_ui::pal::CLEAR });
+        names = names.child(tab);
+    }
+    names
 }
 
 /// `AskUserQuestionKeyHints`: the card's keys, for the eye only.

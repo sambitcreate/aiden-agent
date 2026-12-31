@@ -1,6 +1,7 @@
 //! What one durable Bot on `aiden serve` may use now: its folders, command line, connections, skills
 //! and helpers, made from its admission each time (`tools` in `packages/cli/src/bots.ts:452-617`).
 
+use aiden_bot_runtime::bot_command_output::BotCommandOutput;
 use aiden_bots::capability::bindings::BoundBotCustomSelection;
 use aiden_bots::capability::catalog_core::BotCapabilityCatalogSnapshot;
 use aiden_bots::capability::shared::bot_full_computer_label;
@@ -36,6 +37,8 @@ pub(in crate::serve_startup) struct BotAccess {
     pub(in crate::serve_startup) admitted: Arc<AdmittedBot>,
     /// File tools, `run_command` and `web_search`.
     pub(in crate::serve_startup) specs: Vec<ToolSpec>,
+    /// What `run_command` of `specs` prints.
+    pub(in crate::serve_startup) printed: BotCommandOutput,
     pub(in crate::serve_startup) mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)>,
     pub(in crate::serve_startup) skills: Vec<BotSkill>,
     /// The provider and model that read images.
@@ -75,9 +78,9 @@ impl CliBots {
     ) -> Result<BotAccess, String> {
         let (connection, skill) =
             (wanted.map(has_mcp_agent_tool_name_shape), wanted.map(|name| name.starts_with("skill_")));
-        let mut specs = Vec::new();
+        let (mut specs, printed) = (Vec::new(), BotCommandOutput::default());
         if connection != Some(true) && skill != Some(true) {
-            specs = self.granted_places(admitted.authority())?;
+            specs = self.granted_places(admitted.authority(), &printed)?;
             if admitted.holds("web") && wanted.is_none_or(|name| name == "web_search") {
                 let web = serve_web_search_tool(&self.agent_dir.join("web-search.json"), &self.env_pairs());
                 specs.push(web.ok_or("Selected Web Search service is unavailable.")?);
@@ -97,7 +100,7 @@ impl CliBots {
         }
         let (vision, subagents) = (authority.vision_provider.clone(), admitted.holds("subagents"));
         admitted.revalidate()?;
-        Ok(BotAccess { admitted, specs, mcp, skills, vision, subagents })
+        Ok(BotAccess { admitted, specs, printed, mcp, skills, vision, subagents })
     }
 
     /// The catalog of now, with what the Bot holds already.
@@ -118,7 +121,11 @@ impl CliBots {
     }
 
     /// The Bot's file tools over the folders it holds, and its command line.
-    fn granted_places(&self, authority: &BotRuntimeEffectiveAuthority) -> Result<Vec<ToolSpec>, String> {
+    fn granted_places(
+        &self,
+        authority: &BotRuntimeEffectiveAuthority,
+        printed: &BotCommandOutput,
+    ) -> Result<Vec<ToolSpec>, String> {
         let working_dir = PathBuf::from(&authority.working_directory);
         let mut locations: Vec<BotFileToolLocation> = Vec::new();
         if authority.files.bot_home {
@@ -175,7 +182,8 @@ impl CliBots {
             })?,
         };
         if authority.shell.enabled {
-            let options = CodingToolsOptions::new(self.env_pairs(), Arc::clone(&self.clock));
+            let mut options = CodingToolsOptions::new(self.env_pairs(), Arc::clone(&self.clock));
+            options.on_command_output = Some(printed.observer());
             let coding = build_pinned_coding_tools(&working_dir, options, None).map_err(|error| error.message)?;
             specs.extend(coding.into_iter().find(|tool| tool.name == "run_command"));
         }

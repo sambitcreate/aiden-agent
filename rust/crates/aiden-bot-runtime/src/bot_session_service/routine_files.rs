@@ -80,7 +80,7 @@ impl BotSessionService {
         }
         let _lane = inner.lane(slot).await;
         let conversation = self.conversation_in(slot).await?;
-        inner.settle_cut_off(slot, &conversation).await.map_err(|error| error.message)?;
+        inner.settle_cut_off(slot, &conversation, None).await.map_err(|error| error.message)?;
         let record = conversation.submission_by_request(request_id).map_err(|error| error.to_string())?;
         let waits = |record: &SubmissionRecord| matches!(record.status.as_str(), "placed" | "queued");
         Ok(record.filter(waits).map(|record| record.id.to_string()))

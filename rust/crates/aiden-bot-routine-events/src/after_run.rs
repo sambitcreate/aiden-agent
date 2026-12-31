@@ -5,7 +5,7 @@ use std::sync::Arc;
 use aiden_bots::health::BotRoutineFailureKind;
 use aiden_bots::issues::{BotIssueAction, BotIssueKind, BotIssueRaise};
 use aiden_bots::routine_recovery::{
-    BOT_ROUTINE_FAILURE_PAUSE_THRESHOLD, RecoveryScheduledRun, failure_streak, fire_outcomes,
+    BOT_ROUTINE_FAILURE_PAUSE_THRESHOLD, RecoveryScheduledRun, failure_streak, fire_outcomes, routine_blocked_key,
 };
 use aiden_bots::scheduled_routines::{ScheduledRun, ScheduledTask};
 
@@ -47,7 +47,9 @@ pub async fn event_routine_after_run(
     let key = format!("event_failed:{}", task.id);
     let is_tool_error = run.failure.as_ref().is_some_and(|f| f.kind == BotRoutineFailureKind::ToolError);
     if run.result == "success" && !is_tool_error {
-        (ports.resolve_issue)(bot_id.to_owned(), key, "fixed".to_owned()).await?;
+        for key in [key, routine_blocked_key(&task.id)] {
+            (ports.resolve_issue)(bot_id.to_owned(), key, "fixed".to_owned()).await?;
+        }
         return Ok(());
     }
     if run.result != "error" && !is_tool_error {
@@ -96,6 +98,7 @@ pub async fn event_routine_after_run(
             quiet: false,
         })
         .await?;
+        (ports.resolve_issue)(bot_id.to_owned(), routine_blocked_key(&task.id), "superseded".to_owned()).await?;
     }
     Ok(())
 }

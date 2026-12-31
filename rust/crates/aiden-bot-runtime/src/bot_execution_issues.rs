@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use aiden_bots::issues::service::{BotIssueRaise, BotIssueService};
 use aiden_bots::issues::{BOT_ISSUE_LIMIT_BODY_CHARS, BotIssueAction, BotIssueKind, BotIssueResolution};
 use aiden_bots::routine_models::{BotExecutionClaim, SpendingDispatchOwner, bot_execution_budget_owner};
+use aiden_bots::routine_recovery::routine_blocked_key;
 use aiden_pi_ai::types::AssistantMessage;
 
 use crate::bot_execution::error_summary::{
@@ -180,9 +181,10 @@ impl BotExecutionIssues {
         settings_section: Option<BotProviderErrorSettingsSection>,
     ) -> Result<(), String> {
         let quiet = dispatch_id.is_none() && claim.routine_id.is_none();
-        let dedupe_key = match dispatch_id {
-            Some(id) => format!("execution-cost:{id}"),
-            None => format!("execution:{}", claim.id),
+        let (dedupe_key, title) = match (dispatch_id, &claim.routine_id) {
+            (Some(id), _) => (format!("execution-cost:{id}"), "Review this run before resuming"),
+            (None, Some(routine)) => (routine_blocked_key(routine), "A routine could not run"),
+            (None, None) => (format!("execution:{}", claim.id), "Review this run before resuming"),
         };
         let mut actions = Vec::new();
         // The cost decision is made in the chat, so its button stays next to the settings one.
@@ -194,7 +196,7 @@ impl BotExecutionIssues {
             bot_id: bot_id.to_owned(),
             kind: BotIssueKind::PreflightFailed,
             dedupe_key,
-            title: "Review this run before resuming".to_owned(),
+            title: title.to_owned(),
             body: message.to_owned(),
             routine_id: claim.routine_id.clone(),
             actions,
@@ -219,7 +221,10 @@ impl BotExecutionIssues {
             } else {
                 None
             };
-            if pending.is_some() || self.inner.options.retry.is_none() || self.inner.options.set_timer.is_none() {
+            // A routine's run is over in its own conversation: a quiet Resume would answer the person's turn.
+            let over = claim.routine_id.is_some();
+            if pending.is_some() || over || self.inner.options.retry.is_none() || self.inner.options.set_timer.is_none()
+            {
                 self.forget(&claim.id);
                 self.raise(bot_id, claim, message, pending.as_deref(), settings_section).await?;
                 return Ok(());

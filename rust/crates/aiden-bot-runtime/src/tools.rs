@@ -60,7 +60,12 @@ pub struct BotToolCall {
     pub entries: Option<BotCallEntries>,
     /// Full committed conversation entries (including `id`, `kind`, `data`, and `model`), newest-first.
     pub full_entries: Option<BotCallFullEntries>,
+    /// Adds to what the call shows while it runs. Its result keeps that when the call is cut off.
+    pub show_output: Option<BotCallShowOutput>,
 }
+
+/// `output(text)` of a tool call (`ToolExecutionApi.output`).
+pub type BotCallShowOutput = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// `appendEntry(kind, data)` of a tool call.
 pub type BotCallAppend = Arc<dyn Fn(&str, serde_json::Value) -> BotResult<()> + Send + Sync>;
@@ -87,6 +92,7 @@ impl BotToolCall {
             append_entry_once: None,
             entries: None,
             full_entries: None,
+            show_output: None,
         }
     }
 

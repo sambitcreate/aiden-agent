@@ -49,28 +49,37 @@ impl ServiceInner {
     /// Ends what was cut short in these conversations.
     pub(super) async fn settle_routines(&self, slots: &[SessionSlot]) {
         for slot in slots {
-            if let Err(error) = self.settle_routine(slot).await {
+            if let Err(error) = self.settle_routine(slot, None).await {
                 self.report(slot.bot_id(), &error.message);
             }
         }
     }
 
     /// [`Self::settle_cut_off`] in its turn, for a caller that does not have the lane.
-    async fn settle_routine(&self, slot: &SessionSlot) -> Outcome<()> {
+    async fn settle_routine(&self, slot: &SessionSlot, cause: Option<&str>) -> Outcome<()> {
         let _lane = self.lane(slot).await;
         let conversation = self.open(slot).await?;
-        self.settle_cut_off(slot, &conversation).await
+        self.settle_cut_off(slot, &conversation, cause).await
     }
 
     /// Ends the turn a routine's conversation was cut off in, and what waited behind it. A turn that runs
     /// is left alone. The entry that says so is written first: a run is only taken for stopped by a person
-    /// when there is none.
-    pub(super) async fn settle_cut_off(&self, slot: &SessionSlot, conversation: &DurableConversation) -> Outcome<()> {
+    /// when there is none. `cause` is what stopped it, when that is known.
+    pub(super) async fn settle_cut_off(
+        &self,
+        slot: &SessionSlot,
+        conversation: &DurableConversation,
+        cause: Option<&str>,
+    ) -> Outcome<()> {
         let inspection = self.host.inspect_slot(slot).await.map_err(BotSessionFailure::plain)?;
         let Some(BotSessionState::Interrupted { submission_id }) = unfinished(&inspection) else { return Ok(()) };
         let bot_id = slot.bot_id();
         for id in &inspection.interrupted_submissions {
-            write_notice(conversation, json!({ "notice": "interrupted", "submissionId": id }))?;
+            let mut notice = json!({ "notice": "interrupted", "submissionId": id });
+            if let Some(cause) = cause {
+                notice["cause"] = cause.into();
+            }
+            write_notice(conversation, notice)?;
         }
         // What it cost, and what it asked other Bots for, ends with it. Neither may hold up the next run.
         if let Some(execution) = &self.hooks.execution
@@ -101,14 +110,12 @@ impl ServiceInner {
         }
         let id = record.id.to_string();
         let recent = conversation.entries(EntryScanOrder::Descending, RECENT_ENTRIES, None).ok()?;
-        let said = recent.items.iter().any(|entry| {
-            entry.kind == BOT_NOTICE_ENTRY_KIND
-                && entry
-                    .data
-                    .as_ref()
-                    .is_some_and(|data| data["notice"] == "interrupted" && data["submissionId"] == *id)
-        });
-        said.then(|| BotReplyOutcome::Failed { error: CUT_SHORT.to_owned(), reason: None, detail: None })
+        let notices = recent.items.iter().filter(|entry| entry.kind == BOT_NOTICE_ENTRY_KIND);
+        let said = notices
+            .filter_map(|entry| entry.data.as_ref())
+            .find(|data| data["notice"] == "interrupted" && data["submissionId"] == *id)?;
+        let cause = said["cause"].as_str().map(str::to_owned);
+        Some(BotReplyOutcome::Failed { error: CUT_SHORT.to_owned(), reason: None, detail: cause })
     }
 
     /// Ends the wait of every input of this Bot that is not accepted yet, in each of its conversations.
@@ -203,7 +210,7 @@ impl BotSessionService {
         if slot.is_main() || !matches!(state, BotSessionState::Interrupted { .. }) {
             return Ok(state);
         }
-        self.inner.settle_routine(slot).await.map_err(|error| error.message)?;
+        self.inner.settle_routine(slot, None).await.map_err(|error| error.message)?;
         self.inner.current_state(slot, false).await.map_err(|error| error.message)
     }
 
@@ -359,7 +366,7 @@ impl BotSessionService {
 
     /// Suspend the conversation of a blocked turn (`executionBlocked`). The Bot's own waits for Resume. A
     /// routine's is over.
-    pub async fn suspend_for_execution(&self, slot: &SessionSlot) -> Result<(), String> {
+    pub async fn suspend_for_execution(&self, slot: &SessionSlot, cause: &str) -> Result<(), String> {
         let (inner, bot_id) = (&self.inner, slot.bot_id());
         let timeout = inner.hooks.suspend_timeout_ms.unwrap_or(5_000);
         if let Err(error) = inner.host.suspend_slot(slot, Some(timeout)).await {
@@ -369,7 +376,9 @@ impl BotSessionService {
             return Ok(());
         }
         if !slot.is_main() {
-            inner.settle_routines(std::slice::from_ref(slot)).await;
+            if let Err(error) = inner.settle_routine(slot, Some(cause)).await {
+                inner.report(bot_id, &error.message);
+            }
             return Ok(());
         }
         let _ = inner.host.open(bot_id).await;
@@ -386,7 +395,7 @@ impl BotSessionService {
         submission_id: u64,
     ) -> Result<BotReplyOutcome, String> {
         let settled = BotReplyOutcome::Interrupted { settled: true };
-        self.inner.settle_routine(slot).await.map_err(|error| error.message)?;
+        self.inner.settle_routine(slot, None).await.map_err(|error| error.message)?;
         let conversation = self.conversation_in(slot).await?;
         let record = conversation.submission_by_id(submission_id).map_err(|error| error.to_string())?;
         Ok(record.and_then(|record| self.inner.cut_short(slot, &conversation, &record)).unwrap_or(settled))

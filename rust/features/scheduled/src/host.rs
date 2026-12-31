@@ -574,6 +574,8 @@ pub trait ScheduledViewHost: 'static {
     /// window, then answers with [`crate::editor::EditorAction::SourcesFound`] carrying the same `run`:
     /// each Mail connector can take seconds.
     fn scheduled_start_find_connector_sources(&mut self, run: u64);
+    /// The person stopped Find sources: no connector is asked any more.
+    fn scheduled_stop_find_connector_sources(&mut self);
     /// "Use its own chat" for a task made in a chat (`scheduleApi.useOwnChat`).
     fn scheduled_use_own_chat(&mut self) -> Result<(), String> {
         Err("Couldn’t change where this task posts.".to_owned())

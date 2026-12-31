@@ -631,11 +631,8 @@ impl BotManagedWorkspaceCore {
                     "The pending Bot workspace does not match its durable binding.".to_owned(),
                 ));
             }
-            let resolutions = self.audit_document(&doc, None)?;
-            return resolutions
-                .get(&existing.bot_id)
-                .cloned()
-                .ok_or_else(|| BotManagedWorkspaceError::State("Bot managed workspace binding missing.".to_owned()));
+            self.assert_no_unbound_homes(&doc, None)?;
+            return self.inspect_binding(existing);
         }
         if doc.bindings.len() >= BOT_MANAGED_WORKSPACE_LIMIT {
             return Err(BotManagedWorkspaceError::State("Aiden supports up to 256 Bot managed homes.".to_owned()));
@@ -646,7 +643,8 @@ impl BotManagedWorkspaceCore {
             ));
         }
 
-        self.audit_document(&doc, if reconciliation { Some(dir_name.as_str()) } else { None })?;
+        // Another Bot's missing home is its own trouble, not this one's (main audits them all).
+        self.assert_no_unbound_homes(&doc, if reconciliation { Some(dir_name.as_str()) } else { None })?;
         let prov_receipt = BotManagedHomeProvisioningReceipt {
             version: BOT_MANAGED_WORKSPACE_VERSION,
             bot_id: reservation.bot_id.clone(),
@@ -687,11 +685,8 @@ impl BotManagedWorkspaceCore {
             }
             return Err(err);
         }
-        let resolutions = self.audit_document(&next, None)?;
-        resolutions
-            .get(&published.bot_id)
-            .cloned()
-            .ok_or_else(|| BotManagedWorkspaceError::State("Bot managed workspace binding missing.".to_owned()))
+        self.assert_no_unbound_homes(&next, None)?;
+        self.inspect_binding(&published)
     }
 
     /// Reserve a new workspace id and timestamp for `bot_id`.
@@ -819,6 +814,22 @@ impl BotManagedWorkspaceCore {
         })
     }
 
+    /// Every binding with what is wrong with its home. One that can't be used holds up no other Bot.
+    pub fn inspect_homes(
+        &self,
+    ) -> Result<Vec<(BotManagedWorkspaceHandle, Option<BotManagedWorkspaceError>)>, BotManagedWorkspaceError> {
+        self.rwlock.with_read(|| {
+            let doc = self.load_document()?;
+            self.assert_no_unbound_homes(&doc, None)?;
+            let homes = doc.bindings.into_iter().map(|binding| {
+                let problem = self.inspect_binding(&binding).err();
+                let StoredBotManagedWorkspaceBinding { bot_id, workspace_id, created_at, .. } = binding;
+                (BotManagedWorkspaceHandle { bot_id, workspace_id, created_at }, problem)
+            });
+            Ok(homes.collect())
+        })
+    }
+
     /// Run a full-fleet audit.
     pub fn audit(&self) -> Result<(), BotManagedWorkspaceError> {
         self.rwlock.with_read(|| {
@@ -874,7 +885,7 @@ impl BotManagedWorkspaceCore {
                 version: BOT_MANAGED_WORKSPACE_VERSION,
                 bindings: doc.bindings.iter().filter(|b| b.bot_id != bot_id).cloned().collect(),
             };
-            let _ = self.audit_document(&filtered, Some(dir_name.as_str()))?;
+            self.assert_no_unbound_homes(&filtered, Some(dir_name.as_str()))?;
             if let Some(b) = &binding
                 && (b.workspace_id != workspace_id || b.directory_name != dir_name || b.created_at != created_at)
             {

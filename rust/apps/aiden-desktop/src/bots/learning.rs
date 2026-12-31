@@ -33,6 +33,7 @@ use aiden_bots::memory::transcript::{
     CancelSignal, ContentPart, MemoryModel, MemoryTool, Message, MessageRole, ModelRequest, StopReason,
     ToolDeclaration, ToolOutput,
 };
+use aiden_bots::routine_models::BotRoutineModelService;
 use aiden_bots::routine_notes::BotRoutineNotesStore;
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_PENDING_LIMIT, BotRoutineProposalEntryData, BotRoutineProposalInput,
@@ -46,7 +47,9 @@ use aiden_schedule::tz::{system_timezone, to_local_datetime};
 use aiden_shared::provider_failure::provider_error_log_label;
 use serde_json::{Value, json};
 
-use super::execution_port::{BotProviderRequest, DESKTOP_AUDIENCE_ID, canonical_chat_id, stream_bot_request};
+use super::execution_port::{
+    BotProviderRequest, DESKTOP_AUDIENCE_ID, canonical_chat_id, settle_cost_of_last_answer, stream_bot_request,
+};
 use super::tools::{DesktopBotToolContext, admit_memory_work, memory_text_from_view, restore_memory_fenced};
 use crate::quit::LateSlot;
 use crate::turns::generation::PiRuntime;
@@ -64,6 +67,8 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(super) struct DesktopMemoryModel {
     pub pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
     pub dispatches: Arc<BotDispatchCoordinator>,
+    pub routine_models: Arc<BotRoutineModelService>,
+    pub owner: SpendingOwner,
     pub bot_id: String,
     pub provider_id: String,
     pub model_id: String,
@@ -139,7 +144,8 @@ impl MemoryModel for DesktopMemoryModel {
             .clone()
             .ok_or_else(|| BotMemoryError::Store("Model runtime is not ready yet.".to_owned()))?;
         let spending = pi.usage_limit_bridge().map(|bridge| Arc::clone(&bridge.limits.spending));
-        let owner = SpendingOwner::bot(&self.bot_id);
+        let owner = self.owner.clone();
+        let routine_models = Arc::clone(&self.routine_models);
         let provider_request = BotProviderRequest {
             bot_id: self.bot_id.clone(),
             provider_id: self.provider_id.clone(),
@@ -159,15 +165,19 @@ impl MemoryModel for DesktopMemoryModel {
         };
         let signal = BotSignal::new();
         let cancelled = request.signal;
+        let scopes: Vec<String> = owner.all_scopes().iter().map(|scope| format!("bot:{}", scope.id)).collect();
         let (dispatches, provider_id) = (Arc::clone(&self.dispatches), self.provider_id.clone());
         super::peers::run_sync(async move {
             let abort = signal.clone();
             // `beforeDispatch` and `afterDispatch` of `createBotBackgroundExecutionModels`: memory work counts
-            // toward the Bot's month and stops at its limit. It waits for a reply's request to end first, which
+            // toward the Bot's month, and toward the run it is part of, and stops at its limit. It waits for a reply's request to end first, which
             // until then is one of unknown cost. As in main, only a cancelled review ends that wait
             // (bot-session-main.ts:784, review.ts:188).
             let answer = async {
-                let _turn = dispatches.acquire("memory", &[format!("bot:{}", owner.scope.id)], signal.clone()).await?;
+                let _turn = dispatches.acquire("memory", &scopes, signal.clone()).await?;
+                if let Some(spending) = &spending {
+                    settle_cost_of_last_answer(&routine_models, spending, &owner)?;
+                }
                 let refusal = spending.as_ref().map(|spending| spending.refusal(&owner, None)).transpose();
                 if let Some(refusal) = refusal.map_err(|error| error.message)?.flatten() {
                     return Err(refusal);

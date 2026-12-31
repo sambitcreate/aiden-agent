@@ -30,6 +30,8 @@ pub struct BotComposerHistory {
     /// The chat it belongs to.
     pub(super) chat: Option<DesktopBotsRoute>,
     composer_width: f32,
+    /// Files are dragged over the message box.
+    dragged_over: bool,
 }
 
 /// The Bot chat on screen, if its composer is a live one.
@@ -332,6 +334,8 @@ pub(super) fn extras(
         on_blur: Some(Rc::new(|app: &mut App, ()| detach(app))),
         on_width: Some(Rc::new(|app: &mut App, width: f32| app.bots_ui.composer_history.composer_width = width)),
         on_files: Some(Rc::new(super::message_files::receive)),
+        on_drag_over: Some(Rc::new(|app: &mut App, over: bool| app.bots_ui.composer_history.dragged_over = over)),
+        dragged_over: history.dragged_over,
         active_option: highlighted.map(|entry| (HISTORY_LIST_KEY.to_owned(), history_option_key(&entry.id))),
         thumbnails: thumbnails(s),
     }

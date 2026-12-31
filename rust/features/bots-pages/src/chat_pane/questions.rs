@@ -5,20 +5,20 @@ use super::{BotChatEffect, BotChatPaneState, BotQuestionAnswer, BotQuestionRespo
 impl BotChatPaneState {
     /// Takes the answer to the question on show, or none where the person skips it, and goes on: to
     /// the next question, or to the Bot with every answer.
-    pub(super) fn answer_question(&mut self, answer: Option<BotQuestionAnswer>) -> Option<BotChatEffect> {
+    pub(super) fn answer_question(&mut self, skip: bool) -> Option<BotChatEffect> {
         let count = self.question()?.questions.len();
         if self.question_answering {
             return None;
         }
-        let mut answers = self.question_answers.clone();
-        answers.extend(answer);
-        if self.question_index + 1 < count {
-            self.question_answers = answers;
-            self.question_index += 1;
-            self.clear_question_choice();
-            return None;
-        }
+        let answers = self.question_draft.go_on(skip, count)?;
         self.respond_to_question(false, answers)
+    }
+
+    pub(super) fn show_question(&mut self, index: usize) {
+        let count = self.question().map_or(0, |asked| asked.questions.len());
+        if !self.question_answering {
+            self.question_draft.move_to(index, count);
+        }
     }
 
     /// Closes the questionnaire: the Bot goes on without any answer.

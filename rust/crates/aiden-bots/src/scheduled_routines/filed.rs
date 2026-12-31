@@ -59,9 +59,11 @@ pub(super) fn look_up(
     bot_id: &str,
     request_id: &str,
     trigger: &ScheduledRunTrigger,
+    never_sent: bool,
 ) -> Result<FiledRun, ExecError> {
     match ports.filed_request(bot_id, request_id).map_err(ExecError::Uncertain)? {
         BotRoutineFiled::Nowhere => Ok(FiledRun::Nowhere),
+        BotRoutineFiled::Unreadable if never_sent => Ok(FiledRun::Nowhere),
         BotRoutineFiled::Running { submission_id } => Ok(FiledRun::Running { submission_id }),
         BotRoutineFiled::Unreadable => Err(effect_unknown(UNREADABLE)),
         BotRoutineFiled::Request(filed) => {

@@ -1210,6 +1210,7 @@ mod full_turn_parity {
             let claim_c = claim.clone();
             let spending = self.spending.clone();
             let counts = self.counts_spend.load(Ordering::SeqCst);
+            runtime.answers_cost = counts;
             let known_override = *self.known_cost_override.lock().unwrap();
             if let Some(spending) = spending.clone() {
                 let claim_before = claim.clone();

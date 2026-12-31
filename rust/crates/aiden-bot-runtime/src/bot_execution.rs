@@ -639,6 +639,8 @@ pub struct BotExecutionRuntimeV2 {
     pub reserve_response: Option<AsyncReserveHook>,
     pub seal_response: Option<AsyncSealHook>,
     pub is_dispatch_settled: Option<AsyncIsSettledHook>,
+    /// Whether an answer of this provider can cost anything that counts, also one that failed.
+    pub answers_cost: bool,
     pub started: Option<AsyncExecHook>,
     pub on_release: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -668,6 +670,7 @@ impl BotExecutionRuntimeV2 {
             reserve_response: None,
             seal_response: None,
             is_dispatch_settled: None,
+            answers_cost: true,
             started: None,
             on_release: None,
         }
@@ -1605,6 +1608,12 @@ pub fn bot_execution_runtime() -> Option<Arc<BotExecutionRuntimeHandle>> {
     EXECUTION_RUNTIME.try_with(|slot| slot.clone()).ok().flatten()
 }
 
+/// Takes [`bot_execution_runtime`] along to a blocking thread, which a task's scope does not reach.
+pub fn carry_bot_execution_runtime<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let runtime = bot_execution_runtime();
+    move || EXECUTION_RUNTIME.sync_scope(runtime, work)
+}
+
 async fn with_execution_runtime<T, F>(handle: Arc<BotExecutionRuntimeHandle>, future: F) -> T
 where
     F: Future<Output = T>,
@@ -1860,7 +1869,7 @@ impl ExecutionInner {
         if let Ok(service) = self.service() {
             let slot = slot.clone();
             tokio::spawn(async move {
-                let _ = service.suspend_for_execution(&slot).await;
+                let _ = service.suspend_for_execution(&slot, &message).await;
             });
         }
         task_signal.cancelled().await;
@@ -2230,6 +2239,9 @@ impl ExecutionInner {
         if let Some(seal) = &env.runtime.seal_response {
             let reported = if is_deferred(&message) {
                 None
+            } else if !env.runtime.answers_cost {
+                // Saved with the answer, so that a crash before it is counted leaves no open question.
+                Some(0.0)
             } else {
                 bot_execution_accountable_response(&message, BotResponseOrigin::Fresh)
                     .map(|known| known.usage.cost.total)
@@ -3171,7 +3183,7 @@ impl ExecutionInner {
                         Ok(run) => run,
                         Err(OpError::Blocked(error)) => {
                             let _ = inner
-                                .block_and_wait(&slot, &conversation, None, &empty_claim(bot), error, &signal)
+                                .block_and_wait(&slot, &conversation, None, &empty_claim(&slot), error, &signal)
                                 .await;
                             return Err("aborted".to_owned());
                         }

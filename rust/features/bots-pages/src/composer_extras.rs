@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use aiden_ui::components::shell::drop_to_attach;
+use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, Tx};
 
 /// Composer key hook run before the composer's own keys; `true` means it consumed the key.
@@ -65,6 +67,10 @@ pub struct BotComposerExtras<S> {
     pub active_option: Option<(String, String)>,
     /// Takes pasted and dropped files; without it a paste is plain text only.
     pub on_files: Option<IncomingFiles<S>>,
+    /// Told when files are dragged over the composer, and when they leave it.
+    pub on_drag_over: Option<crate::ActionCallback<S, bool>>,
+    /// Files are over the composer now: the card says that they can be dropped.
+    pub dragged_over: bool,
     /// Small pictures of the attached files, in their order; `None` for one that is no picture.
     pub thumbnails: Vec<Option<rune::Image>>,
 }
@@ -78,6 +84,8 @@ impl<S> Default for BotComposerExtras<S> {
             on_width: None,
             active_option: None,
             on_files: None,
+            on_drag_over: None,
+            dragged_over: false,
             thumbnails: Vec::new(),
         }
     }
@@ -117,15 +125,28 @@ impl<S: 'static> BotComposerExtras<S> {
 
     /// Puts the hooks on the composer's card: it reports its width and takes dropped files.
     pub(crate) fn mount_card(&self, card: El) -> El {
+        let over = self.on_drag_over.clone();
         let card = match self.on_files.clone() {
             Some(on_files) => card.on_drop_files(move |s: &mut S, paths: &[PathBuf], _tx: &mut Tx| {
+                if let Some(over) = &over {
+                    over(s, false);
+                }
                 on_files(s, BotIncomingFiles::Dropped(paths));
             }),
+            None => card,
+        };
+        let card = match self.on_drag_over.clone() {
+            Some(over) => card.on_drop_hover(move |s: &mut S, inside: bool, _tx: &mut Tx| over(s, inside)),
             None => card,
         };
         match self.on_width.clone() {
             Some(on_width) => card.on_layout(move |s: &mut S, rect: [f32; 4]| on_width(s, rect[2])),
             None => card,
         }
+    }
+
+    /// The sign over the whole card while files are dragged over it (`composer.tsx:4116-4128`).
+    pub(crate) fn drop_sign(&self, key: &'static str, card: El, p: &Pal, t: &Type) -> El {
+        if self.dragged_over { card.child(drop_to_attach(key, p, t)) } else { card }
     }
 }

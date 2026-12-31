@@ -109,6 +109,8 @@ pub struct DispatchedRunEvent {
     pub source: &'static str,
     pub payload: String,
     pub retries: Option<usize>,
+    /// This process took it in and never ran it, so nothing it started can be there yet.
+    pub first_run: bool,
 }
 
 /// Store abstraction for `BotRoutineEventDispatcher`.
@@ -281,6 +283,10 @@ fn same_source(routine: &BotEventRoutine, event: &BotEventReceipt) -> bool {
     }
 }
 
+fn event_key(routine: &BotEventRoutine, event_id: &str) -> String {
+    format!("{}:{}:{event_id}", routine.bot_id, routine.id)
+}
+
 fn full(routine: &BotEventRoutine) -> bool {
     routine.running.as_ref().map_or(0, Vec::len) >= BOT_EVENT_RUNNING_MAX
 }
@@ -312,6 +318,8 @@ struct DispatcherInner {
     /// Parts each notice has shown in this process, kept when the write recording them fails.
     shown_parts: Mutex<HashMap<String, Vec<BotEventDropPart>>>,
     active: Mutex<HashSet<String>>,
+    /// The events this process took in and has not run yet.
+    never_run: Mutex<HashSet<String>>,
     pending: Arc<Pending>,
     disposed: AtomicBool,
     generation: AtomicU64,
@@ -324,6 +332,13 @@ impl DispatcherInner {
 
     fn limits_of(&self, routine: &BotEventRoutine) -> EventLimits {
         self.deps.limits.as_ref().map(|f| f(routine)).unwrap_or_default()
+    }
+
+    /// An event was accepted. One that is tried again has run before.
+    fn took_in(&self, routine: &BotEventRoutine, event_id: &str, retries: Option<usize>) {
+        if retries.unwrap_or(0) == 0 {
+            locked(&self.never_run).insert(event_key(routine, event_id));
+        }
     }
 
     fn on_error(&self, err: String) {
@@ -517,6 +532,7 @@ impl DispatcherInner {
                                     source: trigger_kind_str(&original.trigger),
                                     payload: receipt.payload.clone(),
                                     retries: receipt.retries,
+                                    first_run: false,
                                 },
                                 receipt.execution.as_ref().and_then(|ex| ex.choice_hash.clone()),
                             )
@@ -582,7 +598,7 @@ impl DispatcherInner {
         event: BotRoutineEvent,
         armed_for: u64,
     ) -> Result<(), String> {
-        let key = format!("{}:{}:{}", routine.bot_id, routine.id, event.event_id);
+        let key = event_key(&routine, &event.event_id);
         if !self.live(armed_for) || event.is_current.as_ref().is_some_and(|f| !f()) {
             return Ok(());
         }
@@ -590,6 +606,7 @@ impl DispatcherInner {
             return Ok(());
         }
         let owner = self.clone();
+        let run_key = key.clone();
         let _active = Defer::new(move || {
             locked(&owner.active).remove(&key);
         });
@@ -664,6 +681,7 @@ impl DispatcherInner {
                 source: trigger_kind_str(&routine.trigger),
                 payload: event.payload.clone(),
                 retries: event.retries,
+                first_run: locked(&self.never_run).remove(&run_key),
             };
             settled = (self.deps.run)(routine.clone(), run_ev, grant.as_ref().map(|g| g.signal.clone())).await?;
             Ok(())
@@ -1000,6 +1018,7 @@ impl DispatcherInner {
         {
             let r: BotEventRoutine = serde_json::from_value(val["routine"].clone()).map_err(|e| e.to_string())?;
             let h: BotEventReceipt = serde_json::from_value(val["event"].clone()).map_err(|e| e.to_string())?;
+            self.took_in(&r, &h.event_id, h.retries);
             self.clone().claim_and_start(r, replayed(h), armed_for).await?;
         } else if let Some(at) = *locked(&retry_at) {
             self.arm_held(owner_key, routine_id, at, armed_for);
@@ -1172,6 +1191,7 @@ impl DispatcherInner {
                 let r: BotEventRoutine = serde_json::from_value(dec["routine"].clone()).map_err(|e| e.to_string())?;
                 let mut ev = event;
                 ev.payload = payload;
+                self.took_in(&r, &ev.event_id, ev.retries);
                 self.clone().claim_and_start(r, ev, armed_for).await?;
                 Ok(BotRoutineEventOutcome::Queued)
             }
@@ -1439,6 +1459,7 @@ pub fn create_bot_routine_event_dispatcher(
             showing_notices: Mutex::new(HashSet::new()),
             shown_parts: Mutex::new(HashMap::new()),
             active: Mutex::new(HashSet::new()),
+            never_run: Mutex::new(HashSet::new()),
             pending: Arc::default(),
             disposed: AtomicBool::new(false),
             generation: AtomicU64::new(0),

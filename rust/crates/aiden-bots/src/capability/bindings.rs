@@ -17,6 +17,7 @@ use crate::capability::catalog_core::{
 use crate::capability::connection_identity::{
     bot_connection_capability_identity, is_composio_service_capability, parse_bot_connection_access_identity,
 };
+use crate::capability::model_identity;
 use crate::capability::shared::{
     BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption, BotModelOption, BotNoticeStatus,
     BotProviderOption, CapResult, CapabilityError, SelectionValidationOptions, bot_capability_facts_fingerprint,
@@ -185,6 +186,7 @@ pub struct BoundBotProviderModel {
     /// Main-only source provider id.
     pub source_provider_id: String,
     /// Main-only source model id.
+    #[serde(serialize_with = "model_identity::write", deserialize_with = "model_identity::read")]
     pub source_model_id: String,
     /// Connection fingerprint.
     pub connection_fingerprint: String,
@@ -368,13 +370,9 @@ fn stored_source_identity(value: Option<&Value>, label: &str) -> CapResult<Strin
     let Some(text) = value.and_then(Value::as_str) else {
         return Err(CapabilityError::Message(format!("{label} has an invalid private identity.")));
     };
-    let is_drive = matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
     if !is_bounded_bot_text(text, private_limits::SOURCE_ID_CHARS, false)
         || has_unsafe_identity_character(text)
-        || text.starts_with("~/")
-        || text.starts_with('/')
-        || is_drive
-        || text.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("file://"))
+        || model_identity::is_path(text)
     {
         return Err(CapabilityError::Message(format!("{label} has an invalid private identity.")));
     }
@@ -536,7 +534,8 @@ fn parse_bound_provider(value: &Value) -> CapResult<BoundBotProviderModel> {
         stored_option(provider.get("providerOption").unwrap_or(&Value::Null), "Bot bound provider", false)?;
     let model_option = stored_model_option(provider.get("modelOption").unwrap_or(&Value::Null))?;
     let source_provider_id = stored_source_identity(provider.get("sourceProviderId"), "Bot bound provider")?;
-    let source_model_id = stored_source_identity(provider.get("sourceModelId"), "Bot bound model")?;
+    let source_model_id =
+        model_identity::named(stored_source_identity(provider.get("sourceModelId"), "Bot bound model")?);
     let connection_fingerprint =
         stored_fingerprint(provider.get("connectionFingerprint"), "Bot bound provider connection")?;
     let provider_exact_fingerprint = exact_facts(

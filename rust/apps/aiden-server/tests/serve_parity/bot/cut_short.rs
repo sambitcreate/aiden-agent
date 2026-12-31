@@ -19,7 +19,7 @@ use crate::serve_parity::bot::electron_files::routine_file;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::queue::FIRE;
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK, messages};
-use crate::serve_parity::bot::setup::{Ticked, tick};
+use crate::serve_parity::bot::setup::{Ticked, managed_home, tick};
 use crate::serve_parity::bot::shared_store::{old_exchange, old_queued};
 use crate::serve_parity::support::temp_dir;
 
@@ -492,5 +492,31 @@ async fn a_turn_that_cannot_be_saved_ends_with_an_error() {
     host.allow_writes();
     host.script([Reply::Say("Now I have it.")]);
     assert_eq!(ends(host.say("Lost message")).await.unwrap()["reply"], "Now I have it.");
+    host.close().await;
+}
+
+/// rust-only: a command that is stopped keeps what it had printed, for the person and for the model.
+/// Main keeps only that it was cut off (.orch/ELECTRON-DEFECTS.md).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_command_keeps_what_it_printed() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    tick(&host.bots, &host.bot_id, &Ticked { shell: true, ..Ticked::default() }).await;
+    let home = managed_home(&host.dir, &host.bot_id);
+    // The shell writes the line itself, and only then the file.
+    let command = json!({ "command": "echo 41 of 90 moved; echo x > ran; sleep 30", "description": "Move" });
+    host.script([Reply::Call("run_command", command)]);
+    let sent = host.say("Move my files.");
+    until("the command runs", async || home.join("ran").exists()).await;
+    host.cut_off().await;
+    assert_eq!(sent.await.unwrap().unwrap()["status"], "interrupted");
+
+    host.script([Reply::Say("41 of them.")]);
+    let answer = host.say("How far did you get?").await.unwrap().unwrap();
+    assert_eq!(answer["reply"], "41 of them.");
+    let request: Value = serde_json::from_str(&host.last_asked()).unwrap();
+    let results = request["messages"].as_array().unwrap().iter().filter(|message| message["role"] == "tool");
+    let results: Vec<String> = results.map(|message| message["content"].to_string()).collect();
+    assert!(matches!(&results[..], [one] if one.contains("41 of 90 moved")), "{results:?}");
     host.close().await;
 }

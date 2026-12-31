@@ -283,6 +283,7 @@ impl CliBots {
             return Ok(ran.map_or_else(|error| answered(format!("Error: {error}"), true), |text| answered(text, false)));
         }
         if let Some(spec) = access.specs.iter().find(|spec| spec.name == name) {
+            let _followed = call.show_output.clone().map(|show| access.printed.follow(&call.call_id, show));
             let ran = execute_spec_tool_protected(spec, &admission, &call.call_id, args, &cancel).await;
             return Ok(ran.map_or_else(|error| answered(format!("Error: {error}"), true), |text| answered(text, false)));
         }

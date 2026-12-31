@@ -29,6 +29,8 @@ pub(crate) struct DesktopScheduledState {
     pub(crate) schedule_store: Arc<ScheduleStore>,
     pub(crate) settings_state: ScheduledSettingsPageState,
     pub(crate) view_state: ScheduledViewState,
+    /// The Find sources under way, to end it when the person stops it.
+    pub(crate) finding_sources: Option<tokio::task::AbortHandle>,
     /// NOTE R-sched-B: Settings → Connections → Apps using Aiden (hosts/apps_mcp.rs).
     pub(crate) mcp: super::apps_mcp::DesktopMcpApps,
     pub(crate) runtime_handle: Option<tokio::runtime::Handle>,
@@ -67,6 +69,7 @@ impl DesktopScheduledState {
             schedule_store,
             settings_state,
             view_state: ScheduledViewState::default(),
+            finding_sources: None,
             mcp: super::apps_mcp::DesktopMcpApps::new(&paths.user_data, platform),
             runtime_handle: None,
             runtime: crate::schedule_runtime::ScheduleRuntime::default(),
@@ -323,11 +326,17 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
     let _ = crate::bots::routine_events::ensure_desktop_bot_routines(app);
 }
 
+/// `useMcpServers().isError`: the saved connectors can't be read, so an empty list says nothing.
+fn connectors_unreadable(app: &App) -> bool {
+    app.services.stores.portable.loaded_from_corrupt_file().unwrap_or(true)
+}
+
 /// `useMcpServers()` on Settings → Scheduled tasks: how many connectors are on.
 pub(crate) fn sync_connector_count(app: &mut App) {
     if app.settings_ui.section == SettingsSection::ScheduledTasks && matches!(app.route(), Route::Settings { .. }) {
         let on = app.services.mcp.configured_servers().iter().filter(|server| server.enabled).count();
         app.scheduled.settings_state.enabled_mcp_count = on;
+        app.scheduled.settings_state.mcp_unavailable = connectors_unreadable(app);
     }
 }
 
@@ -452,7 +461,9 @@ pub(crate) fn sync_scheduled_view_inputs(app: &mut App) {
         .filter(|w| !w.no_workspace)
         .map(|w| w.id.clone());
     let settings = app.scheduled.settings_state.settings.clone();
+    let mcp_unavailable = connectors_unreadable(app);
     let st = &mut app.scheduled.view_state;
+    st.mcp_unavailable = mcp_unavailable;
     st.workspaces = workspaces;
     st.mcp_servers = mcp_servers;
     st.mcp_loading = false;
@@ -656,6 +667,10 @@ impl ScheduledViewHost for App {
 
     fn scheduled_start_find_connector_sources(&mut self, run: u64) {
         crate::scheduled_ext::view::start_find_sources(self, run);
+    }
+
+    fn scheduled_stop_find_connector_sources(&mut self) {
+        crate::scheduled_ext::view::stop_find_sources(self);
     }
 
     fn scheduled_start_codemode_test(&mut self, target: CodemodeTarget, run: u64, input: AppTestCodemodeInput) {

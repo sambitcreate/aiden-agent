@@ -6,7 +6,7 @@ use std::rc::Rc;
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, Tx, col, edit_access, row, text_input};
 
-use super::{Cb, press, text};
+use super::{Cb, SLOT, press, text};
 use crate::chat_pane::{BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText};
 use crate::composer_busy::{box_is_empty, queue_button};
 use crate::composer_extras::{BotComposerExtras, approval_key};
@@ -32,7 +32,7 @@ pub(super) fn question<S: 'static>(
     t: &Type,
 ) -> Option<El> {
     let (pending, asked) = (state.question()?, state.current_question()?);
-    let custom = state.question_custom_open.then(|| {
+    let custom = state.question_draft.custom_open.then(|| {
         let cb_text = on_text.clone();
         text_input(&edits.question_custom, t.regular)
             .key("bcp-question-custom")
@@ -49,21 +49,15 @@ pub(super) fn question<S: 'static>(
     let card = QuestionCard {
         prefix: "bcp",
         questions: &pending.questions,
-        index: state.question_index,
-        chosen: Box::new(|label: &str| {
-            if asked.multi_select {
-                state.question_selected.iter().any(|chosen| chosen == label)
-            } else {
-                state.question_choice.as_deref() == Some(label)
-            }
-        }),
+        slot: SLOT,
+        draft: &state.question_draft,
         custom,
         answering: state.question_answering,
-        can_submit: state.question_answer().is_some(),
         choose: Rc::new(move |s: &mut S, label| cb_choose(s, BotChatPaneAction::SelectQuestionOption { label })),
         step: Rc::new(move |s: &mut S, step| {
             let action = match step {
                 QuestionStep::ToggleCustom => BotChatPaneAction::ToggleQuestionCustom,
+                QuestionStep::Show(index) => BotChatPaneAction::ShowQuestion { index },
                 QuestionStep::Submit => BotChatPaneAction::SubmitQuestion,
                 QuestionStep::Skip => BotChatPaneAction::SkipQuestion,
                 QuestionStep::Close => BotChatPaneAction::CloseQuestion,
@@ -187,5 +181,6 @@ pub(super) fn message_box<S: 'static>(
         leading: vec![attach],
         trailing,
     };
-    composer_shell(composer.mount_card(col().key("bcp-composer-card")), "bcp-composer-actions", shell, p)
+    let card = composer_shell(composer.mount_card(col().key("bcp-composer-card")), "bcp-composer-actions", shell, p);
+    composer.drop_sign("bcp-composer-drop-sign", card, p, t)
 }

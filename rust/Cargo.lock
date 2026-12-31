@@ -1180,6 +1180,7 @@ dependencies = [
  "aiden-approvals",
  "aiden-bot-computers",
  "aiden-bots",
+ "aiden-composer-core",
  "aiden-core",
  "aiden-icons",
  "aiden-json",

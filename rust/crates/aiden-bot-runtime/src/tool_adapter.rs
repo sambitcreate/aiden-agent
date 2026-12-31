@@ -214,6 +214,7 @@ pub fn bot_tool_call_from_api(api: ToolExecutionApi, signal: BotSignal) -> crate
         append_entry_once: Some(call_append_once(&api)),
         entries: Some(Arc::new(move || call_entries(&entries_api))),
         full_entries: Some(Arc::new(move || call_full_entries(&full_entries_api))),
+        show_output: Some(Arc::new(move |text| api.output(text))),
     }
 }
 

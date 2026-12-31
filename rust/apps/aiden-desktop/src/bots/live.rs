@@ -104,6 +104,8 @@ pub enum BotUiOutcome {
     Change {
         bot_id: String,
         channel: &'static str,
+        /// The number its sender was given.
+        sent: u64,
         /// What is read again after it, and its place among the panel's reads.
         part: BotPanelPart,
         at: u64,
@@ -542,13 +544,14 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
         BotUiOutcome::Proposal { bot_id, proposal_id, decision, reason, result } => {
             super::ui::land_proposal(app, bot_id == open, &proposal_id, &decision, reason.as_deref(), result);
         }
-        BotUiOutcome::Change { bot_id, channel, part, at, result } => {
+        BotUiOutcome::Change { bot_id, channel, sent, part, at, result } => {
             let shown = shows(app, &bot_id);
             if shown {
                 // What was read before the change isn't true any more.
                 app.bots_ui.side_panel.advance(part, at);
+                app.bots_ui.side_panel.part_changed(part);
             }
-            super::ui::land_change(app, shown, channel, result);
+            super::ui::land_change(app, shown, (channel, sent), result);
         }
         BotUiOutcome::RoutineDeleted { bot_id, id, at, result } => {
             super::ui::settle_routine_delete(app, shows(app, &bot_id), &id, at, result);
@@ -569,6 +572,9 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
                     && app.bots_ui.connector_watch_change == Some(super::ui::ListChange::Answered)
                 {
                     app.bots_ui.connector_watch_change = None;
+                }
+                if app.bots_ui.side_panel.part_read(part) && part == BotPanelPart::PeerSettings {
+                    app.bots_ui.peers_manager.busy = false;
                 }
                 super::panel::land(app, part, result);
             }

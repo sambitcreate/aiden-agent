@@ -639,7 +639,7 @@ fn provider_recipient_and_skill_content_drift_keep_public_ids_and_fail_closed_un
 /// Only a path is refused as the name of a model: `/^(?:~\/|\/|[A-Za-z]:[\\/]|file:\/\/)/iu` (bot-capability-bindings.ts:302).
 /// OpenRouter's "kt/midm-k-3.0-pro" once stopped every new Bot of a person whose list it led.
 #[test]
-fn a_model_is_refused_as_a_path_only_when_its_name_is_one() {
+fn a_model_named_by_a_path_can_be_chosen_and_saved() {
     let stored = |model: &str| {
         let mut value = inventory();
         value["providers"][0]["models"][0]["sourceId"] = json!(model);
@@ -652,14 +652,22 @@ fn a_model_is_refused_as_a_path_only_when_its_name_is_one() {
             retained_binding: None,
         })
         .unwrap();
-        parse_bound_bot_custom_selection(&serde_json::to_value(&bound).unwrap())
+        serde_json::to_value(&bound).unwrap()
     };
     for model in ["kt/midm-k-3.0-pro", "ai/model", "a:latest", "C:", "é:/model", "~model", "file:model"] {
-        let bound = stored(model).unwrap_or_else(|error| panic!("{model}: {error:?}"));
+        let saved = stored(model);
+        assert_eq!(saved["provider"]["sourceModelId"], model);
+        let bound = parse_bound_bot_custom_selection(&saved).unwrap_or_else(|error| panic!("{model}: {error:?}"));
         assert_eq!(bound.provider.source_model_id, model);
     }
     for model in ["/models/a", "~/models/a", "C:/models/a", "c:\\models\\a", "file:///models/a", "FILE://models/a"] {
-        assert!(stored(model).is_err(), "{model}");
+        let mut saved = stored(model);
+        // Electron takes a file with a path in it for a damaged one (`bot-capability-bindings.ts:291-304`).
+        assert_eq!(saved["provider"]["sourceModelId"], format!("path:{model}"));
+        let bound = parse_bound_bot_custom_selection(&saved).unwrap_or_else(|error| panic!("{model}: {error:?}"));
+        assert_eq!(bound.provider.source_model_id, model);
+        saved["provider"]["sourceModelId"] = json!(model);
+        assert!(parse_bound_bot_custom_selection(&saved).is_err(), "{model}");
     }
 }
 

@@ -52,7 +52,10 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
         FieldLayout::Split,
         look,
     )];
-    let source_text = if chosen {
+    let finding = ed.finding_sources.is_some();
+    let source_text = if finding {
+        "Asking your connectors…".to_owned()
+    } else if chosen {
         format!("{} · {} · {}", source.provider_label, source.account_label, source.resource_label)
     } else {
         "Not chosen yet.".to_owned()
@@ -63,18 +66,17 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
         Some(&source_text),
         Button::<H>::new(
             "sched-editor-find-sources",
-            if ed.finding_sources.is_some() {
-                "Finding…"
+            if finding {
+                "Stop finding"
             } else if chosen {
                 "Find a different source"
             } else {
                 "Find sources"
             },
         )
-        .disabled(ed.finding_sources.is_some())
         .size(Size::Small)
         .variant(Variant::Filled)
-        .on_press(|h, _| super::find_sources(h))
+        .on_press(move |h, _| if finding { super::stop_finding_sources(h) } else { super::find_sources(h) })
         .build(p, t),
         FieldLayout::Trailing,
         look,

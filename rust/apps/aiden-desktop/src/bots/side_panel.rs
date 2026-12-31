@@ -14,7 +14,7 @@ mod routines;
 mod settings;
 mod views;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aiden_feature_bots::bot_panel::header::{
@@ -58,6 +58,8 @@ pub struct BotSidePanel {
     overview: overview::Overview,
     /// When each part on screen was read or changed last (`DesktopBots::report_panel`).
     landed: HashMap<BotPanelPart, u64>,
+    /// The parts changed since they were read last: they take no other change until then.
+    changed: HashSet<BotPanelPart>,
     /// The view Back returns to.
     last_primary: Option<BotPanelTab>,
     /// The person opened the panel or a view: the keyboard goes there.
@@ -86,6 +88,7 @@ impl BotSidePanel {
         let hidden = saved.get(&format!("{SUGGESTED_HIDDEN_KEY_PREFIX}{bot_id}")).and_then(aiden_json::Value::as_str);
         self.overview = overview::Overview::of(hidden == Some("true"));
         self.read = None;
+        self.changed.clear();
         self.browser_revision = None;
         self.browser_seen = false;
         self.start_computer = false;
@@ -98,6 +101,21 @@ impl BotSidePanel {
         let news = at > *last;
         *last = at.max(*last);
         news
+    }
+
+    /// A change of `part` was answered: what is on screen has the revision from before it.
+    pub(super) fn part_changed(&mut self, part: BotPanelPart) {
+        self.changed.insert(part);
+    }
+
+    /// `part` is on screen as it is now. Whether a change was waiting for that.
+    pub(super) fn part_read(&mut self, part: BotPanelPart) -> bool {
+        self.changed.remove(&part)
+    }
+
+    /// Whether `part` waits to be read after a change.
+    pub(super) fn awaits(&self, part: BotPanelPart) -> bool {
+        self.changed.contains(&part)
     }
 }
 

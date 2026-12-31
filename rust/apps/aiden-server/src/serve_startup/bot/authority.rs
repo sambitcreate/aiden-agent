@@ -140,7 +140,7 @@ pub(in crate::serve_startup) struct ServeBotAuthorityDeps {
 #[derive(Clone)]
 pub(in crate::serve_startup) struct ServeBotAuthority {
     agent_dir: PathBuf,
-    application: BotApplicationService,
+    pub(super) application: BotApplicationService,
     resolver: Arc<BotRuntimeAuthorityResolver>,
     files: Arc<InventoryFiles>,
     leases: Arc<BotRuntimeInventoryLeaseRegistry>,

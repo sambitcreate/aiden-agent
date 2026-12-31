@@ -12,6 +12,7 @@ rune-core.workspace = true
 aiden-ui.workspace = true
 aiden-icons.workspace = true
 aiden-theme.workspace = true
+aiden-composer-core.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-approvals.workspace = true

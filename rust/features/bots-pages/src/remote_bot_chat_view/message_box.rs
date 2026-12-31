@@ -50,15 +50,15 @@ pub(super) fn question<S: 'static>(
     let card = QuestionCard {
         prefix: "rb",
         questions: &pending.questions,
-        index: state.question.index,
-        chosen: Box::new(|label: &str| state.question.selected.iter().any(|chosen| chosen == label)),
+        slot: super::cards::SLOT,
+        draft: &state.question,
         custom,
         answering: state.is_busy(RemoteBotOperation::Answer),
-        can_submit: state.question.answer().is_some(),
         choose: Rc::new(move |s: &mut S, label| cb_choose(s, RemoteBotChatAction::SelectQuestionOption { label })),
         step: Rc::new(move |s: &mut S, step| {
             let action = match step {
                 QuestionStep::ToggleCustom => RemoteBotChatAction::ToggleQuestionCustom,
+                QuestionStep::Show(index) => RemoteBotChatAction::ShowQuestion { index },
                 QuestionStep::Submit => RemoteBotChatAction::SubmitQuestion,
                 QuestionStep::Skip => RemoteBotChatAction::SkipQuestion,
                 QuestionStep::Close => RemoteBotChatAction::CloseQuestion,
@@ -190,5 +190,6 @@ pub(super) fn message_box<S: 'static>(
         leading: vec![attach],
         trailing,
     };
-    composer_shell(composer.mount_card(col().key("rb-composer-card")), "rb-composer-actions", shell, p)
+    let card = composer_shell(composer.mount_card(col().key("rb-composer-card")), "rb-composer-actions", shell, p);
+    composer.drop_sign("rb-composer-drop-sign", card, p, t)
 }

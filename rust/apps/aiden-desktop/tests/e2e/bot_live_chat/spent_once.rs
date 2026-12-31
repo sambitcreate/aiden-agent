@@ -1,13 +1,17 @@
 //! What a Bot spent counts once, also after Aiden starts again.
 
+use std::sync::Arc;
+
+use aiden_bots::memory::review::BotMemoryReviewOutcome;
 use aiden_e2e::{AppHarness, Options};
 
 use super::outside_content::{ask, create_bot, launch, open};
+use super::pause_and_stop::{running, say_notes};
 
 const BOT: &str = "bot-spender";
 
 /// Has the fake model bill each answer as OpenRouter does.
-fn billed(app: &mut AppHarness) {
+pub(super) fn billed(app: &mut AppHarness) {
     let mut providers = app.state().services.providers.all();
     for provider in &mut providers {
         provider.deployment = Some("hosted".to_owned());
@@ -61,4 +65,36 @@ fn an_answer_from_before_a_relaunch_is_not_spent_again() {
     let sent = app.provider.requests()[asked..].iter().filter(|r| r.url.ends_with("/chat/completions")).count();
     let added = f64::from(u32::try_from(sent).expect("few requests"));
     assert_eq!(recorded(&app), (before.0 + 0.25 * added, before.1));
+}
+
+/// rust-only: a crash right after an answer was saved leaves its request open in the ledger though its cost
+/// is known. The memory review that follows records it, as the next reply would, and goes on
+#[test]
+fn a_memory_review_records_what_a_crash_left_open() {
+    let mut app = launch(Options::default().empty());
+    billed(&mut app);
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    say_notes(&mut app, BOT);
+    app.provider.hold_completions();
+    let ledger = app.state().paths.user_data.join("spending.json");
+    let asked = app.provider.requests().len();
+    app.fill("bcp-composer", "One more thing.");
+    app.press("Enter");
+    app.wait_until("the last request", |a| a.provider.requests().len() > asked);
+    let at_crash = std::fs::read(&ledger).expect("the ledger");
+    app.provider.release_completions();
+    app.wait_until("its answer", |a| !running(a, BOT));
+    let all = recorded(&app).0;
+
+    let app = app.relaunch_after_crash(|profile| {
+        std::fs::write(profile.paths.user_data.join("spending.json"), at_crash).expect("what the crash left");
+    });
+    assert!(recorded(&app).0 < all, "its cost is not in the ledger: {:?} of {all}", recorded(&app));
+    let asked = app.provider.requests().len();
+    let review = Arc::clone(&app.state().services.bots.runtime.services.memory_review);
+    let outcome = std::thread::spawn(move || review.run_now(BOT)).join().expect("the review");
+    assert!(matches!(outcome, BotMemoryReviewOutcome::Reviewed { .. }), "{outcome:?}");
+    let reviews = f64::from(u32::try_from(app.provider.requests().len() - asked).expect("few requests"));
+    assert_eq!(recorded(&app).0, all + 0.25 * reviews);
 }

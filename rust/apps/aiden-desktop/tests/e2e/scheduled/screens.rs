@@ -214,6 +214,21 @@ fn connector_access_for_new_tasks_can_be_turned_on_once_a_connector_is_on() {
     );
 }
 
+/// Saved connectors that can't be read are no empty list: the card opens by itself and says so
+/// (`openDefaults`, scheduled-tasks-settings.tsx:138, :249).
+#[test]
+fn the_defaults_open_by_themselves_when_connectors_cannot_be_read() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let file = app.paths().config_dir.join("config.json");
+    let readable = std::fs::read(&file).expect("the saved connectors");
+    std::fs::write(&file, "{ not json").unwrap();
+    app.state().services.stores.portable.reload().expect("the file is read again");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
+    app.wait_until("why there are no connectors", |a| a.has_text_containing("Connectors unavailable"));
+    std::fs::write(&file, readable).unwrap();
+}
+
 /// Writes `name` into the open workspace's `.aiden/scripts`.
 fn add_script(app: &AppHarness, name: &str) {
     let folder = app.workspace_dir().join(".aiden").join("scripts");

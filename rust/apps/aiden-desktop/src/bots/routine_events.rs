@@ -1511,6 +1511,7 @@ impl DesktopBotEventRoutinesHost {
                             resolve_issue: Arc::new(move |bot_id: String, key: String, resolution: String| {
                                 let result = match resolution.as_str() {
                                     "fixed" => resolve(&bot_id, &key, BotIssueResolution::Fixed).map(|_| ()),
+                                    "superseded" => resolve(&bot_id, &key, BotIssueResolution::Superseded).map(|_| ()),
                                     _ => Ok(()),
                                 };
                                 Box::pin(async move { result })
@@ -1576,14 +1577,17 @@ impl DesktopBotEventRoutinesHost {
                         let restriction = bot_connector_execution_restriction();
                         let run = tokio::task::spawn_blocking(move || {
                             with_blocking_connector_restriction(restriction, || {
-                                executor.run(
-                                    &task,
-                                    BotRoutineRunOptions {
-                                        run_id: Some(options.run_id),
-                                        trigger: Some(options.trigger),
-                                        signal: bot_signal,
-                                    },
-                                )
+                                let first = options.first_run;
+                                let options = BotRoutineRunOptions {
+                                    run_id: Some(options.run_id),
+                                    trigger: Some(options.trigger),
+                                    signal: bot_signal,
+                                };
+                                if first {
+                                    executor.run_new_event(&task, options)
+                                } else {
+                                    executor.run(&task, options)
+                                }
                             })
                         })
                         .await
