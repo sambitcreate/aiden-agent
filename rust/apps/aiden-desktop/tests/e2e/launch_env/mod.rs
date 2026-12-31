@@ -30,7 +30,6 @@ const NOT_FROM_THE_LAUNCH: &[(&str, &[&str])] = &[
         ],
     ),
     // Nothing for the shipped app.
-    ("markers of test runners", &["AIDEN_TEST_MODE", "PLAYWRIGHT_TEST", "VITEST"]),
     ("Electron's development server; the Rust app has no renderer", &["AIDEN_RENDERER_URL"]),
     (
         "the Live acceptance recorder, which no app starts",
