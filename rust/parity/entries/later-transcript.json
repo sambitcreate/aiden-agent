@@ -1394,11 +1394,20 @@
         "title": "classifies diff and image turns for semantic left-rail dot hints",
         "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
         "milestone": "later"
+      },
+      {
+        "title": "maintains exact live streaming find parity across monotonic growth, non-monotonic edits, and markdown boundary constructs",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_transcript::parity::chat_find_streaming::a_reply_searched_while_it_streams_matches_a_new_search_of_the_same_reply"
+        ]
       }
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "4fed0bd2a9b346bc454b2a4f6d984fe717decfec0a61fe1d8fbcb0b0c99c284e"
+      "commit": "652f186cf9",
+      "sha256": "c2956b3ce4a4b2f18f4ae8fd2e6b216dead4de67f2e46d67c8f04d91ad45534a"
     }
   },
   {

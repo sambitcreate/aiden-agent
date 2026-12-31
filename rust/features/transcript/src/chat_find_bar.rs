@@ -66,6 +66,8 @@ pub struct ChatFindUi {
     pub scan_count: usize,
     /// Number of full message-walking fingerprints computed while open (observability for tests).
     pub full_fingerprint_count: usize,
+    /// What the last scan counted in each settled row, so the next one builds only what changed.
+    pub scan_cache: crate::find_scan::FindScanCache,
 }
 
 impl ChatFindUi {
@@ -98,6 +100,7 @@ impl ChatFindUi {
         self.last_fingerprint = None;
         self.scan_count = 0;
         self.full_fingerprint_count = 0;
+        self.scan_cache = crate::find_scan::FindScanCache::default();
         if let Some(target) = target {
             tx.return_focus(target, ring);
         }
@@ -342,7 +345,7 @@ impl<H: TranscriptHost + 'static> FindBarPort<H> for TranscriptFind {
         &mut host.transcript_ui_mut().find
     }
     fn query_changed(host: &mut H, tx: &mut Tx) {
-        crate::list::refresh_find_matches(host, true, Some(tx));
+        crate::find_scan::refresh_find_matches(host, true, Some(tx));
     }
     fn step(host: &mut H, direction: isize, tx: &mut Tx) {
         step_host(host, direction, tx);

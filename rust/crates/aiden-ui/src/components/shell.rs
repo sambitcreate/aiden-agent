@@ -9,6 +9,7 @@ use aiden_shell_core::split::DividerKey;
 pub use aiden_shell_core::split::{SidebarLimits, SplitEffect, SplitEvent, SplitState};
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Orientation, Phase, ScrollSpec, Tx, col, el, row};
 
+use crate::focus::RING_REACH;
 use crate::layers::{LayerKind, LayerSlot, LayerStack};
 use crate::motion::Motion;
 use crate::pal::Pal;
@@ -28,6 +29,12 @@ pub const SCROLL_EDGE_FADE: f32 = 14.0;
 /// `scroller` with [`SCROLL_EDGE_FADE`] (`.scroll-edge-mask`).
 pub fn edge_faded(p: &Pal, scroller: El) -> El {
     p.apply_scroll_edge_fade(scroller, SCROLL_EDGE_FADE)
+}
+
+/// The list of a sidebar: [`edge_faded`], with room at its top for the first row's focus ring
+/// (`-mt-1 pt-1`, ui-split-view.tsx).
+pub fn sidebar_scroller(p: &Pal, scroller: El) -> El {
+    edge_faded(p, scroller).mt(-RING_REACH).pt(RING_REACH)
 }
 
 /// The divider's hit width (`w-[7px]`); `-mx-[3px]` leaves it 1 pt of layout.
@@ -187,20 +194,31 @@ impl SplitView {
     }
 }
 
+/// How wide a divider's line gets while the divider has keyboard focus (`before:w-0.5`).
+pub const DIVIDER_FOCUS_WIDTH: f32 = 2.0;
+
+/// What a panel divider draws: a 1 pt line `lead` points into its hit area, `ends` points short of
+/// it at both ends. The line darkens under the pointer; with keyboard focus it is 2 pt wide in the
+/// focus colour. That is a divider's whole focus mark: a ring around a divider as long as its
+/// panel is always cut off at the panel's edges (`[data-resize-divider]`, renderer/styles.css).
+pub fn divider_line(orientation: Orientation, lead: f32, ends: f32, p: &Pal) -> El {
+    let line = |thickness: f32| {
+        let line = el().a11y_hidden();
+        match orientation {
+            Orientation::Horizontal => line.pin(Some(ends), Some(lead), Some(ends), None).h(thickness),
+            Orientation::Vertical => line.pin(Some(lead), Some(ends), None, Some(ends)).w(thickness),
+        }
+    };
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(line(1.0).fill(p.separator).hover_fill(p.text.alpha(p.text.a * 0.2)))
+        .child(line(DIVIDER_FOCUS_WIDTH).focus_fill(p.focus_ring))
+}
+
 /// The `Resize sidebar` separator: a 7 pt hit area with a 1 pt separator line, focusable while
 /// the sidebar is docked open, with `aria-valuenow/min/max`, keys and drag. Hidden (no pointer,
 /// no focus) while collapsed, compact or under a content modal.
 fn divider<S: 'static>(key: &str, st: &SplitState, on_event: SplitHandler<S>, p: &Pal) -> El {
     let enabled = st.divider_visible();
-    let line = el()
-        .key(format!("{key}-divider-line"))
-        .absolute(3.0, 0.0)
-        .w(1.0)
-        .h_full()
-        .fill(p.separator)
-        // `hover:before:bg-primary/20`, `focus-visible:before:bg-focus-ring`.
-        .hover_fill(p.text.alpha(p.text.a * 0.2))
-        .focus_fill(p.focus_ring);
     let mut d = el()
         .key(format!("{key}-divider"))
         .role("separator")
@@ -212,7 +230,7 @@ fn divider<S: 'static>(key: &str, st: &SplitState, on_event: SplitHandler<S>, p:
         .h_full()
         .paint_order(20)
         .no_focus_ring()
-        .child(line);
+        .child(divider_line(Orientation::Vertical, 3.0, 0.0, p));
     if !enabled {
         // `pointer-events-none opacity-0`: invisible and out of the tab order, but still in the
         // accessibility tree (the web keeps the separator mounted when the sidebar closes).

@@ -20,9 +20,9 @@ use aiden_feature_design_mode::panels::layout::{
 use aiden_json::{Object, Value};
 use aiden_shell::resize::{ResizeDrag, ResizeEvent, ResizeOptions, resize_divider};
 use aiden_shell_core::split::SplitEvent;
-use aiden_ui::focus::FocusExt as _;
+use aiden_ui::components::shell::divider_line;
 use aiden_ui::{Pal, Type};
-use rune::{El, Tx, col, el, row};
+use rune::{El, Tx, col};
 
 use crate::app::App;
 
@@ -354,7 +354,7 @@ pub fn banner(app: &App, p: &Pal, t: &Type) -> Option<El> {
 /// room from either side (`DesignChatDivider`).
 pub fn divider(layout: DesignCanvasLayout, p: &Pal) -> El {
     let max = design_chat_max_width(layout.chat_width + layout.canvas_width);
-    let line = row().w_full().h_full().justify_center().child(el().w(1.0).h_full().fill(p.separator)).a11y_hidden();
+    let line = divider_line(rune::Orientation::Vertical, 4.0, 0.0, p);
     resize_divider::<App>(
         LAYOUT_DIVIDER_KEY,
         "Resize chat",
@@ -370,7 +370,6 @@ pub fn divider(layout: DesignCanvasLayout, p: &Pal) -> El {
     .pin(Some(layout.chat_width - 4.0), Some(0.0), None, Some(0.0))
     .w(8.0)
     .paint_order(1)
-    .focus_default(p)
 }
 
 /// The workspace the open design chat belongs to.

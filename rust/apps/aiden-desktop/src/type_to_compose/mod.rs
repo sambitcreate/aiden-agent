@@ -81,6 +81,8 @@ pub fn overlay_or_drawer_open(s: &App) -> bool {
         || s.worktree_delete.target.is_some()
         || s.design_pane.logs_drawer.open
         || s.transcript_ui.visual_menu_open.is_some()
+        || s.transcript_ui.file_menu.open.is_some()
+        || s.subagents_ui.helper_ui.iter().any(|ui| ui.file_menu.open.is_some())
         || s.transcript_ui.visual_expanded_html.is_some()
         || s.transcript_ui.mermaid_lightbox.is_some()
         || s.transcript_ui.image_context_menu.is_some()

@@ -8,7 +8,8 @@
     "status": "ported",
     "rust": [
       "rust/features/transcript/tests/parity/activity_feed.rs",
-      "rust/features/transcript/tests/parity/activity_feed_command_output.rs"
+      "rust/features/transcript/tests/parity/activity_feed/command_output.rs",
+      "rust/features/transcript/tests/parity/activity_feed/files.rs"
     ],
     "excludedCases": [
       {
@@ -31,8 +32,8 @@
       }
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "c16973f6f8352f793ba9abac502c3f5f7398793b90a2935143842a96ea197c59"
+      "commit": "652f186cf9",
+      "sha256": "11dd314a6648c05af4c670ff05d7290f7f0470c83cbf9eefe1c762fe3763b4a6"
     }
   },
   {

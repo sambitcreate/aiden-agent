@@ -15,6 +15,7 @@ mod outcome_shelf;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use aiden_icons::lucide;
@@ -704,8 +705,12 @@ fn work_trace_popover<H: TranscriptHost + 'static>(
     {
         let feed_key = trace_feed_key(card_id);
         if let Some(model) = activity_feed::FeedModel::new(Some(tl), WorkDetailsMode::Verbose, true, Some(true)) {
-            let slots =
-                FeedSlots { command_outputs: Some(&host.transcript_ui().command_outputs), ..FeedSlots::default() };
+            let ui = host.transcript_ui();
+            let slots = FeedSlots {
+                command_outputs: Some(&ui.command_outputs),
+                files: Some((host.activity_file_actions(), &ui.file_menu)),
+                ..FeedSlots::default()
+            };
             body =
                 body.child(activity_feed::view_with_slots::<H>(&feed_key, &model, host.window_hidden(), theme, &slots));
         }
@@ -1197,6 +1202,32 @@ fn active_turn_card<H: TranscriptHost + 'static>(
     }
 
     card_col
+}
+
+/// What a scan for matches may keep card `card`'s count under: the stamps of its messages. `None`
+/// for a card that is built each time: the latest one (it holds the live reply and the slots
+/// after it), one whose work trace is open, and one with a message no stamp can stand for.
+pub(crate) fn find_card_stamp<H: TranscriptHost>(
+    host: &H,
+    ctx: &crate::stamp_cache::TimelineRowCtx,
+    plan: &RowPlan,
+    card: &TurnCard,
+    total_cards: usize,
+) -> Option<u64> {
+    let deck = &host.transcript_ui().turn_deck;
+    if card.is_live || card.index + 1 >= total_cards || deck.work_trace_open.as_deref() == Some(card.id.as_str()) {
+        return None;
+    }
+    let messages = &host.transcript().messages;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    deck.outcome_shelf_expanded.contains(&card.id).hash(&mut h);
+    let shown = [card.system_message_index, card.user_message_index, card.assistant_message_index];
+    let held = shown.into_iter().flatten().chain(card.steered_user_indices.iter().chain(&card.notice_indices).copied());
+    for index in held {
+        let key = format!("message:{}", messages.get(index)?.id);
+        crate::stamp_cache::settled_row_stamp(host, ctx, plan, index, &key)?.hash(&mut h);
+    }
+    Some(h.finish())
 }
 
 /// Runs Find-in-chat match painting over a single `TurnCard` so Find counts and numbers matches

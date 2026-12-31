@@ -404,6 +404,15 @@ pub trait TranscriptActions {
     fn open_artifacts(&mut self, _tx: &mut Tx) {}
     /// Save the PDF open in the full view as a new file in Downloads.
     fn save_document(&mut self, _attachment: &Attachment, _tx: &mut Tx) {}
+    /// Open a workspace file an activity row names, or show it in its folder
+    /// (`environmentActions.openFile` / `revealFile`).
+    fn activity_file_action(
+        &mut self,
+        _action: aiden_ui::components::file_actions::FileAction,
+        _path: &str,
+        _tx: &mut Tx,
+    ) {
+    }
     /// Handle an effect emitted by the in-app link opener (`LinkOpenerProvider`).
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match effect {
@@ -445,6 +454,11 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// images still Expand.
     fn image_actions_offered(&self) -> bool {
         true
+    }
+    /// What activity rows can do with the workspace files they name (`useOptionalEnvironmentActions`):
+    /// nothing where no workspace panel is beside the chat.
+    fn activity_file_actions(&self) -> aiden_ui::components::file_actions::FileActionsOffer {
+        aiden_ui::components::file_actions::FileActionsOffer::default()
     }
     /// The approval card slot under the live reply (features/approvals).
     fn approval_slot(&self) -> Option<rune::El> {
