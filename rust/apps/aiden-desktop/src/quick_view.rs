@@ -859,7 +859,7 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
         .h(1.0)
         .clip_rounded(0.0);
 
-    col().key("quick-view-cards-list").w_full().gap(8.0).child(status).child(cards)
+    col().key("quick-view-cards-list").w_full().pt(8.0).gap(8.0).child(status).child(cards)
 }
 
 /// A card row's icon, label and trailing detail.

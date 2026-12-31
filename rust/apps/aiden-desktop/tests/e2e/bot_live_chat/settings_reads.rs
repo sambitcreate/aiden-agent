@@ -2,6 +2,8 @@
 //! connector, and both follow what changes meanwhile (`queryKeys.botCapabilityCatalog` in
 //! renderer/main/bots/bot-advanced.tsx and bot-create-flow.tsx).
 
+use std::time::{Duration, Instant};
+
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::ScheduledSettingsHost as _;
 
@@ -11,6 +13,8 @@ use crate::bot_access_requests::{create_custom_bot, share_folder};
 use crate::mcp_turn::{ShellConnector, connect_as_a_save_does};
 
 const BOT: &str = "bot-linked";
+/// How long a connector may take to answer.
+const THE_CONNECTORS_TIME: Duration = Duration::from_secs(10);
 
 fn started() -> AppHarness {
     let mut app = launch(Options::default().empty());
@@ -26,8 +30,11 @@ fn a_bots_settings_open_while_a_connector_is_silent() {
     open(&mut app, BOT);
     let connector = ShellConnector::add_silent(&app);
     app.click_button("Show panel");
+    let before = Instant::now();
     app.click_role("tab", "Settings");
     app.wait_until("Settings", |a| a.h.by_key("ba-delete-bot").is_some());
+    let waited = before.elapsed();
+    assert!(waited < THE_CONNECTORS_TIME / 2, "the window stood still for {waited:?}");
     assert!(app.role("status", "Loading the model").is_some(), "{}", app.h.tree());
     assert!(!app.has_text("No AI model yet"));
     app.wait_until("the tools", |a| a.button("Disable a tool").is_some());
@@ -43,10 +50,12 @@ fn the_new_bot_dialog_opens_while_a_connector_is_silent_and_makes_the_bot() {
     let connector = ShellConnector::add_silent(&app);
     app.click_button("Create");
     app.wait_until("New bot menuitem", |a| a.role("menuitem", "New bot").is_some());
+    let before = Instant::now();
     app.click_role("menuitem", "New bot");
     app.wait_until("the dialog", |a| a.role("dialog", "New bot").is_some());
+    let waited = before.elapsed();
+    assert!(waited < THE_CONNECTORS_TIME / 2, "the window stood still for {waited:?}");
     app.wait_until("the connector is asked", |_| connector.starts() > 0);
-    assert!(connector.runs(), "the dialog did not wait for it");
     connector.set_ready(true);
     app.fill("bot-create-name", "Gardener");
     app.press("Enter");

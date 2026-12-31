@@ -281,6 +281,10 @@ fn show(app: &mut App) {
 
 /// Shows the open Bot's models as they were read, or that they aren't yet.
 fn show_models(app: &mut App) {
+    if app.bots_ui.advanced.saving && app.bots_ui.model_choice.is_some() {
+        // What was read may be from before the choice that is being saved.
+        return;
+    }
     let read = open_read(app).map(|read| (read.model.clone(), read.photo_model.clone(), read.thinking_levels.clone()));
     let (model, photo_model, levels) = read.unwrap_or_default();
     app.bots_ui.advanced.supported_thinking_levels = levels;

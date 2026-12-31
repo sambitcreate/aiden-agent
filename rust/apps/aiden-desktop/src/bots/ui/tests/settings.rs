@@ -98,6 +98,26 @@ fn each_bots_unsaved_settings_wait_for_it() {
     assert!(!waits(&h), "Revert forgets them");
 }
 
+/// Right after the launch the providers are not read yet.
+#[test]
+fn the_tools_come_by_themselves_once_the_providers_are_read() {
+    let (_dir, app) = configured_app();
+    let planner = app.bots_ui.active_bot_id.clone().expect("open bot");
+    let providers = app.services.providers.all();
+    app.services.providers.forget();
+    let mut h = Harness::mount(app, |s, cx| route_view(s, cx, &s.route().path()), (1280.0, 2400.0), true);
+    h.update(|s, _| {
+        s.open_bot_route(&planner);
+        s.bots_ui.panel_tab = "settings".to_owned();
+        s.sync();
+    });
+    let missing = "The model and tools couldn’t be loaded";
+    wait_until(&mut h, "the reason", |h| h.by_label(missing).is_some());
+    h.update(|s, _| s.services.providers.set(providers));
+    wait_until(&mut h, "the tools", |h| h.by_role("button", "Disable a tool").is_some());
+    assert!(h.by_label(missing).is_none());
+}
+
 /// main: bot-advanced.tsx:613 `lastDailyLimit`
 #[test]
 fn notifications_come_back_with_the_limit_of_that_bot() {

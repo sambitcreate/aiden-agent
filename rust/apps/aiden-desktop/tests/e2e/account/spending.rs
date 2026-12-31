@@ -299,25 +299,21 @@ fn a_bots_helper_pauses_it_with_a_key_and_never_with_an_account() {
     }
 }
 
-/// main: `assertBotSpendingAllowed` stands before every request a Bot's tools make. The helper's first request
-/// goes over the limit, so what it found is not sent on, and the Bot is told why.
+/// main: bot-session-main.ts:787 `beforeDispatch` stands before every request a Bot's tools make. The first
+/// helper goes over the limit, so the second one asks nothing.
 #[test]
-fn a_bots_helper_asks_nothing_more_once_the_bot_is_over_its_limit() {
+fn a_bots_helpers_ask_nothing_more_once_the_bot_is_over_its_limit() {
     let mut app = with_a_bot(SignIn::ApiKey, "Read the notes");
-    let task = json!({ "role": "scout", "label": "Look", "task": "Read the notes" });
-    let script = |app: &AppHarness, prompt: &str, call: ScriptedCall| {
-        let scenario =
-            ToolScenario { prompt: prompt.to_owned(), calls: vec![call], final_text: format!("Done with: {prompt}") };
-        app.provider.enqueue_tool_scenario(scenario).expect("scripted reply")
-    };
-    let help = script(&app, "Get some help.", call("subagent", json!({ "context": "fresh", "tasks": [task] })));
-    let look = script(&app, "Read the notes", call("ls", json!({})));
+    let task = |task: &str| json!({ "role": "scout", "label": "Look", "task": task });
+    let tasks = json!([task("Read the notes"), task("Read the letters")]);
+    let calls = vec![call("subagent", json!({ "context": "fresh", "tasks": tasks }))];
+    let scenario = ToolScenario { prompt: "Get some help.".to_owned(), calls, final_text: "Helped.".to_owned() };
+    let scenario = app.provider.enqueue_tool_scenario(scenario).expect("scripted reply");
     app.fill("bcp-composer", "Get some help.");
     app.press("Enter");
-    app.wait_until("the helper asked", |a| listed(a) >= 1.0);
+    app.wait_until("the first helper asked", |a| listed(a) >= 1.0);
     app.wait_until("the turn ends", |a| !a.state().bots_ui.chat_pane.is_running());
-    assert_eq!(sent(&app), 2, "the Bot asked once and its helper once: {:?} {:?}", help.state(), look.state());
-    assert!(!look.state().completed);
+    assert_eq!(sent(&app), 2, "the Bot and one helper: {:?}", scenario.state());
     assert_eq!(spent(&app, ScopeKind::Bot, BOT), BILL);
 }
 

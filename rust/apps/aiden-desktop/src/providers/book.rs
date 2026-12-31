@@ -159,6 +159,12 @@ impl ProviderBook {
         self.0.send_replace(Some(providers));
     }
 
+    /// As before the providers were read.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.0.send_replace(None);
+    }
+
     /// Every configured provider, once they are read. "Not read yet" is not "there are none": a Bot
     /// whose provider is gone needs its model chosen again.
     pub fn listed(&self) -> Option<Vec<Provider>> {
