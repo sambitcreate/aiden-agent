@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 /// Maximum lines retained in a terminal history file (`terminal-history.ts`).
 pub const MAX_HISTORY_LINES: usize = 5_000;
@@ -332,6 +332,14 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
     Some((file.dev(), file.ino(), file.size()))
 }
 
+type OpenLogs = HashMap<PathBuf, Weak<Mutex<Kept>>>;
+
+/// The logs of this process that a terminal still writes to.
+fn open_logs() -> MutexGuard<'static, OpenLogs> {
+    static OPEN: LazyLock<Mutex<OpenLogs>> = LazyLock::new(Mutex::default);
+    OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl HistoryLog {
     /// A log at `path` with the TS bounds (`MAX_HISTORY_LINES`, `MAX_HISTORY_CHARS`).
     pub fn open(path: PathBuf) -> Self {
@@ -340,8 +348,7 @@ impl HistoryLog {
 
     /// A log at `path` with explicit bounds.
     pub fn with_bounds(path: PathBuf, max_lines: usize, max_chars: usize) -> Self {
-        static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<Kept>>>>> = LazyLock::new(Mutex::default);
-        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut open = open_logs();
         open.retain(|_, log| log.strong_count() > 0);
         if let Some(log) = open.get(&path).and_then(Weak::upgrade) {
             return Self(log);
@@ -349,6 +356,27 @@ impl HistoryLog {
         let log = Arc::new(Mutex::new(Kept { path: path.clone(), text: None, file: None, max_lines, max_chars }));
         open.insert(path, Arc::downgrade(&log));
         Self(log)
+    }
+
+    /// Erases every workspace's scrollback in `folder` (`clearAll`, terminal-history.ts:527). An open
+    /// log forgets its text together with its file: the terminal's next output starts a new one.
+    pub fn clear_all(folder: &Path) {
+        // Held to the end, so that no log opens on a file that is about to go.
+        let open = open_logs();
+        let mut live = Vec::new();
+        for log in open.iter().filter(|(path, _)| path.parent() == Some(folder)).filter_map(|(_, log)| log.upgrade()) {
+            let mut kept = log.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.text = Some(String::new());
+            kept.file = None;
+            drop(fs::remove_file(&kept.path));
+            live.push(kept.path.clone());
+        }
+        for path in fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            // What an open log wrote since is new output.
+            if path.extension().is_some_and(|extension| extension == "log") && !live.contains(&path) {
+                drop(fs::remove_file(path));
+            }
+        }
     }
 
     /// Appends sanitized text, capping the file when it outgrows twice the character bound.
@@ -619,6 +647,27 @@ mod tests {
         fs::remove_file(&path).unwrap();
         two.append("four\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "from before\none\ntwo\nthree\nfour\n");
+    }
+
+    /// "clearAll removes every file and no later flush recreates cleared scrollback"
+    /// (terminal-history.test.ts:168), for the logs the terminals write through.
+    #[test]
+    fn a_cleared_log_does_not_come_back_with_the_next_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let (open, closed) = (dir.path().join("open.log"), dir.path().join("closed.log"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = HistoryLog::open(elsewhere.path().join("open.log"));
+        other.append("kept\n");
+        fs::write(&closed, "old\n").unwrap();
+        let log = HistoryLog::open(open.clone());
+        log.append("secret\n");
+        HistoryLog::clear_all(dir.path());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        log.append("new\n");
+        log.append("newer\n");
+        assert_eq!(fs::read_to_string(&open).unwrap(), "new\nnewer\n");
+        other.append("too\n");
+        assert_eq!(fs::read_to_string(elsewhere.path().join("open.log")).unwrap(), "kept\ntoo\n");
     }
 
     /// rust-only: a character split across two PTY reads is carried, not replaced with U+FFFD.

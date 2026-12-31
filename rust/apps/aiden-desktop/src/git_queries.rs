@@ -181,6 +181,16 @@ impl GitQueries {
         (entry.answer.is_some()).then(|| entry.fetched_at.max(entry.asked_at).saturating_add(GIT_SAFETY_POLL_MS))
     }
 
+    /// A safety read that was due could not start (no access, no folder): it is due again in a
+    /// minute, not at once.
+    fn put_off_safety_read(&mut self, workspace_id: &str, now: i64) {
+        if self.safety_read_at(workspace_id).is_some_and(|due| due <= now)
+            && let Some(entry) = self.entries.get_mut(workspace_id)
+        {
+            entry.asked_at = now;
+        }
+    }
+
     /// Nobody watches `workspace_id` any more: what is known of it may be old by the next look.
     fn unwatched(&mut self, workspace_id: &str) {
         if let Some(entry) = self.entries.get_mut(workspace_id) {
@@ -536,6 +546,7 @@ pub fn poll(s: &mut crate::app::App, tx: &mut rune::Tx) -> bool {
         s.refresh_workspace_git_probe();
         // A read that could not run (no access, no folder) must not refetch on every poll.
         s.git_queries.clear_invalidated(&workspace.id);
+        s.git_queries.put_off_safety_read(&workspace.id, now);
         s.sync_environment_ui();
     }
     let next = [s.git_queries.retry_at(&workspace.id), s.git_queries.safety_read_at(&workspace.id)];

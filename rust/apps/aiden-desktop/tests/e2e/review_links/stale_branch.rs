@@ -214,3 +214,31 @@ fn a_checkout_nobody_reports_shows_within_a_minute() {
     app.advance_clock(31_000);
     app.wait_until("the other branch", |a| branch(a) == Some("other"));
 }
+
+/// The read of each minute can't start without access: it waits for the next minute, and the window
+/// sleeps meanwhile. Once access is back the next one shows what changed.
+#[test]
+fn a_workspace_without_access_does_not_keep_the_window_awake() {
+    let (mut app, folder) = two_workspaces();
+    mute_watcher(&mut app);
+    let access = |app: &mut AppHarness, access: &'static str| {
+        app.with_app(|s| s.set_workspace_permission(E2E_WORKSPACE_ID, access));
+        app.wait_until("the new access", |a| a.state().workspace_permission_for(E2E_WORKSPACE_ID) == access);
+    };
+    access(&mut app, "none");
+    app.wait_until("no read under way", |a| a.state().git_queries.reading().is_none());
+    git(&folder, &["checkout", "-q", "other"]);
+    app.advance_clock(120_000);
+    app.h.settle();
+    let mut wakes = Vec::new();
+    for _ in 0..60 {
+        app.pump();
+        wakes.extend(app.h.rt.wake_deadline());
+    }
+    wakes.dedup();
+    assert!(wakes.len() <= 8, "{} wakes in a second", wakes.len());
+
+    access(&mut app, "full");
+    app.advance_clock(61_000);
+    app.wait_until("the other branch", |a| branch(a) == Some("other"));
+}

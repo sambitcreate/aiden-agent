@@ -645,15 +645,8 @@ fn clear_logs(app: &mut App) -> Result<(), String> {
     )
     .map_err(|_| "Aiden could not clear its logs.".to_owned())?;
     drop(aiden_analytics::diagnostic_support::prune_expired_diagnostic_crash_dumps(&crash_dumps));
-    let history = app.paths.user_data.join("terminal-history");
-    if let Ok(entries) = std::fs::read_dir(&history) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "log") {
-                drop(std::fs::remove_file(path));
-            }
-        }
-    }
+    // Through the open logs: a terminal's next output would bring the old text back.
+    aiden_terminal::HistoryLog::clear_all(&app.paths.user_data.join("terminal-history"));
     Ok(())
 }
 
