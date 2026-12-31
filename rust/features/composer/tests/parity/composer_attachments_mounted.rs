@@ -80,7 +80,8 @@ fn a_picture_waits_for_a_model_that_can_see_it() {
 
     // Without the picture nothing is left to say.
     let blocked = h.state().state.attachments.clone();
-    h.click_role("button", "Remove plan.png");
+    let remove = h.by_role("button", "Remove plan.png").expect("the chip's button");
+    h.click_node(&remove);
     h.settle();
     assert!(h.by_key("composer-send-blocked").is_none());
 
