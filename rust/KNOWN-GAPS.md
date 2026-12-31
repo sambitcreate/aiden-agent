@@ -39,7 +39,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A Bot has to sign in to its websites again: its browser sign-ins from Electron are not taken over (your own can be imported). `crates/aiden-browser/src/import/electron.rs`
 - On loudspeakers Live can hear itself when a microphone or speaker other than the system's is chosen. `D/live/audio_devices.rs`
 - macOS may lower music and videos while Live's echo-cancelled microphone runs. `D/live/voice_unit.rs`
-- A paired computer's approval has only Allow once and Deny: no wider scopes, previews or keyboard answers. `features/peers/src/remote_chat_view/prompts.rs`
 - The command palette has tabs (All, Chats, Bots, Models) that Electron does not have, and lists all models instead of 50. `D/command_palette/tabs.rs`, `D/command_palette.rs`
 - The feature gallery hides a tile's description until the pointer or the focus is on it. `features/onboarding/src/gallery.rs`
 - Settings, Providers has no "Connect Tailscale server" button; "Add custom endpoint" does the same with a typed address. `features/providers/src/page.rs`
@@ -291,46 +290,24 @@ Each is short, and Electron does the same work beside its window.
 
 ## Phones, paired computers and Remote Access
 
-- A prompt that is only a PDF is an empty bubble on phones. `crates/aiden-remote-server`
-- With Skills off, a message from a phone makes the model read "[Document unavailable]" for the chat's PDFs. `D/remote_api.rs`
 - A project behind a linked folder answers 409 for a linked file, and the phone does not list the folder instead (as in Electron). `crates/aiden-remote-host/src/files/by_path.rs`
 - A routine's report after a failed turn takes away Retry on the phone; sending the words again works. `crates/aiden-remote-server/src/bots/session.rs`
-- A run that needs more than 20 s to start refuses a phone's message, and the same words get that answer again. `crates/aiden-chat-orchestration/src/service/run_input.rs`
-- A phone's message in the first moments of a run can be saved out of order. `crates/aiden-chat-orchestration/src/service/run_input.rs`
-- Removing a phone while its message waits for a run holds Settings for up to 20 s, and that message still arrives. `D/remote_access.rs`
 - Phones may show a Bot as idle a moment before its last answer. `crates/aiden-remote-server/src/bots/session.rs`
 - Each Bot's state is read one after another for the first list. `S/serve_startup/bot/signals.rs`
-- A sleeping phone's connection is given up later, and a phone over its limit after up to 30 s. `crates/aiden-remote-server/src/server.rs`, `src/sse.rs`
-- A long upload right after a refused one can be cut after 30 s. `crates/aiden-remote-server/src/server/connection.rs`
-- A progress frame published right before the server stops can be lost; the next read brings it. `crates/aiden-remote-server/src/sse.rs`
 - Phones don't hear that a computer had frozen; they show a plain connection error. `crates/aiden-remote-server`
-- A pairing answer that is cut or stalls ends the pairing instead of trying again. `crates/aiden-peer/src`
 - A paired computer whose clock runs ahead shows its pause as recent for too long (as in Electron). `crates/aiden-peer/src/hosts/freeze_notice.rs`
-- While Remote Access still starts, this computer can list itself for pairing. `crates/aiden-peer/src/discovery.rs`
-- A folder chosen while Remote Access became busy is dropped without a word. `D/hosts/settings.rs`
-- A link in the place of `aiden-remote-v1.json` is followed when a Bot's folders are listed. `D/bots`
 - The read-aloud service wakes every 30 s while Remote Access is on. `D/remote_access.rs`
 - A quit cuts an answer of the Bot computer viewer or the device proxy at once. `crates/aiden-bot-computers/src/viewer_hub.rs`
 
 ## `aiden serve` and the `aiden` commands
 
-- `models.json`: comments make the whole file fail, a model without limits gets 32,000/4,096 instead of 128,000/16,384, only some fields of `modelOverrides` count, and `!command` as a key is sent as text. `S/daemon_turns/configured_models.rs`, `S/daemon_turns/config_value.rs`
-- A provider with an id of its own gets no AWS, Azure or Google settings from the environment. `crates/aiden-pi-ai/src/provider_env.rs`
-- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops cache and input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
-- There is no `SYSTEM.md` of the agent folder. `S/daemon_turns/system_prompt.rs`
-- A Bot's chat reads the person's global AGENTS.md; Electron leaves it out. `S/daemon_turns.rs`
-- Importing a chat file with a PDF fails as a whole; an exported PDF is named `document.pdf` (the latter as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
-- `~` in `AIDEN_CODING_AGENT_DIR` is not expanded when no shell does it. `S/cli.rs`
-- A Bot's spending month is counted in UTC, and an answer that passes a limit lowered meanwhile is not counted. `S/serve_parity.rs`
+- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
+- An exported PDF is named `document.pdf` (as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
 - A Bot's summary is written while you wait. `S/serve_startup/bot`
-- A header that joins text and a variable without a space is masked only as a whole. `S/daemon_turns/stored_keys.rs`
-- If access is taken away while the sign-in is renewed, one more request goes out. `S/daemon_turns.rs`
 - A reply that starts in the moment a workspace's access changes is not refused. `S/host.rs`
 - A stopped run's attempt to reach a connector goes on in the background to its own limit. `S/daemon_turns.rs`
 - A stuck read in a chat holds up no other chat's limit, but nothing fences it either. `S/daemon_turns.rs`
 - A phone's Resume while a connector is away reads "access changed" instead of the connector's name. `S/serve_startup/bot/sessions.rs`
-- A helper's 33rd progress note is an error to it. `S/serve_hosts.rs`
-- Usage events are tried again after 10 ms, not 3 s, so a short loss of the network can cost one. `S/serve_analytics.rs`
 - Two Aidens on one profile: a phone's message to a Bot the other one holds gets a plain error. `S/serve_startup/bot/turns.rs`
 - A connector sign-in shared with the npm version was never tested in both directions. `S/serve_parity.rs`
 - There is no command that packages the server: its catalog and viewer files have to lie beside it (`README.md`). `crates/aiden-providers/src/bundled_catalog.rs`
@@ -341,7 +318,6 @@ Each is short, and Electron does the same work beside its window.
 - Command output loses the `;` or `,` behind a masked type at the end of a line. `crates/aiden-shared/src/command_output/redaction.rs`
 - One line of 1 MB made of key headers takes seconds. `crates/aiden-shared/src/credential/extra.rs`
 - In damaged text (a key block without an end followed by another one) one later line can stay readable. `crates/aiden-shared/src/stderr_diagnostics.rs`
-- Device tools write error lines with device and package names to the log. `crates/aiden-devices`
 
 ## Kept in the background: nobody sees it
 
@@ -350,10 +326,7 @@ Each is short, and Electron does the same work beside its window.
 - Moving tool outputs of an interim build into a full store drops the oldest. `crates/aiden-chat-orchestration`
 - If Electron ended by force left text in its search queue, search finds it after the next change. `crates/aiden-memory/src/document_index.rs`
 - A Computer Use permission does not renew the chat's summary token. `crates/aiden-chats/src/store.rs`
-- Each banner leaves an ended process until Aiden quits. `D/notifications.rs`
 - The program holds the folder it was built in, in a few unused fallbacks, and its 42 MB symbol table. `Cargo.toml`, `tools/rustc-release-wrapper.sh`
-- Memory of the measured chat grew by 60 MB between 2026-12-22 and 2026-12-30; nobody looked why. `PERFORMANCE.md`
-- `package macos` without a browser engine, or with a wrong path to it, makes an app without a browser and says nothing unless `--require-browser-engine` is given. `xtask/src/packaging/helpers.rs`
 - `cargo xtask catalog update` drops curated limits and does not try again. `xtask/src/update_model_capabilities.rs`
 
 ## Tests

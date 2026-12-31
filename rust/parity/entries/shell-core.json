@@ -398,8 +398,8 @@
       "rust/crates/aiden-keymap/tests/parity/keybindings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "069ff65e68d4e6780f02311f7f8676eacecbbf5730fe84aec05e68f451296abd"
+      "commit": "652f186cf9",
+      "sha256": "7332cb3316b2183cb3169cd03449f103ca12df1a607e6dff4019c3db62e90d33"
     }
   },
   {

@@ -29,6 +29,10 @@ const KEPT: [&str; 12] = [
     "canonical_model_id",
 ];
 
+/// `{ provider: { "models": { model: { … } } } }`, as [`aiden_json::parse_bytes_keeping`] counts.
+const PROVIDER_DEPTH: usize = 2;
+const MODEL_DEPTH: usize = 4;
+
 static SHIPPED: OnceLock<Arc<ModelCatalog>> = OnceLock::new();
 
 /// The file beside the installed program (`Contents/Resources` in the macOS app, `resources`
@@ -56,19 +60,22 @@ fn read(path: &Path) -> Result<Value, String> {
     if !is_file || bytes.len() as u64 > MAX_BYTES {
         return Err(at(&"not a file of a usable size"));
     }
-    let mut list = aiden_json::parse_bytes(&bytes).map_err(|error| at(&error))?;
-    drop(bytes);
-    for provider in list.as_object_mut().into_iter().flat_map(Object::iter_mut).map(|(_, provider)| provider) {
-        let Some(provider) = provider.as_object_mut() else { continue };
-        provider.retain(|name, _| name == "models");
-        let models = provider.get_mut("models").and_then(Value::as_object_mut);
-        for model in models.into_iter().flat_map(Object::iter_mut).filter_map(|(_, model)| model.as_object_mut()) {
-            model.retain(|name, value| {
+    aiden_json::parse_bytes_keeping(&bytes, &mut keep_what_is_read).map_err(|error| at(&error))
+}
+
+/// Takes the rest out of each provider and each model as soon as it is read: the whole list in memory is
+/// ten times its file.
+fn keep_what_is_read(depth: usize, object: &mut Object) {
+    match depth {
+        PROVIDER_DEPTH => object.retain(|name, _| name == "models"),
+        MODEL_DEPTH => {
+            object.retain(|name, value| {
                 KEPT.contains(&name) || (name == "description" && value.as_str().is_none_or(is_non_chat_description))
             });
+            object.shrink_to_fit();
         }
+        _ => {}
     }
-    Ok(list)
 }
 
 /// The catalog in `path`. A file that is missing or damaged gives an empty one and calls `report`.

@@ -30,7 +30,7 @@ mod value;
 
 pub use number::{js_number_to_string, js_round, js_to_fixed};
 pub use object::Object;
-pub use parse::{ParseError, parse, parse_bytes, parse_with_max_depth};
+pub use parse::{ParseError, parse, parse_bytes, parse_bytes_keeping, parse_with_max_depth};
 pub use serde_impl::{Error, from_value, from_value_ref, to_value};
 pub use string::JsString;
 pub use stringify::{to_string, to_string_indent, to_string_pretty};

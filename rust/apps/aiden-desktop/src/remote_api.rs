@@ -1819,7 +1819,10 @@ impl DesktopRemoteTurns {
     /// just saved is the turn's own input, not history).
     fn prepare(&self, chat_id: &str, workspaces: &Workspaces) -> String {
         let deps = &self.deps;
-        let Ok(Some(chat)) = deps.chats.get(chat_id) else { return String::new() };
+        // With Skills off the turn runs on this history, so its PDFs need their bytes.
+        let skills = aiden_skills::skills_enabled_from_settings(deps.stores.settings.load().ok().as_ref());
+        let chat = if skills { deps.chats.get(chat_id) } else { deps.chats.get_with_all_files(chat_id) };
+        let Ok(Some(chat)) = chat else { return String::new() };
         let workspace_id = chat.get("workspaceId").and_then(Value::as_str).unwrap_or_default().to_owned();
         let folder = if workspace_id.is_empty() { None } else { workspaces.folder(&workspace_id) };
         crate::turns::bind_chat_folder(

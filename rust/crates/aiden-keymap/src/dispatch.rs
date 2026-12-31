@@ -152,7 +152,8 @@ pub fn resolve_command_for_key_event(
     }
     let pressed = accelerator_from_keyboard_event(event, platform);
     for definition in &COMMANDS {
-        if definition.global {
+        // A message box runs its own keys (`ComposerShortcutBindings::action`).
+        if definition.global || definition.scope == CommandScope::Composer {
             continue;
         }
         if definition.focus_area == Some(FocusArea::DesignCanvas) && !context.design_canvas() {

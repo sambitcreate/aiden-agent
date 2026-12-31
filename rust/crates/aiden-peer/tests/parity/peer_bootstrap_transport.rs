@@ -11,7 +11,7 @@ use aiden_peer::{
 };
 use aiden_remote_crypto::{OsRandom, generate_pairing_request_key_pair};
 use pretty_assertions::assert_eq;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -229,6 +229,46 @@ async fn an_aborted_request_settles_at_once() {
     assert_eq!(err.code, PeerTransportErrorCode::Unavailable);
     assert!(super::support::now_ms() - started_ms < 2_000);
     host.close().await;
+}
+
+/// rust-only: `response.on("error")` and `"close"` in peer-bootstrap-transport.ts:254-257: an answer that is
+/// cut or stalls says "unavailable", which a pairing that waits for its approval asks for again.
+#[tokio::test]
+async fn an_answer_that_is_cut_or_stalls_is_unavailable_not_invalid() {
+    let folder = tempfile::tempdir().unwrap();
+    let hosts = ["127.0.0.1".to_owned()];
+    let identity = aiden_remote_tls::load_or_create_tls_identity(&aiden_remote_tls::TlsIdentityOptions::new(
+        folder.path(),
+        &hosts,
+        super::support::now_ms(),
+    ))
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(aiden_remote_tls::server_config(&identity).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("https://127.0.0.1:{}/api/aiden/v1", listener.local_addr().unwrap().port());
+    let answers = ["Content-Length: 40", "Transfer-Encoding: chunked", "Content-Length: 40"];
+    let server = tokio::spawn(async move {
+        for (index, length) in answers.into_iter().enumerate() {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut phone = acceptor.accept(socket).await.unwrap();
+            assert!(phone.read(&mut [0_u8; 4096]).await.unwrap() > 0);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{length}\r\n\r\n");
+            phone.write_all(head.as_bytes()).await.unwrap();
+            phone.flush().await.unwrap();
+            if index == 2 {
+                // The rest never comes.
+                assert_eq!(phone.read(&mut [0_u8; 1]).await.unwrap_or(0), 0);
+            }
+        }
+    });
+    let options = PeerBootstrapOptions { endpoint, mode: PeerBootstrapMode::Unverified, ca_pem: None };
+    let session = PeerBootstrapTransport::new(options).unwrap();
+    for _ in answers {
+        let request = PeerBootstrapRequest { path: "/health".to_owned(), timeout_ms: Some(300), ..Default::default() };
+        let refused = expect_transport_err(session.json(request).await);
+        assert_eq!(refused.code, PeerTransportErrorCode::Unavailable);
+    }
+    server.await.unwrap();
 }
 
 /// ts: a timed-out or cancelled request closes a connection stuck in the TLS handshake

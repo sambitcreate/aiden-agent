@@ -257,7 +257,6 @@ impl DesktopPeersHost {
                 question_refusal: None,
                 approval_refusal: None,
                 retry_refusal: None,
-                deciding_approval_id: None,
             },
         }
     }

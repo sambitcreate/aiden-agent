@@ -10,8 +10,10 @@ use std::collections::BTreeSet;
 
 use aiden_json::{Object, Value};
 
-use crate::accelerator::{KeyboardPlatform, normalize_accelerator, pretty_accelerator_for_platform};
-use crate::command::{CommandCapability, CommandDefinition, CommandScope, command, is_command_id};
+use crate::accelerator::{
+    KeyboardPlatform, normalize_accelerator, normalize_accelerator_in, pretty_accelerator_for_platform,
+};
+use crate::command::{CommandCapability, CommandDefinition, CommandScope, command};
 use crate::commands::{COMMAND_IDS, COMMANDS, CommandId};
 
 /// TS `KeybindingValidationError.code`.
@@ -209,7 +211,7 @@ impl<T: KeybindingInput + ?Sized> KeybindingInput for &T {
     }
 }
 
-/// Effective chords for all 69 commands, indexed by [`CommandId`].
+/// Effective chords for all 73 commands, indexed by [`CommandId`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveBindings(Vec<Option<String>>);
 
@@ -267,7 +269,7 @@ pub fn is_reserved_binding(binding: &str) -> bool {
 const FOCUS_AREA_PAIRS: [(CommandId, CommandId); 1] = [(CommandId::DesignCanvasFind, CommandId::ChatFind)];
 
 /// TS `INTRODUCED_DEFAULT_COMMANDS`.
-pub const INTRODUCED_DEFAULT_COMMANDS: [CommandId; 18] = [
+pub const INTRODUCED_DEFAULT_COMMANDS: [CommandId; 21] = [
     CommandId::ChatNewIn,
     CommandId::WorkspaceOpenFolder,
     CommandId::ModelChange,
@@ -286,6 +288,9 @@ pub const INTRODUCED_DEFAULT_COMMANDS: [CommandId; 18] = [
     CommandId::AgentSliderNext,
     CommandId::BotsBubble,
     CommandId::DesignCanvasFind,
+    CommandId::ComposerSubmit,
+    CommandId::ComposerNewline,
+    CommandId::ComposerSubmitAlternate,
 ];
 
 fn focus_area_pair(left: &CommandDefinition, right: &CommandDefinition) -> bool {
@@ -306,6 +311,10 @@ pub fn command_scopes_overlap(left: &CommandDefinition, right: &CommandDefinitio
     }
     if left.scope == right.scope {
         return true;
+    }
+    // A message box reads its own keys, so inside it they win over the page's.
+    if left.scope == CommandScope::Composer || right.scope == CommandScope::Composer {
+        return false;
     }
     let app = if left.scope == CommandScope::App {
         Some((left, right))
@@ -370,16 +379,18 @@ pub fn normalize_keybinding_overrides(value: impl KeybindingInput) -> Keybinding
     };
     let target = out.commands_mut();
     for (id, raw) in commands.iter() {
-        if !is_command_id(id) {
+        let Some(known) = CommandId::parse(id) else {
             target.insert(id.clone(), raw.clone());
             continue;
-        }
+        };
         let Some(item) = raw.as_object() else { continue };
         let binding_null = matches!(item.get("binding"), Some(Value::Null));
         let binding = if binding_null {
             None
         } else {
-            item.get("binding").and_then(Value::as_str).and_then(normalize_accelerator)
+            item.get("binding")
+                .and_then(Value::as_str)
+                .and_then(|binding| normalize_accelerator_in(command(known).scope, binding))
         };
         let disabled = matches!(item.get("disabled"), Some(Value::Bool(true)));
         let mut entry = future_fields(Some(item));
@@ -576,7 +587,7 @@ impl BindingRules {
         let mut owners: Vec<(String, Vec<CommandId>)> = Vec::new();
         for id in COMMAND_IDS {
             let Some(binding) = bindings.get(id).filter(|binding| !binding.is_empty()) else { continue };
-            let Some(normalized) = normalize_accelerator(binding) else {
+            let Some(normalized) = normalize_accelerator_in(command(id).scope, binding) else {
                 return Err(KeybindingValidationError::new(
                     format!("“{binding}” is not a valid shortcut."),
                     KeybindingErrorCode::Invalid,
@@ -703,7 +714,7 @@ impl BindingRules {
     /// binding resets to its default, a conflicting default local command is disabled.
     ///
     /// # Errors
-    /// `conflict` when repair does not settle within `2 × 69` passes.
+    /// `conflict` when repair does not settle within `2 × 73` passes.
     pub fn repair_keybinding_overrides(
         &self,
         value: impl KeybindingInput,
@@ -786,9 +797,14 @@ impl BindingRules {
                 }
             }
             KeybindingMutation::Bind { binding, replace, .. } => {
-                let Some(binding) = normalize_accelerator(binding) else {
+                let scope = command(command_id).scope;
+                let Some(binding) = normalize_accelerator_in(scope, binding) else {
                     return Err(KeybindingValidationError::new(
-                        "Use at least one modifier and one letter, number, function key, arrow, Return, or Space.",
+                        if scope.allows_bare_return() {
+                            "Use Return, or at least one modifier and one letter, number, function key, arrow, Return, or Space."
+                        } else {
+                            "Use at least one modifier and one letter, number, function key, arrow, Return, or Space."
+                        },
                         KeybindingErrorCode::Invalid,
                         Some(command_id),
                     ));

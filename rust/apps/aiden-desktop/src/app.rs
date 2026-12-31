@@ -1914,6 +1914,7 @@ impl App {
         // NOTE I3C-M1: roll forward any crash-interrupted chat deletions across design canvases.
         self.reconcile_pending_design_chat_deletions();
         self.sweep_left_temporary_chats();
+        self.sweep_left_clipboard_images();
         // NOTE O-subcore6: background subagent runtime host bound onto the V2 control plane.
         self.services
             .subagents
@@ -4365,7 +4366,10 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     crate::window_state::tick(s, tx, now);
     // The Appearance page saves its edits after the TS 220 ms debounce (settings.md 5.1).
     if s.settings.is_some() {
-        aiden_feature_settings::appearance::tick(s);
+        changed |= aiden_feature_settings::appearance::tick(s);
+        if let Some(due) = s.settings_ui.appearance.save_due_ms {
+            tx.wake_after(std::time::Duration::from_millis(u64::try_from(due - now).unwrap_or(1)));
+        }
     }
     let before = s.toasts.clone();
     s.toasts.tick(now as f64);

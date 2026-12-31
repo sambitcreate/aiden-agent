@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rune::{El, Key, KeyEvent, Tx};
+use aiden_kernel::composer_keys::{ComposerKeyAction, ComposerKeys, ComposerPress, insert_newline};
+use rune::{El, InputCause, Key, KeyEvent, TextEdit, Tx};
 
 /// Composer key hook run before the composer's own keys; `true` means it consumed the key.
 pub type ComposerKeyPreview<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
@@ -67,6 +68,8 @@ pub struct BotComposerExtras<S> {
     pub on_files: Option<IncomingFiles<S>>,
     /// Small pictures of the attached files, in their order; `None` for one that is no picture.
     pub thumbnails: Vec<Option<rune::Image>>,
+    /// The keys that send and break the line, as the person set them.
+    pub keys: ComposerKeys,
 }
 
 impl<S> Default for BotComposerExtras<S> {
@@ -79,11 +82,46 @@ impl<S> Default for BotComposerExtras<S> {
             active_option: None,
             on_files: None,
             thumbnails: Vec::new(),
+            keys: ComposerKeys::default(),
         }
     }
 }
 
 impl<S: 'static> BotComposerExtras<S> {
+    /// Puts the person's keys on the message box: either send key runs `send`, and `changed` hears a
+    /// line break as it hears typing.
+    pub(crate) fn send_on_keys(
+        &self,
+        input: El,
+        edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
+        changed: impl Fn(&mut S, Option<InputCause>) + 'static,
+        send: impl Fn(&mut S) + 'static,
+    ) -> El {
+        let changed = Rc::new(changed);
+        let typed = Rc::clone(&changed);
+        let run = Rc::new(move |s: &mut S, press: ComposerPress| {
+            match press {
+                ComposerPress::Pass => return false,
+                ComposerPress::Unclaimed | ComposerPress::Repeat => {}
+                // A Bot takes one kind of follow-up, so both send keys do the same.
+                ComposerPress::Act(ComposerKeyAction::Submit | ComposerKeyAction::SubmitAlternate) => send(s),
+                ComposerPress::Act(ComposerKeyAction::Newline) => {
+                    insert_newline(edit(s));
+                    changed(s, Some(InputCause::LineBreak));
+                }
+            }
+            true
+        });
+        let (keys, plain) = (self.keys.clone(), self.keys.plain_return());
+        let on_key = Rc::clone(&run);
+        input
+            .on_input_change(move |s: &mut S, tx: &mut Tx| typed(s, tx.input_cause()))
+            .on_input_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| on_key(s, keys.press(ev, tx)))
+            .on_submit(move |s: &mut S, _tx: &mut Tx| {
+                let _ = run(s, plain);
+            })
+    }
+
     /// Puts the hooks on the message box. `own` holds the composer's own early keys, tried after
     /// the host's.
     pub(crate) fn attach(&self, input: El, own: impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static) -> El {

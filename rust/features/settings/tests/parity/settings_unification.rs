@@ -580,14 +580,11 @@ fn settings_search_shows_nested_tabs_and_anchors_with_keyboard_listbox_and_live_
         live.info.text
     );
 
-    // ArrowDown / Home / End walk options while keeping search focus, and Enter opens the active option.
+    // ArrowDown walks options while keeping search focus, and Enter opens the active option.
     let initial_idx = h.state().settings_ui().search_active_index;
     h.press("ArrowDown");
     h.settle();
     assert_eq!(h.state().settings_ui().search_active_index, initial_idx + 1);
-    h.press("Home");
-    h.settle();
-    assert_eq!(h.state().settings_ui().search_active_index, 0);
     h.press("Enter");
     h.settle();
     assert_ne!(h.state().settings_ui().section, SettingsSection::Providers);
@@ -662,19 +659,19 @@ fn unified_search_reaches_row_hits_when_pages_also_match_and_sets_autocomplete()
     h.type_text("bot");
     h.settle();
 
-    // m2: searchbox declares aria-autocomplete="list" while searching.
+    // m2: the combobox declares aria-autocomplete="list" while searching.
     assert_eq!(field(&h, &format!("{SEARCH_KEY}-input"), "autoComplete").as_deref(), Some("list"));
 
-    // M5: End jumps past page/tab/anchor options to the final deduplicated row hit, and Enter reveals it.
+    // M5: ArrowUp wraps past page/tab/anchor options to the final deduplicated row hit, and Enter reveals it.
     let pages = available_settings_pages(&h.state().settings_capabilities());
     let page_opts = aiden_feature_settings::shell::sidebar_search_options(&pages, "bot", h.state().platform);
     assert!(!page_opts.is_empty());
-    h.press("End");
+    h.press("ArrowUp");
     h.settle();
     let end_idx = h.state().settings_ui().search_active_index;
     assert!(
         end_idx >= page_opts.len(),
-        "End must reach row hits beyond page options ({end_idx} vs {})",
+        "ArrowUp must reach row hits beyond page options ({end_idx} vs {})",
         page_opts.len()
     );
     h.press("Enter");

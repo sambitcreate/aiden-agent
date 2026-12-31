@@ -96,3 +96,22 @@ fn route_categories_match_the_ts_buckets() {
         assert_eq!(remote_route_category(route), category, "{route}");
     }
 }
+
+/// rust-only: until its state is read, Remote Access answers with the saved id, so this computer is not
+/// offered to itself to pair with.
+#[test]
+fn a_service_that_still_starts_knows_its_own_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = DesktopRemoteHost::new(DesktopRemoteConfig {
+        user_data: dir.path().to_owned(),
+        app_version: "1.0.0".to_owned(),
+        platform: Platform::MacOs,
+        clock: Arc::new(FakeClock::new(0)),
+        profile: RuntimeProfileId::Development,
+        loopback_only: true,
+        diagnostics: None,
+    });
+    assert_eq!(service.instance_id(), PENDING_INSTANCE_ID, "Remote Access was never on");
+    std::fs::write(dir.path().join(STATE_FILE), r#"{"instanceId":"this-computer"}"#).unwrap();
+    assert_eq!(service.instance_id(), "this-computer");
+}

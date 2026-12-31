@@ -87,7 +87,7 @@ fn settings_web_search_saves_api_key_in_key_store_and_switches_providers() {
         let ws = &app.h.state().settings_ui.web_search;
         panic!(
             "FIXED_PROVIDER_SELECT_KEY missing after clicking policy-fixed; error={:?}, selection={:?}",
-            ws.error,
+            app.state().settings_ui.save_state("web-search").and_then(|save| save.error()),
             ws.snapshot.as_ref().map(|s| &s.selection)
         );
     });

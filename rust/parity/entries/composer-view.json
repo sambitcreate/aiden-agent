@@ -83,7 +83,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
+      "rust/features/composer/tests/parity/composer_attachments_mounted.rs",
+      "rust/features/composer/tests/parity/text_only_model.rs"
     ],
     "portedAgainst": {
       "commit": "c99113fb02",

@@ -74,6 +74,20 @@ pub fn provider_env_names() -> impl Iterator<Item = &'static str> {
     PROVIDER_ENV_NAMES.iter().flat_map(|(_, names)| names.iter().copied())
 }
 
+/// The built-in whose settings a request to `provider` reads: its own, or for a provider that a person
+/// named, the one that speaks the same `api`. Pi reads the environment whatever the provider's id is.
+pub fn provider_env_of<'a>(provider: &'a str, api: &str) -> &'a str {
+    if has_provider_env(provider) {
+        return provider;
+    }
+    match api {
+        crate::types::API_BEDROCK_CONVERSE_STREAM => "amazon-bedrock",
+        crate::types::API_AZURE_OPENAI_RESPONSES => "azure",
+        crate::types::API_GOOGLE_VERTEX => "google-vertex",
+        _ => provider,
+    }
+}
+
 /// Whether a request to `provider` reads more than a key.
 pub fn has_provider_env(provider: &str) -> bool {
     PROVIDER_ENV_NAMES.iter().any(|(id, _)| *id == provider)

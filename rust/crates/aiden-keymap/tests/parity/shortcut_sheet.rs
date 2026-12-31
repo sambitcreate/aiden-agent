@@ -253,3 +253,40 @@ fn four_c_tidy_up_copy_as_image_and_keep_a_measurement_are_listed_only_with_desi
     );
     assert!(find_row(&found, "Copy as image").is_some());
 }
+
+/// ts: composer shortcuts appear under In a chat with active bindings instead of fixed Send / new line
+#[test]
+fn composer_shortcuts_appear_under_in_a_chat_with_active_bindings() {
+    let shown = |bindings: &EffectiveBindings| {
+        let sheet = shortcut_sheet(bindings, |_| false, KeyboardPlatform::Darwin, "");
+        assert!(find_row(&sheet, "Send / new line").is_none());
+        ["Send message", "Insert new line", "Alternate busy send"].map(|title| {
+            let (section, row) = find_row(&sheet, title).unwrap();
+            assert_eq!(section, "In a chat");
+            (row.id.clone(), row.keys.clone())
+        })
+    };
+    let keys = |key: &str| vec![key.to_owned()];
+    let row = |id: &str, key: &str| (id.to_owned(), keys(key));
+    assert_eq!(
+        shown(&defaults()),
+        [
+            row("composer.submit", "Return"),
+            row("composer.newline", "Shift+Return"),
+            row("composer.submitAlternate", "Command+Return"),
+        ]
+    );
+
+    let mut overrides = aiden_keymap::normalize_keybinding_overrides(Undefined);
+    for (id, binding) in [
+        (CommandId::ComposerSubmitAlternate, "Command+Shift+Return"),
+        (CommandId::ComposerSubmit, "Command+Return"),
+        (CommandId::ComposerNewline, "Return"),
+    ] {
+        overrides = apply_keybinding_mutation(&overrides, &KeybindingMutation::bind(id, binding), None).unwrap();
+    }
+    assert_eq!(
+        shown(&effective_bindings(&overrides, None)).map(|(_, keys)| keys),
+        [keys("Command+Return"), keys("Return"), keys("Command+Shift+Return")]
+    );
+}

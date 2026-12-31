@@ -9,6 +9,7 @@
 //! the draft), and the host's model picker in the composer. No fakes in the app path; never the
 //! real network or Keychain.
 
+mod approval;
 mod queue;
 mod sidebar_writes;
 pub(crate) mod slow_host;
@@ -23,12 +24,12 @@ use aiden_feature_settings::remote_access::{
 };
 
 pub(super) fn launch(workspace: &str) -> AppHarness {
-    let mut app = AppHarness::launch(
-        Options::default()
-            .with_workspace(workspace)
-            .with_env("AIDEN_ANALYTICS", "0")
-            .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
-    );
+    launch_with(Options::default().with_workspace(workspace))
+}
+
+fn launch_with(options: Options) -> AppHarness {
+    let mut app =
+        AppHarness::launch(options.with_env("AIDEN_ANALYTICS", "0").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"));
     let delta_ms = SystemClock::new().now_ms() - app.clock.now_ms();
     if delta_ms > 0 {
         app.clock.advance(delta_ms as u64);

@@ -38,7 +38,7 @@
               "states": [],
               "children": [
                 {
-                  "role": "searchbox",
+                  "role": "combobox",
                   "name": "Search settings",
                   "states": [],
                   "children": [
@@ -253,19 +253,6 @@
                     {
                       "role": "StaticText",
                       "name": "Notifications",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "button",
-                  "name": "Experiments",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Experiments",
                       "states": [],
                       "children": []
                     }

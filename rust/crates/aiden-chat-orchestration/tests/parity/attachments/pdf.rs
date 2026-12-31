@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use aiden_chat_orchestration::attachment_ingestion::{
-    MAX_PDF_BYTES, PdfIntake, PickedAttachmentReadOptions, read_picked_attachments,
+    ImageIntake, MAX_PDF_BYTES, PdfIntake, PickedAttachmentReadOptions, read_picked_attachments,
 };
 use aiden_chat_orchestration::parse::append::{
     ParsedAttachment, ParsedAttachmentKind, attachment_representation_bytes, parse_attachments,
@@ -34,6 +34,7 @@ impl Files {
 const ACCEPTED: PickedAttachmentReadOptions<'static> = PickedAttachmentReadOptions {
     is_active: None,
     max_batch_bytes: None,
+    images: ImageIntake::Inline,
     pdfs: PdfIntake::Accepted,
     after_lexical_capture: None,
     before_open: None,

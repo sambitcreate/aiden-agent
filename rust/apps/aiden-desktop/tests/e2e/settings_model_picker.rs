@@ -9,7 +9,7 @@ use aiden_rune_test::Node;
 const MODES: [&str; 3] = ["system", "light", "dark"];
 
 /// `SETTINGS_SECTIONS`: the pages of the Settings navigation, in its order.
-fn sections() -> [&'static str; 13] {
+fn sections() -> [&'static str; 12] {
     [
         "Models & Providers",
         "Subagents",
@@ -22,7 +22,6 @@ fn sections() -> [&'static str; 13] {
         "Connections",
         "Preferences",
         "Notifications",
-        "Experiments",
         "Storage & About",
     ]
 }
@@ -113,9 +112,9 @@ fn assert_rendered(app: &mut AppHarness, page: &str) {
         "Preferences" => {
             open_tab(app, page, "Keyboard shortcuts");
             open_tab(app, page, "Appearance");
+            assert!(app.role("switch", "Chat bubbles").is_some());
         }
         "Notifications" => assert!(app.has_state("switch", "Message previews", "checked")),
-        "Experiments" => assert!(app.role("switch", "Chat bubbles").is_some()),
         "Storage & About" => open_tab(app, page, "About"),
         _ => {}
     }
@@ -275,7 +274,7 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     }
 
     app.click_button("Settings");
-    app.wait_until("Search settings", |a| a.role("searchbox", "Search settings").is_some());
+    app.wait_until("Search settings", |a| a.role("combobox", "Search settings").is_some());
     app.fill(SEARCH_KEY, "not-a-real-settings-section");
     app.wait_until("no match", |a| a.has_text_containing("No settings match “not-a-real-settings-section”"));
     app.press("Escape");
@@ -302,6 +301,7 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     // The local connection's editor: its address, no key field, and focus back where it was.
     open_section(&mut app, "Models & Providers");
     let manage = "provider-manage-custom:lmstudio";
+    assert!(app.button("Manage LM Studio (local)").is_some());
     app.click_key(manage);
     let dialog = "Configure LM Studio (local)";
     app.wait_until(dialog, |a| a.role("dialog", dialog).is_some());
