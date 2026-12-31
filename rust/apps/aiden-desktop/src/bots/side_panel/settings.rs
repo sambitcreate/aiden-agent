@@ -41,7 +41,7 @@ pub(super) fn recommended(s: &App) -> BotModelChoice {
     tool_access::catalog(s).map(recommended_bot_model_choice).unwrap_or_default()
 }
 
-/// The open Bot's model and its model for photos, as saved.
+/// The open Bot's model and its model for photos, as the page shows them.
 pub(super) fn models_now(s: &App) -> BotModelChoice {
     let id = |choice: &Option<(String, String)>| choice.clone().unzip();
     let ((provider_id, model_id), (vision_provider_id, vision_model_id)) =

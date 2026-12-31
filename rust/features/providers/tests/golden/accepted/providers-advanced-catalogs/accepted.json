@@ -1,4 +1,20 @@
 {
+  "tree": {
+    "rust_only": [
+      [
+        "button",
+        "Manage LM Studio (local)"
+      ]
+    ],
+    "react_only": [
+      [
+        "button",
+        "Manage",
+        1
+      ]
+    ],
+    "reason": "Main names the row's button after its provider since #1274 (renderer/components/settings/providers-settings.tsx:445); this page was captured from v0.75.0."
+  },
   "pictures": {
     "aiden-dark-14": {
       "react": "7f666bf2bc4721e7",

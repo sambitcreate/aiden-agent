@@ -39,6 +39,23 @@ impl<S: 'static> Focus<S> {
     }
 }
 
+/// The key of the text that says what is wrong with the text field `key`, or how its last save went.
+/// [`input`] and [`textarea`] name it, so whatever text has this key is read with the field.
+pub fn field_error_key(key: &str) -> String {
+    format!("{key}-error")
+}
+
+/// What is wrong with the text field `key`: small red text that is read out when it appears
+/// (`role="alert"`) and again with the field.
+pub fn field_error(key: &str, message: impl Into<String>, p: &Pal, t: &Type) -> El {
+    text(message.into())
+        .key(field_error_key(key))
+        .role("alert")
+        .font(t.small)
+        .color(p.status(crate::pal::Tone::Red).ink)
+        .wrap()
+}
+
 /// `px-3` inside a 1 px border: a CSS border takes its own room, Rune's `border` does not.
 const FIELD_PX: f32 = 13.0;
 
@@ -77,7 +94,39 @@ pub fn input_submitting<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Start, p, t)
+    input_aligned(
+        &field_error_key(key),
+        key,
+        label,
+        edit,
+        access,
+        placeholder,
+        (invalid, disabled),
+        focus,
+        submit,
+        Align::Start,
+        p,
+        t,
+    )
+}
+
+/// [`input_submitting`] read with the element `described_by` instead of an error of its own: a hint,
+/// or an error it shares with the field beside it.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input_described<S: 'static>(
+    described_by: &str,
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    flags: (bool, bool),
+    focus: Focus<S>,
+    submit: Option<fn(&mut S, &mut rune::Tx)>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    input_aligned(described_by, key, label, edit, access, placeholder, flags, focus, submit, Align::Start, p, t)
 }
 
 /// [`input_submitting`] with its words in the middle (`<Input className="text-center">`).
@@ -94,11 +143,25 @@ pub fn input_centred<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Center, p, t)
+    input_aligned(
+        &field_error_key(key),
+        key,
+        label,
+        edit,
+        access,
+        placeholder,
+        (invalid, disabled),
+        focus,
+        submit,
+        Align::Center,
+        p,
+        t,
+    )
 }
 
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 fn input_aligned<S: 'static>(
+    described_by: &str,
     key: &str,
     label: &str,
     edit: &TextEdit,
@@ -129,6 +192,7 @@ fn input_aligned<S: 'static>(
         .color(p.text)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
+        .described_by(described_by.to_owned())
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let field = match submit {
@@ -210,7 +274,7 @@ pub enum Density {
 }
 
 /// `Textarea`: as `Input` (placeholder secondary, focus → `control` fill, `aria-invalid` → red
-/// surface, disabled .45), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
+/// surface, disabled .45; Enter starts a line), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn textarea<S: 'static>(
     key: &str,
@@ -239,8 +303,11 @@ pub fn textarea<S: 'static>(
         .caret(p.text, p.list_selection)
         .color(p.text)
         .spellcheck(true)
+        // Without this Rune gives a plain Return to the window's default button.
+        .return_inserts_newline(true)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
+        .described_by(field_error_key(key))
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let mut shell = row()

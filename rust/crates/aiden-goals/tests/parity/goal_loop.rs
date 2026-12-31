@@ -1,5 +1,7 @@
 //! port-of: main/services/goal/goal-loop.test.ts
 
+mod window_wanted;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -17,6 +19,8 @@ use async_trait::async_trait;
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use window_wanted::bg_news;
+
 const CHAT: &str = "chat-1";
 const BOOT: &str = "boot-a";
 
@@ -28,20 +32,6 @@ fn continue_with(reason: &str) -> GoalReviewOutcome {
     GoalReviewOutcome::Verdict {
         verdict: GoalVerdict { verdict: GoalVerdictKind::Continue, reason: reason.to_owned() },
         via: GoalReviewPath::Continuation,
-    }
-}
-
-fn bg_news() -> GoalRoundMessage {
-    GoalRoundMessage {
-        text: "job ended".to_owned(),
-        notice: AgentNoticeV1 {
-            version: 1,
-            source: "background_job".to_owned(),
-            tone: "success".to_owned(),
-            title: "Done".to_owned(),
-            summary: "x".to_owned(),
-            outside: None,
-        },
     }
 }
 

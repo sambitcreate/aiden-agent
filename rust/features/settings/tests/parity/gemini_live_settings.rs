@@ -166,7 +166,7 @@ fn screen_and_accessibility_is_a_readiness_row_only_where_this_computer_offers_c
     };
     let h = mount(live, false);
     let offered = h.by_role("group", "Screen and Accessibility").expect("Screen and Accessibility row");
-    assert!(button_under(&h, &offered, "Manage").is_some());
+    assert!(button_under(&h, &offered, "Manage Screen and Accessibility").is_some());
     assert!(text_under(&h, &offered).contains("Needs attention"));
 
     let without_cu = AidenLiveSettingsPageState {

@@ -1083,8 +1083,11 @@ pub(crate) fn dialog_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f
     );
     let mut actions = closing_actions("dialog", "Rename", false);
     actions.confirm_disabled = s.page.shows(PageOverlay::BlockedDialog);
+    let ready = !actions.confirm_disabled && !state.busy;
     let footer = overlay::dialog_footer(actions, &state, p, t);
-    overlay::dialog(
+    overlay::dialog_submitting(
+        ready.then(|| overlay::SubmitOnEnter::new(|s: &mut SinkState, _: &mut Tx| s.page.close())),
+        None,
         DialogFrame {
             key: "rename-dialog",
             title: "Rename chat",

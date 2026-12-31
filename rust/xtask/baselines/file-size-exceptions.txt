@@ -12,7 +12,7 @@ rust/apps/aiden-desktop/src/bots/tools.rs 6153
 rust/apps/aiden-desktop/src/bots/ui.rs 7399
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
-rust/apps/aiden-desktop/src/devices.rs 4930
+rust/apps/aiden-desktop/src/devices.rs 4847
 rust/apps/aiden-desktop/src/dictation.rs 3944
 rust/apps/aiden-desktop/src/environment_ui.rs 2976
 rust/apps/aiden-desktop/src/git_review_ui.rs 1536
@@ -282,7 +282,6 @@ rust/features/design-mode/tests/inspect/design_inspect.rs 2509
 rust/features/design-mode/tests/nodes/app_node.rs 2838
 rust/features/live/src/live_ribbon.rs 1890
 rust/features/models/src/slider_settings.rs 1529
-rust/features/settings/src/image_generation.rs 1596
 rust/features/settings/src/mcp/view.rs 2766
 rust/features/settings/src/subagents.rs 2728
 rust/features/settings/src/web_search/view.rs 2370

@@ -21,8 +21,8 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::field::{Density, Focus, ListSearch, SelectSize, input, select_trigger, textarea};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog, dialog_footer, dialog_with_icon, menu,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, SubmitOnEnter,
+    alert_dialog, dialog_footer, dialog_footer_explained, dialog_submitting, menu,
 };
 use aiden_ui::components::settings::{
     Chrome, DisclosureVariant, FieldLayout, SettingsDisclosureExtras, field_rows, settings_card_fill,
@@ -39,7 +39,7 @@ use crate::mcp::{
     dependents_who_use, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon,
     mcp_provider_auth_fields_with, mcp_shareable_providers, new_secret_value, provider_connection,
 };
-use crate::mcp::{detail, mac_app_setup};
+use crate::mcp::{confirm, detail, mac_app_setup};
 use crate::widgets::{dialog_field, dialog_fields, info_hint, quiet_link};
 use crate::{Look, SettingsHost};
 
@@ -848,6 +848,27 @@ fn connector_card<H: SettingsHost + 'static>(
     p.apply_shadows(card, p.elevation.control)
 }
 
+/// The custom connector's `onConfirm`.
+fn save_custom_editor(h: &mut dyn SettingsHost) {
+    let Some(draft) = h.settings_ui().mcp.editing.as_ref().map(McpEditorState::build) else { return };
+    match h.mcp_save(&draft, McpSaveOptions { approve_launch: true, from_editor: false }) {
+        McpHostCall::Ready(Ok(_)) => {
+            if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                ed.saved_by_user = true;
+            }
+            close_editor_dialog(h);
+        }
+        McpHostCall::Ready(Err(err)) => {
+            if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                ed.save_error = Some(err.clone());
+            }
+            let label = if draft.name.is_empty() { "this connector" } else { &draft.name };
+            h.toast_error(&format!("Couldn’t save {label}: {err}"), None);
+        }
+        McpHostCall::Pending => {}
+    }
+}
+
 #[allow(clippy::expect_used, reason = "dialog inputs only mount while editing state is Some")]
 fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorState, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
@@ -862,13 +883,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         None
     };
     let draft = editor.build();
-    let confirm_disabled = metadata_err.is_some()
-        || editor.name.text.trim().is_empty()
-        || if editor.transport == McpTransport::Stdio {
-            editor.command.text.trim().is_empty()
-        } else {
-            editor.url.text.trim().is_empty()
-        };
+    let confirm = confirm::editor(editor);
 
     let mut body = col().w_full();
 
@@ -894,7 +909,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
     rows.push(dialog_field(
         "mcp-editor-name-field",
         ("Name", None),
-        None,
+        Some("Required."),
         input(
             "mcp-editor-name",
             "Name",
@@ -996,7 +1011,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         rows.push(dialog_field(
             "mcp-editor-command-field",
             ("Command", None),
-            None,
+            Some("Required."),
             input(
                 "mcp-editor-command",
                 "Command",
@@ -1069,7 +1084,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         rows.push(dialog_field(
             "mcp-editor-url-field",
             ("Server URL", None),
-            None,
+            Some("Required."),
             input(
                 "mcp-editor-url",
                 "Server URL",
@@ -1337,41 +1352,28 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         );
     }
 
-    let footer = dialog_footer(
+    let footer = dialog_footer_explained(
         DialogActions {
             key: MCP_EDITOR_DIALOG_KEY,
             cancel_label: Some("Cancel"),
             confirm_label: Some(if editor.saving { "Saving…" } else { "Save" }),
             confirm_hidden: false,
-            confirm_disabled,
+            confirm_disabled: !confirm.ready(),
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| close_custom_editor(h)),
-            on_confirm: Box::new(|h: &mut H, _tx: &mut Tx| {
-                let Some(draft) = h.settings_ui().mcp.editing.as_ref().map(McpEditorState::build) else { return };
-                match h.mcp_save(&draft, McpSaveOptions { approve_launch: true, from_editor: false }) {
-                    McpHostCall::Ready(Ok(_)) => {
-                        if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                            ed.saved_by_user = true;
-                        }
-                        close_editor_dialog(h);
-                    }
-                    McpHostCall::Ready(Err(err)) => {
-                        if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                            ed.save_error = Some(err.clone());
-                        }
-                        let label = if draft.name.is_empty() { "this connector" } else { &draft.name };
-                        h.toast_error(&format!("Couldn’t save {label}: {err}"), None);
-                    }
-                    McpHostCall::Pending => {}
-                }
-            }),
+            on_confirm: Box::new(|h: &mut H, _: &mut Tx| save_custom_editor(h)),
         },
+        confirm.reason(),
         &editor.dialog,
         p,
         t,
     );
 
-    dialog(
+    dialog_submitting(
+        confirm.ready().then(|| {
+            SubmitOnEnter::except(|h: &mut H, _: &mut Tx| save_custom_editor(h), |key| key == "mcp-editor-args")
+        }),
+        None,
         DialogFrame {
             key: MCP_EDITOR_DIALOG_KEY,
             title: &title,
@@ -2054,23 +2056,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
     let is_self_hosted_mode = setup.is_self_hosted_mode();
     let effective_url = setup.effective_url();
     let has_key_for_draft = setup.has_key_for_draft();
-    let confirm_disabled = if is_mac_app {
-        let installed = setup.mac_app.as_ref().is_some_and(|m| m.installed && m.command.is_some());
-        let open = setup.mac_app.as_ref().is_some_and(|m| m.open);
-        let ready = if setup.existing.is_some() { installed } else { installed && open };
-        setup.saving.is_some() || setup.testing.is_some() || !available || !ready
-    } else {
-        let cred_ready =
-            mcp_preset_credential_ready(&preset.auth, has_key_for_draft, &setup.api_key.text, setup.authorized);
-        setup.saving.is_some()
-            || setup.testing.is_some()
-            || setup.authorizing
-            || setup.toggling
-            || !available
-            || setup.name.text.trim().is_empty()
-            || effective_url.is_empty()
-            || !cred_ready
-    };
+    let confirm = confirm::preset(setup);
 
     if is_mac_app {
         rows.extend(mac_app_setup::rows::<H>(setup, look));
@@ -2390,15 +2376,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         Button::new("mcp-preset-test", if setup.testing.is_some() { "Connecting…" } else { "Test connection" })
             .variant(Variant::Filled)
             .size(Size::Small)
-            .disabled(
-                setup.saving.is_some()
-                    || setup.testing.is_some()
-                    || setup.authorizing
-                    || setup.toggling
-                    || !available
-                    || (!is_mac_app
-                        && (setup.name.text.trim().is_empty() || effective_url.is_empty() || !credential_ready)),
-            )
+            .disabled(!confirm.ready())
             .on_press(|h: &mut H, tx| test_preset(h, tx))
             .build(p, t),
     );
@@ -2439,7 +2417,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         body = body.child(line.child(small(".")));
     }
 
-    let footer = dialog_footer(
+    let footer = dialog_footer_explained(
         DialogActions {
             key: MCP_PRESET_DIALOG_KEY,
             cancel_label: Some("Cancel"),
@@ -2451,17 +2429,19 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                 "Connect"
             }),
             confirm_hidden: false,
-            confirm_disabled,
+            confirm_disabled: !confirm.ready(),
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| close_preset_setup(h)),
             on_confirm: Box::new(|h: &mut H, tx: &mut Tx| save_preset(h, tx)),
         },
+        confirm.reason(),
         &setup.dialog,
         p,
         t,
     );
 
-    dialog_with_icon(
+    dialog_submitting(
+        confirm.ready().then(|| SubmitOnEnter::new(|h: &mut H, tx: &mut Tx| save_preset(h, tx))),
         // `size-7 rounded-control bg-control`.
         Some(
             row()

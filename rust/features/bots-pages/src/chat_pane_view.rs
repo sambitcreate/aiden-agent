@@ -520,7 +520,7 @@ fn needs_you<S: 'static>(
         } else {
             None
         };
-        Some(col().key("needs-you-slot").w_full().min_w(0.0).children(card))
+        card.map(|card| crate::needs_you_card("needs-you-slot", &current, card))
     } else {
         state.approval_status.as_ref().map(|status| {
             let line = text(status.label().to_owned(), t.small, p.text2).min_w(0.0).wrap();

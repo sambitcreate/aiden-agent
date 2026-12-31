@@ -19,7 +19,8 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::ChoiceCard;
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
 use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, SubmitOnEnter, dialog_footer_explained,
+    dialog_submitting,
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_with};
 use aiden_ui::components::text::{BadgeColor, Ink, Step, badge, callout, styled};
@@ -27,6 +28,34 @@ use aiden_ui::pal::Tone;
 use aiden_web::search::key_pool::web_search_key_pool_supported;
 use aiden_web::search::registry::{Capability, CredentialKind, CredentialMode, ProviderConfig};
 use rune::{El, Tx, col, icon, row};
+
+/// `saveConfig`: the endpoint and zone the open provider needs.
+fn save_config<H: SettingsHost + 'static>(s: &mut H) {
+    let snapshot = s.settings_ui().web_search.snapshot.clone().or_else(|| s.web_search_snapshot().ok());
+    let (Some(d), Some(snapshot)) = (s.settings_ui().web_search.dialog.as_ref(), snapshot) else { return };
+    let Some(provider) = snapshot.providers.iter().find(|p| p.id == d.provider_id) else { return };
+    let pid_cfg = provider.id.clone();
+    let config = ProviderConfig {
+        endpoint: provider_needs_endpoint(provider).then(|| d.endpoint_draft.text.trim().to_owned()),
+        zone: provider_needs_zone(provider).then(|| d.zone_draft.text.trim().to_owned()),
+    };
+    match s.web_search_set_provider_config(&pid_cfg, &config) {
+        Ok(next) => {
+            let ws = &mut s.settings_ui_mut().web_search;
+            ws.snapshot = Some(next);
+            if let Some(d) = ws.dialog.as_mut() {
+                d.error = None;
+                d.message = Some("Provider settings saved. Setup does not send a test request.".to_owned());
+            }
+        }
+        Err(e) => {
+            if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
+                d.message = None;
+                d.error = Some(if e.is_empty() { "Couldn’t save provider settings.".to_owned() } else { e });
+            }
+        }
+    }
+}
 
 pub(super) fn provider_setup_dialog<H: SettingsHost + 'static>(
     host: &H,
@@ -52,8 +81,6 @@ pub(super) fn provider_setup_dialog<H: SettingsHost + 'static>(
     let existing_auth_available = existing_auth_option.is_some_and(|o| o.available && !o.models.is_empty());
 
     let has_config_fields = provider_needs_endpoint(provider) || provider_needs_zone(provider);
-    let config_valid = (!provider_needs_endpoint(provider) || !dialog_ui.endpoint_draft.text.trim().is_empty())
-        && (!provider_needs_zone(provider) || !dialog_ui.zone_draft.text.trim().is_empty());
 
     let mut body = col().w_full().gap(16.0);
 
@@ -525,7 +552,7 @@ pub(super) fn provider_setup_dialog<H: SettingsHost + 'static>(
         body = body.child(field(
             "ws-dialog-endpoint-field",
             "Provider endpoint",
-            Some("Non-secret endpoint configuration is stored locally. Aiden accepts only the reviewed endpoint shape for this provider."),
+            Some("Required. Stored locally; Aiden only accepts the reviewed endpoint shape for this provider."),
             endpoint_input,
             FieldLayout::Vertical,
             Chrome::Default,
@@ -564,7 +591,7 @@ pub(super) fn provider_setup_dialog<H: SettingsHost + 'static>(
                 "Non-secret provider configuration stored locally.",
                 look,
             )),
-            Some("Check billing and quota limits before adding this zone to an automatic route."),
+            Some("Required. Check billing and quota limits before adding this zone to an automatic route."),
             zone_input,
             FieldLayout::Vertical,
             Chrome::Default,
@@ -604,54 +631,38 @@ pub(super) fn provider_setup_dialog<H: SettingsHost + 'static>(
     dlg_state.open = true;
     dlg_state.opener = dialog_ui.opener.clone();
 
-    let pid_cfg = provider.id.clone();
-    let needs_ep = provider_needs_endpoint(provider);
-    let needs_zn = provider_needs_zone(provider);
-    let footer = dialog_footer(
+    let blocked = if provider_needs_endpoint(provider) && dialog_ui.endpoint_draft.text.trim().is_empty() {
+        Some("Enter a provider endpoint to save.")
+    } else if provider_needs_zone(provider) && dialog_ui.zone_draft.text.trim().is_empty() {
+        Some("Enter a SERP zone to save.")
+    } else {
+        None
+    };
+    let footer = dialog_footer_explained(
         DialogActions::<H> {
             key: SETUP_DIALOG_KEY,
             cancel_label: None,
             confirm_label: Some("Save provider settings"),
             confirm_hidden: !has_config_fields,
-            confirm_disabled: !config_valid,
+            confirm_disabled: blocked.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(|s: &mut H, tx: &mut Tx| close_setup_dialog(s, tx)),
-            on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                if !has_config_fields {
-                    return;
-                }
-                let config = {
-                    let Some(d) = s.settings_ui().web_search.dialog.as_ref() else { return };
-                    ProviderConfig {
-                        endpoint: needs_ep.then(|| d.endpoint_draft.text.trim().to_owned()),
-                        zone: needs_zn.then(|| d.zone_draft.text.trim().to_owned()),
-                    }
-                };
-                match s.web_search_set_provider_config(&pid_cfg, &config) {
-                    Ok(next) => {
-                        let ws = &mut s.settings_ui_mut().web_search;
-                        ws.snapshot = Some(next);
-                        if let Some(d) = ws.dialog.as_mut() {
-                            d.error = None;
-                            d.message = Some("Provider settings saved. Setup does not send a test request.".to_owned());
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(d) = s.settings_ui_mut().web_search.dialog.as_mut() {
-                            d.message = None;
-                            d.error =
-                                Some(if e.is_empty() { "Couldn’t save provider settings.".to_owned() } else { e });
-                        }
-                    }
-                }
-            }),
+            on_confirm: Box::new(|s: &mut H, _tx: &mut Tx| save_config(s)),
         },
+        blocked,
         &dlg_state,
         p,
         t,
     );
 
-    dialog(
+    // Enter in a field of the key pool adds its key.
+    let submit = SubmitOnEnter::except(
+        |s: &mut H, _: &mut Tx| save_config(s),
+        |key| key.starts_with(KeyPoolSlot::SearchDialog.key_prefix()),
+    );
+    dialog_submitting(
+        (has_config_fields && blocked.is_none()).then_some(submit),
+        None,
         DialogFrame {
             key: SETUP_DIALOG_KEY,
             title: &format!("Set up {}", provider.label),

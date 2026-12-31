@@ -293,8 +293,8 @@
       "rust/features/settings/tests/parity/settings_design.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "5814d8d1c7484518bbf21d0971ac49a4f04fd8897da07f6e31f349b99d7985be"
+      "commit": "652f186cf9",
+      "sha256": "f2804e2fddc67c9bd1cdd7e67b0178dcbadfa9fc2d1506151c90f42fffa14dee"
     },
     "excludedCases": [
       {

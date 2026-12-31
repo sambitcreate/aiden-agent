@@ -843,10 +843,14 @@ fn tapping_a_row_opens_that_bots_chat_and_its_context_menu_and_offer_the_bot_men
     click_el(&mut h, inbox_btn);
     assert_eq!(h.state().route, "/bots/bot-2/chat");
 
-    assert!(h.context_click(&aiden_feature_bots::bot_sidebar::row_key("bot-1")));
+    let row = aiden_feature_bots::bot_sidebar::row_key("bot-1");
+    let (x, y) = h.by_key(&row).expect("the row").center();
+    assert!(h.context_click(&row));
     h.settle();
     assert_eq!(menu_item_labels(&h), vec!["Pin to top", "Pause Bot", "Delete Bot"]);
-    assert!(h.by_key(MENU_KEY).is_some());
+    // `ContextMenu` (renderer/main/bots/bot-sidebar.tsx) opens where the pointer is.
+    let menu = h.by_key(MENU_KEY).expect("the menu").info.rect;
+    assert!((menu[0] - x).abs() < 6.0 && (menu[1] - y).abs() < 6.0, "{menu:?} at {x}, {y}");
     send_key(&mut h, Key::Escape, Mods::default());
     assert!(h.by_key(MENU_KEY).is_none());
 
