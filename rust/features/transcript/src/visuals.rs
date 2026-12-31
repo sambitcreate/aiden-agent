@@ -1134,8 +1134,6 @@ struct RenderCtx<'a> {
     attachments: &'a [Attachment],
     /// Decodes an attachment's picture (the host's attachment image loader).
     images: &'a dyn Fn(&Attachment) -> AttachmentImage,
-    /// The chat's math engine, for `<Math>` and formulas in `<Markdown>`.
-    math: Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>>,
     /// The hovered chart marks (`TranscriptUi::chart_hover`).
     chart_hover: Option<&'a crate::ui::ChartHover>,
 }
@@ -1344,35 +1342,22 @@ impl RenderCtx<'_> {
                     .level(aria)
                     .label(s)
             }
-            "Markdown" => crate::visual_markdown::view::<H>(
-                &key,
-                &text_content(node.c.as_deref()),
-                self.draft,
-                false,
-                self.math.clone(),
-                self.theme,
-            ),
+            "Markdown" => {
+                crate::visual_markdown::view::<H>(&key, &text_content(node.c.as_deref()), self.draft, false, self.theme)
+            }
             "Math" => {
                 let tex = text_content(node.c.as_deref()).trim().to_owned();
                 if tex.is_empty() {
                     return None;
                 }
                 if read(node, "display", scope) == Some(serde_json::Value::Bool(true)) {
-                    crate::visual_markdown::view::<H>(
-                        &key,
-                        &format!("$$\n{tex}\n$$"),
-                        self.draft,
-                        false,
-                        self.math.clone(),
-                        self.theme,
-                    )
+                    crate::visual_markdown::view::<H>(&key, &format!("$$\n{tex}\n$$"), self.draft, false, self.theme)
                 } else {
                     crate::visual_markdown::view::<H>(
                         &key,
-                        &format!("${tex}$"),
+                        &format!("${}$", tex.replace('\n', " ")),
                         self.draft,
                         true,
-                        self.math.clone(),
                         self.theme,
                     )
                 }
@@ -1383,14 +1368,7 @@ impl RenderCtx<'_> {
                 let code = text_content(node.c.as_deref());
                 let lang = read_str(node, "lang", scope);
                 match code_fence_source(&code, &lang) {
-                    Some(source) => crate::visual_markdown::view::<H>(
-                        &key,
-                        &source,
-                        self.draft,
-                        false,
-                        self.math.clone(),
-                        self.theme,
-                    ),
+                    Some(source) => crate::visual_markdown::view::<H>(&key, &source, self.draft, false, self.theme),
                     None => el()
                         .key(key)
                         .w_full()
@@ -2186,12 +2164,10 @@ impl RenderCtx<'_> {
     }
 }
 
-/// What a visual draws from beyond its tree: the message's attachments and how to decode them,
-/// and the chat's math engine.
+/// What a visual draws from beyond its tree: the message's attachments and how to decode them.
 struct VisualMedia<'a> {
     attachments: &'a [Attachment],
     images: &'a dyn Fn(&Attachment) -> AttachmentImage,
-    math: Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>>,
 }
 
 /// The visual's body (`flex min-w-0 flex-col gap-3`, inert at opacity .8 while drafting).
@@ -2203,7 +2179,7 @@ fn native_body<H: TranscriptHost + 'static>(
     theme: &MarkdownTheme,
     media: VisualMedia<'_>,
 ) -> El {
-    let VisualMedia { attachments, images, math } = media;
+    let VisualMedia { attachments, images } = media;
     let scope = build_scope(visual, ui.visual_states.get(&visual.id));
     let ctx = RenderCtx {
         visual_id: &visual.id,
@@ -2215,7 +2191,6 @@ fn native_body<H: TranscriptHost + 'static>(
         budget: Cell::new((AIDEN_UI_LIMITS.nodes * 2, AIDEN_UI_LIMITS.each_iterations * 4)),
         attachments,
         images,
-        math,
         chart_hover: ui.chart_hover.as_ref(),
     };
     let body = col()
@@ -2273,14 +2248,8 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
         section = section.child(visuals_polish::decorate_native_visual_body(lines, &visual.id, find_query, p));
     } else {
         let images = |a: &Attachment| host.attachment_image(a);
-        let body = native_body::<H>(
-            ui,
-            message_id,
-            visual,
-            is_draft,
-            theme,
-            VisualMedia { attachments, images: &images, math: host.math_typesetter() },
-        );
+        let body =
+            native_body::<H>(ui, message_id, visual, is_draft, theme, VisualMedia { attachments, images: &images });
         section = section.child(visuals_polish::decorate_native_visual_body(body, &visual.id, find_query, p));
     }
 
@@ -2469,7 +2438,7 @@ pub fn artifact_page_visual_body<H: TranscriptHost + 'static>(
         visual,
         false,
         theme,
-        VisualMedia { attachments: &[], images: &images, math: host.math_typesetter() },
+        VisualMedia { attachments: &[], images: &images },
     )
 }
 
@@ -2549,7 +2518,6 @@ fn snapshot_view(s: &SnapshotHost, _cx: &mut rune::Cx<SnapshotHost>) -> El {
                         .find(|(id, _)| *id == a.id)
                         .map_or(AttachmentImage::Failed, |(_, image)| AttachmentImage::Ready(image.clone()))
                 },
-                math: None,
             },
         )),
     )

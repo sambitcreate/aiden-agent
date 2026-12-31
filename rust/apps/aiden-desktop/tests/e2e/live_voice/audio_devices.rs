@@ -5,14 +5,14 @@ use super::*;
 use crate::analytics_save_events::{reported, reporting};
 use crate::voice_dictation::FakeGeminiLive;
 
-const DESK: [(&str, &str, &str); 4] = [
+pub(super) const DESK: [(&str, &str, &str); 4] = [
     ("audioinput", "built-in-mic", "MacBook Pro Microphone"),
     ("audioinput", "desk-mic", ""),
     ("audiooutput", "built-in-speaker", "MacBook Pro Speakers"),
     ("audiooutput", "desk-speaker", "Desk speakers"),
 ];
 
-fn open_devices(app: &mut AppHarness) {
+pub(super) fn open_devices(app: &mut AppHarness) {
     open_aiden_live_settings(app);
     app.wait_until("Audio devices", |a| a.starting_with("button", "Audio devices").is_some());
     if app.role("combobox", "Live input device").is_none() {
@@ -22,7 +22,7 @@ fn open_devices(app: &mut AppHarness) {
     app.wait_until("the device fields", |a| a.role("combobox", "Live input device").is_some());
 }
 
-fn choose(app: &mut AppHarness, direction: &str, name: &str) {
+pub(super) fn choose(app: &mut AppHarness, direction: &str, name: &str) {
     let select = format!("live-audio-{direction}-select");
     reveal(app, &select);
     app.click_key(&select);
@@ -171,14 +171,8 @@ fn live_hears_and_speaks_through_the_chosen_devices_and_no_others() {
     assert!(app.live_audio.played().iter().all(|speaker| speaker.as_deref() == Some("desk-speaker")));
 }
 
-/// The app's own session service and audio, from the button to Google's socket.
-#[test]
-fn a_session_over_the_apps_own_service_uses_the_chosen_microphone_and_is_counted() {
-    let _seams = aiden_e2e::hold_process_seams();
-    aiden_desktop::providers::services::install_memory_keyring_for_test();
-    let mut app = AppHarness::launch(reporting(Options::default().with_workspace("Live E2E")));
-    app.finish_lm_studio_onboarding();
-    app.live_audio.plug_in(&DESK);
+/// The app's own session service over a socket that only looks like Google's.
+pub(super) fn connect_to_google(app: &mut AppHarness) -> FakeGeminiLive {
     let google = FakeGeminiLive::for_conversation();
     let connector = google.connector();
     app.h.update(|app, _| {
@@ -190,9 +184,11 @@ fn a_session_over_the_apps_own_service_uses_the_chosen_microphone_and_is_counted
         seams.get_microphone_status = Arc::new(|| Box::pin(async { Ok("granted".to_owned()) }));
         app.live.install_seams_for_test(seams);
     });
-    open_devices(&mut app);
-    choose(&mut app, "input", "Microphone 2");
-    app.click_button("Back to app");
+    google
+}
+
+/// Starts Live from the composer and waits until it listens.
+pub(super) fn start_live(app: &mut AppHarness) {
     app.wait_until("Live ready", |a| a.state().live.controller.view().available);
     app.advance_clock(500);
     app.wait_until("the composer Live button", |a| a.h.by_key("composer-live-button").is_some());
@@ -201,6 +197,21 @@ fn a_session_over_the_apps_own_service_uses_the_chosen_microphone_and_is_counted
     app.wait_until("the Live setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
     app.click_button("Start Live");
     app.wait_until("Live listens", |a| a.state().live.controller.view().microphone_active);
+}
+
+/// The app's own session service and audio, from the button to Google's socket.
+#[test]
+fn a_session_over_the_apps_own_service_uses_the_chosen_microphone_and_is_counted() {
+    let _seams = aiden_e2e::hold_process_seams();
+    aiden_desktop::providers::services::install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(reporting(Options::default().with_workspace("Live E2E")));
+    app.finish_lm_studio_onboarding();
+    app.live_audio.plug_in(&DESK);
+    let google = connect_to_google(&mut app);
+    open_devices(&mut app);
+    choose(&mut app, "input", "Microphone 2");
+    app.click_button("Back to app");
+    start_live(&mut app);
     assert_eq!(app.live_audio.recorded(), [Some("desk-mic".to_owned())]);
     app.wait_until("the session is counted", |a| reported(a, "voice_used").len() == 1);
     let counted = reported(&app, "voice_used").remove(0);

@@ -1,14 +1,9 @@
 //! `Markdown` / `MarkdownInline` (`renderer/components/markdown.tsx`): chat Markdown on
 //! `rune_kit::Markdown`, with Aiden's code frame, highlighter, link routing and image consent.
 //!
-//! Math (master plan 8.3): the host hands every message one shared [`MathTypesetter`]. While it
-//! is unloaded the document shows `$…$` as typed; after [`ChatMarkdown::math`] is given a loaded
-//! engine each `$…$`/`$$…$$` is replaced with its typeset text before Markdown parses it, so the
-//! transcript view never sees the TeX source. Once loaded, a re-parse reuses the cached formulas
-//! and a streaming document leaves its trailing partial formula out of the cache.
+//! Formulas (master plan 8.3) are the kit's: [`crate::math`] says which `$…$` and `$$…$$` are one.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -22,7 +17,6 @@ use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
 use crate::highlight::{highlight_fence_packed, highlight_grammar_packed, resolve_highlight_language_for_path};
 use crate::images::{ImageRef, Inline, Segment, segment};
 use crate::margins;
-use crate::math::MathTypesetter;
 use crate::mermaid::{self, DiagramAction, diagram_title};
 use crate::strings::{EXTERNAL_IMAGE, LOAD_IMAGE, LOADING_IMAGE};
 use crate::theme::MarkdownTheme;
@@ -78,8 +72,6 @@ pub struct ChatMarkdown<S> {
     copied: Option<usize>,
     images: Rc<dyn Fn(&str) -> ImageView>,
     svg: Rc<dyn Fn(&str) -> SvgDrawing>,
-    /// The host's shared math engine; an unloaded one leaves `$…$` as typed.
-    math: Rc<RefCell<MathTypesetter>>,
     on_event: EventFn<S>,
 }
 
@@ -123,7 +115,6 @@ impl<S: 'static> ChatMarkdown<S> {
             copied: None,
             images: Rc::new(|_| ImageView::default()),
             svg: Rc::new(|_| SvgDrawing::Pending),
-            math: Rc::new(RefCell::new(MathTypesetter::new())),
             on_event: Rc::new(|_, _, _| {}),
         }
     }
@@ -178,13 +169,6 @@ impl<S: 'static> ChatMarkdown<S> {
         self
     }
 
-    /// The chat's shared math engine (`subscribeMarkdownMath`'s module engine in TS). A loaded
-    /// engine typesets every formula in this document and caches it for the next parse.
-    pub fn math(mut self, engine: Rc<RefCell<MathTypesetter>>) -> Self {
-        self.math = engine;
-        self
-    }
-
     /// Where reader actions go.
     pub fn on_event(mut self, f: impl Fn(&mut S, MarkdownEvent, &mut Tx) + 'static) -> Self {
         self.on_event = Rc::new(f);
@@ -192,19 +176,12 @@ impl<S: 'static> ChatMarkdown<S> {
     }
 
     fn markdown(&self, src: String, fence_offset: usize, theme: &MarkdownTheme, part: &str) -> El {
-        // `markdownMathPlugins`: a loaded engine replaces each formula with its typeset output
-        // before Markdown parses the document; plain text passes through untouched.
-        // A reply without `$` (most of them) skips the engine and keeps its own buffer, so a view
-        // build never copies plain text; formulas are cached, so only new ones typeset.
-        let src = if crate::math::content_may_contain_math(&src) && self.math.borrow().is_loaded() {
-            self.math.borrow_mut().render_content(&src, self.streaming)
-        } else {
-            src
-        };
-        let src = match crate::math::without_kit_math(&src) {
+        let dollars = crate::math::content_may_contain_math(&src);
+        let src = match crate::math::kit_source(&src, self.streaming) {
             Cow::Borrowed(_) => src,
-            Cow::Owned(plain) => plain,
+            Cow::Owned(prepared) => prepared,
         };
+        let formulas = crate::math::renderers(&src, dollars);
         let mut style = theme
             .style()
             .code_block(aiden_ui::pal::CLEAR, aiden_ui::pal::CLEAR)
@@ -220,6 +197,7 @@ impl<S: 'static> ChatMarkdown<S> {
         let on_link_menu = self.on_event.clone();
         let mut md = Markdown::new(src)
             .style(style.clone())
+            .math_allow_suffix(true)
             .streaming(self.streaming)
             .streaming_motion(!theme.reduced_motion)
             .highlighter(aiden_highlighter())
@@ -231,6 +209,9 @@ impl<S: 'static> ChatMarkdown<S> {
                 let at = (at.x.round() as i32, at.y.round() as i32);
                 on_link_menu(s, MarkdownEvent::LinkContextMenu { url: url.to_owned(), at }, tx)
             });
+        if let Some(formulas) = formulas {
+            md = md.renderers(formulas);
+        }
         if self.streaming && !theme.reduced_motion {
             md = md.reveal(REVEAL_WORD_FADE);
         }
@@ -390,6 +371,8 @@ impl<S: 'static> ChatMarkdown<S> {
             match seg {
                 Segment::Markdown(src) => {
                     let (n, top, bottom) = margins::scan(&src);
+                    // The kit counts a `$$` block as a code block; every `$$` may open one.
+                    let n = n + src.matches("$$").count();
                     let part = if i == 0 { String::new() } else { format!("-part-{i}") };
                     let mut rendered = self.markdown(src, fences, theme, &part);
                     if !self.inline {
@@ -434,7 +417,6 @@ impl<S: 'static> ChatMarkdown<S> {
             copied: self.copied,
             images: self.images.clone(),
             svg: self.svg.clone(),
-            math: self.math.clone(),
             on_event: self.on_event.clone(),
         }
     }

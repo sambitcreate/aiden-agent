@@ -551,9 +551,8 @@ pub struct App {
     pub transcript_ui: TranscriptUi,
     /// Queued `/copy` / `/export` and the one-export-at-a-time gate (`chat_copy_export`).
     pub chat_copy_export: crate::chat_copy_export::ChatCopyExportState,
-    /// The chat's shared math engine (`renderer/lib/markdown-math.ts`): loaded at launch, so
-    /// every reply's Markdown typesets formulas and a re-parse reuses its formula cache.
-    pub markdown_math: std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
+    /// Wakes the window when formulas of its chats are typeset (`renderer/lib/markdown-math.ts`).
+    markdown_math: aiden_markdown::math::Client,
     /// NOTE Gate-e2e2: fixed-period `poll` wakes, one pending deadline per source (an idle
     /// window stops polling every frame once a turn ends).
     pub periodic_wakes: crate::periodic_wake::PeriodicWakes,
@@ -1588,11 +1587,7 @@ impl App {
             top: TopBarData::default(),
             transcript_ui: TranscriptUi::default(),
             chat_copy_export: crate::chat_copy_export::ChatCopyExportState::default(),
-            markdown_math: {
-                let engine = std::rc::Rc::new(std::cell::RefCell::new(aiden_markdown::math::MathTypesetter::new()));
-                engine.borrow_mut().load();
-                engine
-            },
+            markdown_math: aiden_markdown::math::Client::default(),
             periodic_wakes: Default::default(),
             transcript: TranscriptSnapshot::default(),
             transcript_find_rev: 0,
@@ -1870,6 +1865,7 @@ impl App {
 
     /// `AppSpec::setup`: the tokio runtime and the generation service, woken through `waker`.
     pub fn start(&mut self, waker: rune::Waker) {
+        self.markdown_math.set_waker(waker.clone());
         self.services.wake.set(waker);
         // `applyShortcutFromSettings` runs once at startup: legacy keys migrate, the canonical
         // document is persisted, and the global registrations reconcile (v0.1 registers none).
@@ -4224,7 +4220,7 @@ pub fn owner() -> GenerationOwner {
 
 /// `AppSpec::poll`: drains background events, expires toasts, ticks the approval tint.
 pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
-    let mut changed = crate::navigation_queue::poll(s, tx);
+    let mut changed = crate::navigation_queue::poll(s, tx) | s.markdown_math.changed();
     // A focused workspace tool that lost its availability (folder access off) hands focus to
     // its neighbour before the frame that paints it leaving (`handOffFocus`).
     if let Some(focused) = s.shell.top_bar_focused_tool.clone()
