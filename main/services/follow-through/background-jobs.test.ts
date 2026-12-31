@@ -10,6 +10,7 @@ import test from "node:test";
 import {
   BackgroundJobLimitError,
   BackgroundJobs,
+  defaultMarkedProcesses,
   defaultProcessGroupMembers,
   defaultProcessStartTime,
   describeJobEnd,
@@ -1869,5 +1870,59 @@ test(
       jobs: Array<{ id: string; pid: number }>;
     };
     assert.ok(ledger.jobs.some((entry) => entry.id === id && entry.pid === child.pid));
+  },
+);
+
+test(
+  "defaultMarkedProcesses on Linux finds exact marked child processes and skips partial matches or self",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const markerValue = `job_marked_${process.pid}_${Date.now()}`;
+    const entry = `AIDEN_BACKGROUND_JOB=${markerValue}`;
+    const spawnSleeper = (env: NodeJS.ProcessEnv) =>
+      spawn(
+        process.execPath,
+        ["-e", "process.stdout.write('ok\\n'); setInterval(() => {}, 60000)"],
+        {
+          stdio: ["ignore", "pipe", "ignore"],
+          env,
+        },
+      );
+    const exactA = spawnSleeper({ ...process.env, AIDEN_BACKGROUND_JOB: markerValue });
+    const exactB = spawnSleeper({ ...process.env, AIDEN_BACKGROUND_JOB: markerValue });
+    const partialMatch = spawnSleeper({
+      ...process.env,
+      OTHER_VAR: `prefix_${entry}_suffix`,
+    });
+    const children = [exactA, exactB, partialMatch];
+    t.after(async () => {
+      for (const child of children) child.kill("SIGKILL");
+      await Promise.all(
+        children.map(
+          (child) =>
+            new Promise<void>((resolve) => {
+              if (child.exitCode !== null || child.signalCode !== null) resolve();
+              else child.once("exit", () => resolve());
+            }),
+        ),
+      );
+    });
+    await Promise.all(
+      children.map(
+        (child) =>
+          new Promise<void>((resolve, reject) => {
+            child.stdout!.once("data", () => resolve());
+            child.once("error", reject);
+            child.once("exit", (code) => reject(new Error(`sleeper exited early: ${code}`)));
+          }),
+      ),
+    );
+    const found = await defaultMarkedProcesses(entry);
+    assert.deepEqual(
+      [...found].sort((a, b) => a - b),
+      [exactA.pid!, exactB.pid!].sort((a, b) => a - b),
+    );
+    assert.equal(found.includes(partialMatch.pid!), false);
+    assert.equal(found.includes(process.pid), false);
   },
 );
