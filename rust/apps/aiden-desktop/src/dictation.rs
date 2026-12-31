@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_core::Clock;
-use aiden_feature_voice::pill::{DictationPillStage, DictationPillState, SavedAudioRetry};
+use aiden_feature_voice::pill::{DictationPillStage, DictationPillState};
 use aiden_json::{Object, Value};
 use aiden_theme::pill_appearance::PillAppearanceSync;
 use aiden_theme::{AppearanceConfig, SystemAppearance};
@@ -1014,8 +1014,6 @@ struct HeldCapture {
 }
 
 pub use aiden_voice::gemini_recorded_retry::{GEMINI_RECORDED_RETRY_DESCRIPTION, GEMINI_RECORDED_RETRY_TITLE};
-/// The pill's `fallback-consent` line.
-const PILL_RECORDED_RETRY: &str = "Retry saved audio? May cost more.";
 
 type LiveInvalidationListener = Box<dyn FnOnce() + Send>;
 type LiveInvalidationEntry = (usize, LiveInvalidationListener);
@@ -2899,24 +2897,6 @@ fn spawn_pill_transcription(
     });
 }
 
-fn pill_stage(payload: &DictationStatePayload) -> Option<DictationPillStage> {
-    Some(match payload.state.as_str() {
-        "recording" => DictationPillStage::Listening { preview: String::new() },
-        "stopping" | "finalizing" | "fallback" => DictationPillStage::Transcribing,
-        // Retry sends the saved recording, the close button cancels.
-        "fallback-consent" => DictationPillStage::Error { message: PILL_RECORDED_RETRY.to_owned(), retryable: true },
-        "delivering" => DictationPillStage::Cleaning,
-        "pasted" => DictationPillStage::Done { label: "Pasted".to_owned() },
-        "copied" => DictationPillStage::Copied { reason: payload.reason, message: payload.message.clone() },
-        "error" => DictationPillStage::Error {
-            message: payload.message.clone().unwrap_or_else(|| "Dictation failed.".to_owned()),
-            retryable: payload.retryable,
-        },
-        "cancelled" => DictationPillStage::Idle,
-        _ => return None,
-    })
-}
-
 /// Applies the coordinator's broadcasts: recorder start/stop, pill state, pill visibility.
 fn apply_effects(s: &mut App) {
     loop {
@@ -2965,19 +2945,7 @@ fn apply_effects(s: &mut App) {
                 }
                 _ => {}
             }
-            if let Some(stage) = pill_stage(&payload) {
-                s.dictation_pill.saved_to_history = payload.saved_to_history;
-                s.dictation_pill.saved_audio = match payload.state.as_str() {
-                    "fallback-consent" => SavedAudioRetry::Asked,
-                    "fallback" => SavedAudioRetry::Running,
-                    _ => SavedAudioRetry::No,
-                };
-                if payload.state == "recording" {
-                    s.dictation_pill.hint = payload.message.clone().unwrap_or_default();
-                    s.dictation_pill.elapsed_seconds = 0;
-                }
-                s.dictation_pill.stage = stage;
-            }
+            pill_window::show_state(&mut s.dictation_pill, &payload);
         }
     }
     // Cancelled, timed out or replaced: the coordinator no longer waits for this transcription.

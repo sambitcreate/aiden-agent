@@ -2,13 +2,20 @@
 
 use std::sync::Arc;
 
-use super::{PILL_HEIGHT, PILL_WIDTH, PILL_WINDOW_KEY, PillAppearanceSync, PillBridge, PillCommand};
+use aiden_feature_voice::pill::{DictationPillStage, DictationPillState, SavedAudioRetry};
+
+use super::{
+    DictationStatePayload, PILL_HEIGHT, PILL_WIDTH, PILL_WINDOW_KEY, PillAppearanceSync, PillBridge, PillCommand,
+};
 
 /// The pill window's title. Hyprland's window rules match it.
 const PILL_WINDOW_TITLE: &str = "Aiden Dictation";
 
 /// `PILL_FONT_MIN_PX` and `PILL_FONT_MAX_PX`.
 const PILL_FONT_PX: (f32, f32) = (12.0, 15.0);
+
+/// The pill's `fallback-consent` line.
+const PILL_RECORDED_RETRY: &str = "Retry saved audio? May cost more.";
 
 /// The pill window's state: a mirror of the main app's [`DictationPillState`].
 pub struct PillWindow {
@@ -64,4 +71,39 @@ fn pill_view(w: &PillWindow, cx: &mut rune::Cx<PillWindow>) -> rune::El {
         &look.p,
         &look.t,
     )
+}
+
+fn pill_stage(payload: &DictationStatePayload) -> Option<DictationPillStage> {
+    Some(match payload.state.as_str() {
+        "recording" => DictationPillStage::Listening { preview: String::new() },
+        "stopping" | "finalizing" | "fallback" => DictationPillStage::Transcribing,
+        // Retry sends the saved recording, the close button cancels.
+        "fallback-consent" => DictationPillStage::Error { message: PILL_RECORDED_RETRY.to_owned(), retryable: true },
+        "delivering" => DictationPillStage::Cleaning,
+        "pasted" => DictationPillStage::Done { label: "Pasted".to_owned() },
+        "copied" => DictationPillStage::Copied { reason: payload.reason, message: payload.message.clone() },
+        "error" => DictationPillStage::Error {
+            message: payload.message.clone().unwrap_or_else(|| "Dictation failed.".to_owned()),
+            retryable: payload.retryable,
+        },
+        "cancelled" => DictationPillStage::Idle,
+        _ => return None,
+    })
+}
+
+/// The pill says what the coordinator reported.
+pub(super) fn show_state(pill: &mut DictationPillState, payload: &DictationStatePayload) {
+    if let Some(stage) = pill_stage(payload) {
+        pill.saved_to_history = payload.saved_to_history;
+        pill.saved_audio = match payload.state.as_str() {
+            "fallback-consent" => SavedAudioRetry::Asked,
+            "fallback" => SavedAudioRetry::Running,
+            _ => SavedAudioRetry::No,
+        };
+        if payload.state == "recording" {
+            pill.hint = payload.message.clone().unwrap_or_default();
+            pill.elapsed_seconds = 0;
+        }
+        pill.stage = stage;
+    }
 }
