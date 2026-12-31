@@ -127,6 +127,8 @@ const RECORDER_STOP_GRACE: Duration = Duration::from_secs(1);
 
 /// `DEVICE_STREAM_RETRY_DELAY_MS`: the pause before a dropped or refused stream is opened again.
 const STREAM_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// How often in a row a device's log or its foreground app may fail to connect before it ends.
+const FEED_ATTEMPTS: u32 = 3;
 
 /// `(host_id, device_id)`.
 type SessionKey = (String, String);
@@ -1629,6 +1631,8 @@ impl DesktopDevicesState {
     }
 
     fn unmount_3d_viewer(&mut self) {
+        // A finger that is still down is lifted on the device (`interactionRef.current?.end()`).
+        self.cancel_3d_input();
         let Some((key, viewer)) = self.viewer_3d.take() else { return };
         self.panel_frames.clear();
         if viewer.is_duo() {
@@ -2658,6 +2662,8 @@ fn spawn_feed_worker(
 ) {
     std::thread::spawn(move || {
         let stopped = || stop.load(Ordering::SeqCst) || mailbox.closing.load(Ordering::SeqCst);
+        // One refused or broken connection is tried again; the feed ends when that keeps happening.
+        let mut failures = 0;
         while !stopped() {
             let now = SystemClock::new().now_ms();
             let mint_service = Arc::clone(&service);
@@ -2685,6 +2691,11 @@ fn spawn_feed_worker(
             if conn.status != 200 {
                 let failed = conn.status != 204;
                 conn.close();
+                failures += 1;
+                if failed && failures < FEED_ATTEMPTS {
+                    std::thread::park_timeout(STREAM_RETRY_DELAY);
+                    continue;
+                }
                 mailbox.post(|updates| updates.feed_ended.push((key.clone(), event_log, failed)));
                 return;
             }
@@ -2694,6 +2705,7 @@ fn spawn_feed_worker(
                     Ok(Some(0)) => std::thread::park_timeout(Duration::from_millis(20)),
                     Ok(Some(read)) => {
                         if read > 0 {
+                            failures = 0;
                             let chunk = buf[..read].to_vec();
                             let chunk_key = key.clone();
                             mailbox.post(move |updates| {
@@ -2709,8 +2721,13 @@ fn spawn_feed_worker(
                     }
                     Ok(None) => break,
                     Err(_) => {
+                        failures += 1;
+                        if failures < FEED_ATTEMPTS {
+                            break;
+                        }
+                        conn.close();
                         mailbox.post(|updates| updates.feed_ended.push((key.clone(), event_log, true)));
-                        break;
+                        return;
                     }
                 }
             }

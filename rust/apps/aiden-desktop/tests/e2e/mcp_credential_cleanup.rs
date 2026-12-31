@@ -185,3 +185,37 @@ fn removing_a_connector_through_settings_leaves_no_journal_behind() {
         "a committed removal does not leave a journal that could clear a future server's credentials"
     );
 }
+
+/// `cleanupRetiredMcpServerCredentials`: a saved SSE server is dropped when the config is read, and
+/// its sign-in and sealed values go with it. A server that is still configured keeps its own.
+#[test]
+fn the_sign_in_of_a_retired_sse_connector_leaves_secure_storage_at_the_next_launch() {
+    let server = server();
+    let mut kept = self::server();
+    kept.id = "custom-kept".to_owned();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    save_servers(&app, &[server.clone(), kept.clone()]);
+    seed_credentials(&app, &server);
+    seed_credentials(&app, &kept);
+
+    let config = app.paths().config_dir.join("config.json");
+    let mut app = app.relaunch_with(move |_| {
+        let mut doc = aiden_json::parse(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let servers = doc.as_object_mut().and_then(|obj| obj.get_mut("mcpServers")).and_then(Value::as_array_mut);
+        let saved =
+            servers.unwrap().iter_mut().find(|entry| entry.get("id").and_then(Value::as_str) == Some(SERVER_ID));
+        saved.and_then(Value::as_object_mut).unwrap().insert("transport", Value::from("sse"));
+        std::fs::write(&config, aiden_json::to_string_pretty(&doc)).unwrap();
+    });
+    let held = |app: &AppHarness| {
+        let key_store = &app.state().services.provider_services.key_store;
+        app.state().services.mcp.oauth().expect("installed").sign_in_state(&server).has_session
+            || key_store.get_key_strict(&mcp_provider_grant_key(SERVER_ID)).unwrap().is_some()
+            || key_store.get_key_strict(&mcp_field_secret_id(SERVER_ID)).unwrap().is_some()
+    };
+    app.wait_until("the retired connector's credentials to go", |a| !held(a));
+    assert!(credentials_present(&app, &kept));
+    let ids: Vec<String> = app.state().services.mcp.configured_servers().into_iter().map(|server| server.id).collect();
+    assert_eq!(ids, ["custom-kept"]);
+}

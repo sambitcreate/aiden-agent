@@ -306,13 +306,13 @@ fn ensure_private_health_directory(directory: &Path) -> std::io::Result<()> {
 }
 
 /// `readHealthFile`: owner-only, single-link, never a link, chmod 0600 on the way in.
-fn read_health_file(file: &Path) -> std::io::Result<String> {
+fn read_health_file(file: &Path) -> std::io::Result<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(file)?;
     if !owned_regular_file(&metadata) {
         return Err(std::io::Error::other("Invalid diagnostic health file."));
     }
     set_mode(file, 0o600)?;
-    std::fs::read_to_string(file)
+    std::fs::read(file)
 }
 
 /// `ensurePrivateHealthDirectory` then a new 0600 temporary in the same directory, written,
@@ -358,17 +358,20 @@ fn publish(shared: &Shared, target: &Path, snapshot: &[u8]) -> std::io::Result<(
 }
 
 impl DiagnosticHealth {
-    /// `initDiagnosticHealth`: a corrupt, unreadable or unsafe file fails closed to empty and
-    /// turns persistence off; a missing file starts empty and writable.
+    /// `initDiagnosticHealth`: an unreadable or unsafe file fails closed to empty and turns
+    /// persistence off; a missing file, or a regular one a power loss left empty or damaged,
+    /// starts empty and writable.
     pub fn open(options: HealthOptions) -> Self {
         let (target, database, persistence_failed) = if options.enabled {
             match ensure_private_health_directory(options.target.parent().unwrap_or_else(|| Path::new("."))) {
                 Err(_) => (None, empty_database(), true),
                 Ok(()) => match read_health_file(&options.target) {
-                    Ok(text) => match aiden_json::parse(&text) {
-                        Ok(value) => (Some(options.target.clone()), normalize_diagnostic_health(&value), false),
-                        Err(_) => (None, empty_database(), true),
-                    },
+                    Ok(bytes) => {
+                        let saved = aiden_json::parse(&String::from_utf8_lossy(&bytes));
+                        let database =
+                            saved.map_or_else(|_| empty_database(), |value| normalize_diagnostic_health(&value));
+                        (Some(options.target.clone()), database, false)
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         (Some(options.target.clone()), empty_database(), false)
                     }

@@ -652,6 +652,31 @@ fn design_mode_puts_the_chat_beside_a_canvas_stays_with_its_chat_and_gives_the_p
     });
 }
 
+/// rust-only (`readSidebarCollapsedByDesign`, `design-layout.tsx:434`): Aiden quit while design mode
+/// had the sidebar closed, so the next start, which is not in design mode, has it open again.
+#[test]
+fn a_sidebar_design_mode_closed_is_open_at_the_next_start() {
+    let mut app = open_two_chats();
+    open_sidebar_chat(&mut app, NOTES_CHAT);
+    set_display_width(&mut app, 1000);
+    set_window_width(&mut app, 800.0);
+    app.wait_until("the sidebar", |a| a.button("Hide sidebar").is_some());
+    app.click_button("Design mode");
+    wait_for_layout(&mut app, "split");
+    assert!(app.button("Show sidebar").is_some());
+    // The newest chat opens at a start, and design mode is off there.
+    let mut app = app.relaunch();
+    app.wait_until("the other chat", |a| a.role("heading", DESIGN_CHAT).is_some());
+    assert_eq!(layout(&app), "off");
+    app.wait_until("the sidebar at the next start", |a| a.button("Hide sidebar").is_some());
+    // A sidebar the person closed stays closed.
+    app.click_button("Hide sidebar");
+    app.wait_until("the closed sidebar", |a| a.button("Show sidebar").is_some());
+    let mut app = app.relaunch();
+    settle(&mut app);
+    assert!(app.button("Show sidebar").is_some());
+}
+
 /// ts: design mode fits narrow windows: split beside the sidebar, stacked below 680 px, and resizes only for a person
 #[test]
 fn design_mode_fits_narrow_windows_and_resizes_only_for_a_person() {

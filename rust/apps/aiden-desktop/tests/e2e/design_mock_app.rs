@@ -310,6 +310,25 @@ fn not_now_writes_nothing_and_only_the_person_asks_again() {
     assert!(!in_workspace(&app, "design-app").exists());
 }
 
+/// rust-only (`preferKeptView: true`, `design-canvas/main.ts:521`): the home frame lands on the page the
+/// person went to while the card waited
+#[test]
+fn the_home_frame_lands_on_the_page_shown_when_the_card_is_answered() {
+    let mut app = linked(&[]);
+    seed(&app, "design-mock-empty");
+    open_design_chat(&mut app, DESIGN_CHAT);
+    wait_chip(&mut app, "Connect", 20_000);
+    choose(&mut app, ADD);
+    let card = wait_scaffold_card(&mut app, STARTER_QUESTION);
+    app.click_button("Page: Page 1");
+    app.click_role("menuitem", "New page");
+    app.wait_until("the second page", |a| a.button("Page: Page 2").is_some());
+    app.advance_clock(1_500);
+    press_button(&mut app, &card, "Add design app");
+    let home = only_frame(&mut app, "/");
+    assert_ne!(field(&home, "pageId"), Some("page-1"), "{home:?}");
+}
+
 /// `gate: workspaceMutationGate` (`design-canvas/main.ts:453`): nothing is written into a workspace
 /// that is being changed or deleted.
 #[test]

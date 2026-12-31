@@ -1132,7 +1132,7 @@ async fn undoing_delete_of_moved_chat_page_does_not_restore_named_for() {
             let asked_c = Arc::clone(&asked_c);
             Box::pin(async move {
                 asked_c.lock().unwrap().push((chat_id.clone(), ws_id));
-                chat_id != "A"
+                Ok(chat_id != "A")
             })
         })),
     });
@@ -1171,6 +1171,41 @@ async fn undoing_delete_of_moved_chat_page_does_not_restore_named_for() {
     assert!(asked.lock().unwrap().iter().any(|(c, w)| c == "A" && w == "ws-1"));
 }
 
+/// rust-only (`designChatIsLive` throws, `main/services/design-canvas/main.ts:118`): an undo while the chats cannot be
+/// read fails, so the page's chat is not taken for a deleted one
+#[tokio::test]
+async fn an_undo_while_the_chats_cannot_be_read_fails_and_keeps_the_claim() {
+    let (_dir, root) = temp_root();
+    let store = Arc::new(DesignCanvasStore::for_root(&root));
+    let readable = Arc::new(AtomicBool::new(false));
+    let readable_c = Arc::clone(&readable);
+    let chats = DesignChatCanvases::new(DesignChatCanvasesOptions {
+        store: Arc::clone(&store) as Arc<dyn ChatCanvasesStoreBackend>,
+        workspace_id_of: Arc::new(|_| Box::pin(async { Some("ws-1".to_owned()) })),
+        workspace_exists: None,
+        chat_is_live: Some(Arc::new(move |_, _| {
+            let readable = readable_c.load(Ordering::SeqCst);
+            Box::pin(async move { if readable { Ok(true) } else { Err("The chats could not be read.".to_owned()) } })
+        })),
+    });
+    let before = store
+        .update(
+            "ws-1",
+            |current| add_chat_page(&current, "A", "Landing", "pa", None, None).unwrap(),
+            UpdateOptions::default(),
+        )
+        .await
+        .unwrap();
+    chats.save("chat-x", &delete_page(&before, "pa"), before.revision, ChatSaveOptions::default()).await.unwrap();
+    let revision = store.get("ws-1").await.unwrap().revision;
+
+    assert!(chats.save("chat-x", &before, revision, ChatSaveOptions::default()).await.is_err());
+    readable.store(true, Ordering::SeqCst);
+    chats.save("chat-x", &before, revision, ChatSaveOptions::default()).await.unwrap();
+    let stored = store.get("ws-1").await.unwrap();
+    assert_eq!(stored.pages.iter().find(|p| p.id == "pa").unwrap().named_for.as_deref(), Some("A"));
+}
+
 /// ts: a save that brings back no page made for a chat asks about no chat's liveness
 #[tokio::test]
 async fn save_restoring_no_named_page_asks_no_liveness() {
@@ -1184,7 +1219,7 @@ async fn save_restoring_no_named_page_asks_no_liveness() {
         workspace_exists: None,
         chat_is_live: Some(Arc::new(move |_, _| {
             asked_c.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { true })
+            Box::pin(async { Ok(true) })
         })),
     });
     let named = store
@@ -1217,7 +1252,7 @@ async fn chat_moving_while_undo_waits_does_not_get_named_for_back() {
         workspace_exists: None,
         chat_is_live: Some(Arc::new(move |cid, _| {
             let live_c = Arc::clone(&live_c);
-            Box::pin(async move { live_c.lock().unwrap().contains(&cid) })
+            Box::pin(async move { Ok(live_c.lock().unwrap().contains(&cid)) })
         })),
     }));
     let before = store

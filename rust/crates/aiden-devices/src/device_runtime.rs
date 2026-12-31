@@ -59,6 +59,8 @@ pub const SIMCTL_SHUTDOWN_TIMEOUT_MS: u64 = 60_000;
 pub const ANDROID_LIST_TIMEOUT_MS: u64 = 45_000;
 pub const ANDROID_SHUTDOWN_TIMEOUT_MS: u64 = 90_000;
 pub const SSH_STOP_BUDGET_MS: u64 = 5_000;
+/// The exit code of a command that was stopped at its time limit.
+pub const TIMED_OUT_EXIT: i32 = 124;
 pub const STREAMING_OFF: &str = "Set up simulator streaming first.";
 pub const AGENT_ACCESS_OFF: &str = "Agent access to simulators is off. Ask the user to allow it in the Simulator tab.";
 pub const SSH_IDLE_DETAIL: &str = "Not connected. Aiden connects only when you ask.";
@@ -210,7 +212,7 @@ impl DeviceProcessRunner for SystemProcessRunner {
         Ok(DeviceCommandResult {
             stdout: collect(stdout),
             stderr: collect(stderr),
-            code: if terminated { 124 } else { status.code().unwrap_or(124) },
+            code: if terminated { TIMED_OUT_EXIT } else { status.code().unwrap_or(TIMED_OUT_EXIT) },
         })
     }
 }
