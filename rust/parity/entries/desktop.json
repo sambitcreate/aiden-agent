@@ -362,8 +362,8 @@
     ],
     "reason": "Ports all five TS cases on AppHarness, including Antigravity agent runtime install/failure background focus (HarnessRuntimeSection wired to real AcpHarnessRegistry/AcpRuntimeManager in aiden-desktop). Plus three rust-only behaviours: custom connection key storage, built-in Pi credentials, and Agent Slider persistence.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "cb981cdd5e40d5864c1ccf452700f1037bef107ff26d7c7f9df8b4e92c6ca783"
+      "commit": "652f186cf9",
+      "sha256": "097a964ffd5d1530f383300bd9c51472a1b316a39cc6665f5dd7ce506cea6ea4"
     }
   },
   {

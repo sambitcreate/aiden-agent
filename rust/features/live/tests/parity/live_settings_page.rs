@@ -79,10 +79,13 @@ fn each_manage_button_names_its_row() {
     let page = AidenLiveSettingsPageState { computer_use_supported: true, ..Default::default() };
     let mut h = mount(page);
     click_key(&mut h, "aiden-live-readiness");
-    for (row, section) in
-        [("Google Live model", "providers"), ("Screen and Accessibility", "computerUse"), ("Global shortcut", "shortcut")]
-    {
-        let key = h.by_role("button", &format!("Manage {row}")).unwrap_or_else(|| panic!("no Manage {row}")).key().to_owned();
+    for (row, section) in [
+        ("Google Live model", "providers"),
+        ("Screen and Accessibility", "computerUse"),
+        ("Global shortcut", "shortcut"),
+    ] {
+        let key =
+            h.by_role("button", &format!("Manage {row}")).unwrap_or_else(|| panic!("no Manage {row}")).key().to_owned();
         click_key(&mut h, &key);
         assert_eq!(h.state().actions.last(), Some(&AidenLiveSettingsAction::Navigate(section.to_owned())));
     }

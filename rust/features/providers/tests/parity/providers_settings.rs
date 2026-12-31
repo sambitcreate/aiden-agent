@@ -94,7 +94,7 @@ fn connecting_an_anthropic_key_retries_rejection_then_updates_the_saved_connecti
     h.click_node(&validate);
     h.settle();
     answer_validation(&mut h);
-    assert!(h.by_role("button", "Manage").is_some(), "the saved connection is listed");
+    assert!(h.by_role("button", "Manage Anthropic").is_some(), "the saved connection is listed");
     assert!(!dialog_open(&h), "setup dialog should close");
     assert!(has_text(&h, "fixture-model"));
 }

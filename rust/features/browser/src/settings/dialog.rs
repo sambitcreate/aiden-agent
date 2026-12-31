@@ -16,7 +16,7 @@ use aiden_ui::components::settings::{
     Chrome, DisclosureVariant, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field, field_rows, field_set_with,
     settings_disclosure_with,
 };
-use aiden_ui::components::text::callout;
+use aiden_ui::components::text::callout_box;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, TextEdit, Tx, col, row, text};
@@ -177,7 +177,9 @@ pub fn browser_settings_dialog<H: BrowserHost>(host: &H, state: &BrowserState, v
     // `.browser-settings`: the dialog's own body scrolls it.
     let mut body = col().w_full().gap(20.0).py(4.0);
     if let Some(error) = &ui.error {
-        body = body.child(callout(error.clone(), None, Some(Tone::Red), &kit.p, &kit.t));
+        // `<Callout color="red" role="alert" className="text-small">`.
+        let words = text(error.clone()).font(kit.t.small).color(kit.p.status(Tone::Red).ink).min_w(0.0).wrap();
+        body = body.child(callout_box(Some(Tone::Red), &kit.p).role("alert").child(words));
     }
     body = body
         .child(new_tabs_set::<H>(ui, state, &mut popups, &kit))

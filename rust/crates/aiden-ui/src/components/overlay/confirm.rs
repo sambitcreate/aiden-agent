@@ -5,6 +5,7 @@
 use rune::{El, Tx, row, text};
 
 use super::{DialogActions, DialogState, dialog_footer_buttons};
+use crate::components::Handler;
 use crate::dialog_enter::{DialogEnterTarget, should_submit_dialog_on_enter};
 use crate::pal::{Pal, Tone};
 use crate::typo::Type;
@@ -66,8 +67,8 @@ pub(super) fn confirm_error(key: &str, state: &DialogState, p: &Pal, t: &Type) -
 pub struct SubmitOnEnter<S> {
     /// The focused text fields that keep a plain Enter: multi-line text, and a field that picks
     /// from a list. Cmd or Ctrl+Enter submits from those too.
-    pub keeps_enter: fn(&str) -> bool,
-    pub run: Box<dyn Fn(&mut S, &mut Tx)>,
+    keeps_enter: fn(&str) -> bool,
+    run: Handler<S>,
 }
 
 impl<S: 'static> SubmitOnEnter<S> {

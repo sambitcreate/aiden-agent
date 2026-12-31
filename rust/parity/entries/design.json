@@ -81,6 +81,21 @@
     ]
   },
   {
+    "ts": "renderer/components/ui-overlays.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/overlays.rs"
+    ],
+    "portedAgainst": {
+      "commit": "652f186cf9",
+      "sha256": "2f9d464c6ea91ccd8517d3239051cf681df70d9bf819cbebeed5497410b09ae7"
+    }
+  },
+  {
     "ts": "renderer/components/ui-primitives.test.tsx",
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
@@ -91,8 +106,8 @@
       "rust/crates/aiden-ui/tests/parity/ui_primitives.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "66c2e0663b0380d0cce70c96fd072905e7a7b02481fed2ef9efb8f6571bcb9da"
+      "commit": "652f186cf9",
+      "sha256": "9f4bc21450cad043cd57126d547a02d673577d97972ff885475f410ba05e4529"
     },
     "excludedCases": [
       {

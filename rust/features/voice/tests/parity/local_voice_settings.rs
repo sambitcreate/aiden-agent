@@ -103,7 +103,12 @@ fn choosing_a_model_in_the_manager_keeps_the_provider_choice_untouched() {
     let uses: Vec<String> = h
         .all_by_role("button")
         .into_iter()
-        .filter(|n| n.info.label.as_deref().is_some_and(|label| ["Use Parakeet TDT 0.6B v3", "Use Whisper Large v3 Turbo"].contains(&label)))
+        .filter(|n| {
+            n.info
+                .label
+                .as_deref()
+                .is_some_and(|label| ["Use Parakeet TDT 0.6B v3", "Use Whisper Large v3 Turbo"].contains(&label))
+        })
         .map(|n| n.key().to_owned())
         .collect();
     assert_eq!(uses.len(), 2, "one Use per installed model, named by it");

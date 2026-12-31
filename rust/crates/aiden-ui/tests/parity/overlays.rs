@@ -223,7 +223,7 @@ fn dialog_keeps_the_modal_open_clears_pending_state_and_shows_role_alert_when_as
     h.click("d-confirm");
     assert_eq!(h.state().confirms, 2);
     assert!(h.by_key(&confirm_error_key("d")).is_none(), "a retry clears the failure");
-    h.update(|s, tx| close(s, tx));
+    h.update(close);
     h.settle();
     assert!(h.by_role("dialog", "Rename").is_none());
 }
@@ -264,7 +264,7 @@ fn alert_dialog_keeps_async_confirmations_open_while_settling_shows_role_alert_o
     assert!(!off(&h, "d-confirm") && !off(&h, "d-cancel"));
     h.click("d-confirm");
     assert_eq!(h.state().confirms, 2);
-    h.update(|s, tx| close(s, tx));
+    h.update(close);
     h.settle();
     assert!(h.by_role("alertdialog", "Delete item?").is_none());
 }
