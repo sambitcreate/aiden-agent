@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copy for the Unified Inbox across connected computers, Catch Up, and its inline prompts. -->
+<resources>
+    <string name="unified_inbox_segment_needs_you_count">Needs you · %1$d</string>
+    <string name="unified_inbox_segment_running">Running</string>
+    <string name="unified_inbox_segment_recent">Recent</string>
+    <string name="unified_inbox_segment_done">Done</string>
+
+    <string name="unified_inbox_catch_up">Catch Up</string>
+    <string name="unified_inbox_catch_up_cd">Catch Up, %1$s</string>
+    <plurals name="unified_inbox_catch_up_count">
+        <item quantity="one">%1$d chat needs you</item>
+        <item quantity="other">%1$d chats need you</item>
+    </plurals>
+    <plurals name="unified_inbox_machines_count">
+        <item quantity="one">%1$d computer</item>
+        <item quantity="other">%1$d computers</item>
+    </plurals>
+    <string name="unified_inbox_offline">Offline</string>
+    <string name="unified_inbox_last_seen_running">Last seen running</string>
+    <string name="unified_inbox_bot_cd">Bot %1$s</string>
+    <plurals name="unified_inbox_bot_issues">
+        <item quantity="one">%1$d thing needs you</item>
+        <item quantity="other">%1$d things need you</item>
+    </plurals>
+    <string name="unified_inbox_section_done">Done</string>
+
+    <string name="unified_inbox_empty_needs_you_title">Nothing needs you</string>
+    <string name="unified_inbox_empty_needs_you_body">Approvals and questions show up here.</string>
+    <string name="unified_inbox_empty_running_title">Nothing running</string>
+    <string name="unified_inbox_empty_running_body">Chats that are working show up here.</string>
+    <string name="unified_inbox_empty_recent_title">No recent chats</string>
+    <string name="unified_inbox_empty_recent_body">Chats with news or activity show up here.</string>
+    <string name="unified_inbox_empty_done_title">Nothing marked Done</string>
+    <string name="unified_inbox_empty_done_body">Chats you mark Done stay here for a while.</string>
+    <string name="unified_inbox_empty_no_computers_title">No computers yet</string>
+    <string name="unified_inbox_empty_no_computers_body">Pair a computer to see its chats here.</string>
+    <string name="unified_inbox_add_computer">Add computer</string>
+
+    <string name="unified_inbox_catchup_finished_all_title">All caught up</string>
+    <string name="unified_inbox_catchup_finished_all_body">You’ve been through every chat that needed you.</string>
+    <string name="unified_inbox_catchup_finished_left_title">Catch Up closed</string>
+    <string name="unified_inbox_catchup_finished_left_body">Chats that still need you stay in Needs you.</string>
+    <string name="unified_inbox_catchup_finished_done">Back to Inbox</string>
+
+    <string name="unified_inbox_next">Next</string>
+    <string name="unified_inbox_next_hint">Opens the next chat that needs you</string>
+    <string name="inbox_catch_up_next_count">Next (%1$d)</string>
+    <plurals name="inbox_catch_up_next_count_cd">
+        <item quantity="one">Next in Catch Up, %1$d remaining</item>
+        <item quantity="other">Next in Catch Up, %1$d remaining</item>
+    </plurals>
+    <string name="inbox_catch_up_done_button">Done</string>
+    <string name="unified_inbox_discard_title">Discard attachments?</string>
+    <string name="unified_inbox_discard_message">They aren’t kept when you move to the next chat. Your message text is saved.</string>
+    <string name="unified_inbox_discard_confirm">Discard attachments</string>
+    <string name="unified_inbox_discard_stay">Stay</string>
+</resources>

@@ -80,7 +80,7 @@ function transcriptChanged(chatId: string): void {
 
 /** Why this chat cannot have a goal (`goalChatRefusal`). */
 async function eligibility(chatId: string): Promise<string | undefined> {
-  return goalChatRefusal(await chatStore.get(chatId));
+  return goalChatRefusal(await chatStore.getMeta(chatId));
 }
 
 /** What the round that just settled did: everything after the chat's last user message. */
@@ -244,9 +244,9 @@ export const goalLoop = new GoalLoop({
     lazyLlmLifecycleClient.isChatBusy(chatId) || noticeDelivery.hasPending(chatId),
   helperRunning: (chatId) => peekLoadedSubsystem("llmClient")?.chatHasLiveHelpers(chatId) ?? false,
   jobsRunning: (chatId) => backgroundJobs.list(chatId).some((job) => job.state === "running"),
-  roundActivity: async (chatId) => roundActivity(await chatStore.get(chatId)),
+  roundActivity: async (chatId) => chatStore.readWithImageReferencesReadOnly(chatId, roundActivity),
   fallbackContext: async (chatId) => {
-    const chat = await chatStore.get(chatId);
+    const chat = await chatStore.getMeta(chatId);
     if (!chat?.providerId || !chat.model) return undefined;
     return {
       ...(chat.workspaceId ? { workspaceId: chat.workspaceId } : {}),

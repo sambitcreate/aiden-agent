@@ -243,3 +243,57 @@ test("the menu bar learns which commands can run now, and its items run them", a
   assert.equal(found, 1);
   queryClient.clear();
 });
+
+test("Settings shows Composer shortcuts as editable rows, records bare Return, and offers one-click Replace on conflict", async () => {
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  installBotTestIpc({
+    "shortcut:get": () => ({ overrides, effective: effectiveBindings(overrides), global: [] }),
+    "shortcut:set-recording": () => ({
+      overrides,
+      effective: effectiveBindings(overrides),
+      global: [],
+    }),
+    "shortcut:set": (mutation: unknown) => {
+      overrides = applyKeybindingMutation(
+        overrides,
+        mutation as Parameters<typeof applyKeybindingMutation>[1],
+      );
+      return { overrides, effective: effectiveBindings(overrides), global: [] };
+    },
+  });
+  const queryClient = createBotTestQueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ShortcutSettings />
+    </QueryClientProvider>,
+  );
+
+  const composerHeading = await screen.findByRole("heading", { name: "Composer" });
+  const composerGroup = composerHeading.closest("section")!;
+  assert.ok(within(composerGroup).getByText("Send message"));
+  assert.ok(within(composerGroup).getByText("Insert new line"));
+  assert.ok(within(composerGroup).getByText("Alternate busy send"));
+
+  const builtInGroup = screen.getByRole("heading", { name: "Built-in keys" }).closest("section")!;
+  assert.equal(within(builtInGroup).queryByText("Send / new line"), null);
+
+  // Recording bare Return on Insert new line conflicts with Send message and offers Replace.
+  const newlineButton = within(composerGroup).getByRole("button", {
+    name: "Change shortcut for Insert new line",
+  });
+  fireEvent.click(newlineButton);
+  await screen.findByText(/Press Return or a modifier and key/u);
+  const activeRecorder = within(composerGroup).getByRole("button", {
+    name: "Recording shortcut for Insert new line",
+  });
+  fireEvent.keyDown(activeRecorder, { key: "Enter", code: "Enter" });
+
+  const replaceButton = await screen.findByRole("button", { name: "Replace existing shortcut" });
+  fireEvent.click(replaceButton);
+  await waitFor(() => assert.equal(effectiveBindings(overrides)["composer.newline"], "Return"));
+  assert.equal(effectiveBindings(overrides)["composer.submit"], null);
+  queryClient.clear();
+});

@@ -18,7 +18,7 @@ enum class AidenAnnotationTag {
 
 /** The inline spans the message renderer styles; the streaming splitter never seals inside one. */
 internal val aidenInlineMarkdownPattern by lazy {
-    Regex("""(\[[^\]\n]+\]\(\./[^)\n]+\))|(https?://[^\s\t\n]+)|(`[^`\n]+`)|(@\w+)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(_[^_]+_)|(~[^~]+~)""")
+    Regex("""(\[[^\]\n]+\]\([^)\n]+\))|(https?://[^\s\t\n]+)|(`[^`\n]+`)|(@\w+)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(_[^_]+_)|(~~[^~]+~~)|(~[^~]+~)""")
 }
 
 /**
@@ -42,10 +42,16 @@ fun buildAidenFormattedMessage(
             when {
                 raw.startsWith("[") && raw.contains("](") -> {
                     val separator = raw.indexOf("](")
-                    val reference = raw.substring(separator + 2, raw.length - 1)
-                    if (sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileLink.path(reference) != null) {
+                    val label = raw.substring(1, separator)
+                    val reference = raw.substring(separator + 2, raw.length - 1).trim()
+                    val opensWorkspaceFile =
+                        sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileLink.path(reference) != null
+                    val opensWebLink = reference.startsWith("https://", ignoreCase = true) ||
+                        reference.startsWith("http://", ignoreCase = true) ||
+                        reference.startsWith("mailto:", ignoreCase = true)
+                    if (opensWorkspaceFile || opensWebLink) {
                         val start = length
-                        append(raw.substring(1, separator))
+                        append(label)
                         addStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline), start, length)
                         addStringAnnotation(AidenAnnotationTag.LINK.name, reference, start, length)
                     } else append(raw)
@@ -94,6 +100,11 @@ fun buildAidenFormattedMessage(
                     val start = length
                     append(raw.removeSurrounding("_"))
                     addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
+                }
+                raw.startsWith("~~") && raw.endsWith("~~") -> {
+                    val start = length
+                    append(raw.removeSurrounding("~~"))
+                    addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, length)
                 }
                 raw.startsWith("~") && raw.endsWith("~") -> {
                     val start = length

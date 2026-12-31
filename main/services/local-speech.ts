@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { UtilityProcess } from "electron";
+import { getActiveCompileCacheDir } from "../compile-cache.js";
 import { localVoiceIdleUnloadMs } from "../../renderer/shared/dictation-preferences.js";
 import { effectiveLanguage } from "../../renderer/shared/voice-language.js";
 import { effectiveLocalModelId } from "../../renderer/shared/voice-provider.js";
@@ -126,9 +127,11 @@ async function forkSpeechWorker(): Promise<UtilityProcess> {
     throw new Error("Cannot find package 'electron'");
   }
   const entry = fileURLToPath(new URL("./local-speech-worker.js", import.meta.url));
+  const compileCacheDir = getActiveCompileCacheDir();
   return utilityProcess.fork(entry, [], {
     serviceName: "Aiden Voice Transcription",
     stdio: "pipe",
+    ...(compileCacheDir ? { env: { ...process.env, NODE_COMPILE_CACHE: compileCacheDir } } : {}),
   });
 }
 

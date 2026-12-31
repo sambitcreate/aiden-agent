@@ -51,6 +51,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteEventType
+import sbtbiswas.AidenOnTheGo.protocol.AidenSSEParserException
 import sbtbiswas.AidenOnTheGo.protocol.AidenSeamlessSyncWire
 import java.time.Instant
 import java.util.Base64
@@ -1889,8 +1890,7 @@ class AidenRemoteClientTest {
         val sent = AidenChatModelSelection(request.providerId, request.modelId, request.thinkingLevel)
         assertEquals(listOf("stop_2c3d4e5f"), slider.stops.filter { it.turnSelection == sent }.map { it.id })
 
-        // The phone sends that turn as the fixture spells it, level included. It doesn't hold
-        // `chat:agent-slider`, so it never asks the host to save the selection.
+        // The phone sends that turn as the fixture spells it, including saveSelection.
         val message = Json.parseToJsonElement(fixture.chat.getValue("messages").jsonArray[0].toString())
         server.enqueue(MockResponse().setResponseCode(202).setBody(
             """{"turnId":"turn_slider_01","streamId":"stream_slider_01","status":"running","message":$message}"""
@@ -1900,9 +1900,7 @@ class AidenRemoteClientTest {
         val turn = server.takeRequest()
         assertEquals("/api/aiden/v1/chats/$chatId/turns", turn.path)
         assertEquals(
-            kotlinx.serialization.json.JsonObject(
-                contractFixture().getValue("agentSlider").jsonObject.getValue("turnRequest").jsonObject - "saveSelection"
-            ),
+            contractFixture().getValue("agentSlider").jsonObject.getValue("turnRequest").jsonObject,
             Json.parseToJsonElement(turn.body.readUtf8())
         )
 
@@ -2006,7 +2004,7 @@ class AidenRemoteClientTest {
     }
 
     @Test
-    fun agentSliderCapabilityIsNotAskedForEvenFromAMacThatOffersIt() {
+    fun agentSliderCapabilityIsAskedForWhenOfferedAndMatchesTheSharedVocabulary() {
         val base = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.CHAT_WRITE)
         val offering = AidenServer(
             instanceId = "inst_66", name = "Mac", capabilities = base,
@@ -2017,13 +2015,16 @@ class AidenRemoteClientTest {
             endpoint = "https://aiden.test/api/aiden/v1", serverSpkiSha256 = "sha256/test",
             deviceCapabilities = base, serverCapabilities = base, createdAt = Instant.parse("2026-11-24T12:00:00Z")
         )
-        // Android turns don't carry the chat's own level yet, so saving them would move the chat
-        // off the stop chosen on the computer. The grant stays in the shared canonical vocabulary
-        // (store validation and parity with iOS) but the request builder never asks for it.
+        // Android's turns now carry saveSelection, so the advertised grant is requested.
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation).contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
         assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
-        assertFalse(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
-        assertFalse(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertTrue(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertTrue(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertEquals(
+            setOf(AidenRemoteCapability.PUSH_ALERTS),
+            AidenRemoteCapability.ANDROID_REQUEST_EXCLUSIONS
+        )
+        assertTrue(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.LIVE_VOICE))
     }
 
     @Test
@@ -2056,6 +2057,7 @@ class AidenRemoteClientTest {
             assertFalse(AidenRemoteCapability.V1_KNOWN.contains(capability))
             assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(capability))
             assertTrue(AidenRemoteCapability.PHONE_KNOWN.contains(capability))
+            assertTrue(AidenRemoteCapability.REQUESTABLE.contains(capability))
         }
 
         val inboxEvents = section.getValue("inboxEvents").jsonArray.map {
@@ -2371,6 +2373,73 @@ class AidenRemoteClientTest {
         assertTrue("expected InvalidResponse, got $mismatch", mismatch is AidenRemoteClientException.InvalidResponse)
         assertEquals(2, server.requestCount)
         server.takeRequest(5, TimeUnit.SECONDS)
+        Unit
+    }
+
+    @Test
+    fun scheduledTaskValidatesIdentifierAndResponseId(): Unit = runBlocking {
+        val rawFixture = contractFixture().getValue("scheduledTask").jsonObject
+        val rev = "rev_" + "r".repeat(43)
+        val rawTaskJson = kotlinx.serialization.json.JsonObject(rawFixture + ("revision" to JsonPrimitive(rev))).toString()
+
+        // Unsafe / traversal / empty IDs are rejected locally before touching the network.
+        for (badId in listOf("", ".", "..", "task/../../bad", "task id", "a".repeat(161))) {
+            val failure = runCatching { client.scheduledTask(badId) }.exceptionOrNull()
+            assertTrue("expected InvalidResponse for '$badId', got $failure", failure is AidenRemoteClientException.InvalidResponse)
+        }
+        assertEquals(0, server.requestCount)
+
+        // Mismatched id in response is refused.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rawTaskJson))
+        val mismatch = runCatching { client.scheduledTask("task_other_01") }.exceptionOrNull()
+        assertTrue("expected InvalidResponse on mismatched task id, got $mismatch", mismatch is AidenRemoteClientException.InvalidResponse)
+        assertEquals("/api/aiden/v1/scheduled-tasks/task_other_01", server.takeRequest(5, TimeUnit.SECONDS)!!.path)
+
+        // Matching id succeeds.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rawTaskJson))
+        val task = client.scheduledTask("task_fixture_01")
+        assertEquals("task_fixture_01", task.id)
+        assertEquals("/api/aiden/v1/scheduled-tasks/task_fixture_01", server.takeRequest(5, TimeUnit.SECONDS)!!.path)
+        Unit
+    }
+
+    @Test
+    fun inboxEventsBoundsSingleLineWithoutNewlineTo160KiB(): Unit = runBlocking {
+        // A faulty host sending >160 KiB with no newline must fail with FrameTooLarge instead of buffering unboundedly.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("x".repeat(200 * 1_024))
+        )
+        val oversized = runCatching {
+            withTimeout(5_000) { client.inboxEvents().toList() }
+        }.exceptionOrNull()
+        assertTrue(
+            "expected FrameTooLarge for unbounded SSE line, got $oversized",
+            oversized is AidenSSEParserException.FrameTooLarge
+        )
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        // Valid CRLF-delimited ready and hint frames still parse cleanly through the bounded line reader.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "event: ready\r\ndata: {\"protocolVersion\":1,\"type\":\"ready\"}\r\n\r\n" +
+                        "event: hint\r\ndata: {\"protocolVersion\":1,\"type\":\"hint\",\"domains\":[\"chats\"]}\r\n\r\n"
+                )
+        )
+        val parsed = withTimeout(5_000) { client.inboxEvents().toList() }
+        assertEquals(
+            listOf(
+                AidenInboxHintEvent.Ready,
+                AidenInboxHintEvent.Hint(listOf(AidenInboxHintDomain.CHATS))
+            ),
+            parsed
+        )
+        server.takeRequest(5, TimeUnit.SECONDS)!!
         Unit
     }
 }

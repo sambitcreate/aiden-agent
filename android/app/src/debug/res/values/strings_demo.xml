@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deterministic in-app demo scenarios (`features/demo/AidenDemoScenario.kt`). -->
+<resources>
+    <string name="demo_scenario_unpaired_title">Unpaired shell</string>
+    <string name="demo_scenario_unpaired_summary">A calm first-run shell with no paired computers.</string>
+    <string name="demo_scenario_full_title">Full fleet</string>
+    <string name="demo_scenario_full_summary">Studio Mac and MacBook Pro with workspaces, chats, Bots, Inbox, Usage and schedules.</string>
+    <string name="demo_scenario_inbox_prompts_title">Inbox prompts</string>
+    <string name="demo_scenario_inbox_prompts_summary">Inline approval and question cards waiting in the Inbox.</string>
+    <string name="demo_scenario_live_visual_title">Live visual</string>
+    <string name="demo_scenario_live_visual_summary">A chat with rich Markdown, inline SVG and a sandboxed live visual.</string>
+    <string name="demo_scenario_rev71_title">Revision 71</string>
+    <string name="demo_scenario_rev71_summary">Workspace HTML artifacts, Keep Awake, monthly and by-Bot Usage, and saved-to-memory receipts.</string>
+    <string name="demo_scenario_agent_slider_title">Agent Slider</string>
+    <string name="demo_scenario_agent_slider_summary">A chat driven through the Agent Slider model and thinking controls.</string>
+    <string name="demo_scenario_live_voice_title">Live voice</string>
+    <string name="demo_scenario_live_voice_summary">Home with an active Live Voice call overlay.</string>
+    <string name="demo_scenario_bot_ux_title">Bot UX</string>
+    <string name="demo_scenario_bot_ux_summary">Bot chat, profile, Open Work, Watches, Peers and Plans with revision 61 cards.</string>
+    <string name="demo_theme_light">Light</string>
+    <string name="demo_theme_dark">Dark</string>
+</resources>

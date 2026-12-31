@@ -267,10 +267,8 @@ test("when Read aloud is disabled, secondary controls fold while Cloud processin
   screen.getByText(/Read aloud sends the selected response text to Google/u);
   screen.getByRole("button", { name: "Clear generated audio" });
 
-  const optionsSummary = screen.getByText("Voice and model options");
-  const details = optionsSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.open, false);
+  const optionsTrigger = screen.getByRole("button", { name: /^Voice and model options/u });
+  assert.equal(optionsTrigger.getAttribute("aria-expanded"), "false");
   screen.getByText(/Saved Google key · Gemini 3\.8 Flash TTS · Default \(Kore\) · Neutral/u);
 });
 
@@ -289,12 +287,11 @@ test("when Read aloud is off and setup is needed, the key source stays outside t
     />,
   );
   const source = screen.getByRole("combobox", { name: "Google API key source" });
-  const details = screen
-    .getByText("Voice and model options")
-    .closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.open, false);
-  assert.equal(details.contains(source), false);
+  const optionsTrigger = screen.getByRole("button", { name: /^Voice and model options/u });
+  const disclosure = optionsTrigger.closest("[data-state]") as HTMLElement | null;
+  assert.ok(disclosure);
+  assert.equal(optionsTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(disclosure.contains(source), false);
   screen.getByText(/Needs setup/u);
   screen.getByText(/Saved Google key · Gemini 3\.8 Flash TTS · Default \(Kore\) · Neutral/u);
 });
@@ -309,20 +306,19 @@ test("a preview error stays outside the collapsed Voice and model options fold",
     />,
   );
   const alert = screen.getByRole("alert");
-  const details = screen
-    .getByText("Voice and model options")
-    .closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.contains(alert), false);
+  const disclosure = screen
+    .getByRole("button", { name: /^Voice and model options/u })
+    .closest("[data-state]") as HTMLElement | null;
+  assert.ok(disclosure);
+  assert.equal(disclosure.contains(alert), false);
   assert.match(alert.textContent ?? "", /Voice unavailable\./u);
 });
 
 test("when Read aloud is enabled, Delivery & code reading folds behind a live summary and Speech model exposes an InfoHint", async () => {
   render(<TtsSettingsView {...props()} />);
-  const summary = screen.getByText("No note · Inline code on · Code blocks off");
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.open, false);
+  screen.getByText("No note · Inline code on · Code blocks off");
+  const deliveryTrigger = screen.getByRole("button", { name: /^Delivery & code reading/u });
+  assert.equal(deliveryTrigger.getAttribute("aria-expanded"), "false");
 
   const hint = screen.getByRole("button", { name: "About speech model" });
   fireEvent.click(hint);

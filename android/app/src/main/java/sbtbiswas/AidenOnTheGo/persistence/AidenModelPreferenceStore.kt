@@ -3,6 +3,7 @@ package sbtbiswas.AidenOnTheGo.persistence
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderPreference
 import sbtbiswas.AidenOnTheGo.models.AidenChatModelSelection
 import java.io.File
 
@@ -23,7 +24,9 @@ class AidenModelPreferenceStore(private val storageDir: File) {
     private data class Entry(
         val providerId: String,
         val modelId: String,
-        val thinkingLevel: String? = null
+        val thinkingLevel: String? = null,
+        /** Revision 70: the Agent Slider stop chosen with this model, when it names one. */
+        val stopId: String? = null
     )
 
     @Serializable
@@ -56,6 +59,17 @@ class AidenModelPreferenceStore(private val storageDir: File) {
         return AidenChatModelSelection(entry.providerId, entry.modelId, entry.thinkingLevel)
     }
 
+    /** The paired Mac's remembered Agent Slider stop and thinking-level choice. */
+    @Synchronized
+    fun agentSliderPreference(instanceId: String): AidenAgentSliderPreference? {
+        if (!isSafeId(instanceId)) return null
+        val entry = snapshot.selections[instanceId] ?: return null
+        return entry.preference()
+    }
+
+    @Synchronized
+    fun thinkingLevel(instanceId: String): String? = selection(instanceId)?.thinkingLevel
+
     /** Distinct provider/model routes explicitly chosen on [instanceId], newest first. */
     @Synchronized
     fun recentRoutes(instanceId: String): List<AidenChatModelSelection> {
@@ -65,21 +79,39 @@ class AidenModelPreferenceStore(private val storageDir: File) {
 
     /**
      * Records [selection] in [instanceId]'s Recent routes and, when [asDefault]
-     * (a pick in a new chat), as the choice later new chats start with.
+     * (a pick in a new chat), as the choice later new chats start with. Passing
+     * [sliderStopId] keeps the Agent Slider stop the pick came from; an omitted stop
+     * clears any previous stop because the model came from the full picker.
      */
     @Synchronized
-    fun remember(instanceId: String, selection: AidenChatModelSelection, asDefault: Boolean = true) {
+    fun remember(
+        instanceId: String,
+        selection: AidenChatModelSelection,
+        asDefault: Boolean = true,
+        sliderStopId: String? = null
+    ) {
         if (!isSafeId(instanceId)) return
         val providerId = selection.providerId?.takeIf(::isSafeId) ?: return
         val modelId = selection.modelId?.takeIf(::isSafeId) ?: return
         val thinkingLevel = selection.thinkingLevel?.takeIf(::isSafeId)
-        val entry = Entry(providerId, modelId, thinkingLevel)
+        val stopId = sliderStopId?.takeIf(::isSafeStopId)
+        val entry = Entry(providerId, modelId, thinkingLevel, stopId)
         val route = Route(providerId, modelId)
         val existing = snapshot.recents[instanceId].orEmpty()
         val recents = (listOf(route) + existing.filter { it != route }).take(MAXIMUM_RECENTS)
         val selections = if (asDefault) snapshot.selections + (instanceId to entry) else snapshot.selections
         if (snapshot.selections == selections && existing == recents) return
         save(snapshot.copy(selections = selections, recents = snapshot.recents + (instanceId to recents)))
+    }
+
+    /** Stores an installation-level Agent Slider preference (selection, thinking level and stop). */
+    @Synchronized
+    fun rememberAgentSliderPreference(
+        instanceId: String,
+        preference: AidenAgentSliderPreference,
+        asDefault: Boolean = true
+    ) {
+        remember(instanceId, preference.selection, asDefault = asDefault, sliderStopId = preference.stopId)
     }
 
     /** The unsent pick in an existing chat, kept so reopening the chat shows it. */
@@ -89,19 +121,83 @@ class AidenModelPreferenceStore(private val storageDir: File) {
         return AidenChatModelSelection(entry.providerId, entry.modelId, entry.thinkingLevel)
     }
 
+    /** The unsent Agent Slider pick and thinking level for [chatId], when one is kept. */
+    @Synchronized
+    fun chatAgentSliderPreference(instanceId: String, chatId: String): AidenAgentSliderPreference? {
+        if (!isSafeId(instanceId) || !isSafeId(chatId)) return null
+        val entry = snapshot.chats[instanceId]?.firstOrNull { it.chatId == chatId }?.entry ?: return null
+        return entry.preference()
+    }
+
+    @Synchronized
+    fun chatThinkingLevel(instanceId: String, chatId: String): String? = chatSelection(instanceId, chatId)?.thinkingLevel
+
     /**
      * Keeps a pick in an existing chat until that chat's next send. It never
      * changes the choice new chats start with.
      */
     @Synchronized
-    fun rememberChat(instanceId: String, chatId: String, selection: AidenChatModelSelection) {
+    fun rememberChat(
+        instanceId: String,
+        chatId: String,
+        selection: AidenChatModelSelection,
+        sliderStopId: String? = null
+    ) {
         if (!isSafeId(instanceId) || !isSafeId(chatId)) return
         val providerId = selection.providerId?.takeIf(::isSafeId) ?: return
         val modelId = selection.modelId?.takeIf(::isSafeId) ?: return
-        val entry = ChatEntry(chatId, Entry(providerId, modelId, selection.thinkingLevel?.takeIf(::isSafeId)))
+        val entry = ChatEntry(
+            chatId,
+            Entry(
+                providerId,
+                modelId,
+                selection.thinkingLevel?.takeIf(::isSafeId),
+                sliderStopId?.takeIf(::isSafeStopId)
+            )
+        )
         val existing = snapshot.chats[instanceId].orEmpty()
         val updated = (listOf(entry) + existing.filter { it.chatId != chatId }).take(MAXIMUM_CHAT_SELECTIONS)
         if (updated == existing) return
+        save(snapshot.copy(chats = snapshot.chats + (instanceId to updated)))
+    }
+
+    /** Stores a chat's unsent Agent Slider preference (selection, level and stop). */
+    @Synchronized
+    fun rememberChatAgentSliderPreference(
+        instanceId: String,
+        chatId: String,
+        preference: AidenAgentSliderPreference
+    ) {
+        rememberChat(instanceId, chatId, preference.selection, sliderStopId = preference.stopId)
+    }
+
+    /** The remembered Agent Slider stop id for a chat, or for new chats when [chatId] is null. */
+    @Synchronized
+    fun sliderStopId(instanceId: String, chatId: String? = null): String? =
+        if (chatId == null) agentSliderPreference(instanceId)?.stopId else chatAgentSliderPreference(instanceId, chatId)?.stopId
+
+    /**
+     * Updates only the stop id on an existing preference, keeping its model and thinking level.
+     * Does nothing when no selection is stored for the scope yet.
+     */
+    @Synchronized
+    fun rememberSliderStopId(instanceId: String, stopId: String?, chatId: String? = null) {
+        if (!isSafeId(instanceId) || (chatId != null && !isSafeId(chatId))) return
+        val safeStop = stopId?.takeIf(::isSafeStopId)
+        if (chatId == null) {
+            val existing = snapshot.selections[instanceId] ?: return
+            if (existing.stopId == safeStop) return
+            save(snapshot.copy(selections = snapshot.selections + (instanceId to existing.copy(stopId = safeStop))))
+            return
+        }
+        val entries = snapshot.chats[instanceId] ?: return
+        val index = entries.indexOfFirst { it.chatId == chatId }
+        if (index < 0) return
+        val existing = entries[index]
+        if (existing.entry.stopId == safeStop) return
+        val updated = entries.toMutableList().also {
+            it[index] = existing.copy(entry = existing.entry.copy(stopId = safeStop))
+        }
         save(snapshot.copy(chats = snapshot.chats + (instanceId to updated)))
     }
 
@@ -142,10 +238,10 @@ class AidenModelPreferenceStore(private val storageDir: File) {
         }
         if (decoded.version != VERSION) return
         snapshot = Snapshot(
-            selections = decoded.selections.filter { (instanceId, entry) ->
-                isSafeId(instanceId) && isSafeId(entry.providerId) && isSafeId(entry.modelId) &&
-                    (entry.thinkingLevel == null || isSafeId(entry.thinkingLevel))
-            },
+            selections = decoded.selections.mapNotNull { (instanceId, entry) ->
+                if (!isSafeId(instanceId)) return@mapNotNull null
+                sanitizeEntry(entry)?.let { instanceId to it }
+            }.toMap(),
             recents = decoded.recents
                 .filterKeys(::isSafeId)
                 .mapValues { (_, routes) ->
@@ -155,7 +251,10 @@ class AidenModelPreferenceStore(private val storageDir: File) {
             chats = decoded.chats
                 .filterKeys(::isSafeId)
                 .mapValues { (_, entries) ->
-                    entries.filter { isSafeId(it.chatId) && isSafeEntry(it.entry) }
+                    entries.mapNotNull { entry ->
+                        if (!isSafeId(entry.chatId)) return@mapNotNull null
+                        sanitizeEntry(entry.entry)?.let { ChatEntry(entry.chatId, it) }
+                    }
                         .distinctBy { it.chatId }
                         .take(MAXIMUM_CHAT_SELECTIONS)
                 }
@@ -178,12 +277,30 @@ class AidenModelPreferenceStore(private val storageDir: File) {
         } catch (_: Exception) {}
     }
 
-    private fun isSafeEntry(entry: Entry): Boolean =
-        isSafeId(entry.providerId) && isSafeId(entry.modelId) &&
-            (entry.thinkingLevel == null || isSafeId(entry.thinkingLevel))
+    private fun sanitizeEntry(entry: Entry): Entry? {
+        if (!isSafeId(entry.providerId) || !isSafeId(entry.modelId) ||
+            (entry.thinkingLevel != null && !isSafeId(entry.thinkingLevel))
+        ) return null
+        return Entry(
+            providerId = entry.providerId,
+            modelId = entry.modelId,
+            thinkingLevel = entry.thinkingLevel,
+            stopId = entry.stopId?.takeIf(::isSafeStopId)
+        )
+    }
+
+    private fun Entry.preference(): AidenAgentSliderPreference = AidenAgentSliderPreference(
+        providerId = providerId,
+        modelId = modelId,
+        thinkingLevel = thinkingLevel,
+        stopId = stopId
+    )
 
     private fun isSafeId(value: String): Boolean =
         value.isNotEmpty() && value.length <= MAXIMUM_ID_LENGTH && value.none { it.isISOControl() }
+
+    private fun isSafeStopId(value: String): Boolean =
+        value.length <= 64 && STOP_ID.matches(value)
 
     private companion object {
         const val VERSION = 1
@@ -192,5 +309,6 @@ class AidenModelPreferenceStore(private val storageDir: File) {
         const val MAXIMUM_BYTES = 256L * 1024L
         const val MAXIMUM_RECENTS = 5
         const val MAXIMUM_CHAT_SELECTIONS = 50
+        val STOP_ID = Regex("^[A-Za-z0-9_-]+$")
     }
 }

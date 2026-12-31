@@ -79,52 +79,247 @@ export function memoryProvenanceForGeneration(
   };
 }
 
+const MAX_METADATA_CODE_POINTS = 512;
+const MAX_CACHED_METADATA_CHATS = 64;
+const MAX_CACHED_METADATA_BYTES = 4 * 1024 * 1024;
+
+function detachString(value: string): string {
+  // Materialize a standalone flat string so V8 SlicedString views cannot pin
+  // multi-megabyte parent message or visual fallbackText buffers in heap.
+  if (value.length === 0) return "";
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) > 0xff) {
+      return Buffer.from(value, "utf16le").toString("utf16le");
+    }
+  }
+  return Buffer.from(value, "latin1").toString("latin1");
+}
+
+function sliceCodePoints(value: string, maxCodePoints: number): { text: string; atLimit: boolean } {
+  if (value.length < maxCodePoints) {
+    return { text: value, atLimit: false };
+  }
+  let count = 0;
+  let index = 0;
+  while (index < value.length && count < maxCodePoints) {
+    const code = value.charCodeAt(index);
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      index + 1 < value.length &&
+      value.charCodeAt(index + 1) >= 0xdc00 &&
+      value.charCodeAt(index + 1) <= 0xdfff
+    ) {
+      index += 2;
+    } else {
+      index += 1;
+    }
+    count += 1;
+  }
+  return {
+    text: index >= value.length ? value : value.slice(0, index),
+    atLimit: count === maxCodePoints,
+  };
+}
+
+function sliceBoundedMetadataText(value: string): { text: string; atLimit: boolean } {
+  const sliced = sliceCodePoints(value, MAX_METADATA_CODE_POINTS);
+  return {
+    text: detachString(sliced.text),
+    atLimit: sliced.atLimit,
+  };
+}
+
 function boundedMetadataText(value: string): string {
-  return Array.from(value).slice(0, 512).join("");
+  return sliceBoundedMetadataText(value).text;
+}
+
+function hasNonWhitespace(value: string, startIndex = 0): boolean {
+  for (let index = startIndex; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) continue;
+    if (code < 0x80) return true;
+    if (value.charAt(index).trim().length > 0) return true;
+  }
+  return false;
+}
+
+function endsWithHighSurrogate(value: string): boolean {
+  if (value.length === 0) return false;
+  const code = value.charCodeAt(value.length - 1);
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function startsWithLowSurrogateAt(value: string, index: number): boolean {
+  if (index >= value.length) return false;
+  const code = value.charCodeAt(index);
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function boundedAttachmentText(
+  attachment: NonNullable<Chat["messages"][number]["attachments"]>[number],
+): string {
+  return boundedMetadataText(
+    `Attachment ${sliceCodePoints(attachment.name, MAX_METADATA_CODE_POINTS).text}; type ${sliceCodePoints(attachment.mimeType, MAX_METADATA_CODE_POINTS).text}; ${attachment.size} bytes.`,
+  );
+}
+
+function boundedVisualText(
+  visual: NonNullable<Chat["messages"][number]["uiVisuals"]>[number],
+): string {
+  return boundedMetadataText(
+    `Visual ${sliceCodePoints(visual.title, MAX_METADATA_CODE_POINTS).text}. ${sliceCodePoints(visual.fallbackText, MAX_METADATA_CODE_POINTS).text}`,
+  );
+}
+
+function boundedArtifactText(
+  artifact: NonNullable<Chat["messages"][number]["htmlArtifacts"]>[number],
+): string {
+  return boundedMetadataText(
+    `HTML artifact ${sliceCodePoints(artifact.title, MAX_METADATA_CODE_POINTS).text}; type ${sliceCodePoints(artifact.mimeType, MAX_METADATA_CODE_POINTS).text}; ${artifact.size} bytes.`,
+  );
 }
 
 function metadataId(chatId: string, kind: string, sourceId: string): string {
   return `memory-doc-${createHash("sha256").update(`${chatId}\0${kind}\0${sourceId}`).digest("hex")}`;
 }
 
-const MAX_CACHED_METADATA_CHATS = 64;
-
 interface CachedMessageMetadata {
   chatId: string;
   id: string;
   role: Chat["messages"][number]["role"];
   createdAt: number;
-  content: string;
+  hasTranscriptText: boolean;
+  transcriptText: string;
+  transcriptTextAtLimit: boolean;
+  prefixHasNonWhitespace: boolean;
   attachmentsStamp: string;
   visualsStamp: string;
   artifactsStamp: string;
   documents: readonly MemoryMetadataInput[];
+  estimatedBytes: number;
+}
+
+interface CachedChatMetadata {
+  entries: Map<string, CachedMessageMetadata>;
+  bytes: number;
 }
 
 const messageMetadataByObject = new WeakMap<Chat["messages"][number], CachedMessageMetadata>();
-const messageMetadataByChat = new Map<string, Map<string, CachedMessageMetadata>>();
+const messageMetadataByChat = new Map<string, CachedChatMetadata>();
+let totalCachedMetadataBytes = 0;
+
+function estimateMetadataEntryBytes(entry: Omit<CachedMessageMetadata, "estimatedBytes">): number {
+  let bytes =
+    256 +
+    (entry.chatId.length +
+      entry.id.length +
+      entry.attachmentsStamp.length +
+      entry.visualsStamp.length +
+      entry.artifactsStamp.length) *
+      2;
+  for (let index = 0; index < entry.documents.length; index += 1) {
+    const doc = entry.documents[index]!;
+    bytes +=
+      160 + (doc.id.length + doc.text.length + doc.chatId.length + (doc.sourceId?.length ?? 0)) * 2;
+  }
+  return bytes;
+}
+
+function setChatCacheEntry(
+  chatCache: CachedChatMetadata,
+  id: string,
+  entry: CachedMessageMetadata,
+): void {
+  const existing = chatCache.entries.get(id);
+  if (existing === entry) return;
+  if (existing !== undefined) {
+    chatCache.bytes -= existing.estimatedBytes;
+    totalCachedMetadataBytes -= existing.estimatedBytes;
+    chatCache.entries.delete(id);
+  }
+  chatCache.entries.set(id, entry);
+  chatCache.bytes += entry.estimatedBytes;
+  totalCachedMetadataBytes += entry.estimatedBytes;
+}
+
+function deleteChatCacheEntry(chatCache: CachedChatMetadata, id: string): void {
+  const existing = chatCache.entries.get(id);
+  if (existing === undefined) return;
+  chatCache.entries.delete(id);
+  chatCache.bytes -= existing.estimatedBytes;
+  totalCachedMetadataBytes -= existing.estimatedBytes;
+}
+
+function evictMetadataCache(protectedChatId: string): void {
+  for (const [chatId, cached] of messageMetadataByChat) {
+    if (
+      messageMetadataByChat.size <= MAX_CACHED_METADATA_CHATS &&
+      totalCachedMetadataBytes <= MAX_CACHED_METADATA_BYTES
+    ) {
+      break;
+    }
+    if (chatId === protectedChatId && messageMetadataByChat.size > 1) {
+      continue;
+    }
+    if (chatId === protectedChatId) {
+      break;
+    }
+    messageMetadataByChat.delete(chatId);
+    totalCachedMetadataBytes -= cached.bytes;
+  }
+  const active = messageMetadataByChat.get(protectedChatId);
+  if (active && totalCachedMetadataBytes > MAX_CACHED_METADATA_BYTES) {
+    for (const id of active.entries.keys()) {
+      if (totalCachedMetadataBytes <= MAX_CACHED_METADATA_BYTES) break;
+      deleteChatCacheEntry(active, id);
+    }
+  }
+}
 
 function attachmentsMetadataStamp(attachments: Chat["messages"][number]["attachments"]): string {
   if (!attachments || attachments.length === 0) return "";
+  const visible = withoutVisualSnapshots(attachments);
+  if (visible.length === 0) return "";
   return JSON.stringify(
-    attachments.map((attachment) => [
-      attachment.id,
-      attachment.name,
-      attachment.mimeType,
-      attachment.size,
-    ]),
+    visible.map((attachment) => [attachment.id, boundedAttachmentText(attachment)]),
   );
 }
 
 function visualsMetadataStamp(visuals: Chat["messages"][number]["uiVisuals"]): string {
   if (!visuals || visuals.length === 0) return "";
-  return JSON.stringify(visuals.map((visual) => [visual.id, visual.title, visual.fallbackText]));
+  return JSON.stringify(visuals.map((visual) => [visual.id, boundedVisualText(visual)]));
 }
 
 function artifactsMetadataStamp(artifacts: Chat["messages"][number]["htmlArtifacts"]): string {
   if (!artifacts || artifacts.length === 0) return "";
-  return JSON.stringify(
-    artifacts.map((artifact) => [artifact.id, artifact.title, artifact.mimeType, artifact.size]),
+  return JSON.stringify(artifacts.map((artifact) => [artifact.id, boundedArtifactText(artifact)]));
+}
+
+function contentMatchesCached(
+  cached: CachedMessageMetadata,
+  message: Chat["messages"][number],
+): boolean {
+  if (message.role !== "user" && message.role !== "assistant") {
+    return true;
+  }
+  if (!cached.hasTranscriptText) {
+    return !hasNonWhitespace(message.content);
+  }
+  if (!cached.transcriptTextAtLimit) {
+    return message.content === cached.transcriptText;
+  }
+  if (!message.content.startsWith(cached.transcriptText)) {
+    return false;
+  }
+  if (
+    endsWithHighSurrogate(cached.transcriptText) &&
+    startsWithLowSurrogateAt(message.content, cached.transcriptText.length)
+  ) {
+    return false;
+  }
+  return (
+    cached.prefixHasNonWhitespace || hasNonWhitespace(message.content, cached.transcriptText.length)
   );
 }
 
@@ -142,17 +337,17 @@ function matchesCachedMessage(
     cached.id === message.id &&
     cached.role === message.role &&
     cached.createdAt === message.createdAt &&
-    cached.content === message.content &&
     cached.attachmentsStamp === attachmentsStamp &&
     cached.visualsStamp === visualsStamp &&
-    cached.artifactsStamp === artifactsStamp
+    cached.artifactsStamp === artifactsStamp &&
+    contentMatchesCached(cached, message)
   );
 }
 
 function extractMessageMetadata(
   chatId: string,
   message: Chat["messages"][number],
-  chatCache: Map<string, CachedMessageMetadata>,
+  chatCache: CachedChatMetadata,
 ): CachedMessageMetadata {
   const attachmentsStamp = attachmentsMetadataStamp(message.attachments);
   const visualsStamp = visualsMetadataStamp(message.uiVisuals);
@@ -168,12 +363,12 @@ function extractMessageMetadata(
       artifactsStamp,
     )
   ) {
-    if (chatCache.get(message.id) !== cachedByObject) {
-      chatCache.set(message.id, cachedByObject);
+    if (chatCache.entries.get(message.id) !== cachedByObject) {
+      setChatCacheEntry(chatCache, message.id, cachedByObject);
     }
     return cachedByObject;
   }
-  const cachedById = chatCache.get(message.id);
+  const cachedById = chatCache.entries.get(message.id);
   if (
     matchesCachedMessage(
       cachedById,
@@ -187,23 +382,34 @@ function extractMessageMetadata(
     return cachedById;
   }
   const documents: MemoryMetadataInput[] = [];
-  if ((message.role === "user" || message.role === "assistant") && message.content.trim()) {
-    documents.push({
-      id: metadataId(chatId, "message", message.id),
-      kind: "transcript",
-      text: boundedMetadataText(message.content),
-      createdAt: message.createdAt,
-      chatId,
-      sourceId: message.id,
-    });
+  let hasTranscriptText = false;
+  let transcriptText = "";
+  let transcriptTextAtLimit = false;
+  let prefixHasNonWhitespace = false;
+  if (message.role === "user" || message.role === "assistant") {
+    const sliced = sliceBoundedMetadataText(message.content);
+    prefixHasNonWhitespace = hasNonWhitespace(sliced.text);
+    hasTranscriptText =
+      prefixHasNonWhitespace ||
+      (sliced.atLimit && hasNonWhitespace(message.content, sliced.text.length));
+    if (hasTranscriptText) {
+      transcriptText = sliced.text;
+      transcriptTextAtLimit = sliced.atLimit;
+      documents.push({
+        id: metadataId(chatId, "message", message.id),
+        kind: "transcript",
+        text: transcriptText,
+        createdAt: message.createdAt,
+        chatId,
+        sourceId: message.id,
+      });
+    }
   }
   for (const attachment of withoutVisualSnapshots(message.attachments ?? [])) {
     documents.push({
       id: metadataId(chatId, "attachment", attachment.id),
       kind: "artifact",
-      text: boundedMetadataText(
-        `Attachment ${attachment.name}; type ${attachment.mimeType}; ${attachment.size} bytes.`,
-      ),
+      text: boundedAttachmentText(attachment),
       createdAt: message.createdAt,
       chatId,
       sourceId: attachment.id,
@@ -213,7 +419,7 @@ function extractMessageMetadata(
     documents.push({
       id: metadataId(chatId, "ui-visual", visual.id),
       kind: "artifact",
-      text: boundedMetadataText(`Visual ${visual.title}. ${visual.fallbackText}`),
+      text: boundedVisualText(visual),
       createdAt: message.createdAt,
       chatId,
       sourceId: visual.id,
@@ -223,27 +429,32 @@ function extractMessageMetadata(
     documents.push({
       id: metadataId(chatId, "artifact", artifact.id),
       kind: "artifact",
-      text: boundedMetadataText(
-        `HTML artifact ${artifact.title}; type ${artifact.mimeType}; ${artifact.size} bytes.`,
-      ),
+      text: boundedArtifactText(artifact),
       createdAt: message.createdAt,
       chatId,
       sourceId: artifact.id,
     });
   }
-  const entry: CachedMessageMetadata = {
+  const entryWithoutBytes = {
     chatId,
     id: message.id,
     role: message.role,
     createdAt: message.createdAt,
-    content: message.content,
+    hasTranscriptText,
+    transcriptText,
+    transcriptTextAtLimit,
+    prefixHasNonWhitespace,
     attachmentsStamp,
     visualsStamp,
     artifactsStamp,
     documents,
   };
+  const entry: CachedMessageMetadata = {
+    ...entryWithoutBytes,
+    estimatedBytes: estimateMetadataEntryBytes(entryWithoutBytes),
+  };
   messageMetadataByObject.set(message, entry);
-  chatCache.set(message.id, entry);
+  setChatCacheEntry(chatCache, message.id, entry);
   return entry;
 }
 
@@ -253,14 +464,10 @@ export function memoryMetadataForChat(chat: Chat): MemoryMetadataInput[] {
   if (chatCache) {
     messageMetadataByChat.delete(chat.id);
   } else {
-    chatCache = new Map<string, CachedMessageMetadata>();
+    chatCache = { entries: new Map<string, CachedMessageMetadata>(), bytes: 0 };
   }
   messageMetadataByChat.set(chat.id, chatCache);
-  while (messageMetadataByChat.size > MAX_CACHED_METADATA_CHATS) {
-    const oldestChatId = messageMetadataByChat.keys().next().value;
-    if (oldestChatId === undefined) break;
-    messageMetadataByChat.delete(oldestChatId);
-  }
+  evictMetadataCache(chat.id);
   for (let index = 0; index < chat.messages.length; index += 1) {
     const message = chat.messages[index]!;
     const entry = extractMessageMetadata(chat.id, message, chatCache);
@@ -268,15 +475,16 @@ export function memoryMetadataForChat(chat: Chat): MemoryMetadataInput[] {
       documents.push(entry.documents[docIndex]!);
     }
   }
-  if (chatCache.size > chat.messages.length + 64) {
+  if (chatCache.entries.size > chat.messages.length + 64) {
     const liveIds = new Set<string>();
     for (let index = 0; index < chat.messages.length; index += 1) {
       liveIds.add(chat.messages[index]!.id);
     }
-    for (const id of chatCache.keys()) {
-      if (!liveIds.has(id)) chatCache.delete(id);
+    for (const id of chatCache.entries.keys()) {
+      if (!liveIds.has(id)) deleteChatCacheEntry(chatCache, id);
     }
   }
+  evictMetadataCache(chat.id);
   return documents;
 }
 

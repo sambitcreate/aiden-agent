@@ -3825,6 +3825,15 @@ if (!ownsSingleInstanceLock) {
           logger.warn("subagents", "Startup workflow auto-resume failed.", error);
         });
       }
+      void import("./services/attachments.js")
+        .then(({ sweepStaleClipboardTempImages }) => sweepStaleClipboardTempImages())
+        .catch((error: unknown) => {
+          logger.warn(
+            "attachments",
+            "Could not sweep stale staged clipboard images at startup.",
+            error,
+          );
+        });
       await recoverStagedArtifactsAtStartup({
         available: displayImageArtifactAvailability.available,
         store: displayImageArtifactStore,
