@@ -11,11 +11,12 @@ use aiden_shell_core::environment_layout::{
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::components::shell::divider_line;
 use aiden_ui::components::{DISABLED_OPACITY, SelectHandler};
-use aiden_ui::focus::FocusExt;
+use aiden_ui::focus::{FocusExt, RING_REACH};
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{Motion, Pal, Type};
-use rune::{El, HasPopup, Key, Tx, col, el, icon, row, text};
+use rune::{El, HasPopup, Key, Orientation, Tx, col, el, icon, row, text};
 
 use crate::look::HEADER_BAND;
 use crate::resize::{DragLens, PanelSide, ResizeDrag, ResizeEvent, ResizeOptions, resize_divider};
@@ -252,6 +253,9 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
                 .min_w(0.0)
                 .items_center()
                 .gap(4.0)
+                // `-mx-1 p-1`: room for the focus rings.
+                .mx(-RING_REACH)
+                .padding(RING_REACH)
                 .scroll_x(),
             TAB_FADE,
         )
@@ -472,12 +476,10 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
     let open = panel.state != WorkbenchState::Closed;
 
     let mut options = ResizeOptions::new(layout.width as f32, bounds.0 as f32, bounds.1 as f32);
-    // The panel is after the divider, so moving the divider toward the start widens it.
-    options.panel = PanelSide::End;
     options.collapsible = true;
     options.disabled = !open;
     let (on_resize, collapse) = (panel.on_resize, Rc::clone(&panel.strip.on_close));
-    let divider = resize_divider(
+    let divider = workbench_divider(
         &panel.resize_key,
         &panel.resize_label,
         options,
@@ -488,7 +490,8 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
             ResizeEvent::Resizing(on) => on_resize(s, WorkbenchResize::Resizing(on)),
             ResizeEvent::ToggleCollapse => collapse(s, tx),
         }),
-        el().w(6.0).h_full(),
+        inline,
+        p,
     );
 
     let WorkbenchView { id, label, draw } = panel.view;
@@ -519,16 +522,42 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
         .label(panel.label)
         .description_static(crate::focus_regions::AREA_HINT)
         .w(if open { layout.width as f32 } else { 0.0 });
-    let body = row().child(divider).child(el().w(1.0).h_full().fill(p.separator)).child(content);
-    surface = workbench_surface::<S>(surface, body, inline, open, panel.floating_above, p);
+    surface = workbench_surface::<S>(surface, divider, content, inline, open, panel.floating_above, p);
     if panel.state == WorkbenchState::Open { surface } else { surface.opacity(0.0).inert().a11y_hidden() }
+}
+
+/// The divider's hit area (`w-2`).
+const DIVIDER_WIDTH: f32 = 8.0;
+
+/// The divider of a panel at the end of the window. Its hit area straddles the panel's edge for
+/// the panel's whole height: half lies over the chat, so it still takes a press where a native
+/// page covers the panel. It takes no room of the panel's, and a floating panel's line stops where
+/// its rounded corners begin. [`workbench_surface`] puts it in place.
+pub fn workbench_divider<S: 'static>(
+    key: &str,
+    label: &str,
+    mut options: ResizeOptions,
+    drag: DragLens<S>,
+    on_event: crate::resize::ResizeHandler<S>,
+    inline: bool,
+    p: &Pal,
+) -> El {
+    // The panel is after the divider, so moving the divider toward the start widens it.
+    options.panel = PanelSide::End;
+    let line = divider_line(Orientation::Vertical, DIVIDER_WIDTH / 2.0, if inline { 0.0 } else { RADII.sheet }, p);
+    resize_divider(key, label, options, drag, on_event, line)
+        .pin(Some(-DIVIDER_WIDTH / 2.0), Some(0.0), None, Some(0.0))
+        .w(DIVIDER_WIDTH)
+        .paint_order(1)
 }
 
 /// The surface of a panel: the content's full height beside it, or a sheet over it below the top bar
 /// that stays clear of the `floating_above` points under it. `surface` is the panel's own empty
-/// element and `body` the row in it.
+/// element, `divider` its [`workbench_divider`] (first, so Tab reaches it before the tabs) and
+/// `body` what it holds.
 pub fn workbench_surface<S: 'static>(
     surface: El,
+    divider: El,
     body: El,
     inline: bool,
     open: bool,
@@ -536,12 +565,14 @@ pub fn workbench_surface<S: 'static>(
     p: &Pal,
 ) -> El {
     let body = body.w_full().h_full().min_h(0.0);
+    let surface = surface.child(divider);
     if inline {
         return surface.child(body).fill(p.popover).h_full();
     }
     // The sheet lies over the chat: a press on its blank space stays on it.
     let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
-    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    // The corners clip inside the surface: Rune clips an element's own shadow with it, and the
+    // divider reaches past the edge.
     let sheet = sheet
         .child(body.clip_rounded(RADII.sheet))
         .fill(p.popover)

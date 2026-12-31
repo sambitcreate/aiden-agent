@@ -104,6 +104,15 @@ impl TranscriptActions for App {
         crate::image_actions::save_pdf(self, attachment);
     }
 
+    fn activity_file_action(
+        &mut self,
+        action: aiden_ui::components::file_actions::FileAction,
+        path: &str,
+        tx: &mut Tx,
+    ) {
+        self.run_activity_file_action(action, path, tx);
+    }
+
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         use aiden_browser::link_opener::LinkOpenerEffect;
         match effect {
@@ -546,6 +555,9 @@ impl TranscriptHost for App {
     /// NOTE O-browser6: the agent's browser recording under its activity line.
     fn browser_recording_view(&self, key: &str, recording: &aiden_protocol::Value) -> Option<rune::El> {
         crate::browser_recording_ui::card_view(self, key, recording)
+    }
+    fn activity_file_actions(&self) -> aiden_ui::components::file_actions::FileActionsOffer {
+        self.offered_activity_file_actions()
     }
     fn transcript_ui_mut(&mut self) -> &mut TranscriptUi {
         &mut self.transcript_ui

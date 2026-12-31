@@ -1,5 +1,8 @@
 //! port-of: tests/e2e/workspace-panel.spec.ts
 
+mod activity_files;
+pub(crate) mod divider_edge;
+
 use aiden_desktop::environment_ui::{ENVIRONMENT_PANEL_KEY, ENVIRONMENT_RESIZE_KEY, ENVIRONMENT_SURFACE_MODE_KEY};
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value};

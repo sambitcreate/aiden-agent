@@ -732,6 +732,9 @@ pub(crate) enum PointerPhase {
     End,
 }
 
+/// Two points of the surface (0..1) closer than this are one: less than a tenth of a pixel.
+const SAME_POINT: f64 = 1e-4;
+
 /// The one pointer a desktop window has.
 const POINTER: u64 = 1;
 
@@ -938,21 +941,27 @@ impl Desktop3dViewer {
     /// turns the device anywhere else or while Option is held.
     pub(crate) fn pointer(&mut self, phase: PointerPhase, point: Point, orbit: bool) {
         let mut interaction = self.interaction.borrow_mut();
+        // While the view still grows into place, the same point of the window rounds differently.
+        let stayed = self
+            .last_point
+            .is_some_and(|last| (last.x - point.x).abs() < SAME_POINT && (last.y - point.y).abs() < SAME_POINT);
         match phase {
             PointerPhase::Begin => {
                 let _captured = interaction.begin(POINTER, point, orbit);
             }
             // A tap that never moved is a press and a release, nothing between.
-            PointerPhase::Move if self.last_point == Some(point) => {}
+            PointerPhase::Move if stayed => {}
             PointerPhase::Move => interaction.move_to(POINTER, point),
             PointerPhase::End => {
-                if self.last_point != Some(point) {
+                if !stayed {
                     interaction.move_to(POINTER, point);
                 }
                 interaction.end(Some(POINTER));
             }
         }
-        self.last_point = Some(point);
+        if !stayed {
+            self.last_point = Some(point);
+        }
     }
 
     /// Whether this body has a Magic Keyboard to attach.

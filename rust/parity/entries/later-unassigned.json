@@ -1715,11 +1715,12 @@
     "status": "ported",
     "reason": "7/7 cases match TS, including the aria-hidden case: rows paint Find matches piecewise (FindPaint) over exactly the text React's findChatMatches walks, so aria-hidden text is neither counted nor highlighted (turn-footer items, the rolling reasoning line, the shimmer sheen copy) while non-hidden text is (the skill chip's name and source, the footer's sr-only Response details copy, and the interrupted-reply, agent-activity and generation-failure slots after the last row). Reached by desktop CommandId::ChatFind (Cmd+F and Chat -> Find in Chat), the ChatFindBar overlay, El::highlight_texts highlights and Tx::scroll_center_in stepping.",
     "rust": [
-      "rust/features/transcript/tests/parity/chat_find_bar.rs"
+      "rust/features/transcript/tests/parity/chat_find_bar.rs",
+      "rust/features/transcript/tests/parity/chat_find_streaming.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "1cc8b1eb831a8de7d94f662d65a2bdaccc484a6387a8c3bed56fb48d11137cbc"
+      "commit": "652f186cf9",
+      "sha256": "568ede1bddc1d3857ba3d30e660077d3a80478bbc570bb1fc566875c351908ee"
     },
     "excludedCases": [
       {
@@ -1763,6 +1764,12 @@
       },
       {
         "title": "⌘F in TurnDeck mode waits for the target card to mount before revealing and skips peek/rail chrome",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "reconcileRemoteMatchesWithDom queries [data-message-id] once, preserves first duplicate in document order, and returns ranges",
         "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
         "milestone": "n/a",
         "naCategory": "js-runtime-only"
