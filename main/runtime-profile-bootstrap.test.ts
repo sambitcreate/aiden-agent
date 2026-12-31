@@ -75,16 +75,15 @@ test("visible main-process branding derives from the configured app name", () =>
 
 test("optional background services cannot close an already visible desktop window", () => {
   const main = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  assert.match(main, /const ensureSchedulesStarted = [\s\S]*?await scheduleService\.start\(\)/u);
-  const mainWindow = main.indexOf("await initialMainWindow;");
-  const scheduleStart = main.indexOf("await ensureSchedulesStarted()", mainWindow);
+  const mainWindow = main.indexOf("await createMainWindow()");
+  const scheduleStart = main.indexOf("await scheduleService.start()", mainWindow);
   const updaterStart = main.indexOf("appUpdateService.start()", scheduleStart);
 
   assert.ok(mainWindow >= 0 && scheduleStart > mainWindow);
   assert.ok(updaterStart > scheduleStart);
   assert.match(
     main.slice(mainWindow, updaterStart),
-    /try \{[\s\S]*?await ensureSchedulesStarted\(\)[\s\S]*?catch \(error\)[\s\S]*?desktop app will remain available for repair/u,
+    /try \{[\s\S]*?await scheduleService\.start\(\)[\s\S]*?catch \(error\)[\s\S]*?desktop app will remain available for repair/u,
   );
 });
 

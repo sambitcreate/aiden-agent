@@ -69,34 +69,5 @@ export function createScheduleService(
   });
 }
 
-const rawScheduleService = createScheduleService();
-const ensureSchedulesReady = (): Promise<void> =>
-  loadedSubsystems.runSubsystemStartupHook?.("scheduleService") ?? Promise.resolve();
-
-export const scheduleService: ReturnType<typeof createScheduleService> = {
-  ...rawScheduleService,
-  async save(...args) {
-    await ensureSchedulesReady();
-    return rawScheduleService.save(...args);
-  },
-  resume: ((id?: string, options?: { signal?: AbortSignal; expectedUpdatedAt?: number }) => {
-    if (id === undefined) {
-      rawScheduleService.resume();
-      return;
-    }
-    return ensureSchedulesReady().then(() => rawScheduleService.resume(id, options));
-  }) as ReturnType<typeof createScheduleService>["resume"],
-  async runNow(...args) {
-    await ensureSchedulesReady();
-    return rawScheduleService.runNow(...args);
-  },
-  async runEvent(...args) {
-    await ensureSchedulesReady();
-    return rawScheduleService.runEvent(...args);
-  },
-  async setGlobalEnabled(...args) {
-    await ensureSchedulesReady();
-    return rawScheduleService.setGlobalEnabled(...args);
-  },
-};
+export const scheduleService = createScheduleService();
 loadedSubsystems.registerLoadedSubsystem?.("scheduleService", scheduleService);

@@ -9,7 +9,6 @@ import {
   hasPendingMcpCredentialCleanupFile,
   hasPendingWorktreeDeletionJournals,
   hasPersistedBotBubblesFile,
-  hasPersistedScheduleState,
   hasPiCompactionSessionState,
   hasSubagentStartupState,
   isEmptyChatMigrationCompleted,
@@ -190,74 +189,6 @@ test("hasPersistedBotBubblesFile skips only ENOENT and fails closed on files, sy
   const fileAsDir = path.join(userData, "not-a-dir");
   await fs.writeFile(fileAsDir, "x", "utf8");
   assert.equal(await hasPersistedBotBubblesFile(fileAsDir), true);
-});
-
-test("hasPersistedScheduleState skips absent or empty schedules and fails closed on tasks, ledgers, triggers, or errors", async (t) => {
-  const userData = await makeTempUserData("aiden-fastpath-schedule-");
-  t.after(() => fs.rm(userData, { recursive: true, force: true }));
-
-  assert.equal(await hasPersistedScheduleState(path.join(userData, "missing-dir")), false);
-  assert.equal(await hasPersistedScheduleState(userData), false);
-
-  // Empty schedules.json (both v1 envelope and legacy bare array) can skip startup.
-  const schedulesPath = path.join(userData, "schedules.json");
-  await fs.writeFile(schedulesPath, JSON.stringify({ version: 1, tasks: [] }), "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), false);
-
-  await fs.writeFile(schedulesPath, "[]", "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), false);
-
-  // Non-empty tasks load schedules.
-  await fs.writeFile(schedulesPath, JSON.stringify({ version: 1, tasks: [{ id: "t1" }] }), "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), true);
-
-  await fs.writeFile(schedulesPath, JSON.stringify([{ id: "t1" }]), "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), true);
-
-  // Corrupt JSON, future schema versions, and symlinks fail closed.
-  await fs.writeFile(schedulesPath, "{corrupt", "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), true);
-
-  await fs.writeFile(schedulesPath, JSON.stringify({ version: 2, tasks: [] }), "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), true);
-
-  const realTarget = path.join(userData, "empty-schedules.json");
-  await fs.writeFile(realTarget, JSON.stringify({ version: 1, tasks: [] }), "utf8");
-  await fs.unlink(schedulesPath);
-  await fs.symlink(realTarget, schedulesPath);
-  assert.equal(await hasPersistedScheduleState(userData), true);
-  await fs.unlink(schedulesPath);
-  await fs.unlink(realTarget);
-  assert.equal(await hasPersistedScheduleState(userData), false);
-
-  // Run ledgers, backups, trigger stores, and check-state dirs fail closed.
-  for (const artifact of [
-    "schedule-runs-v1.sqlite",
-    "schedule-runs-v1.sqlite-wal",
-    "schedule-runs.json",
-    "schedules.json.last-good",
-    "schedules.json.v1",
-    "scheduled-task-triggers.json",
-  ]) {
-    const artifactPath = path.join(userData, artifact);
-    await fs.writeFile(artifactPath, "{}", "utf8");
-    assert.equal(await hasPersistedScheduleState(userData), true, artifact);
-    await fs.unlink(artifactPath);
-    assert.equal(await hasPersistedScheduleState(userData), false, artifact);
-  }
-
-  const checkStateDir = path.join(userData, "scheduled-task-check-state");
-  await fs.mkdir(checkStateDir, { recursive: true });
-  assert.equal(await hasPersistedScheduleState(userData), false);
-  await fs.writeFile(path.join(checkStateDir, "task-1.json"), "{}", "utf8");
-  assert.equal(await hasPersistedScheduleState(userData), true);
-  await fs.rm(checkStateDir, { recursive: true, force: true });
-  assert.equal(await hasPersistedScheduleState(userData), false);
-
-  // ENOTDIR fails closed.
-  const fileAsDir = path.join(userData, "not-a-dir");
-  await fs.writeFile(fileAsDir, "x", "utf8");
-  assert.equal(await hasPersistedScheduleState(fileAsDir), true);
 });
 
 test("startup entry and pre-admission modules do not statically pull heavy deferred external packages", async () => {

@@ -257,7 +257,7 @@ export function isSubsystemLoaded(key: keyof LoadedSubsystemMap): boolean {
   return processSubsystems.isLoaded(key);
 }
 
-export type DeferredStartupSubsystemKey = "scheduleService" | "botBubblesWindow";
+export type DeferredStartupSubsystemKey = "botBubblesWindow";
 
 const subsystemStartupHooks = new Map<DeferredStartupSubsystemKey, () => Promise<void>>();
 

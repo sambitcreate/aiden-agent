@@ -128,7 +128,6 @@ export function registerHandlers(
     createImages?: boolean;
     loadTerminal?: () => Promise<unknown>;
     ensureBotBubblesStarted?: () => Promise<void>;
-    ensureSchedulesStarted?: () => Promise<void>;
   },
 ): LazyIpcGroup[] {
   logger.info("handlers", "Registering IPC handlers...");
@@ -551,10 +550,7 @@ export function registerHandlers(
         });
     }),
     registerLazyIpcGroup(SCHEDULED_TASK_IPC_GROUP, async () => {
-      const [{ registerScheduledTaskHandlers }] = await Promise.all([
-        import("./scheduled-tasks.js"),
-        options?.ensureSchedulesStarted?.(),
-      ]);
+      const { registerScheduledTaskHandlers } = await import("./scheduled-tasks.js");
       return () => registerScheduledTaskHandlers();
     }),
     registerLazyIpcGroup(SHORTCUT_IPC_GROUP, async () => {
