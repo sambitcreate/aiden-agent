@@ -41,8 +41,9 @@ pub fn tick_live_poll(host: &mut dyn SettingsHost, on_page: bool, now_ms: u64, t
     let fetched = ui.poller.fetches() != before;
     let due = if ui.live_poll_mounted { ui.poller.next_due_ms() } else { None };
     if fetched {
-        host.remote_refresh();
+        // What the host knows already is shown at once; what it reads now lands later.
         sync_remote_snapshot(host);
+        host.remote_refresh();
     }
     let (faded, fades) = tick_highlight(host, now_ms, tx);
     (fetched || faded, due.into_iter().chain(fades).min())

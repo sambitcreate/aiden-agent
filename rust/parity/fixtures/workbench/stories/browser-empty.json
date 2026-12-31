@@ -1,0 +1,104 @@
+{
+  "about": "workbench/browser-empty: the Browser tab without a page",
+  "extends": "browser",
+  "channels": {
+    "browser:get-state": {
+      "workspaceId": "aiden-e2e-workspace",
+      "revision": 1,
+      "tabs": [],
+      "activeTabId": null,
+      "profiles": [
+        {
+          "id": "p1",
+          "name": "Default",
+          "kind": "persistent"
+        },
+        {
+          "id": "p2",
+          "name": "Private",
+          "kind": "incognito"
+        }
+      ],
+      "defaults": {
+        "profileId": "p1",
+        "viewport": {
+          "mode": "fill",
+          "width": 1280,
+          "height": 800
+        },
+        "appearance": "system",
+        "zoom": 1,
+        "recordingFps": 30,
+        "linkOpening": "ask",
+        "agentAccess": "allow",
+        "autoShow": true
+      },
+      "agentAccessOverride": "inherit",
+      "agentAccessAllowed": true,
+      "history": [
+        {
+          "url": "http://127.0.0.1:5173/",
+          "title": "Launch page",
+          "visitedAt": 1764000000000
+        }
+      ],
+      "servers": [
+        {
+          "port": 5173,
+          "url": "http://127.0.0.1:5173/",
+          "name": "vite"
+        }
+      ]
+    },
+    "browser:command": {
+      "state": {
+        "workspaceId": "aiden-e2e-workspace",
+        "revision": 1,
+        "tabs": [],
+        "activeTabId": null,
+        "profiles": [
+          {
+            "id": "p1",
+            "name": "Default",
+            "kind": "persistent"
+          },
+          {
+            "id": "p2",
+            "name": "Private",
+            "kind": "incognito"
+          }
+        ],
+        "defaults": {
+          "profileId": "p1",
+          "viewport": {
+            "mode": "fill",
+            "width": 1280,
+            "height": 800
+          },
+          "appearance": "system",
+          "zoom": 1,
+          "recordingFps": 30,
+          "linkOpening": "ask",
+          "agentAccess": "allow",
+          "autoShow": true
+        },
+        "agentAccessOverride": "inherit",
+        "agentAccessAllowed": true,
+        "history": [
+          {
+            "url": "http://127.0.0.1:5173/",
+            "title": "Launch page",
+            "visitedAt": 1764000000000
+          }
+        ],
+        "servers": [
+          {
+            "port": 5173,
+            "url": "http://127.0.0.1:5173/",
+            "name": "vite"
+          }
+        ]
+      }
+    }
+  }
+}

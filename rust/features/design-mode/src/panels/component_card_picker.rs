@@ -12,7 +12,12 @@ use aiden_design_canvas::app_server_b::app_tool::{
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{SelectSize, select_trigger};
-use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
+use aiden_ui::components::overlay::{
+    DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, MenuKey, MenuNav, MenuState,
+    dialog, menu,
+};
+use aiden_ui::focus_return::{ClosingFocus, return_closing_focus};
+use aiden_ui::layers::LayerStack;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
@@ -300,6 +305,9 @@ pub const PICKER_CANCEL_KEY: &str = "component-card-picker-cancel";
 /// Key of the empty-state Ask Aiden button.
 pub const PICKER_ASK_AIDEN_KEY: &str = "component-card-picker-ask-aiden";
 
+/// Key of the app select's list.
+const PICKER_APP_LIST_KEY: &str = "component-card-picker-app-options";
+
 /// Key of option `at` in the picker listbox.
 #[must_use]
 pub fn picker_option_key(at: usize) -> String {
@@ -309,7 +317,7 @@ pub fn picker_option_key(at: usize) -> String {
 /// Key of app select option for `app_root`.
 #[must_use]
 pub fn picker_app_option_key(app_root: &str) -> String {
-    format!("{PICKER_APP_SELECT_KEY}-option-{}", app_root.replace('/', "_"))
+    format!("{PICKER_APP_LIST_KEY}-{app_root}")
 }
 
 /// Key of an unreadable file warning row.
@@ -326,9 +334,12 @@ pub struct ComponentCardPickerState {
     pub answer: Option<ComponentCardsLoadAnswer>,
     pub loading: bool,
     pub requested_app_root: Option<String>,
-    pub app_select_open: bool,
+    app_select: MenuState,
+    layers: LayerStack,
     pub filter: TextEdit,
     pub filter_focused: bool,
+    /// The filter takes the focus the first time it stands in an opened picker (`autoFocus`).
+    filter_takes_focus: bool,
     pub active: usize,
     pub problem: Option<String>,
     pub busy: bool,
@@ -345,9 +356,11 @@ impl Default for ComponentCardPickerState {
             answer: None,
             loading: false,
             requested_app_root: None,
-            app_select_open: false,
+            app_select: MenuState::new(),
+            layers: LayerStack::new(),
             filter: TextEdit::default(),
             filter_focused: false,
+            filter_takes_focus: false,
             active: 0,
             problem: None,
             busy: false,
@@ -365,8 +378,9 @@ impl ComponentCardPickerState {
         self.dialog.open = true;
         self.dialog.opener = opener.map(str::to_owned);
         self.placed_on_close = false;
+        self.filter_takes_focus = true;
         self.filter = TextEdit::default();
-        self.app_select_open = false;
+        self.app_select.set_open(&mut self.layers, false, false);
         self.requested_app_root = None;
         self.begin_load(None, false)
     }
@@ -398,7 +412,7 @@ impl ComponentCardPickerState {
     pub fn switch_app(&mut self, app_root: String) -> u64 {
         self.filter = TextEdit::default();
         self.active = 0;
-        self.app_select_open = false;
+        self.app_select.set_open(&mut self.layers, false, false);
         self.begin_load(Some(app_root), true)
     }
 
@@ -406,7 +420,7 @@ impl ComponentCardPickerState {
     pub fn close(&mut self) {
         self.open = false;
         self.dialog.open = false;
-        self.app_select_open = false;
+        self.app_select.set_open(&mut self.layers, false, false);
         self.load_seq = self.load_seq.saturating_add(1);
     }
 
@@ -577,60 +591,94 @@ pub fn component_card_picker_view<S: 'static>(
             .iter()
             .find(|a| a.app_root == selected_root)
             .map_or_else(|| selected_root.clone(), |a| a.label.clone());
-        let sm_toggle = Rc::clone(&state_mut);
+        let selected_idx = apps.iter().position(|a| a.app_root == selected_root).unwrap_or(0);
+        let open = {
+            let state_mut = Rc::clone(&state_mut);
+            move |s: &mut S, open: bool| {
+                let st = state_mut(s);
+                st.app_select.set_open(&mut st.layers, open, open);
+                if open {
+                    st.app_select.highlighted = Some(selected_idx);
+                }
+            }
+        };
+        let (toggle, by_key) = (open.clone(), open.clone());
+        let is_open = st.app_select.open;
+        let selected_option = picker_app_option_key(&selected_root);
         let trigger = select_trigger::<S>(
             PICKER_APP_SELECT_KEY,
             "App",
             &selected_label,
-            st.app_select_open,
+            is_open,
             (SelectSize::Default, false),
-            move |s: &mut S| {
-                let p_state = sm_toggle(s);
-                p_state.app_select_open = !p_state.app_select_open;
-            },
+            move |s: &mut S| toggle(s, !is_open),
             p,
             t,
         )
-        .w_full();
-
-        let mut app_slot = col().key("component-card-picker-app-slot").w_full().gap(4.0).child(trigger);
-        if st.app_select_open {
-            let mut app_list = col()
-                .key(format!("{PICKER_APP_SELECT_KEY}-listbox"))
-                .role("listbox")
-                .label("Apps")
-                .w_full()
-                .padding(4.0)
-                .radius(RADII.popover)
-                .fill(p.popover);
-            for app in apps {
-                let root = app.app_root.clone();
-                let is_sel = root == selected_root;
-                let sw = Rc::clone(&on_switch_app);
-                let opt = row()
-                    .key(picker_app_option_key(&root))
-                    .role("option")
-                    .label(app.label.clone())
-                    .focus_selected(is_sel)
-                    .focusable(true)
-                    .w_full()
-                    .items_center()
-                    .min_h(28.0)
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(RADII.menu)
-                    .fill(if is_sel { p.control } else { aiden_ui::pal::CLEAR })
-                    .hover_fill(p.list_hover)
-                    .on_press(move |s: &mut S, tx: &mut Tx| {
-                        sw(s, root.clone(), tx);
-                        tx.focus(PICKER_APP_SELECT_KEY, true);
-                    })
-                    .child(text(app.label.clone()).font(t.regular).color(p.text));
-                app_list = app_list.child(opt);
+        .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+            let space = matches!(&ev.key, Key::Text(typed) if typed == " ");
+            let opens = space || matches!(ev.key, Key::Enter | Key::Down | Key::Up);
+            if opens {
+                by_key(s, true);
+                tx.focus(selected_option.clone(), true);
             }
-            app_slot = app_slot.child(app_list);
+            opens
+        })
+        .w_full();
+        body = body.child(trigger);
+        if is_open {
+            let entries: Vec<MenuEntry> = apps
+                .iter()
+                .map(|app| MenuEntry::Option {
+                    item: MenuItem::new(&app.app_root, &app.label),
+                    checked: app.app_root == selected_root,
+                })
+                .collect();
+            let roots: Vec<String> = apps.iter().map(|app| app.app_root.clone()).collect();
+            let sm_hover = Rc::clone(&state_mut);
+            let sm_key = Rc::clone(&state_mut);
+            let (switch, switch_key) = (Rc::clone(&on_switch_app), Rc::clone(&on_switch_app));
+            let list = menu(
+                PICKER_APP_LIST_KEY,
+                PICKER_APP_SELECT_KEY,
+                &entries,
+                st.app_select.highlighted,
+                MenuHandlers {
+                    select: Rc::new(move |s: &mut S, root: &str, tx: &mut Tx| {
+                        switch(s, root.to_owned(), tx);
+                        tx.focus(PICKER_APP_SELECT_KEY, tx.focus_visible());
+                    }),
+                    highlight: Rc::new(move |s: &mut S, at| sm_hover(s).app_select.hover(at)),
+                    dismiss: Box::new(move |s: &mut S, _| open(s, false)),
+                },
+                m,
+                p,
+                t,
+            )
+            .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+                let st = sm_key(s);
+                let did = st.app_select.key(&mut st.layers, &ev.key, &MenuNav::of(&entries), tx.clock() * 1000.0);
+                match did {
+                    MenuKey::Moved => {
+                        if let Some(root) = st.app_select.highlighted.and_then(|at| roots.get(at)) {
+                            tx.focus(picker_app_option_key(root), true);
+                        }
+                    }
+                    MenuKey::Activate(at) => {
+                        if let Some(root) = roots.get(at) {
+                            switch_key(s, root.clone(), tx);
+                        }
+                        tx.focus(PICKER_APP_SELECT_KEY, true);
+                    }
+                    MenuKey::Closed => {
+                        return_closing_focus(Some(PICKER_APP_SELECT_KEY), &ClosingFocus::default(), true, tx);
+                    }
+                    MenuKey::Kept | MenuKey::Ignored => {}
+                }
+                did != MenuKey::Ignored
+            });
+            body = body.child(list);
         }
-        body = body.child(app_slot);
     }
 
     let ok_discovery = match st.active_discovery() {
@@ -643,7 +691,7 @@ pub fn component_card_picker_view<S: 'static>(
     if let Some((_, _, _, ref files, _)) = ok_discovery
         && !files.is_empty()
     {
-        let sm_edit = Rc::clone(&state_mut);
+        let (sm_edit, sm_mount) = (Rc::clone(&state_mut), Rc::clone(&state_mut));
         let sm_focus = Rc::clone(&state_mut);
         let sm_key = Rc::clone(&state_mut);
         let pl_key = Rc::clone(&on_place);
@@ -689,6 +737,11 @@ pub fn component_card_picker_view<S: 'static>(
             p,
             t,
         )
+        .on_mount(move |s: &mut S, tx: &mut Tx| {
+            if std::mem::take(&mut sm_mount(s).filter_takes_focus) {
+                tx.focus(PICKER_FILTER_KEY, true);
+            }
+        })
         .w_full();
         body = body.child(filter_el);
     }
@@ -706,7 +759,8 @@ pub fn component_card_picker_view<S: 'static>(
             ComponentCardsLoadError::NoApp => "No Vite or Next.js React app in this workspace",
             ComponentCardsLoadError::Unavailable => place_error_message(ComponentCardsPlaceError::Unavailable),
         };
-        body = body.child(text(msg).key("component-card-picker-status").role("status").font(t.small).color(p.text2));
+        body = body
+            .child(text(msg).key("component-card-picker-status").role("status").font(t.small).color(p.text2).wrap());
     } else if let Some(
         DesignComponentDiscovery::NotReact { message, .. }
         | DesignComponentDiscovery::NotSupported { message, .. }
@@ -714,7 +768,12 @@ pub fn component_card_picker_view<S: 'static>(
     ) = st.active_discovery()
     {
         body = body.child(
-            text(message.clone()).key("component-card-picker-status").role("status").font(t.small).color(p.text2),
+            text(message.clone())
+                .key("component-card-picker-status")
+                .role("status")
+                .font(t.small)
+                .color(p.text2)
+                .wrap(),
         );
     } else if let Some((app_root, setup_file, setup_error, files, truncated)) = ok_discovery {
         if files.is_empty() {
@@ -739,7 +798,7 @@ pub fn component_card_picker_view<S: 'static>(
                         close_fn(s, tx);
                     })
                     .build(p, t);
-                empty_card = empty_card.child(ask_btn);
+                empty_card = empty_card.child(row().child(ask_btn));
             }
             body = body.child(empty_card);
         } else {
@@ -749,12 +808,13 @@ pub fn component_card_picker_view<S: 'static>(
                     .role("listbox")
                     .label("Component cards")
                     .w_full()
-                    .max_h(320.0)
+                    .max_h((viewport.1 * 0.48).min(320.0))
                     .scroll(ScrollSpec::default());
                 for (at, entry) in ranked.rows.iter().enumerate() {
                     let selected = at == active_idx;
                     let title_font = if entry.row.is_file_all() { t.strong } else { t.regular };
                     let sm_opt = Rc::clone(&state_mut);
+                    let (sm_add, place, chosen) = (Rc::clone(&state_mut), Rc::clone(&on_place), entry.row.clone());
                     let mut opt = col()
                         .key(picker_option_key(at))
                         .role("option")
@@ -771,10 +831,19 @@ pub fn component_card_picker_view<S: 'static>(
                         .on_press(move |s: &mut S| {
                             sm_opt(s).active = at;
                         })
+                        .on_double_press(move |s: &mut S, tx: &mut Tx| {
+                            if let Some(request) = sm_add(s).build_place_request(Some(&chosen)) {
+                                place(s, request, tx);
+                            }
+                        })
                         .child(match_text_el(entry.row.title(), &entry.ranges, title_font, p));
                     if !entry.row.detail().is_empty() {
                         opt = opt.child(
-                            text(entry.row.detail().to_owned()).font(t.code).color(p.text2).truncate().min_w(0.0),
+                            text(entry.row.detail().to_owned())
+                                .font(t.small.mono())
+                                .color(p.text2)
+                                .truncate()
+                                .min_w(0.0),
                         );
                     }
                     listbox = listbox.child(opt);
@@ -804,11 +873,12 @@ pub fn component_card_picker_view<S: 'static>(
                         .py(6.0)
                         .radius(RADII.menu)
                         .fill(warn.surface)
-                        .child(text(entry.file.clone()).font(t.code).color(p.text).truncate().min_w(0.0))
+                        .child(text(entry.file.clone()).font(t.small.mono()).color(p.text).truncate().min_w(0.0))
                         .child(
                             text("Couldn't read exports in this file. Check for a syntax error.")
                                 .font(t.small)
-                                .color(p.text2),
+                                .color(p.text2)
+                                .wrap(),
                         );
                     unreadable_list = unreadable_list.child(row_el);
                 }
@@ -823,7 +893,8 @@ pub fn component_card_picker_view<S: 'static>(
                 body = body.child(
                     text("Not every file is listed: refine your canvas files or ask Aiden.")
                         .font(t.small)
-                        .color(p.text2),
+                        .color(p.text2)
+                        .wrap(),
                 );
             }
             if let Some(setup) = setup_file {

@@ -19,13 +19,13 @@ use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use super::setup_review;
+use super::work::{PairingClose, RemoteWork, start, while_busy, working_icon};
 use crate::remote_access::live_poll::device_row_key;
 use crate::remote_access::{
-    PairingBadgeTone, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView, RemotePairingBootstrapView,
-    RemotePairingLifecycle, RemotePairingTransport, RemoteSetupReview, RemoteStatusView,
-    accept_connection_requests_field, effective_remote_pairing_lifecycle, evaluate_remote_pairing_lifecycle,
-    group_remote_devices, local_computer_noun, pairing_request_seconds_left, remote_connection_summary,
-    remote_device_type_label, remote_pairing_presentation, render_pairing_qr, this_computer_label,
+    PairingBadgeTone, RemoteConnectionMode, RemoteDeviceView, RemotePairingBootstrapView, RemotePairingLifecycle,
+    RemotePairingTransport, RemoteStatusView, accept_connection_requests_field, effective_remote_pairing_lifecycle,
+    evaluate_remote_pairing_lifecycle, group_remote_devices, local_computer_noun, pairing_request_seconds_left,
+    remote_connection_summary, remote_device_type_label, remote_pairing_presentation, this_computer_label,
 };
 use crate::widgets::{field, info_hint, settings_group};
 use crate::{Look, SettingsHost};
@@ -275,10 +275,11 @@ pub fn close_open_pairing(host: &mut dyn SettingsHost) {
         ui.pairing_qr = None;
         ui.pairing_dialog.open = false;
         ui.observed_pairing_session = None;
+        ui.pairing_left = ui.busy.as_deref() == Some("pairing");
         id
     };
-    if let Some(id) = session_id {
-        drop(host.remote_close_pairing(&id));
+    if let Some(session) = session_id {
+        start(host, RemoteWork::ClosePairing { session, reason: PairingClose::Quietly });
     }
 }
 
@@ -289,8 +290,8 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
         return;
     };
     let host_label = local_computer_noun(host.platform());
-    let mut close_session: Option<String> = None;
-    let mut toast_msg: Option<(bool, String)> = None;
+    let mut close: Option<RemoteWork> = None;
+    let mut toast_msg: Option<String> = None;
 
     {
         let ui = &mut host.settings_ui_mut().remote;
@@ -318,7 +319,7 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
                 } else {
                     format!("This pairing window was closed on this {host_label}.")
                 };
-                toast_msg = Some((false, msg));
+                toast_msg = Some(msg);
             }
             if ui.pairing.is_some() {
                 let lifecycle = evaluate_remote_pairing_lifecycle(
@@ -331,19 +332,17 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
                         ui.pairing = None;
                         ui.pairing_qr = None;
                         ui.pairing_dialog.open = false;
-                        close_session = Some(pairing.pairing_session_id);
-                        toast_msg = Some((false, "Pairing was cancelled because this device was revoked.".to_owned()));
+                        let session = pairing.pairing_session_id;
+                        close = Some(RemoteWork::ClosePairing { session, reason: PairingClose::Quietly });
+                        toast_msg = Some("Pairing was cancelled because this device was revoked.".to_owned());
                     }
                     RemotePairingLifecycle::Connected { device }
-                        if ui.completed_pairing_device_id.as_deref() != Some(device.id.as_str()) =>
+                        if ui.busy.is_none()
+                            && ui.completed_pairing_device_id.as_deref() != Some(device.id.as_str()) =>
                     {
                         ui.completed_pairing_device_id = Some(device.id.clone());
-                        ui.pairing = None;
-                        ui.pairing_qr = None;
-                        ui.pairing_dialog.open = false;
-                        (ui.highlighted_device_id, ui.highlight_until_ms) = (Some(device.id), None);
-                        close_session = Some(pairing.pairing_session_id);
-                        toast_msg = Some((true, format!("{} connected.", device.name)));
+                        let (session, reason) = (pairing.pairing_session_id, PairingClose::Connected(Box::new(device)));
+                        close = Some(RemoteWork::ClosePairing { session, reason });
                     }
                     _ => {}
                 }
@@ -351,83 +350,24 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
         }
     }
 
-    if let Some(session_id) = close_session
-        && host.remote_close_pairing(&session_id).is_err()
-        && toast_msg.as_ref().is_some_and(|(ok, _)| *ok)
-    {
-        toast_msg = Some((false, "The device connected, but Aiden couldn't close the pairing window.".to_owned()));
+    if let Some(message) = toast_msg {
+        host.toast_error(&message, None);
     }
-    if let Some((ok, msg)) = toast_msg {
-        if ok {
-            host.toast_success(&msg, None);
-        } else {
-            host.toast_error(&msg, None);
-        }
+    if let Some(close) = close {
+        start(host, close);
     }
 }
 
 /// Closes the pairing window the person dismissed; it stays open, and says so, when this computer
 /// couldn't stop taking the code.
 fn dismiss_pairing(host: &mut dyn SettingsHost) {
-    let ui = &host.settings_ui().remote;
-    if ui.busy.is_some() {
-        return;
-    }
-    let Some(id) = ui.pairing.as_ref().map(|pairing| pairing.pairing_session_id.clone()) else { return };
-    if host.remote_close_pairing(&id).is_err() {
-        host.toast_error("Aiden couldn't close this pairing window.", None);
-        return;
-    }
-    let ui = &mut host.settings_ui_mut().remote;
-    (ui.pairing, ui.pairing_qr, ui.observed_pairing_session) = (None, None, None);
-    ui.pairing_dialog.open = false;
+    let Some(pairing) = &host.settings_ui().remote.pairing else { return };
+    let session = pairing.pairing_session_id.clone();
+    start(host, RemoteWork::ClosePairing { session, reason: PairingClose::Dismissed });
 }
 
-pub(super) fn begin_pairing(
-    host: &mut dyn SettingsHost,
-    transport: RemotePairingTransport,
-    review: Option<RemoteSetupReview>,
-) -> bool {
-    if host.settings_ui().remote.busy.is_some() {
-        return false;
-    }
-    let host_label = local_computer_noun(host.platform());
-    {
-        let ui = &mut host.settings_ui_mut().remote;
-        ui.setup_error = None;
-        ui.busy = Some("pairing".to_owned());
-        ui.completed_pairing_device_id = None;
-        ui.observed_pairing_session = None;
-    }
-    let result = match review {
-        Some(ref rev) => host.remote_setup_pairing(transport, rev),
-        None => host.remote_begin_pairing(transport),
-    };
-    host.settings_ui_mut().remote.busy = None;
-    match result {
-        Ok(RemoteBeginPairingResult::TlsEndpointFailure { message, .. }) => {
-            host.toast_error(&message, None);
-            false
-        }
-        Ok(RemoteBeginPairingResult::Bootstrap(bootstrap)) => {
-            let qr = render_pairing_qr(&bootstrap.qr_payload);
-            if qr.is_none() {
-                host.toast_error("Aiden couldn't draw the pairing code.", None);
-            }
-            let ui = &mut host.settings_ui_mut().remote;
-            ui.observed_pairing_session = Some(bootstrap.pairing_session_id.clone());
-            ui.pairing_qr = qr;
-            ui.pairing = Some(bootstrap);
-            ui.pairing_dialog.open = true;
-            true
-        }
-        Err(err) => {
-            let message = friendly_tailscale_error(&err, host_label);
-            host.settings_ui_mut().remote.setup_error = Some(message.clone());
-            host.toast_error(&message, None);
-            false
-        }
-    }
+fn begin_pairing(host: &mut dyn SettingsHost, transport: RemotePairingTransport) {
+    start(host, RemoteWork::Pair { transport, review: None });
 }
 
 fn display_name_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
@@ -631,11 +571,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let connect_btn = Button::new(CONNECT_BUTTON_KEY, connect_label)
         .size(Size::Small)
         .variant(Variant::Accent)
-        .icon(&aiden_icons::lucide::SMARTPHONE)
+        .icon(working_icon(busy == Some("pairing"), &aiden_icons::lucide::SMARTPHONE))
         .disabled(busy.is_some())
         .on_press(move |s: &mut H, _tx: &mut Tx| {
             if selected_ready {
-                let _ = begin_pairing(s, selected_transport, None);
+                begin_pairing(s, selected_transport);
                 return;
             }
             setup_review::open(s, review_for_connect.clone());
@@ -703,9 +643,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             if enable_disabled {
                 return;
             }
-            if let Err(err) = s.remote_set_enabled(next_enabled) {
-                s.toast_error(&err, None);
-            }
+            start(s, RemoteWork::SetEnabled(next_enabled));
         },
         p,
     );
@@ -737,6 +675,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         .justify_end()
                         .gap(8.0)
                         .child(badge(summary.clone(), summary_badge_color, false, p, t))
+                        .children(
+                            (busy == Some("enabled"))
+                                .then(|| icon(&aiden_icons::lucide::LOADER_CIRCLE, 16.0).color(p.text2)),
+                        )
                         .child(enable_sw),
                 )
         };
@@ -772,11 +714,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     )
     .grow(1.0)
     .min_w(0.0);
-    let save_name_btn = Button::new(DISPLAY_NAME_SAVE_KEY, "Save")
-        .size(Size::Small)
-        .disabled(save_disabled)
-        .on_press(super::save_display_name::<H>)
-        .build(p, t);
+    let mut save_name_btn = Button::new(DISPLAY_NAME_SAVE_KEY, "Save").size(Size::Small).disabled(save_disabled);
+    if busy == Some("displayName") {
+        save_name_btn = save_name_btn.icon(&aiden_icons::lucide::LOADER_CIRCLE);
+    }
+    let save_name_btn = save_name_btn.on_press(super::save_display_name::<H>).build(p, t);
     // 1. Top master switch + Connection method card (`#1132`)
     let mode_trigger = select_trigger(
         CONNECTION_MODE_SELECT_KEY,
@@ -811,10 +753,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             MenuHandlers {
                 select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
                     s.settings_ui_mut().remote.connection_mode_menu_open = false;
-                    if let Some(mode) = RemoteConnectionMode::parse(id)
-                        && let Err(err) = s.remote_set_connection_mode(mode)
-                    {
-                        s.toast_error(&err, None);
+                    if let Some(mode) = RemoteConnectionMode::parse(id) {
+                        start(s, RemoteWork::SetConnectionMode(mode));
                     }
                 }),
                 highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
@@ -850,11 +790,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             host_label,
             busy == Some("pairingRequests"),
             busy.is_some(),
-            |s: &mut H, next: bool| {
-                if let Err(err) = s.remote_set_accept_pairing_requests(next) {
-                    s.toast_error(&err, None);
-                }
-            },
+            |s: &mut H, next: bool| start(s, RemoteWork::SetAcceptRequests(next)),
             look,
         ));
     }
@@ -908,11 +844,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             Button::new(ADD_DEVICE_BUTTON_KEY, "Add device")
                 .size(Size::Small)
                 .variant(Variant::Accent)
-                .icon(&aiden_icons::lucide::PLUS)
+                .icon(working_icon(busy == Some("pairing"), &aiden_icons::lucide::PLUS))
                 .disabled(busy.is_some())
                 .on_press(move |s: &mut H, _tx: &mut Tx| match single {
                     Some(tr) => {
-                        let _ = begin_pairing(s, tr, None);
+                        begin_pairing(s, tr);
                     }
                     None => setup_review::open(s, setup_review.clone()),
                 })
@@ -921,7 +857,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             let trigger = Button::new(ADD_DEVICE_BUTTON_KEY, "Add device")
                 .size(Size::Small)
                 .variant(Variant::Accent)
-                .icon(&aiden_icons::lucide::PLUS)
+                .icon(working_icon(busy == Some("pairing"), &aiden_icons::lucide::PLUS))
                 .trailing_icon(&aiden_icons::lucide::CHEVRON_DOWN)
                 .disabled(busy.is_some())
                 .on_press(|s: &mut H, _tx: &mut Tx| {
@@ -948,7 +884,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                             } else {
                                 RemotePairingTransport::Lan
                             };
-                            let _ = begin_pairing(s, tr, None);
+                            begin_pairing(s, tr);
                         }),
                         highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
                             s.settings_ui_mut().remote.menu_highlight = idx;
@@ -1122,63 +1058,36 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 Button::new(TAILSCALE_ACTION_KEY, "Disconnect")
                     .size(Size::Small)
                     .variant(Variant::Filled)
-                    .icon(&aiden_icons::lucide::NETWORK)
+                    .icon(working_icon(busy == Some("tailscale"), &aiden_icons::lucide::NETWORK))
                     .disabled(!status.enabled || busy.is_some())
-                    .on_press(move |s: &mut H, _tx: &mut Tx| {
-                        let label = local_computer_noun(s.platform());
-                        if let Err(err) = s.remote_disconnect_tailscale() {
-                            s.toast_error(&friendly_tailscale_error(&err, label), None);
-                        }
-                    })
+                    .on_press(|s: &mut H, _tx: &mut Tx| start(s, RemoteWork::DisconnectTailscale))
                     .build(p, t),
             ),
             "available" => Some(
                 Button::new(TAILSCALE_ACTION_KEY, "Connect")
                     .size(Size::Small)
                     .variant(Variant::Accent)
-                    .icon(&aiden_icons::lucide::NETWORK)
+                    .icon(working_icon(busy == Some("tailscale"), &aiden_icons::lucide::NETWORK))
                     .disabled(!status.enabled || busy.is_some() || !status.tailscale_installed)
-                    .on_press(move |s: &mut H, _tx: &mut Tx| {
-                        let label = local_computer_noun(s.platform());
-                        if let Err(err) = s.remote_connect_tailscale() {
-                            s.toast_error(&friendly_tailscale_error(&err, label), None);
-                        }
-                    })
+                    .on_press(|s: &mut H, _tx: &mut Tx| start(s, RemoteWork::ConnectTailscale))
                     .build(p, t),
             ),
             "other_aiden_stale" => Some(
                 Button::new(TAILSCALE_ACTION_KEY, "Review takeover")
                     .size(Size::Small)
                     .variant(Variant::Accent)
-                    .icon(&aiden_icons::lucide::TRIANGLE_ALERT)
+                    .icon(working_icon(busy == Some("tailscaleReview"), &aiden_icons::lucide::TRIANGLE_ALERT))
                     .disabled(!status.enabled || busy.is_some())
-                    .on_press(move |s: &mut H, _tx: &mut Tx| {
-                        let label = local_computer_noun(s.platform());
-                        match s.remote_review_tailscale_takeover() {
-                            Ok(review) => {
-                                let ui = &mut s.settings_ui_mut().remote;
-                                ui.takeover_review = Some(review);
-                                ui.takeover_dialog.open = true;
-                            }
-                            Err(err) => {
-                                s.toast_error(&friendly_tailscale_error(&err, label), None);
-                            }
-                        }
-                    })
+                    .on_press(|s: &mut H, _tx: &mut Tx| start(s, RemoteWork::ReviewTakeover))
                     .build(p, t),
             ),
             "reconciliation_required" => Some(
                 Button::new(TAILSCALE_ACTION_KEY, "Verify update")
                     .size(Size::Small)
                     .variant(Variant::Accent)
-                    .icon(&aiden_icons::lucide::REFRESH_CW)
+                    .icon(working_icon(busy == Some("tailscale"), &aiden_icons::lucide::REFRESH_CW))
                     .disabled(!status.enabled || busy.is_some())
-                    .on_press(move |s: &mut H, _tx: &mut Tx| {
-                        let label = local_computer_noun(s.platform());
-                        if let Err(err) = s.remote_reconcile_tailscale() {
-                            s.toast_error(&friendly_tailscale_error(&err, label), None);
-                        }
-                    })
+                    .on_press(|s: &mut H, _tx: &mut Tx| start(s, RemoteWork::ReconcileTailscale))
                     .build(p, t),
             ),
             _ => None,
@@ -1240,14 +1149,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         row().justify_end().child(
             Button::new(ADD_FOLDER_KEY, "Add folder")
                 .size(Size::Small)
-                .icon(&aiden_icons::lucide::PLUS)
+                .icon(working_icon(busy == Some("addRoot"), &aiden_icons::lucide::PLUS))
                 .disabled(busy.is_some())
                 .on_press(|s: &mut H, tx: &mut Tx| {
-                    if s.remote_add_approved_root_dialog(tx) {
-                        return;
-                    }
-                    if let Err(err) = s.remote_add_approved_root() {
-                        s.toast_error(&err, None);
+                    if s.settings_ui().remote.busy.is_none() {
+                        s.remote_choose_approved_root(tx);
                     }
                 })
                 .build(p, t),
@@ -1474,6 +1380,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .child(code_card)
             .child(text(cert_line).key("remote-pairing-cert-status").role("status").font(t.small).color(p.text2));
         let can_retry = matches!(effective, RemotePairingLifecycle::Expired | RemotePairingLifecycle::Failed);
+        let state = while_busy(&ui.pairing_dialog, busy == Some("closingPairing"));
         let footer = dialog_footer(
             DialogActions {
                 key: PAIRING_DIALOG_KEY,
@@ -1486,10 +1393,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     dismiss_pairing(s);
                 }),
                 on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    let _ = begin_pairing(s, pairing_transport, None);
+                    begin_pairing(s, pairing_transport);
                 }),
             },
-            &ui.pairing_dialog,
+            &state,
             p,
             t,
         );
@@ -1502,7 +1409,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.pairing_dialog,
+            &state,
             body,
             Some(footer),
             |s: &mut H, _tx: &mut Tx| dismiss_pairing(s),
@@ -1514,29 +1421,23 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     // Modal 3: Move port AlertDialog
     if ui.move_port_review {
+        let state = while_busy(&ui.move_port_dialog, busy == Some("movePort"));
         let footer = dialog_footer(
             DialogActions {
                 key: MOVE_PORT_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Use Another Port"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("movePort"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: false,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.move_port_review = false;
                     ui.move_port_dialog.open = false;
                 }),
-                on_confirm: Box::new(|s: &mut H, _tx: &mut Tx| match s.remote_move_to_available_port() {
-                    Ok(_) => {
-                        let ui = &mut s.settings_ui_mut().remote;
-                        ui.move_port_review = false;
-                        ui.move_port_dialog.open = false;
-                    }
-                    Err(err) => s.toast_error(&err, None),
-                }),
+                on_confirm: Box::new(|s: &mut H, _tx: &mut Tx| start(s, RemoteWork::MovePort)),
             },
-            &ui.move_port_dialog,
+            &state,
             p,
             t,
         );
@@ -1551,7 +1452,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.move_port_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {
@@ -1568,38 +1469,23 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     // Modal 4: Tailscale takeover AlertDialog
     if let Some(ref review) = ui.takeover_review {
         let token = review.token.clone();
+        let state = while_busy(&ui.takeover_dialog, busy == Some("tailscaleTakeover"));
         let footer = dialog_footer(
             DialogActions {
                 key: TAKEOVER_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Take Over"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("tailscaleTakeover"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: false,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.takeover_review = None;
                     ui.takeover_dialog.open = false;
                 }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    let label = local_computer_noun(s.platform());
-                    match s.remote_take_over_tailscale(&token) {
-                        Ok(_) => {
-                            let ui = &mut s.settings_ui_mut().remote;
-                            ui.takeover_review = None;
-                            ui.takeover_dialog.open = false;
-                            s.toast_success("This Aiden profile now owns the mobile route.", None);
-                        }
-                        Err(err) => {
-                            let ui = &mut s.settings_ui_mut().remote;
-                            ui.takeover_review = None;
-                            ui.takeover_dialog.open = false;
-                            s.toast_error(&friendly_tailscale_error(&err, label), None);
-                        }
-                    }
-                }),
+                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| start(s, RemoteWork::TakeOver(token.clone()))),
             },
-            &ui.takeover_dialog,
+            &state,
             p,
             t,
         );
@@ -1611,7 +1497,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.takeover_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {
@@ -1629,29 +1515,23 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if let Some(ref dev) = ui.revoke_device {
         let dev_id = dev.id.clone();
         let desc = format!("“{}” will immediately lose Remote Access. Pair it again to restore access.", dev.name);
+        let state = while_busy(&ui.revoke_dialog, busy == Some("revoke"));
         let footer = dialog_footer(
             DialogActions {
                 key: REVOKE_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Remove access"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("revoke"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: true,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.revoke_device = None;
                     ui.revoke_dialog.open = false;
                 }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    if let Err(err) = s.remote_revoke_device(&dev_id) {
-                        s.toast_error(&err, None);
-                    }
-                    let ui = &mut s.settings_ui_mut().remote;
-                    ui.revoke_device = None;
-                    ui.revoke_dialog.open = false;
-                }),
+                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| start(s, RemoteWork::RevokeDevice(dev_id.clone()))),
             },
-            &ui.revoke_dialog,
+            &state,
             p,
             t,
         );
@@ -1663,7 +1543,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.revoke_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {
@@ -1680,29 +1560,23 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     // Modal 6: Remove approved root AlertDialog
     if let Some(ref root_id) = ui.remove_root_id {
         let id = root_id.clone();
+        let state = while_busy(&ui.remove_root_dialog, busy == Some("removeRoot"));
         let footer = dialog_footer(
             DialogActions {
                 key: REMOVE_ROOT_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
                 confirm_label: Some("Remove"),
                 confirm_hidden: false,
-                confirm_disabled: busy == Some("removeRoot"),
+                confirm_disabled: busy.is_some(),
                 confirm_destructive: true,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
                     ui.remove_root_id = None;
                     ui.remove_root_dialog.open = false;
                 }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    if let Err(err) = s.remote_remove_approved_root(&id) {
-                        s.toast_error(&err, None);
-                    }
-                    let ui = &mut s.settings_ui_mut().remote;
-                    ui.remove_root_id = None;
-                    ui.remove_root_dialog.open = false;
-                }),
+                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| start(s, RemoteWork::RemoveRoot(id.clone()))),
             },
-            &ui.remove_root_dialog,
+            &state,
             p,
             t,
         );
@@ -1716,7 +1590,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 layer: DialogLayer::Modal,
                 viewport,
             },
-            &ui.remove_root_dialog,
+            &state,
             None,
             footer,
             |s: &mut H, _tx: &mut Tx| {

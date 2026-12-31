@@ -8,7 +8,7 @@ use aiden_desktop::workspace_remove::REMOVE_WORKSPACE_TITLE;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_json::json;
 
-fn open_confirmation(app: &mut AppHarness, actions: &str) {
+pub fn open_confirmation(app: &mut AppHarness, actions: &str) {
     let trigger = app.button(actions).expect("the group's ••• button");
     let (x, y) = trigger.center();
     app.h.rt.pointer_move(x, y);

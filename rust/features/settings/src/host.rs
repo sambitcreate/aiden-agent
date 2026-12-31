@@ -214,6 +214,8 @@ pub struct MemoryWorkspaceSwitchView {
     pub name: String,
     /// `workspace.memoryEnabled !== false`.
     pub memory_enabled: bool,
+    /// Its change is being saved (`workspaceSaving`).
+    pub saving: bool,
 }
 
 /// One fact the Memory page lists (`WorkspaceMemoryFactView`).
@@ -633,8 +635,9 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn remote_access_snapshot(&self) -> Option<Result<crate::remote_access::RemoteSettingsSnapshot, String>> {
         None
     }
-    /// Re-reads `remote:get` so the next [`Self::remote_access_snapshot`] is current (the live
-    /// poll calls it). Hosts without Remote Access keep the default no-op.
+    /// Re-reads `remote:get` away from the window (the live poll asks for it); what it reads is
+    /// shown through [`crate::remote_access::sync_remote_snapshot`] when it is there. Hosts without
+    /// Remote Access keep the default no-op.
     fn remote_refresh(&mut self) {}
     /// Whether the initial `remote:get` snapshot is still loading.
     fn remote_access_loading(&self) -> bool {
@@ -648,105 +651,21 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn remote_now_ms(&self) -> i64 {
         self.now_ms()
     }
-    /// `remote:beginPairing`.
-    fn remote_begin_pairing(
-        &mut self,
-        _transport: crate::remote_access::RemotePairingTransport,
-    ) -> Result<crate::remote_access::RemoteBeginPairingResult, String> {
+    /// Does `work` away from the window, then calls [`crate::remote_access::work::finish`] with its
+    /// answer.
+    ///
+    /// # Errors
+    /// The work could not be started; nothing else is reported for it.
+    fn remote_start(&mut self, _work: crate::remote_access::RemoteWork) -> Result<(), String> {
         Err("Remote Access is unavailable.".to_owned())
     }
-    /// `remote:setupPairing`.
-    fn remote_setup_pairing(
-        &mut self,
-        _transport: crate::remote_access::RemotePairingTransport,
-        _review: &crate::remote_access::RemoteSetupReview,
-    ) -> Result<crate::remote_access::RemoteBeginPairingResult, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:closePairing`.
-    fn remote_close_pairing(&mut self, _session_id: &str) -> Result<bool, String> {
-        Ok(true)
-    }
-    /// `remote:setEnabled`.
-    fn remote_set_enabled(&mut self, _enabled: bool) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:setDisplayName`.
-    fn remote_set_display_name(&mut self, _name: &str) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:setConnectionMode`.
-    fn remote_set_connection_mode(
-        &mut self,
-        _mode: crate::remote_access::RemoteConnectionMode,
-    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:setAcceptPairingRequests`.
-    fn remote_set_accept_pairing_requests(
-        &mut self,
-        _accept: bool,
-    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:revokeDevice`.
-    fn remote_revoke_device(
-        &mut self,
-        _device_id: &str,
-    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:addApprovedRoot`.
-    fn remote_add_approved_root(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:addApprovedRoot`'s native folder picker: the desktop opens the dialog and answers
-    /// through the callback. `false` means this host has no picker.
-    fn remote_add_approved_root_dialog(&mut self, _tx: &mut rune::Tx) -> bool {
-        false
-    }
-    /// `remote:removeApprovedRoot`.
-    fn remote_remove_approved_root(
-        &mut self,
-        _root_id: &str,
-    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:moveToAvailablePort`.
-    fn remote_move_to_available_port(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:tailscaleConnect`.
-    fn remote_connect_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:tailscaleDisconnect`.
-    fn remote_disconnect_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:tailscaleReviewTakeover`.
-    fn remote_review_tailscale_takeover(&mut self) -> Result<crate::remote_access::RemoteTakeoverReview, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:tailscaleTakeOver`.
-    fn remote_take_over_tailscale(
-        &mut self,
-        _token: &str,
-    ) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
-    /// `remote:tailscaleReconcile`.
-    fn remote_reconcile_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
-        Err("Remote Access is unavailable.".to_owned())
-    }
+    /// `remote:addApprovedRoot`'s native folder picker: the folder chosen in it is
+    /// [`crate::remote_access::RemoteWork::AddRoot`].
+    fn remote_choose_approved_root(&mut self, _tx: &mut rune::Tx) {}
     /// Pending connection requests for the app-wide approval sheet
     /// (`remote:listPairingRequests`).
     fn remote_pairing_requests(&self) -> Vec<crate::remote_access::RemotePairingRequestPrompt> {
         Vec::new()
-    }
-    /// `remote:respondPairingRequest`.
-    fn remote_respond_pairing_request(&mut self, _request_id: &str, _allow: bool) -> Result<(), String> {
-        Err("Remote Access is unavailable.".to_owned())
     }
     /// Copies text to the clipboard (setup code / computer address).
     fn remote_copy_to_clipboard(&mut self, text: &str, tx: &mut rune::Tx) -> Result<(), String> {
@@ -1268,19 +1187,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn computer_use_status(&self) -> Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>> {
         None
     }
-    /// `computerUse:setEnabled(enabled)`.
-    fn computer_use_set_enabled(
-        &mut self,
-        _enabled: bool,
-    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        Err("Computer Use is unavailable.".to_owned())
-    }
-    /// `computerUse:status(true)` (manual forced refresh).
-    fn computer_use_refresh_status(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        Err("Computer Use is unavailable.".to_owned())
-    }
-    /// `computerUse:requestPermissions()`.
-    fn computer_use_request_permissions(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+    /// Does `work` away from the window, then calls [`crate::computer_use::finish`] with its answer.
+    ///
+    /// # Errors
+    /// The work could not be started; nothing else is reported for it.
+    fn computer_use_start(&mut self, _work: crate::computer_use::ComputerUseWork) -> Result<(), String> {
         Err("Computer Use is unavailable.".to_owned())
     }
     /// `computerUse:resetChatGrants()` -> number of cleared chats.

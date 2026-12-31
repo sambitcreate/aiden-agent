@@ -2,13 +2,12 @@
 
 use aiden_design_core::design_app::{DesignAppStatus, LogCarry, design_app_root_text, log_display_chunk};
 use aiden_icons::lucide;
-use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::button::{Button, Size, Variant, opaque_over};
 use aiden_ui::focus_return::{ClosingFocus, return_closing_focus};
 use aiden_ui::layers::{EscapeKey, LayerKind, LayerSlot, LayerStack};
 use aiden_ui::pal::to_shadow;
 use aiden_ui::presence::{ExitAnimation, Presence};
-use aiden_ui::{FocusExt, Pal, Type};
+use aiden_ui::{FocusExt, Pal, ShapeExt as _, Type};
 use rune::{El, LiveRegion, ScrollSpec, Tx, col, row, text};
 
 use crate::app_chrome::app_chip::{design_app_status_line, design_board_status_line};
@@ -482,8 +481,12 @@ pub fn design_app_logs_drawer_view<S: 'static>(
         }
     }
 
-    let mut drawer =
-        col().key("design-app-logs-drawer").radius(RADII.button).fill(p.glass).child(header).child(output_el);
+    let mut drawer = col()
+        .key("design-app-logs-drawer")
+        .button_shape()
+        .fill(opaque_over(p.glass, p.window_base))
+        .child(header)
+        .child(output_el);
     for shadow in p.elevation.control {
         drawer = drawer.box_shadow(to_shadow(shadow));
     }

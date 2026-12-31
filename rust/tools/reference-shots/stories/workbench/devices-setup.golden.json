@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the Device tab before setup.",
+  "story": "devices-setup",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('More tools')"
+    },
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Device')"
+    }
+  ]
+}

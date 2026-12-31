@@ -54,11 +54,16 @@ pub(crate) fn design_comment_tray<H: ComposerHost + 'static>(host: &H, p: &Pal, 
         .content(
             row()
                 .items_center()
+                .grow(1.0)
                 .gap(6.0)
                 .min_w(0.0)
-                .child(icon(&lucide::MESSAGE_CIRCLE, 14.0).color(p.text2).a11y_hidden())
-                .child(text(title).font(t.small).color(p.text).truncate().min_w(0.0))
-                .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text2).a11y_hidden()),
+                .child(icon(&lucide::MESSAGE_CIRCLE, 16.0).color(p.text2).a11y_hidden())
+                .child(text(title).font(t.button).color(p.text).truncate().min_w(0.0))
+                .child(
+                    icon(if expanded { &lucide::CHEVRON_UP } else { &lucide::CHEVRON_DOWN }, 16.0)
+                        .color(p.text2)
+                        .a11y_hidden(),
+                ),
         )
         .build(p, t)
         .grow(1.0)
@@ -69,11 +74,6 @@ pub(crate) fn design_comment_tray<H: ComposerHost + 'static>(host: &H, p: &Pal, 
         .size(Size::Small)
         .disabled(disabled)
         .on_press(|h: &mut H, tx| submit(h, tx))
-        .content(
-            text("Send")
-                .font(t.small_strong)
-                .color(aiden_ui::components::button::look(p, Variant::Accent, disabled).ink),
-        )
         .build(p, t);
 
     let mut card = col()
@@ -168,6 +168,9 @@ fn remove_chip_at(h: &mut dyn ComposerHost, index: usize, label: &str, tx: &mut 
 pub(crate) fn design_element_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<El> {
     if !element_chips_live(host) {
         return None;
+    }
+    if host.has_host_design_chips() {
+        return host.host_design_chips(p, t);
     }
     let store = host.design_element_chip_store()?;
     let chat_id = &host.snapshot().chat_id;

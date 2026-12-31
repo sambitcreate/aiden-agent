@@ -257,6 +257,8 @@ pub struct TranscriptUi {
     pub visual_html_errors: BTreeMap<String, (String, String)>,
     /// Native visual id whose caption "Actions for <title>" menu is open.
     pub visual_menu_open: Option<String>,
+    /// The lit row of that menu.
+    pub visual_menu_highlighted: Option<usize>,
     /// Keep-in-Artifacts feedback per native visual id (`Ok("Kept in Artifacts.")` or `Err(reason)`).
     pub visual_keep_status: BTreeMap<String, Result<String, String>>,
     /// Send-to-canvas feedback per HTML visual `media_id` (`Ok(msg)` or `Err(reason)`).
@@ -428,6 +430,7 @@ impl Default for TranscriptUi {
             mcp_apps: crate::mcp_app_frame::McpAppFrames::default(),
             visual_html_errors: BTreeMap::new(),
             visual_menu_open: None,
+            visual_menu_highlighted: None,
             visual_keep_status: BTreeMap::new(),
             visual_canvas_status: BTreeMap::new(),
             visual_canvas_busy: BTreeSet::new(),

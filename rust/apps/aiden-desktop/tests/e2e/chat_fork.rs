@@ -166,9 +166,8 @@ fn duplicating_a_private_chat_opens_an_independent_folder_with_its_own_access_an
     let source_folder = Path::new(source_home.get("folderPath").and_then(Value::as_str).unwrap()).to_path_buf();
     fs::write(source_folder.join("source-only.txt"), "Keep private").expect("write source-only.txt");
 
-    app.h.update(|s, _| {
-        s.update_workspace_permission(&source_ws_id, "full").expect("set source permission full");
-    });
+    app.h.update(|s, _| s.set_workspace_permission(&source_ws_id, "full"));
+    app.wait_until("full access", |a| a.state().workspace_permission_for(&source_ws_id) == "full");
 
     // Open the chat title menu (top bar button, distinct from the sidebar chat row) and click "Duplicate chat".
     let title_button = app

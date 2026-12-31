@@ -183,6 +183,7 @@ fn page_focused_cmd_period_picks_an_element_into_the_editor_and_cmd_enter_adds_i
     assert_eq!(guest_eval(&app, &tab_id, "globalThis.pickSideEffects"), json!(0));
     // The editor shows the pick and its selected text.
     assert!(app.role("list", "Selected elements").is_some(), "the picked element is listed");
+    crate::look_workbench::snap(&mut app, "browser-annotate");
     // The highlight sits on the picked element in the captured image: a fill viewport carries
     // the page's own size, so `browserAnnotationElementBounds` scales by image / innerWidth.
     {

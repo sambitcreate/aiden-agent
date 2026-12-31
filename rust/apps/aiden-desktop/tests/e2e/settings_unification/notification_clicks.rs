@@ -212,7 +212,7 @@ fn a_connection_requests_banner_brings_the_window_back_with_its_card() {
         let _ = services.remote.set_enabled(runtime, true).expect("Remote Access on");
         services.remote.set_accept_pairing_requests(true).expect("requests are accepted");
         let _ = services.remote.begin_pairing(runtime, RemotePairingTransport::Lan).expect("Add device is open");
-        services.remote.snapshot(Some(runtime)).status.lan_port
+        services.remote.snapshot().status.lan_port
     };
     open_connection_request(lan_port, "First Mac");
     click_with_the_window_closed(&mut app, &screen, "Connection request", Route::Home);

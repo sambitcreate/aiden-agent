@@ -11,7 +11,7 @@ mod providers;
 mod system;
 mod workspaces;
 
-use aiden_app_proposals::{CommitResult, ProposalKind, Secrets};
+use aiden_app_proposals::{CommitResult, IsCurrent, ProposalKind, Secrets};
 use aiden_json::{Object, Value};
 
 use super::host::Host;
@@ -52,8 +52,9 @@ impl Approved {
 }
 
 /// Applies a change that takes its own time on the calling worker; `None` when [`apply`] does it.
-pub fn apply_here(host: &Host, change: &Approved) -> Option<Committed> {
+pub fn apply_here(host: &Host, change: &Approved, is_current: &IsCurrent) -> Option<Committed> {
     match change.kind {
+        ProposalKind::WorkspaceRemove => Some(workspaces::remove(host, change, is_current)),
         ProposalKind::WorkspaceWorktreeCreate => Some(workspaces::create_worktree(host, change)),
         ProposalKind::WorkspaceWorktreeRemove => Some(workspaces::remove_worktree(host, change)),
         ProposalKind::SystemUpdateRestart => system::install_package_update(host, change),
@@ -72,7 +73,6 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::ProviderRemove => providers::remove(s, change),
         K::ProviderSettings => providers::settings(s, change),
         K::WorkspaceAdd => workspaces::add(s, change),
-        K::WorkspaceRemove => workspaces::remove(s, change),
         K::WorkspaceToggleMcp => workspaces::toggle(s, change),
         K::BotCreate => bots::create(s, change),
         K::BotMcpGrant => bots::grant(s, change),
@@ -83,7 +83,9 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::SystemShortcut => system::shortcut(s, change),
         K::SystemWebSearch => system::web_search(s, change),
         K::SystemUpdateRestart => system::restart(s, change),
-        K::WorkspaceWorktreeCreate | K::WorkspaceWorktreeRemove => Err("Invalid proposal payload.".to_owned()),
+        K::WorkspaceRemove | K::WorkspaceWorktreeCreate | K::WorkspaceWorktreeRemove => {
+            Err("Invalid proposal payload.".to_owned())
+        }
     }
 }
 

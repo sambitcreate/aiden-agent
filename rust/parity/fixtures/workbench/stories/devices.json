@@ -1,0 +1,124 @@
+{
+  "about": "workbench/devices: the Device tab with the list",
+  "extends": "base",
+  "localStorage": {
+    "aiden-agent.environment.open": "1",
+    "aiden-agent.environment.surface-state-version": "2",
+    "aiden-agent.environment.front-surface": "tools",
+    "aiden-agent.environment.tab.scene-chat": "devices",
+    "aiden-agent.environment.open-tabs-v1.scene-chat": "{\"version\": 1, \"tabs\": [\"devices\"]}",
+    "aiden-agent.environment.chat-navigation-migrated-v1": "1"
+  },
+  "channels": {
+    "devices:get-state": {
+      "hostStatus": "ready",
+      "hostStatuses": {
+        "local": {
+          "status": "ready"
+        }
+      },
+      "hosts": [
+        {
+          "id": "local",
+          "kind": "local",
+          "name": "This Mac",
+          "status": "ready"
+        }
+      ],
+      "consent": {
+        "streaming": true,
+        "agentAccess": false,
+        "peerSharing": false
+      },
+      "devices": [
+        {
+          "hostId": "local",
+          "id": "UDID-1",
+          "name": "iPhone 17 Pro",
+          "platform": "ios",
+          "version": "iOS 27.0",
+          "booted": true,
+          "kind": "iphone"
+        },
+        {
+          "hostId": "local",
+          "id": "UDID-2",
+          "name": "iPad Air",
+          "platform": "ios",
+          "version": "iOS 27.0",
+          "booted": false,
+          "kind": "ipad"
+        },
+        {
+          "hostId": "local",
+          "id": "emulator-5554",
+          "name": "Pixel 9",
+          "platform": "android",
+          "version": "Android 16",
+          "booted": false,
+          "kind": "other"
+        }
+      ],
+      "sessions": [],
+      "toolVersions": {
+        "hub": "0.12.0",
+        "agent": "0.21.12"
+      }
+    },
+    "devices:refresh": {
+      "hostStatus": "ready",
+      "hostStatuses": {
+        "local": {
+          "status": "ready"
+        }
+      },
+      "hosts": [
+        {
+          "id": "local",
+          "kind": "local",
+          "name": "This Mac",
+          "status": "ready"
+        }
+      ],
+      "consent": {
+        "streaming": true,
+        "agentAccess": false,
+        "peerSharing": false
+      },
+      "devices": [
+        {
+          "hostId": "local",
+          "id": "UDID-1",
+          "name": "iPhone 17 Pro",
+          "platform": "ios",
+          "version": "iOS 27.0",
+          "booted": true,
+          "kind": "iphone"
+        },
+        {
+          "hostId": "local",
+          "id": "UDID-2",
+          "name": "iPad Air",
+          "platform": "ios",
+          "version": "iOS 27.0",
+          "booted": false,
+          "kind": "ipad"
+        },
+        {
+          "hostId": "local",
+          "id": "emulator-5554",
+          "name": "Pixel 9",
+          "platform": "android",
+          "version": "Android 16",
+          "booted": false,
+          "kind": "other"
+        }
+      ],
+      "sessions": [],
+      "toolVersions": {
+        "hub": "0.12.0",
+        "agent": "0.21.12"
+      }
+    }
+  }
+}

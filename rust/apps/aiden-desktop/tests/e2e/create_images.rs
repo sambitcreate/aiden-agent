@@ -31,7 +31,7 @@ const LEAVE: &str = "Leave without saving?";
 const DISCARD: &str = "Discard your changes?";
 
 /// The app with the Images studio on and OpenRouter faked.
-struct Studio(Option<AppHarness>);
+pub(super) struct Studio(Option<AppHarness>);
 
 impl std::ops::Deref for Studio {
     type Target = AppHarness;
@@ -51,7 +51,7 @@ impl Studio {
         Self::launch_with(Options::default())
     }
 
-    fn launch_with(options: Options) -> Self {
+    pub(super) fn launch_with(options: Options) -> Self {
         let options = options
             .with_workspace("aiden-e2e-workspace")
             .empty()
@@ -66,7 +66,7 @@ impl Studio {
     }
 
     /// `test.afterEach`: Create Images reaches OpenRouter only for consented image requests.
-    fn done(self) {
+    pub(super) fn done(self) {
         assert_eq!(self.open_router().other_requests(), Vec::<String>::new());
     }
 
@@ -92,12 +92,12 @@ fn text_in(app: &AppHarness, key: &str) -> String {
 }
 
 #[track_caller]
-fn wait_text(app: &mut AppHarness, key: &str, text: &str) {
+pub(super) fn wait_text(app: &mut AppHarness, key: &str, text: &str) {
     app.wait_until(&format!("{key} to say {text:?}"), |a| text_in(a, key).contains(text));
 }
 
 #[track_caller]
-fn click_inside(app: &mut AppHarness, key: &str, name: &str) {
+pub(super) fn click_inside(app: &mut AppHarness, key: &str, name: &str) {
     app.wait_until(&format!("{name:?} in {key} to take clicks"), |a| {
         inside_role(a, key, "button", name).is_some_and(|node| a.hittable(&node))
     });
@@ -107,7 +107,7 @@ fn click_inside(app: &mut AppHarness, key: &str, name: &str) {
 }
 
 #[track_caller]
-fn open_images(app: &mut AppHarness) {
+pub(super) fn open_images(app: &mut AppHarness) {
     let images = |a: &AppHarness| {
         let nav = a.role("navigation", "Primary")?;
         a.within(&nav.info.path, "button").into_iter().find(|node| node.name() == Some("Images"))
@@ -144,6 +144,11 @@ fn wait_editor(app: &mut AppHarness) {
 #[track_caller]
 fn new_starter(app: &mut AppHarness, prompt: &str) {
     app.finish_lm_studio_onboarding();
+    starter_after_setup(app, prompt);
+}
+
+#[track_caller]
+pub(super) fn starter_after_setup(app: &mut AppHarness, prompt: &str) {
     open_images(app);
     app.click_button("New from Starter");
     wait_editor(app);
@@ -196,7 +201,7 @@ fn open_starter_from_list(app: &mut AppHarness) {
 
 /// Run All opens the consent sheet. Nothing is sent until its Generate button is pressed.
 #[track_caller]
-fn review_run(app: &mut AppHarness) {
+pub(super) fn review_run(app: &mut AppHarness) {
     app.click_button("Run All");
     app.wait_until("the consent sheet", |a| a.role("dialog", CONSENT_ONE_REQUEST).is_some());
     let sheet = text_in(app, CONSENT_KEY);
@@ -205,7 +210,7 @@ fn review_run(app: &mut AppHarness) {
 }
 
 #[track_caller]
-fn generate(app: &mut AppHarness) {
+pub(super) fn generate(app: &mut AppHarness) {
     click_inside(app, CONSENT_KEY, "Generate");
 }
 
@@ -225,7 +230,7 @@ fn decoded(app: &AppHarness, url: &str) -> bool {
 }
 
 #[track_caller]
-fn wait_image(app: &mut AppHarness) -> String {
+pub(super) fn wait_image(app: &mut AppHarness) -> String {
     app.wait_until("Generated image 1, decoded", |a| output_image(a).is_some());
     output_image(app).expect("just seen")
 }
@@ -466,7 +471,7 @@ fn the_home_shows_each_workflows_newest_image_and_all_images_opens_an_images_wor
 }
 
 #[track_caller]
-fn ask_to_delete(app: &mut AppHarness) {
+pub(super) fn ask_to_delete(app: &mut AppHarness) {
     open_images(app);
     app.click_button("More actions for Prompt to image");
     app.click_role("menuitem", "Delete…");

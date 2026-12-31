@@ -23,7 +23,7 @@ use aiden_design_core::schema::{
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{Choice, checkbox, segmented};
+use aiden_ui::components::controls::{Choice, checkbox, segmented_whole};
 use aiden_ui::components::overlay::popover;
 use aiden_ui::pal::Tone;
 use aiden_ui::toast::ToastKind;
@@ -1136,10 +1136,9 @@ fn pin_el(
 ) -> El {
     let (fill, ink) = match state {
         DesignCommentState::Open => (pal.fill_accent.rest, pal.fill_accent.foreground),
-        DesignCommentState::Sent => (pal.popover, pal.text),
-        DesignCommentState::Resolved => (pal.popover, pal.text3),
+        DesignCommentState::Sent => (pal.control, pal.text),
+        DesignCommentState::Resolved => (pal.control, pal.text3),
     };
-    let half = PIN_PX / 2.0;
     let glyph = if state == DesignCommentState::Resolved {
         rune::icon(&lucide::CHECK, 14.0).color(ink)
     } else {
@@ -1151,7 +1150,7 @@ fn pin_el(
         .label(name)
         .absolute(x, y - PIN_PX)
         .size(PIN_PX, PIN_PX)
-        .corners([half, half, half, 0.0])
+        .button_shape()
         .fill(fill)
         .items_center()
         .justify_center()
@@ -1397,21 +1396,24 @@ pub(crate) fn all_comments_popover<S: HasDesignCanvasShell>(
         DesignCommentState::Resolved => "resolved",
     };
     let choices = [Choice::new("open", "Open"), Choice::new("sent", "Sent"), Choice::new("resolved", "Resolved")];
-    let mut body = col().w(304.0).gap(8.0).child(segmented::<S>(
-        "all-comments-filter",
-        "Show",
-        &choices,
-        value,
-        |s: &mut S, picked: &str| {
-            s.shell_mut().all_comments_filter = match picked {
-                "sent" => DesignCommentState::Sent,
-                "resolved" => DesignCommentState::Resolved,
-                _ => DesignCommentState::Open,
-            };
-        },
-        pal,
-        ty,
-    ));
+    let mut body = col().w(304.0).gap(8.0).child(
+        segmented_whole::<S>(
+            "all-comments-filter",
+            "Show",
+            &choices,
+            value,
+            |s: &mut S, picked: &str| {
+                s.shell_mut().all_comments_filter = match picked {
+                    "sent" => DesignCommentState::Sent,
+                    "resolved" => DesignCommentState::Resolved,
+                    _ => DesignCommentState::Open,
+                };
+            },
+            pal,
+            ty,
+        )
+        .w_full(),
+    );
     let mut shown: Vec<&DesignComment> = doc.comments.iter().filter(|c| c.state == filter).collect();
     shown.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     if shown.is_empty() {
@@ -1485,5 +1487,6 @@ pub(crate) fn all_comments_popover<S: HasDesignCanvasShell>(
         pal,
     )
     .label("All comments")
+    .anchored(ALL_COMMENTS_KEY, rune::Side::Bottom, rune::Align::Start, 8.0)
     .raise()
 }

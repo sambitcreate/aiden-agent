@@ -226,7 +226,8 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
         storageKey: contract.storageKey,
         appearance: appearanceSeed(variant),
         // Earlier milestones' desktop references were captured with the shared stub.
-        desktopHost: (shard === "desktop" || manifest.desktopHost === true) && milestone === "v1.0",
+        desktopHost:
+          (shard === "desktop" || shard === "workbench" || manifest.desktopHost === true) && milestone === "v1.0",
       }),
     );
     await page.addInitScript(installV01Hidden, { ...hiddenOptionsForMilestone(milestone), shard });

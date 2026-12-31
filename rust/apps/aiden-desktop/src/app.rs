@@ -2176,6 +2176,7 @@ impl App {
         )
         .with_chat_store(s.chats.clone())
         .with_is_chat_deleting(Arc::new(move |chat_id| deleting_chats.is_deleting(chat_id)))
+        .with_workspace_refusal(crate::workspaces::update::refuses_while_changing(&self.workspace_changes.mutations))
         .with_quit_fence(s.quit.clone())
         .with_owed_turn_host(Arc::new(DesktopOwedTurnHost {
             ui: s.ui.clone(),
@@ -2209,7 +2210,7 @@ impl App {
         self.services.remote.attach_runtime(remote_runtime);
         // NOTE R-sched-B: the MCP server starts only when it was left on (`runtime.mcp.initialize()`).
         crate::hosts::apps_mcp::start(self, &runtime);
-        self.services.remote.start_if_enabled(&runtime);
+        crate::remote_access::away::start_if_enabled(self, &runtime);
         // NOTE S-final2: the keep-going loop's runtime, generation service and model runtime.
         self.goals.engine.attach(
             runtime.handle().clone(),
@@ -4095,16 +4096,6 @@ impl App {
         }
     }
 
-    /// `workspacesApi.update(id, patch)`: changes one workspace through the shared service, which
-    /// stops whatever its access or memory covers before saving.
-    pub(crate) fn update_workspace(&mut self, workspace_id: &str, patch: &Value) -> Result<Object, String> {
-        let service = Arc::clone(&self.workspace_changes.service);
-        let saved = service.update(workspace_id, patch, Default::default());
-        self.reload_workspaces();
-        self.sync();
-        saved
-    }
-
     /// Deletes a draft or persisted chat (rejecting live replies, compactions, or active durable effects).
     pub(crate) fn delete_chat_entry(&mut self, id: &str) -> Result<(), String> {
         crate::turns::post_turn::delete_chat_entry(self, id)
@@ -4248,6 +4239,9 @@ pub fn owner() -> GenerationOwner {
 /// `AppSpec::poll`: drains background events, expires toasts, ticks the approval tint.
 pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     let mut changed = crate::navigation_queue::poll(s, tx) | s.markdown_math.changed();
+    while let Ok(event) = s.services.events.try_recv() {
+        changed |= s.apply_event_tracked(event, tx);
+    }
     // A focused workspace tool that lost its availability (folder access off) hands focus to
     // its neighbour before the frame that paints it leaving (`handOffFocus`).
     if let Some(focused) = s.shell.top_bar_focused_tool.clone()
@@ -4257,9 +4251,6 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         aiden_shell::top_bar::handoff_leaving_tool_focus(Some(&focused), &tools, tx);
         s.shell.top_bar_focused_tool = None;
         changed = true;
-    }
-    while let Ok(event) = s.services.events.try_recv() {
-        changed |= s.apply_event_tracked(event, tx);
     }
     // Queued follow-ups deliver when their chat is idle; Steer receipts settle the composer
     // (DT-queue). Runs after the events above so a just-finished reply is already saved.
@@ -4710,24 +4701,6 @@ impl Drop for App {
             self.post_exit_update.arm_install_only(service);
         }
         self.release_services(true);
-    }
-}
-
-impl aiden_feature_design_mode::canvas_shell::design_canvas_view::HasDesignCanvasShell for App {
-    fn shell(&self) -> &aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
-        &self.design_pane.shell
-    }
-
-    fn shell_mut(&mut self) -> &mut aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
-        &mut self.design_pane.shell
-    }
-
-    fn canvas_expanded(&self) -> Option<bool> {
-        crate::design::layout::expanded(self)
-    }
-
-    fn toggle_canvas_expanded(&mut self, tx: &mut rune::Tx) {
-        crate::design::layout::toggle_expanded(self, tx);
     }
 }
 

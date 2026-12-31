@@ -636,6 +636,33 @@ fn provider_recipient_and_skill_content_drift_keep_public_ids_and_fail_closed_un
 }
 
 /// ts: temporary unavailability preserves an opaque id but still fails closed
+/// Only a path is refused as the name of a model: `/^(?:~\/|\/|[A-Za-z]:[\\/]|file:\/\/)/iu` (bot-capability-bindings.ts:302).
+/// OpenRouter's "kt/midm-k-3.0-pro" once stopped every new Bot of a person whose list it led.
+#[test]
+fn a_model_is_refused_as_a_path_only_when_its_name_is_one() {
+    let stored = |model: &str| {
+        let mut value = inventory();
+        value["providers"][0]["models"][0]["sourceId"] = json!(model);
+        let current = snapshot_with(&value, &KEY);
+        let selection = serde_json::to_value(full_selection(&current)).unwrap();
+        let bound = bind_bot_custom_selection(&BindBotCustomSelectionInput {
+            selection: &selection,
+            catalog_revision: &current.catalog.revision,
+            snapshot: &current,
+            retained_binding: None,
+        })
+        .unwrap();
+        parse_bound_bot_custom_selection(&serde_json::to_value(&bound).unwrap())
+    };
+    for model in ["kt/midm-k-3.0-pro", "ai/model", "a:latest", "C:", "é:/model", "~model", "file:model"] {
+        let bound = stored(model).unwrap_or_else(|error| panic!("{model}: {error:?}"));
+        assert_eq!(bound.provider.source_model_id, model);
+    }
+    for model in ["/models/a", "~/models/a", "C:/models/a", "c:\\models\\a", "file:///models/a", "FILE://models/a"] {
+        assert!(stored(model).is_err(), "{model}");
+    }
+}
+
 #[test]
 fn temporary_unavailability_preserves_an_opaque_id_but_still_fails_closed() {
     let current = snapshot();

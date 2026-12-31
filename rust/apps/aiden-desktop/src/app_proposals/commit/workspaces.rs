@@ -1,8 +1,11 @@
 //! The `workspace.*` kinds.
 
+use std::sync::Arc;
+
+use aiden_app_proposals::{IsCurrent, OWNER_GONE};
 use aiden_chat_orchestration::app_tools::workspaces::assert_safe_workspace_folder;
 use aiden_json::{Object, Value};
-use aiden_remote_host::workspace_service::{FolderCreationOptions, FolderIdentity};
+use aiden_remote_host::workspace_service::{FolderCreationOptions, FolderIdentity, MutationOptions};
 use aiden_worktrees::WorktreeFromBaseRequest;
 
 use super::{Approved, Committed, Host, done, strings, workspace_record};
@@ -35,20 +38,25 @@ pub fn add(s: &mut App, change: &Approved) -> Committed {
     done(format!("Added workspace \"{name}\" (Ask first permission)."))
 }
 
-pub fn remove(s: &mut App, change: &Approved) -> Committed {
-    let id = change.need("workspaceId")?;
-    if s.environment_ui.git_busy {
-        return Err("Wait for the current Git operation to finish before removing this workspace.".to_owned());
-    }
-    if s.composer_snap.active_workspace_id.as_deref() == Some(id) {
-        return Err("Open another workspace first, then remove this one.".to_owned());
-    }
-    refuse_unsaved_edit(s, id)?;
-    s.workspace_changes.service.remove(id, Default::default())?;
-    s.design_pane.discard_refused_canvas(id);
-    s.reload_workspaces();
-    s.reload_chats();
-    s.sync();
+/// `workspace.remove`, on the card's own thread: what works there stops first, which takes its time.
+pub fn remove(host: &Host, change: &Approved, is_current: &IsCurrent) -> Committed {
+    let id = change.need("workspaceId")?.to_owned();
+    let asked = id.clone();
+    let service = host.window.call(move |s| {
+        if s.environment_ui.git_busy {
+            return Err("Wait for the current Git operation to finish before removing this workspace.".to_owned());
+        }
+        if s.composer_snap.active_workspace_id.as_deref() == Some(&*asked) {
+            return Err("Open another workspace first, then remove this one.".to_owned());
+        }
+        refuse_unsaved_edit(s, &asked)?;
+        Ok(Arc::clone(&s.workspace_changes.service))
+    })?;
+    // Whoever approved it can be gone by the time the work there has stopped.
+    let assert_current = |_: &Object| if is_current() { Ok(()) } else { Err(OWNER_GONE.to_owned()) };
+    service.remove(&id, MutationOptions { assert_current: Some(&assert_current), ..Default::default() })?;
+    host.window.post(move |s| s.design_pane.discard_refused_canvas(&id));
+    show(&host.window);
     done("Removed workspace record (files on disk untouched).")
 }
 

@@ -1,0 +1,122 @@
+{
+  "about": "workbench/review: Review with changed files",
+  "extends": "base",
+  "localStorage": {
+    "aiden-agent.environment.open": "1",
+    "aiden-agent.environment.surface-state-version": "2",
+    "aiden-agent.environment.front-surface": "tools",
+    "aiden-agent.environment.tab.scene-chat": "review",
+    "aiden-agent.environment.open-tabs-v1.scene-chat": "{\"version\": 1, \"tabs\": [\"review\"]}",
+    "aiden-agent.environment.chat-navigation-migrated-v1": "1"
+  },
+  "channels": {
+    "git:review": {
+      "isRepo": true,
+      "branch": "main",
+      "files": [
+        {
+          "path": "README.md",
+          "status": "modified",
+          "staged": true,
+          "unstaged": false,
+          "additions": 4,
+          "deletions": 1
+        },
+        {
+          "path": "src/app.ts",
+          "status": "modified",
+          "staged": false,
+          "unstaged": true,
+          "additions": 12,
+          "deletions": 3
+        },
+        {
+          "path": "src/retry.ts",
+          "status": "added",
+          "staged": false,
+          "unstaged": true,
+          "additions": 28,
+          "deletions": 0
+        },
+        {
+          "path": "src/old/legacy.ts",
+          "status": "deleted",
+          "staged": false,
+          "unstaged": true,
+          "additions": 0,
+          "deletions": 40
+        },
+        {
+          "path": "docs/notes.md",
+          "status": "untracked",
+          "staged": false,
+          "unstaged": true,
+          "additions": 9,
+          "deletions": 0
+        }
+      ],
+      "summary": {
+        "fileCount": 5,
+        "additions": 53,
+        "deletions": 44,
+        "unavailableStats": 0,
+        "stagedFiles": 1,
+        "unstagedFiles": 4,
+        "conflictedFiles": 0
+      },
+      "commit": {
+        "allowed": true,
+        "snapshot": "s1",
+        "snapshotComplete": true,
+        "repositoryRoot": true
+      }
+    },
+    "git:diff": {
+      "path": "src/app.ts",
+      "patch": "diff --git a/src/app.ts b/src/app.ts\nindex 1111111..2222222 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,9 +1,11 @@\n import { connect } from \"./net\";\n-import { retry } from \"./old/legacy\";\n+import { retry } from \"./retry\";\n+import { log } from \"./log\";\n \n export async function main(): Promise<void> {\n-  const socket = await connect(\"localhost\", 8080);\n+  const socket = await retry(() => connect(\"localhost\", 8080), { attempts: 5 });\n   socket.on(\"message\", (text) => {\n-    console.log(text);\n+    log.info(text);\n   });\n }\n",
+      "binary": false,
+      "truncated": false
+    },
+    "git:pushCapability": {
+      "allowed": true,
+      "branch": "main",
+      "expectedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "remotes": [
+        "origin"
+      ],
+      "remoteIdentities": {
+        "origin": "git@github.com:me/aiden.git"
+      },
+      "suggestedRemote": "origin",
+      "destinationBranch": "main",
+      "upstream": "origin/main",
+      "ahead": 2,
+      "behind": 0,
+      "repositoryRoot": true,
+      "remoteState": "local-ref"
+    },
+    "git:branches": {
+      "isRepo": true,
+      "current": "main",
+      "branches": [
+        "main",
+        "feature/retry"
+      ],
+      "remoteBranches": [
+        "origin/main"
+      ],
+      "uncommitted": 5,
+      "upstream": "origin/main",
+      "ahead": 2,
+      "behind": 0,
+      "defaultBranch": "main",
+      "hasRemote": true,
+      "remoteState": "local-ref"
+    },
+    "git:worktrees": [],
+    "git:turnCheckpoints": {
+      "status": "ready",
+      "checkpoints": []
+    }
+  }
+}

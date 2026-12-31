@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the Browser tab with two pages.",
+  "story": "browser",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Browser')"
+    }
+  ]
+}

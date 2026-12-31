@@ -346,7 +346,8 @@ impl SidebarHost for App {
         }
 
         // 3. Remote connection popover accessory (`remote_connection_accessory`).
-        let remote = self.services.remote.snapshot(None);
+        let remote = self.services.remote.snapshot();
+        self.services.remote.loading().hash(&mut h);
         hash_remote_connection_accessory(
             &mut h,
             &remote.status,
@@ -509,6 +510,20 @@ impl ChatTopBarHost for App {
             width: layout.chat_width,
             trailing_edge: layout.mode == DesignLayoutMode::Stacked,
         })
+    }
+    fn top_bar_leading(&self) -> Option<rune::El> {
+        crate::view::design_top_bar_controls(self)
+    }
+    fn top_bar_stamp_extra(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        // What `top_bar_leading` shows: the toggle and the pane switch of the chat in the header.
+        let mut stamp = std::hash::DefaultHasher::new();
+        let chat = self.top.chat_id.as_deref();
+        self.design_mode_enabled().hash(&mut stamp);
+        self.design_pane.mode_store.controls(chat).map(|c| (c.chat_id, c.on)).hash(&mut stamp);
+        chat.map(|id| self.design_pane.stacked_pane(id).as_str()).hash(&mut stamp);
+        self.bindings().get(aiden_keymap::CommandId::DesignToggle).hash(&mut stamp);
+        stamp.finish()
     }
     fn toggle_quick_view(&mut self, tx: &mut Tx) {
         App::toggle_quick_view(self, tx);

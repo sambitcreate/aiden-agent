@@ -3456,6 +3456,9 @@ impl DevicesHost for App {
         tx.wake_after(self.devices.next_3d_frame().unwrap_or(Duration::from_millis(16)));
     }
 
+    fn on_stream_reconnect(&mut self, _tx: &mut Tx) {
+        self.devices.reconnect_stream();
+    }
     fn on_viewer_3d_reset(&mut self, tx: &mut Tx) {
         let Some((key, viewer)) = self.devices.viewer_3d.as_mut() else { return };
         let (key, duo) = (key.clone(), viewer.is_duo());
@@ -4608,23 +4611,6 @@ pub fn devices_tab_view(s: &App) -> El {
     if let Some(notice) = &s.devices.ui.notice {
         let (p, t, _) = kit(s);
         root = root.child(rune::row().px(12.0).child(rune::text(notice.clone()).font(t.small).color(p.text2)));
-    }
-
-    if s.devices.ui.stream_status == ViewerStreamStatus::Offline
-        && s.devices.ui.selected_session.is_some()
-        && s.devices.ui.floating_session != s.devices.ui.selected_session
-    {
-        let (p, t, motion) = kit(s);
-        root = root.child(
-            rune::row().px(12.0).py(4.0).child(
-                aiden_ui::components::button::Button::<App>::new("device-stream-reconnect", "Reconnect")
-                    .variant(aiden_ui::components::button::Variant::Muted)
-                    .size(aiden_ui::components::button::Size::Small)
-                    .reduced(motion.reduced)
-                    .on_press(|s: &mut App, _tx| s.devices.reconnect_stream())
-                    .build(&p, &t),
-            ),
-        );
     }
 
     root

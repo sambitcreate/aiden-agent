@@ -223,11 +223,11 @@ impl PasteDeps for FocusedField {
 }
 
 impl aiden_desktop::dictation::DictationPaster for FocusedField {
-    fn deliver(&mut self, text: &str, _clipboard: &mut Vec<String>) -> PasteDeliveryResult {
-        paste_transcript(text, self)
+    fn deliver(&self, text: &str, _clipboard: &mut Vec<String>) -> PasteDeliveryResult {
+        paste_transcript(text, &mut self.clone())
     }
     fn spawn_key_watch(
-        &mut self,
+        &self,
         _program: &str,
         _args: &[String],
         _sink: aiden_voice::key_state::KeyWatchSink,
@@ -577,7 +577,10 @@ fn dictation_cleanup_counts_the_model_it_asked() {
         }
         app.advance_clock(1_000);
         app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
-        app.wait_until("the transcript pasted", |_| pasted.lock().unwrap().len() == count);
+        app.wait_until("the transcript pasted", |a| {
+            pasted.lock().unwrap().len() == count
+                && matches!(a.state().dictation_pill.stage, DictationPillStage::Done { .. })
+        });
     };
     let cleanup = |app: &AppHarness| -> Vec<String> {
         voice_usage(app).into_iter().filter(|line| !line.starts_with("openai /")).collect()
@@ -765,7 +768,9 @@ fn dictation_sounds_play_the_pill_cues_only_when_turned_on() {
             app.pump();
         }
         app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
-        app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+        app.wait_until("the transcript pasted", |a| {
+            matches!(a.state().dictation_pill.stage, DictationPillStage::Done { .. })
+        });
         app.pump();
         assert_eq!(*cues.lock().unwrap(), expected, "dictationSounds: {sounds}");
     }
@@ -1147,7 +1152,10 @@ fn the_pill_streams_to_gemini_live_and_asks_before_it_sends_a_recording() {
     app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
     app.wait_until("the audio is over", |_| live.calls(|c| c.ended == 1));
     live.hears(finalized("hello there"));
-    app.wait_until("the words are pasted", |_| *pasted.lock().unwrap() == ["hello there"]);
+    app.wait_until("the words are pasted", |a| {
+        *pasted.lock().unwrap() == ["hello there"]
+            && matches!(a.state().dictation_pill.stage, DictationPillStage::Done { .. })
+    });
     let index = read_json(&app.paths().user_data.join("dictation-history").join("index.json"));
     let entry = index.get("entries").and_then(Value::as_array).and_then(|e| e.first().cloned()).expect("History");
     assert_eq!(entry.get("modelId").and_then(Value::as_str), Some("gemini-3.5-transcribe-live"));

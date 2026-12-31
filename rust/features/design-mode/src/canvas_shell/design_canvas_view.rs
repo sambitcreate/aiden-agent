@@ -11,27 +11,32 @@ use aiden_design_core::code_drift::CodeDrift;
 use aiden_design_core::consistency::{ConsistencyDrift, OffScaleExample, OffScaleGroup};
 use aiden_design_core::element_chips::DriftDirection;
 use aiden_design_core::frame_export::{DesignExportFormat, design_export_formats};
+use aiden_design_core::pages::can_add_page;
 use aiden_design_core::ready_for_dev::can_mark_ready_for_dev;
 use aiden_design_core::schema::{
     DesignCanvas, DesignColorScheme, DesignCommentState, DesignFrame, DesignFrameKind, DesignPaper, DesignPrintMode,
-    frames_on_page, is_design_line as is_line,
+    DesignViewport, frames_on_page, is_design_line as is_line,
 };
 use aiden_icons::lucide;
 use aiden_keymap::KeyboardPlatform;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::DISABLED_OPACITY;
-use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::overlay::{MenuEntry, MenuItem};
-use aiden_ui::components::toast_view::toaster;
-use aiden_ui::pal::{CLEAR, Tone};
-use aiden_ui::{FocusExt, Motion, Pal, Type};
-use rune::{
-    Align, Drag, El, KeyEvent, MagnifyEvent, PointerEvent, Side, Tx, WheelEvent, col, el, row, text, text_input,
+use aiden_ui::components::button::{Button, Size, Variant, control_shadows, opaque_over};
+use aiden_ui::components::field::{Focus, input_submitting};
+use aiden_ui::components::overlay::{
+    DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, MenuTone, dialog, menu,
+    menu_trigger,
 };
+use aiden_ui::components::text::empty_state;
+use aiden_ui::components::toast_view::toaster;
+use aiden_ui::pal::{Tone, to_shadow};
+use aiden_ui::{FocusExt, Motion, Pal, ShapeExt as _, Type};
+use rune::{Align, Drag, El, KeyEvent, MagnifyEvent, PointerEvent, Side, Tx, WheelEvent, col, el, icon, row, text};
 
 use crate::app_actions::app_frame_menus::{AppMoreFolded, AppMoreOptions, app_device_menu, app_more_menu};
+use crate::canvas_core::canvas_adapter::DesignNode;
 use crate::canvas_core::canvas_controls::{
-    CanvasNodeChromeProps, CanvasZoomControlsProps, canvas_node_chrome, canvas_zoom_controls,
+    CanvasNodeChromeProps, CanvasZoomControlsProps, canvas_node_chrome, canvas_zoom_controls, glass_group, tool_divider,
 };
 use crate::canvas_core::canvas_focus_requests::CANVAS_REGION_KEY;
 use crate::canvas_shell::comments::{all_comments_popover, comments_layer};
@@ -42,6 +47,7 @@ use crate::canvas_shell::design_canvas_sync::{DesignCanvasSaveError, DesignCanva
 use crate::canvas_shell::drawing::draw_surface;
 use crate::canvas_shell::drawn_nodes::{design_fill, drawn_node, is_drawn_kind, rename_field, rich_font, words_color};
 use crate::canvas_shell::format_bar::format_bar;
+use crate::canvas_shell::frame_resize::ResizeGrip;
 use crate::canvas_shell::images::image_body;
 use crate::canvas_shell::page_text::page_text_bar;
 use crate::canvas_shell::present::{has_title_row, present_bar};
@@ -55,8 +61,7 @@ use crate::inspect::{
 use crate::nodes::app_node::{APP_COMPACT_HEADER_PX, AppFrameHooks, app_frame_view_titled};
 use crate::nodes::component_node::{ComponentNodeHooks, component_node_view_titled};
 use crate::nodes::file_node::{FileFrameHooks, file_frame_view_titled};
-use crate::nodes::shared::NodeTitleRow;
-use crate::nodes::shared::sr_only;
+use crate::nodes::shared::{NodeTitleRow, frame_skeleton, missing_frame, sr_only};
 use crate::nodes::styles_node::{StylesFrameHooks, styles_frame_view_for};
 use crate::panels::consistency_panel::{
     DesignConsistencyPanelHooks, DriftDirection as PanelDriftDirection, design_consistency_panel_view,
@@ -65,7 +70,10 @@ use crate::panels::find::{DesignFindHooks, design_find_view};
 use crate::panels::layout::LAYOUT_EXPAND_KEY;
 use crate::panels::menu_button::{MenuAccess, MenuChoose, menu_button as button_menu};
 use crate::panels::side_panel::{DesignSidePanelHooks, DesignSidePanelTweaksHooks, design_side_panel_view};
-use crate::panels::toolbar::{DesignAddKind, DesignToolChoice, DesignToolbarHooks, design_toolbar_view};
+use crate::panels::toolbar::{
+    DesignAddKind, DesignToolChoice, DesignToolbarHooks, DesignToolbarSlots, TOOLBAR_ADD_KEY, design_toolbar_view_with,
+    page_chats_label,
+};
 
 /// Host projection trait allowing [`design_canvas_view_with`] to mount inside any Rune host state `S`
 /// (e.g. desktop workspace shell or split chat+canvas layout) while composing generic `panels` hooks
@@ -80,6 +88,10 @@ pub trait HasDesignCanvasShell: 'static {
     }
     /// Expand or minimize the canvas.
     fn toggle_canvas_expanded(&mut self, _tx: &mut Tx) {}
+    /// The live app's status chip, before the canvas's view controls (`DesignAppStatusChip`).
+    fn app_chip(&self, _pal: &Pal, _ty: &Type) -> Option<El> {
+        None
+    }
     /// Whether this view is drawn for a picture of the canvas: no toolbars, pins, panels or toasts
     /// (`data-capturing`).
     fn hides_chrome(&self) -> bool {
@@ -87,22 +99,9 @@ pub trait HasDesignCanvasShell: 'static {
     }
 }
 
-/// Below this canvas width the chrome's text buttons show their icons only.
-const ICON_CHROME_WIDTH: f64 = 900.0;
-/// Below this canvas width the tools and the canvas actions take a row each.
-const STACKED_CHROME_WIDTH: f64 = 480.0;
-/// Where the folded buttons float: below the 40 px bar and its 8 px gap.
-const FLOATING_CHROME_TOP: f32 = 48.0;
-
-/// A canvas chrome button: its label, or only its icon (still named by the label) when compact.
-fn chrome_button<S: 'static>(
-    key: &'static str,
-    label: impl Into<String>,
-    glyph: &'static rune::Icon,
-    compact: bool,
-) -> Button<S> {
-    let button = Button::new(key, label).variant(Variant::Bar).size(Size::Small);
-    if compact { button.icon(glyph).icon_only() } else { button }
+/// A canvas chrome button (`Button variant="bar" size="small" iconOnly`), named by its label.
+fn chrome_button<S: 'static>(key: &'static str, label: impl Into<String>, glyph: &'static rune::Icon) -> Button<S> {
+    Button::new(key, label).variant(Variant::Bar).size(Size::Small).icon(glyph).icon_only()
 }
 
 impl HasDesignCanvasShell for DesignCanvasShell {
@@ -221,6 +220,96 @@ fn render_loading_or_error(status: DesignCanvasStatus, pal: &Pal, ty: &Type) -> 
         .child(inner)
 }
 
+/// The canvas's dots, 24 points apart; zoomed out, every second one until they stand apart.
+fn dot_grid(viewport: DesignViewport, pal: &Pal) -> El {
+    let dot = pal.separator;
+    rune::canvas_with(move |[width, height], _| {
+        let mut shape = rune::Shape::new();
+        let mut gap = 24.0 * viewport.zoom;
+        while gap < 10.0 {
+            gap *= 2.0;
+        }
+        let size = viewport.zoom.max(0.5) as f32;
+        let mut y = viewport.y.rem_euclid(gap);
+        while y < f64::from(height) {
+            let mut x = viewport.x.rem_euclid(gap);
+            while x < f64::from(width) {
+                shape = shape.rect([x as f32 - size / 2.0, y as f32 - size / 2.0, size, size], dot);
+                x += gap;
+            }
+            y += gap;
+        }
+        shape
+    })
+    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    .a11y_hidden()
+}
+
+/// The overview map (`MiniMap`): every item of the page at its place, an app frame with an error in
+/// red, and what the canvas doesn't show dimmed. A drag on it moves the canvas.
+fn overview_map<S: HasDesignCanvasShell>(state: &DesignCanvasShell, nodes: &[DesignNode], pal: &Pal) -> El {
+    const MAP: (f64, f64) = (200.0, 150.0);
+    let view = state.viewport;
+    let zoom = if view.zoom > 0.0 { view.zoom } else { 1.0 };
+    let seen = (-view.x / zoom, -view.y / zoom, state.view_size.0 / zoom, state.view_size.1 / zoom);
+    let (mut left, mut top) = (seen.0, seen.1);
+    let (mut right, mut bottom) = (seen.0 + seen.2, seen.1 + seen.3);
+    for node in nodes {
+        (left, top) = (left.min(node.position.x), top.min(node.position.y));
+        (right, bottom) = (right.max(node.position.x + node.width), bottom.max(node.position.y + node.height));
+    }
+    // Everything fits, with a twentieth of the map to spare at each side.
+    let scale = ((right - left) / MAP.0).max((bottom - top) / MAP.1).max(f64::EPSILON) * 1.1;
+    let centre = ((left + right) / 2.0, (top + bottom) / 2.0);
+    let across = move |x: f64| ((x - centre.0) / scale + MAP.0 / 2.0) as f32;
+    let down = move |y: f64| ((y - centre.1) / scale + MAP.1 / 2.0) as f32;
+    let mut map = el()
+        .key("design-minimap")
+        .role("img")
+        .label("Canvas overview")
+        .size(MAP.0 as f32, MAP.1 as f32)
+        .clip_rounded(RADII.popover)
+        .fill(pal.popover)
+        .on_drag(move |s: &mut S, drag: &mut rune::Drag, _tx: &mut Tx| {
+            // By what the pointer moved since the last event: the map's scale follows the canvas.
+            let shell = s.shell_mut();
+            let (was_x, was_y) = match drag.phase {
+                rune::Phase::Down => (drag.dx, drag.dy),
+                _ => shell.minimap_dragged,
+            };
+            shell.minimap_dragged = (drag.dx, drag.dy);
+            shell.viewport.x -= f64::from(drag.dx - was_x) * scale * zoom;
+            shell.viewport.y -= f64::from(drag.dy - was_y) * scale * zoom;
+        });
+    for node in nodes.iter().filter(|node| !node.hidden) {
+        let error = state.frame_has_error(&node.id);
+        let name = format!("minimap-node:{}{}", node.id, if error { " design-minimap-error" } else { "" });
+        map = map.child(
+            el().key(format!("minimap-node-{}", node.id))
+                .role("img")
+                .label(name)
+                .absolute(across(node.position.x), down(node.position.y))
+                .size((node.width / scale) as f32, (node.height / scale) as f32)
+                .fill(if error { pal.status(Tone::Red).ink } else { pal.control }),
+        );
+    }
+    let mask = pal.well.alpha(pal.well.a * 0.7);
+    let (x0, x1) = (across(seen.0).max(0.0), across(seen.0 + seen.2));
+    let (y0, y1) = (down(seen.1).max(0.0), down(seen.1 + seen.3));
+    let (w, h) = (MAP.0 as f32, MAP.1 as f32);
+    let shades = [[0.0, 0.0, w, y0], [0.0, y1, w, h - y1], [0.0, y0, x0, y1 - y0], [x1, y0, w - x1, y1 - y0]];
+    map = map.child(
+        rune::canvas_with(move |_, _| {
+            shades.iter().filter(|r| r[2] > 0.0 && r[3] > 0.0).fold(rune::Shape::new(), |shape, r| shape.rect(*r, mask))
+        })
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .a11y_hidden(),
+    );
+    // Clear of the zoom controls below it. The frame outside the clip carries the shadow.
+    let frame = el().pin(None, None, Some(12.0), Some(64.0)).radius(RADII.popover).fill(pal.popover).raise().child(map);
+    pal.elevation.popover.iter().map(to_shadow).fold(frame, El::box_shadow)
+}
+
 fn render_loaded_canvas<S: HasDesignCanvasShell>(
     host: &S,
     doc: &DesignCanvas,
@@ -243,82 +332,12 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
         // Its own chrome must not hold it wider than the pane: the chrome folds by this width.
         .min_w(0.0)
         .h_full()
-        .py(if state.presentation.is_some() { 0.0 } else { 8.0 })
-        .gap(8.0)
         .focusable(true)
         .focus_default(pal)
         .on_key(|s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             let kev = canvas_key_from_rune(ev);
             s.shell_mut().handle_key(&kev, false, false, false, Some(tx))
         });
-
-    // Top chrome bar composing canonical `DesignToolbar` + `DesignFind` + canvas actions (hidden while presenting).
-    if !presenting {
-        let [page, tools, comment, all_comments] = render_composed_toolbar(host, doc, pal, ty, motion);
-        let actions = render_actions_toolbar(host, pal, ty, motion);
-        let strip = row().key("design-canvas-toolbar-strip").items_center().gap(4.0);
-        let mut bar = row().min_h(40.0).items_center().gap(8.0);
-        if state.view_size.0 < STACKED_CHROME_WIDTH {
-            // The tools fill a 320 px canvas, so everything else floats over the pane below them
-            // and the pane keeps its place.
-            let group = |key: &str| {
-                row()
-                    .key(key.to_owned())
-                    .items_center()
-                    .gap(4.0)
-                    .padding(4.0)
-                    .radius(RADII.button)
-                    .fill(pal.glass)
-                    .paint_order(1)
-            };
-            let left = group("design-canvas-chrome-left").child(page).child(comment).child(all_comments);
-            bar = bar
-                .child(strip.child(tools))
-                .child(left.pin(Some(0.0), Some(FLOATING_CHROME_TOP), None, None))
-                .child(group("design-canvas-chrome-right").child(actions).pin(
-                    None,
-                    Some(FLOATING_CHROME_TOP),
-                    Some(0.0),
-                    None,
-                ));
-        } else {
-            bar = bar
-                .justify_between()
-                .child(strip.child(page).child(tools).child(comment).child(all_comments))
-                .child(actions);
-        }
-        // The pane runs edge to edge, as `StudioCanvas` does; only the chrome is inset. The bar
-        // stays above the pane, which its floating groups lie over.
-        region = region.child(row().w_full().px(8.0).paint_order(1).child(bar.key("design-canvas-top-bar").w_full()));
-    }
-
-    // Persistent save error banner (when !presenting && status == Error).
-    if !presenting && state.sync.view().status == DesignCanvasStatus::Error {
-        region = region.child(row().w_full().px(8.0).child(render_save_error_banner(host, pal, ty)));
-    }
-
-    // Empty state.
-    if page_frames.is_empty() && !presenting {
-        region = region.child(
-            col()
-                .key("design-canvas-empty")
-                .padding(16.0)
-                .gap(8.0)
-                .items_center()
-                .child(text("Ask Aiden to design something, or add a note.").font(ty.regular).color(pal.text2))
-                .child(
-                    Button::new("empty-add-note", "Note")
-                        .variant(Variant::Filled)
-                        .size(Size::Small)
-                        .on_press(|s: &mut S, tx: &mut Tx| {
-                            if s.shell_mut().add_note(Some(tx)).is_none() {
-                                s.shell_mut().announce("Could not add note.");
-                            }
-                        })
-                        .build(pal, ty),
-                ),
-        );
-    }
 
     // Spatial canvas surface: absolute frame positioning + wheel zoom/pan + pinch magnify + hand pan drag.
     let zoom = if state.viewport.zoom > 0.0 { state.viewport.zoom } else { 1.0 };
@@ -332,6 +351,7 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
         .w_full()
         .grow(1.0)
         .clip_rounded(0.0)
+        .child(dot_grid(state.viewport, pal))
         .instant_changes()
         .on_press(|s: &mut S, tx: &mut Tx| {
             let at = tx.press_point().map(|at| (f64::from(at.x), f64::from(at.y)));
@@ -432,34 +452,7 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
 
     // Minimap (when toggled on).
     if state.minimap && !presenting {
-        let mut mm = row()
-            .key("design-minimap")
-            .role("region")
-            .label("Minimap")
-            .gap(4.0)
-            .padding(6.0)
-            .radius(RADII.card)
-            .fill(pal.popover)
-            .absolute(12.0, (state.view_size.1 - 120.0).max(12.0) as f32)
-            .raise();
-        for node in &nodes {
-            let err = state.frame_has_error(&node.id);
-            let tone = if err { pal.status(Tone::Red).surface } else { pal.control };
-            let label = if err {
-                format!("minimap-node:{} design-minimap-error", node.id)
-            } else {
-                format!("minimap-node:{}", node.id)
-            };
-            mm = mm.child(
-                el().key(format!("minimap-node-{}", node.id))
-                    .role("img")
-                    .label(label)
-                    .size(20.0, 14.0)
-                    .radius(RADII.control)
-                    .fill(tone),
-            );
-        }
-        surface = surface.child(mm);
+        surface = surface.child(overview_map::<S>(state, &nodes, pal));
     }
 
     // Canonical `canvas_core::canvas_controls::canvas_zoom_controls` floating bottom-right.
@@ -481,7 +474,7 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
             pal,
             ty,
         )
-        .pin(None, None, Some(4.0), Some(4.0))
+        .pin(None, None, Some(12.0), Some(12.0))
         .raise();
         surface = surface.child(zoom_controls);
     }
@@ -495,14 +488,55 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
         surface = surface.child(present_bar::<S>(state, shown, pal, ty));
     }
 
+    if page_frames.is_empty() && !presenting {
+        surface = surface.child(
+            col()
+                .key("design-canvas-empty")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .items_center()
+                .justify_center()
+                .child(empty_state("Ask Aiden to design something, or add a note.", None, None, true, pal, ty)),
+        );
+    }
+
+    if !presenting && state.sync.view().status == DesignCanvasStatus::Error {
+        surface = surface.child(
+            row()
+                .key("save-error-place")
+                .pin(Some(8.0), Some(56.0), Some(8.0), None)
+                .justify_center()
+                .raise()
+                .child(render_save_error_banner(host, pal, ty)),
+        );
+    }
+
     region = region.child(surface);
+
+    // The tools and the canvas's actions float over the pane, as `StudioCanvas` draws them. They
+    // stand outside its clip: on a narrow pane the actions run over the edge of the side panel, so
+    // the button that closes that panel stays in reach.
+    if !presenting {
+        let bar = row()
+            .key("design-canvas-top-bar")
+            .pin(Some(12.0), Some(8.0), Some(12.0), None)
+            .items_start()
+            .gap(8.0)
+            .raise()
+            // It takes a new width at once, as the pane does: it never slides over the panel's tabs.
+            .instant_changes()
+            // It folds onto more rows before it reaches the actions.
+            .child(col().min_w(0.0).shrink().child(render_composed_toolbar(host, doc, pal, ty, motion)))
+            .child(el().grow(1.0))
+            .child(render_actions_toolbar(host, pal, ty, motion));
+        region = region.child(bar);
+    }
 
     // Active dialogs / popovers / open menus (painted above canvas surface).
     if let Some(menu) = &state.open_menu {
-        region = region.child(render_open_menu(host, doc, menu, pal, ty));
+        region = region.child(render_open_menu(host, doc, menu, motion, pal, ty));
     }
     if state.rename_page_open {
-        region = region.child(render_rename_page_dialog(host, pal, ty));
+        region = region.child(render_rename_page_dialog(host, motion, pal, ty));
     }
     if state.all_comments_open && !presenting {
         region = region.child(all_comments_popover::<S>(state, doc, motion, pal, ty));
@@ -531,121 +565,130 @@ fn render_composed_toolbar<S: HasDesignCanvasShell>(
     pal: &Pal,
     ty: &Type,
     motion: &Motion,
-) -> [El; 4] {
+) -> El {
     let state = host.shell();
     let viewport = (state.view_size.0 as f32, state.view_size.1 as f32);
-    let compact = state.view_size.0 < ICON_CHROME_WIDTH;
-
-    // Real canonical `panels::toolbar::design_toolbar_view` (Note, Select, Hand, Add menu, ComponentCardPicker).
-    let toolbar_open =
-        state.toolbar.add_menu_open || state.toolbar.picker.open || state.toolbar.route_picker.dialog.open;
-    let mut canonical_toolbar = el()
-        .min_h(if toolbar_open { 260.0 } else { 36.0 })
-        .min_w(if toolbar_open {
-            260.0
-        } else if compact {
-            0.0
-        } else {
-            240.0
-        })
-        .child(design_toolbar_view(
-            host,
-            DesignToolbarHooks {
-                state: |s: &S| &s.shell().toolbar,
-                state_mut: |s: &mut S| &mut s.shell_mut().toolbar,
-                on_add: |s: &mut S, kind: DesignAddKind| {
-                    let sh = s.shell_mut();
-                    match kind {
-                        DesignAddKind::Note => {
-                            if sh.add_note(None).is_none() {
-                                sh.announce("Could not add note.");
-                            }
-                        }
-                        DesignAddKind::Group => {
-                            if sh.add_group().is_none() {
-                                sh.announce("Could not add group.");
-                            }
-                        }
-                        DesignAddKind::File => sh.pick_file("file"),
-                        DesignAddKind::Image => sh.pick_file("image"),
-                        DesignAddKind::Styles => {
-                            let apps = sh.styleable_apps();
-                            if let [(root, _)] = apps.as_slice() {
-                                sh.add_styles_frame(root);
-                            } else if !apps.is_empty() {
-                                sh.open_menu = Some(OpenMenu::AddStylesSubmenu);
-                            }
-                        }
-                    }
-                },
-                on_open_component_picker: |s: &mut S, _tx: &mut Tx| {
-                    s.shell_mut().open_component_picker(Some("design-toolbar-add"));
-                },
-                on_place_component_card: |s: &mut S, req, _tx: &mut Tx| {
-                    s.shell_mut().place_picked_component_cards(req);
-                },
-                on_switch_component_app: |s: &mut S, root: String, _tx: &mut Tx| {
-                    s.shell_mut().switch_component_picker_app(&root);
-                },
-                on_ask_aiden_components: |s: &mut S, root: String, _tx: &mut Tx| {
-                    s.shell_mut().ask_aiden_for_components(&root);
-                },
-                on_inspect: Some(|s: &mut S, tx: &mut Tx| s.shell_mut().toggle_inspect(Some(tx))),
-                on_tool: Some(|s: &mut S, tool: DesignToolChoice, tx: &mut Tx| {
-                    let sh = s.shell_mut();
-                    match tool {
-                        DesignToolChoice::Canvas(tool) => sh.pick_canvas_tool(tool),
-                        DesignToolChoice::Draw(tool) => sh.pick_draw_tool(tool),
-                    }
-                    // The next key is for the canvas: another tool, or Esc.
-                    sh.focus_canvas(Some(tx), false);
-                }),
-                on_route_picker: Some(|s: &mut S, action, _tx: &mut Tx| s.shell_mut().route_picker_action(action)),
-            },
-            viewport,
-            motion,
-            pal,
-            ty,
-        ));
-    if toolbar_open {
-        canonical_toolbar = canonical_toolbar.raise();
-    }
 
     let page_name = state.page_name();
     let open_comments = doc.comments.iter().filter(|c| c.state == DesignCommentState::Open).count();
     let all_comments_label =
         if open_comments > 0 { format!("All comments, {open_comments} open") } else { "All comments".into() };
+    let picking = state.open_menu == Some(OpenMenu::PagePicker);
+    let page_label = row()
+        .items_center()
+        .gap(6.0)
+        .min_w(0.0)
+        .child(
+            text(page_name.clone())
+                .font(ty.button)
+                .color(if picking { pal.text } else { pal.toolbar_icon })
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(icon(&lucide::CHEVRON_DOWN, 16.0).color(pal.toolbar_icon));
+    let page = Button::new("page-picker-trigger", format!("Page: {page_name}"))
+        .variant(Variant::Bar)
+        .size(Size::Small)
+        .content(page_label)
+        .expanded(picking)
+        .on_press(|s: &mut S, _| {
+            let sh = s.shell_mut();
+            sh.open_menu_row = None;
+            sh.open_menu = if sh.open_menu == Some(OpenMenu::PagePicker) { None } else { Some(OpenMenu::PagePicker) };
+        })
+        .build(pal, ty)
+        .max_w(192.0);
+    let slots = DesignToolbarSlots {
+        page: Some(menu_trigger(page, picking)),
+        comment: Some(
+            chrome_button("tool-comment", "Comment", &lucide::MESSAGE_CIRCLE)
+                .pressed(state.commenting)
+                .on_press(|s: &mut S, _| {
+                    let on = !s.shell().commenting;
+                    s.shell_mut().set_commenting(on);
+                })
+                .build(pal, ty)
+                .help("Comment (C)"),
+        ),
+        all_comments: Some(
+            chrome_button("tool-all-comments", all_comments_label, &lucide::MESSAGES_SQUARE)
+                .expanded(state.all_comments_open)
+                .on_press(|s: &mut S, _| {
+                    let sh = s.shell_mut();
+                    sh.all_comments_open = !sh.all_comments_open;
+                })
+                .build(pal, ty)
+                .help("All comments"),
+        ),
+    };
 
-    [
-        chrome_button("page-picker-trigger", format!("Page: {page_name}"), &lucide::FILE, compact)
-            .on_press(|s: &mut S, _| {
+    let toolbar = design_toolbar_view_with(
+        host,
+        DesignToolbarHooks {
+            state: |s: &S| &s.shell().toolbar,
+            state_mut: |s: &mut S| &mut s.shell_mut().toolbar,
+            on_add: |s: &mut S, kind: DesignAddKind| {
                 let sh = s.shell_mut();
-                sh.open_menu =
-                    if sh.open_menu == Some(OpenMenu::PagePicker) { None } else { Some(OpenMenu::PagePicker) };
-            })
-            .build(pal, ty),
-        canonical_toolbar,
-        chrome_button("tool-comment", "Comment", &lucide::MESSAGE_SQUARE_PLUS, compact)
-            .pressed(state.commenting)
-            .on_press(|s: &mut S, _| {
-                let on = !s.shell().commenting;
-                s.shell_mut().set_commenting(on);
-            })
-            .build(pal, ty),
-        chrome_button("tool-all-comments", all_comments_label, &lucide::MESSAGES_SQUARE, compact)
-            .expanded(state.all_comments_open)
-            .on_press(|s: &mut S, _| {
+                match kind {
+                    DesignAddKind::Note => {
+                        if sh.add_note(None).is_none() {
+                            sh.announce("Could not add note.");
+                        }
+                    }
+                    DesignAddKind::Group => {
+                        if sh.add_group().is_none() {
+                            sh.announce("Could not add group.");
+                        }
+                    }
+                    DesignAddKind::File => sh.pick_file("file"),
+                    DesignAddKind::Image => sh.pick_file("image"),
+                    DesignAddKind::Styles => {
+                        let apps = sh.styleable_apps();
+                        if let [(root, _)] = apps.as_slice() {
+                            sh.add_styles_frame(root);
+                        } else if !apps.is_empty() {
+                            sh.open_menu_row = None;
+                            sh.open_menu = Some(OpenMenu::AddStylesSubmenu);
+                        }
+                    }
+                }
+            },
+            on_open_component_picker: |s: &mut S, _tx: &mut Tx| {
+                s.shell_mut().open_component_picker(Some("design-toolbar-add"));
+            },
+            on_place_component_card: |s: &mut S, req, _tx: &mut Tx| {
+                s.shell_mut().place_picked_component_cards(req);
+            },
+            on_switch_component_app: |s: &mut S, root: String, _tx: &mut Tx| {
+                s.shell_mut().switch_component_picker_app(&root);
+            },
+            on_ask_aiden_components: |s: &mut S, root: String, _tx: &mut Tx| {
+                s.shell_mut().ask_aiden_for_components(&root);
+            },
+            on_inspect: Some(|s: &mut S, tx: &mut Tx| s.shell_mut().toggle_inspect(Some(tx))),
+            on_tool: Some(|s: &mut S, tool: DesignToolChoice, tx: &mut Tx| {
                 let sh = s.shell_mut();
-                sh.all_comments_open = !sh.all_comments_open;
-            })
-            .build(pal, ty),
-    ]
+                match tool {
+                    DesignToolChoice::Canvas(tool) => sh.pick_canvas_tool(tool),
+                    DesignToolChoice::Draw(tool) => sh.pick_draw_tool(tool),
+                }
+                // The next key is for the canvas: another tool, or Esc.
+                sh.focus_canvas(Some(tx), false);
+            }),
+            on_route_picker: Some(|s: &mut S, action, _tx: &mut Tx| s.shell_mut().route_picker_action(action)),
+        },
+        slots,
+        viewport,
+        motion,
+        pal,
+        ty,
+    );
+    row().key("design-canvas-toolbar-strip").min_w(0.0).shrink().child(toolbar)
 }
 
 fn render_actions_toolbar<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &Type, motion: &Motion) -> El {
     let state = host.shell();
-    let compact = state.view_size.0 < ICON_CHROME_WIDTH;
-    let mut bar = row().key("design-actions-toolbar").items_center().gap(4.0);
+    let mut bar = glass_group(pal).key("design-actions-toolbar").role("toolbar").label("Canvas view");
 
     // Real canonical `panels::find::design_find_view` (backed by `frame_helpers::frame_search`).
     if state.design_live {
@@ -670,29 +713,31 @@ fn render_actions_toolbar<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &Typ
     }
 
     bar = bar.child(
-        chrome_button("action-present", "Present", &lucide::PLAY, compact)
+        chrome_button("action-present", "Present", &lucide::PLAY)
             .aria_label("Present this page")
             .on_press(|s: &mut S, tx: &mut Tx| {
                 let shell = s.shell_mut();
                 shell.start_present(None, false);
                 shell.focus_canvas(Some(tx), false);
             })
-            .build(pal, ty),
+            .build(pal, ty)
+            .help("Present"),
     );
+    bar = bar.child(tool_divider(pal));
     // One button whose name and icon swap, so focus stays on it.
     if let Some(expanded) = host.canvas_expanded() {
         let (label, glyph) =
             if expanded { ("Minimize canvas", &lucide::SHRINK) } else { ("Expand canvas", &lucide::EXPAND) };
         bar = bar.child(
-            chrome_button(LAYOUT_EXPAND_KEY, label, glyph, true)
+            chrome_button(LAYOUT_EXPAND_KEY, label, glyph)
                 .on_press(|s: &mut S, tx: &mut Tx| s.toggle_canvas_expanded(tx))
                 .build(pal, ty)
                 .help(label.to_owned()),
         );
     }
-    bar.child(
-        chrome_button("action-side-panel", "Side panel", &lucide::PANEL_RIGHT, compact)
-            .aria_label(if state.panel.open { "Hide side panel" } else { "Show side panel" })
+    let panel_label = if state.panel.open { "Hide side panel" } else { "Show side panel" };
+    bar = bar.child(
+        chrome_button("action-side-panel", panel_label, &lucide::PANEL_RIGHT)
             .pressed(state.panel.open)
             .on_press(|s: &mut S, _| {
                 let sh = s.shell_mut();
@@ -700,8 +745,14 @@ fn render_actions_toolbar<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &Typ
                 sh.set_panel(next);
                 sh.sync_effects();
             })
-            .build(pal, ty),
-    )
+            .build(pal, ty)
+            .help(panel_label.to_owned()),
+    );
+    let mut actions = row().key("design-canvas-actions").items_center().gap(8.0);
+    if let Some(chip) = host.app_chip(pal, ty) {
+        actions = actions.child(chip);
+    }
+    actions.child(bar)
 }
 
 fn render_save_error_banner<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &Type) -> El {
@@ -718,47 +769,38 @@ fn render_save_error_banner<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &T
         .role("alert")
         .items_center()
         .gap(8.0)
-        .padding(8.0)
-        .radius(RADII.card)
-        .fill(pal.status(Tone::Red).surface)
+        .px(12.0)
+        .py(6.0)
+        .button_shape()
+        .fill(opaque_over(pal.status(Tone::Red).surface, pal.window_base))
         .child(text(message).font(ty.small).color(pal.status(Tone::Red).ink));
+    bar = control_shadows(pal).into_iter().fold(bar, El::box_shadow);
+    let small = |key: &'static str, label: &'static str| {
+        Button::<S>::new(key, label).variant(Variant::Transparent).size(Size::Small)
+    };
 
     if refused {
-        bar = bar
-            .child(
-                Button::new("save-error-undo", "Undo")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .on_press(|s: &mut S, _| {
-                        let sh = s.shell_mut();
-                        sh.sync.undo();
-                        sh.sync_effects();
-                    })
-                    .build(pal, ty),
-            )
-            .child(
-                Button::new("save-error-download", "Download backup")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .on_press(|s: &mut S, _| s.shell_mut().download_backup())
-                    .build(pal, ty),
-            )
-            .child(
-                Button::new("save-error-discard", "Discard & reload")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .on_press(|s: &mut S, _| {
-                        let sh = s.shell_mut();
-                        sh.sync.discard();
-                        sh.sync_effects();
-                    })
-                    .build(pal, ty),
-            );
+        bar = bar.child(
+            small("save-error-undo", "Undo")
+                .on_press(|s: &mut S, _| {
+                    let sh = s.shell_mut();
+                    sh.sync.undo();
+                    sh.sync_effects();
+                })
+                .build(pal, ty),
+        );
+        bar = bar.child(
+            small("save-error-discard", "Discard & reload")
+                .on_press(|s: &mut S, _| {
+                    let sh = s.shell_mut();
+                    sh.sync.discard();
+                    sh.sync_effects();
+                })
+                .build(pal, ty),
+        );
     } else {
         bar = bar.child(
-            Button::new("save-error-retry", "Try again")
-                .variant(Variant::Filled)
-                .size(Size::Small)
+            small("save-error-retry", "Try again")
                 .on_press(|s: &mut S, _| {
                     if !s.shell_mut().retry_save() {
                         s.shell_mut().announce("Changes couldn't be saved yet.");
@@ -767,6 +809,11 @@ fn render_save_error_banner<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &T
                 .build(pal, ty),
         );
     }
+    bar = bar.child(
+        small("save-error-download", "Download backup")
+            .on_press(|s: &mut S, _| s.shell_mut().download_backup())
+            .build(pal, ty),
+    );
     bar
 }
 
@@ -809,12 +856,7 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
         .absolute(sx, sy)
         .w(sw)
         .h(sh)
-        .radius(RADII.card)
-        .fill(match (presenting, selected) {
-            (true, _) => CLEAR,
-            (false, true) => pal.list_selection,
-            (false, false) => pal.control,
-        })
+        .button_shape()
         .focusable(true)
         .focus_default(pal)
         .on_press(move |s: &mut S, tx: &mut Tx| {
@@ -857,23 +899,36 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
         wrapper = wrapper.opacity(DISABLED_OPACITY);
     }
 
-    // Frame header bar composing inline rename + real `app_actions::app_frame_menus` (device, Adopt, More).
+    // The frame's one title row: inline rename, the title's presses and `app_actions::app_frame_menus`
+    // (device, Adopt, More), drawn by the node's own card.
     let mut title_row = NodeTitleRow::default();
-    if titles_itself(state, frame) {
-        if !presenting {
-            title_row = NodeTitleRow {
-                title: (state.renaming_frame.as_deref() == Some(frame.id.as_str()))
-                    .then(|| rename_field::<S>(state, pal, ty)),
-                actions: frame_actions::<S>(state, frame, zoom, pal, ty, motion),
-                pressable: title_presses::<S>(state, frame),
-            };
-        }
-    } else if presenting && has_title_row(frame.kind) {
+    if !presenting {
+        title_row = NodeTitleRow {
+            title: (state.renaming_frame.as_deref() == Some(frame.id.as_str()))
+                .then(|| rename_field::<S>(state, pal, ty)),
+            actions: frame_actions::<S>(state, frame, zoom, pal, ty, motion),
+            pressable: title_presses::<S>(state, frame),
+        };
+    } else if has_title_row(frame.kind) && !titles_itself(state, frame) {
         // Its title row keeps its place, and the view is fitted below it.
         wrapper = wrapper.child(el().w_full().h(DESIGN_FRAME_HEADER_PX as f32));
-    } else {
-        wrapper = wrapper.child(render_frame_shell_header::<S>(state, frame, zoom, pal, ty, motion));
     }
+
+    // A card with the frame's name over `body` (`CanvasNodeChrome`), or `body` alone in a presentation.
+    let card = |title_row: NodeTitleRow, tint: Option<rune::Color>, body: El| {
+        if presenting {
+            return el().w_full().grow(1.0).min_h(0.0).child(body);
+        }
+        let title = text(frame.title.clone()).font(ty.strong_plain).color(pal.text).truncate();
+        let title = el().min_w(0.0).grow(1.0).child(title);
+        let mut props = CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, body);
+        props.header_key = Some(format!("frame-header-{}", frame.id));
+        props.title_slot = Some(NodeTitleRow::title(title_row.title, title_row.pressable, title));
+        props.toolbar = title_row.actions;
+        props.flush = true;
+        props.tint = tint;
+        canvas_node_chrome(props, pal, ty)
+    };
 
     // Real host-generic canonical node view body for File / App / Component / Styles, or `canvas_node_chrome`.
     let body = match frame.kind {
@@ -893,11 +948,7 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
                     ),
                 )
             } else {
-                canvas_node_chrome(
-                    CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, el()),
-                    pal,
-                    ty,
-                )
+                card(title_row, None, frame_skeleton(format!("skeleton-{}", frame.id), &frame.title, pal))
             }
         }
         DesignFrameKind::App => {
@@ -946,11 +997,7 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
                     ),
                 )
             } else {
-                canvas_node_chrome(
-                    CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, el()),
-                    pal,
-                    ty,
-                )
+                card(title_row, None, frame_skeleton(format!("skeleton-{}", frame.id), &frame.title, pal))
             }
         }
         DesignFrameKind::Styles => {
@@ -963,6 +1010,7 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
                         state: |s: &S, id| s.shell().styles_nodes.get(id),
                         state_mut: |s: &mut S, id| s.shell_mut().styles_nodes.get_mut(id),
                     },
+                    title_row,
                     pal,
                     ty,
                 ));
@@ -972,19 +1020,14 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
         DesignFrameKind::Note => {
             let look = TextFieldLook {
                 label: "Note text".into(),
-                placeholder: "",
+                placeholder: "Write a note",
                 font: rich_font(frame, zoom, ty),
                 color: words_color(frame, pal),
             };
-            let note_field = canvas_text_field::<S>(state, frame, look, pal)
-                .fill(frame.fill.map_or(pal.input, |fill| design_fill(fill, pal)))
-                .radius(RADII.control)
-                .padding(6.0);
-            canvas_node_chrome(
-                CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, note_field),
-                pal,
-                ty,
-            )
+            // The words stand on the card itself, in the note's own colour.
+            let words = canvas_text_field::<S>(state, frame, look, pal).px(12.0).pb(12.0);
+            let words = col().w_full().h_full().scroll(rune::ScrollSpec::default()).child(words);
+            card(title_row, frame.fill.map(|fill| design_fill(fill, pal)), words)
         }
         DesignFrameKind::Artifact => {
             let is_live = state.live.contains(&frame.id);
@@ -1005,40 +1048,29 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
                     }
                     Some(None) => {
                         let fid_rm = frame.id.clone();
-                        col().gap(4.0).child(text("Visual no longer available").font(ty.small).color(pal.text2)).child(
-                            Button::new(format!("remove-artifact-{}", frame.id), "Remove frame")
-                                .variant(Variant::Filled)
-                                .size(Size::Small)
-                                .on_press(move |s: &mut S, _| {
-                                    s.shell_mut().remove_frames(std::slice::from_ref(&fid_rm));
-                                })
-                                .build(pal, ty),
+                        missing_frame(
+                            &format!("artifact-{}", frame.id),
+                            None,
+                            "Visual no longer available",
+                            move |s: &mut S, _: &mut Tx| {
+                                s.shell_mut().remove_frames(std::slice::from_ref(&fid_rm));
+                            },
+                            pal,
+                            ty,
                         )
                     }
-                    None => el(),
+                    None => frame_skeleton(format!("skeleton-{}", frame.id), &frame.title, pal),
                 }
             } else {
-                el()
+                frame_skeleton(format!("skeleton-{}", frame.id), &frame.title, pal)
             };
-            canvas_node_chrome(
-                CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, inner),
-                pal,
-                ty,
-            )
+            card(title_row, None, inner)
         }
         DesignFrameKind::Image => {
             let img = image_body::<S>(state, frame, pal, ty);
-            canvas_node_chrome(
-                CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, img),
-                pal,
-                ty,
-            )
+            card(title_row, None, img)
         }
-        _ => canvas_node_chrome(
-            CanvasNodeChromeProps::new(format!("chrome-{}", frame.id), frame.title.clone(), selected, el()),
-            pal,
-            ty,
-        ),
+        _ => card(title_row, None, el()),
     };
 
     wrapper = wrapper.child(body);
@@ -1052,44 +1084,44 @@ fn render_spatial_frame<S: HasDesignCanvasShell>(
 
 /// The handles a selected, unlocked item is resized by.
 fn resize_handles<S: HasDesignCanvasShell>(wrapper: El, frame_id: &str, sw: f32, sh: f32, pal: &Pal) -> El {
-    let [fid_corner, fid_right, fid_bottom] = std::array::from_fn(|_| frame_id.to_owned());
-    let handle_size = 12.0_f32;
+    const HANDLE: f32 = 9.0;
+    let half = HANDLE / 2.0;
+    let grip = |mode, left, top| ResizeGrip { mode, left, top };
+    // The edges lie under the corners. Each is a strip on the frame's edge without a look of its own.
+    let edges = [
+        ("left", "Resize left", grip(AppResizeMode::Left, true, false), [-half, 0.0, HANDLE, sh]),
+        ("right", "Resize right", grip(AppResizeMode::Right, false, false), [sw - half, 0.0, HANDLE, sh]),
+        ("top", "Resize top", grip(AppResizeMode::Top, false, true), [0.0, -half, sw, HANDLE]),
+        ("bottom", "Resize bottom", grip(AppResizeMode::Bottom, false, false), [0.0, sh - half, sw, HANDLE]),
+    ];
+    let corners = [
+        ("corner-top-left", "Resize top left corner", true, true),
+        ("corner-top-right", "Resize top right corner", false, true),
+        ("corner-bottom-left", "Resize bottom left corner", true, false),
+        ("corner", "Resize corner", false, false),
+    ];
+    let handle = |key: &str, label: &str, grip: ResizeGrip, [x, y, w, h]: [f32; 4]| {
+        let id = frame_id.to_owned();
+        el().key(format!("resize-handle-{key}-{frame_id}"))
+            .role("separator")
+            .label(label)
+            .absolute(x, y)
+            .size(w, h)
+            .raise()
+            .on_drag(move |s: &mut S, drag: &mut Drag, _| s.shell_mut().handle_resize_handle_drag(&id, grip, drag))
+    };
+    let mut wrapper = wrapper;
+    for (key, label, grip, place) in edges {
+        wrapper = wrapper.child(handle(key, label, grip, place));
+    }
+    for (key, label, left, top) in corners {
+        let (x, y) = (if left { 0.0 } else { sw } - half, if top { 0.0 } else { sh } - half);
+        let corner = handle(key, label, grip(AppResizeMode::Corner, left, top), [x, y, HANDLE, HANDLE])
+            .radius(2.0)
+            .fill(pal.background);
+        wrapper = wrapper.child(pal.elevation.control.iter().map(to_shadow).fold(corner, El::box_shadow));
+    }
     wrapper
-        .child(
-            el().key(format!("resize-handle-corner-{frame_id}"))
-                .role("separator")
-                .label("Resize corner")
-                .absolute((sw - handle_size).max(0.0), (sh - handle_size).max(0.0))
-                .size(handle_size, handle_size)
-                .radius(RADII.control)
-                .fill(pal.accent)
-                .raise()
-                .on_drag(move |s: &mut S, drag: &mut Drag, _| {
-                    s.shell_mut().handle_resize_handle_drag(&fid_corner, AppResizeMode::Corner, drag);
-                }),
-        )
-        .child(
-            el().key(format!("resize-handle-right-{frame_id}"))
-                .role("separator")
-                .label("Resize right")
-                .absolute((sw - handle_size).max(0.0), ((sh - handle_size) / 2.0).max(0.0))
-                .size(handle_size, handle_size)
-                .raise()
-                .on_drag(move |s: &mut S, drag: &mut Drag, _| {
-                    s.shell_mut().handle_resize_handle_drag(&fid_right, AppResizeMode::Right, drag);
-                }),
-        )
-        .child(
-            el().key(format!("resize-handle-bottom-{frame_id}"))
-                .role("separator")
-                .label("Resize bottom")
-                .absolute(((sw - handle_size) / 2.0).max(0.0), (sh - handle_size).max(0.0))
-                .size(handle_size, handle_size)
-                .raise()
-                .on_drag(move |s: &mut S, drag: &mut Drag, _| {
-                    s.shell_mut().handle_resize_handle_drag(&fid_bottom, AppResizeMode::Bottom, drag);
-                }),
-        )
 }
 
 fn frame_name(frame: &DesignFrame) -> &str {
@@ -1184,38 +1216,6 @@ fn titles_itself(state: &DesignCanvasShell, frame: &DesignFrame) -> bool {
         DesignFrameKind::Component => state.component_nodes.contains_key(&frame.id),
         _ => false,
     }
-}
-
-fn render_frame_shell_header<S: HasDesignCanvasShell>(
-    state: &DesignCanvasShell,
-    frame: &DesignFrame,
-    zoom: f64,
-    pal: &Pal,
-    ty: &Type,
-    motion: &Motion,
-) -> El {
-    let mut header = row()
-        .key(format!("frame-header-{}", frame.id))
-        .w_full()
-        .h(DESIGN_FRAME_HEADER_PX as f32)
-        .items_center()
-        .gap(4.0)
-        .px(6.0);
-
-    if state.renaming_frame.as_deref() == Some(frame.id.as_str()) {
-        header = header.child(rename_field::<S>(state, pal, ty));
-    } else {
-        let title = text(frame.title.clone()).font(ty.strong_plain).color(pal.text).truncate();
-        let mut title = el().min_w(0.0).grow(1.0).child(title);
-        if let Some(press) = title_presses::<S>(state, frame) {
-            title = press(title);
-        }
-        header = header.child(title);
-    }
-    if let Some(actions) = frame_actions::<S>(state, frame, zoom, pal, ty, motion) {
-        header = header.child(actions);
-    }
-    header
 }
 
 /// What a frame's title does (`FrameTitle`): a click selects, a drag moves the frame and a
@@ -1515,166 +1515,136 @@ fn render_composed_side_panel<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: 
 fn render_open_menu<S: HasDesignCanvasShell>(
     host: &S,
     doc: &DesignCanvas,
-    menu: &OpenMenu,
+    which: &OpenMenu,
+    motion: &Motion,
     pal: &Pal,
     ty: &Type,
 ) -> El {
     let state = host.shell();
-    let mut box_el =
-        col().key("design-open-menu").role("menu").gap(4.0).padding(8.0).radius(RADII.card).fill(pal.popover).raise();
-
-    match menu {
-        OpenMenu::PagePicker => {
-            let cur_page = state.page_id();
-            for page in &doc.pages {
-                let pid = page.id.clone();
-                let label = state.page_picker_row_label(doc, &page.id, &page.name);
-                let checked = page.id == cur_page;
-                box_el = box_el.child(
-                    el().key(format!("page-radio-{}", page.id))
-                        .role("menuitemradio")
-                        .label(label.clone())
-                        .checked(checked)
-                        .focusable(true)
-                        .focus_default(pal)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(RADII.control)
-                        .fill(if checked { pal.list_selection } else { aiden_ui::pal::CLEAR })
-                        .on_press(move |s: &mut S| s.shell_mut().show_page(&pid))
-                        .child(text(label).font(ty.small).color(pal.text)),
-                );
-            }
-            box_el = box_el
-                .child(menu_button::<S>("page-new", "New page", false, |s, _| s.shell_mut().add_new_page(), pal, ty))
-                .child(menu_button::<S>(
-                    "page-rename",
-                    "Rename page…",
-                    false,
-                    |s, tx| s.shell_mut().open_rename_page(Some(tx)),
-                    pal,
-                    ty,
-                ))
-                .child(menu_button::<S>(
-                    "page-duplicate",
-                    "Duplicate page",
-                    false,
-                    |s, _| s.shell_mut().duplicate_current_page(),
-                    pal,
-                    ty,
-                ))
-                .child(menu_button::<S>(
-                    "page-move-up",
-                    "Move up",
-                    doc.pages.first().is_some_and(|p| p.id == cur_page),
-                    |s, _| s.shell_mut().move_current_page(-1),
-                    pal,
-                    ty,
-                ))
-                .child(menu_button::<S>(
-                    "page-move-down",
-                    "Move down",
-                    doc.pages.last().is_some_and(|p| p.id == cur_page),
-                    |s, _| s.shell_mut().move_current_page(1),
-                    pal,
-                    ty,
-                ))
-                .child(menu_button::<S>(
-                    "page-delete",
-                    "Delete page",
-                    doc.pages.len() <= 1,
-                    |s, _| s.shell_mut().delete_current_page(),
-                    pal,
-                    ty,
-                ));
-            if state.design_live {
-                box_el = box_el.child(menu_button::<S>(
-                    "page-check-consistency",
-                    "Check consistency on this page",
-                    false,
-                    |s, _| s.shell_mut().check_consistency(None),
-                    pal,
-                    ty,
-                ));
-            }
-        }
-
+    let (key, anchor, label, entries) = match which {
+        OpenMenu::PagePicker => ("page", "page-picker-trigger", "Pages", page_menu_entries(state, doc)),
         OpenMenu::AddStylesSubmenu => {
-            for (root, label) in state.styleable_apps() {
-                let root_c = root.clone();
-                box_el = box_el.child(menu_button::<S>(
-                    format!("add-styles-app-{root}"),
-                    label,
-                    false,
-                    move |s, _| s.shell_mut().add_styles_frame(&root_c),
-                    pal,
-                    ty,
-                ));
+            let apps = state.styleable_apps();
+            let entries = apps.iter().map(|(root, name)| MenuEntry::Item(MenuItem::new(root, name))).collect();
+            ("add-styles-app", TOOLBAR_ADD_KEY, "Styles frame", entries)
+        }
+    };
+    let pages = *which == OpenMenu::PagePicker;
+    let choose = move |s: &mut S, picked: &str, tx: &mut Tx| {
+        let shell = s.shell_mut();
+        shell.open_menu = None;
+        if !pages {
+            shell.add_styles_frame(picked);
+            return;
+        }
+        match picked {
+            "new" => shell.add_new_page(),
+            "rename" => shell.open_rename_page(Some(tx)),
+            "duplicate" => shell.duplicate_current_page(),
+            "move-up" => shell.move_current_page(-1),
+            "move-down" => shell.move_current_page(1),
+            "delete" => shell.delete_current_page(),
+            "check-consistency" => shell.check_consistency(None),
+            page => {
+                if let Some(id) = page.strip_prefix("radio-") {
+                    shell.show_page(id);
+                }
             }
         }
-    }
-
-    box_el
+    };
+    menu(
+        key,
+        anchor,
+        &entries,
+        state.open_menu_row,
+        MenuHandlers {
+            select: Rc::new(choose),
+            highlight: Rc::new(|s: &mut S, row| s.shell_mut().open_menu_row = row),
+            dismiss: Box::new(|s: &mut S, _: &mut Tx| s.shell_mut().open_menu = None),
+        },
+        motion,
+        pal,
+        ty,
+    )
+    .label(label)
 }
 
-fn menu_button<S: 'static>(
-    key: impl Into<String>,
-    label: impl Into<String>,
-    disabled: bool,
-    on_press: impl Fn(&mut S, &mut Tx) + 'static,
-    pal: &Pal,
-    ty: &Type,
-) -> El {
-    let mut btn = Button::<S>::new(key, label).variant(Variant::Transparent).size(Size::Small).disabled(disabled);
-    if !disabled {
-        btn = btn.on_press(on_press);
+/// The page menu's rows (`PagePicker`).
+fn page_menu_entries(state: &DesignCanvasShell, doc: &DesignCanvas) -> Vec<MenuEntry> {
+    let current = state.page_id();
+    let full = !can_add_page(doc);
+    let item = |id: &str, label: &str, off: bool| MenuEntry::Item(MenuItem::new(id, label).disabled(off));
+    let mut entries = vec![MenuEntry::Label("Pages".to_owned())];
+    for page in &doc.pages {
+        let mut row = MenuItem::new(&format!("radio-{}", page.id), &page.name)
+            .spoken(state.page_picker_row_label(doc, &page.id, &page.name));
+        if let Some(chats) = page_chats_label(doc, &page.id, &state.chat_id) {
+            row = row.detail(chats);
+        }
+        entries.push(MenuEntry::Radio { item: row, checked: page.id == current });
     }
-    btn.build(pal, ty).role("menuitem")
+    entries.extend([
+        MenuEntry::Separator,
+        item("new", "New page", full),
+        item("rename", "Rename page…", false),
+        item("duplicate", "Duplicate page", full),
+        item("move-up", "Move up", doc.pages.first().is_some_and(|p| p.id == current)),
+        item("move-down", "Move down", doc.pages.last().is_some_and(|p| p.id == current)),
+    ]);
+    if state.design_live {
+        entries.extend([MenuEntry::Separator, item("check-consistency", "Check consistency on this page", false)]);
+    }
+    entries.extend([
+        MenuEntry::Separator,
+        MenuEntry::Item(MenuItem::new("delete", "Delete page").tone(MenuTone::Red).disabled(doc.pages.len() <= 1)),
+    ]);
+    entries
 }
 
-fn render_rename_page_dialog<S: HasDesignCanvasShell>(host: &S, pal: &Pal, ty: &Type) -> El {
+fn render_rename_page_dialog<S: HasDesignCanvasShell>(host: &S, motion: &Motion, pal: &Pal, ty: &Type) -> El {
     let state = host.shell();
-    col()
-        .key("rename-page-dialog")
-        .role("dialog")
-        .label("Rename page")
+    let mut dialog_state = DialogState::new();
+    dialog_state.open = true;
+    let field = input_submitting(
+        "rename-page-input",
+        "Page name",
+        &state.rename_page_edit,
+        |s: &mut S| &mut s.shell_mut().rename_page_edit,
+        "",
+        (false, false),
+        Focus { focused: state.rename_page_focused, set: |s: &mut S, on| s.shell_mut().rename_page_focused = on },
+        Some(|s: &mut S, _: &mut Tx| s.shell_mut().commit_rename_page()),
+        pal,
+        ty,
+    );
+    let close = |s: &mut S, _: &mut Tx| s.shell_mut().rename_page_open = false;
+    let footer = row()
         .gap(8.0)
-        .padding(12.0)
-        .radius(RADII.card)
-        .fill(pal.popover)
-        .raise()
+        .child(Button::new("rename-page-cancel", "Cancel").variant(Variant::Filled).on_press(close).build(pal, ty))
         .child(
-            text_input(&state.rename_page_edit, ty.regular)
-                .key("rename-page-input")
-                .label("Page name")
-                .single_line()
-                .caret(pal.text, pal.list_selection)
-                .color(pal.text)
-                .fill(pal.input)
-                .radius(RADII.control)
-                .padding(6.0)
-                .no_focus_ring()
-                .on_submit(|s: &mut S, _| s.shell_mut().commit_rename_page())
-                .on_edit(|s: &mut S| &mut s.shell_mut().rename_page_edit),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(
-                    Button::new("rename-page-save", "Save")
-                        .variant(Variant::Accent)
-                        .size(Size::Small)
-                        .on_press(|s: &mut S, _| s.shell_mut().commit_rename_page())
-                        .build(pal, ty),
-                )
-                .child(
-                    Button::new("rename-page-cancel", "Cancel")
-                        .variant(Variant::Muted)
-                        .size(Size::Small)
-                        .on_press(|s: &mut S, _| s.shell_mut().rename_page_open = false)
-                        .build(pal, ty),
-                ),
-        )
+            Button::new("rename-page-save", "Rename")
+                .variant(Variant::Accent)
+                .disabled(state.rename_page_edit.text.trim().is_empty())
+                .on_press(|s: &mut S, _| s.shell_mut().commit_rename_page())
+                .build(pal, ty),
+        );
+    dialog(
+        DialogFrame {
+            key: "rename-page-dialog",
+            title: "Rename page",
+            description: None,
+            size: DialogSize::Default,
+            layer: DialogLayer::Modal,
+            viewport: (state.view_size.0 as f32, state.view_size.1 as f32),
+        },
+        &dialog_state,
+        field,
+        Some(footer),
+        close,
+        motion,
+        pal,
+        ty,
+    )
 }
 
 fn kept_measures_hooks<S: HasDesignCanvasShell>() -> KeptMeasuresViewHooks<S> {

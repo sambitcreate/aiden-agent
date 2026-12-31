@@ -392,7 +392,6 @@ pub struct DesktopComputerUse {
     status_epoch: Arc<AtomicU64>,
     /// A background first probe is running ([`Self::status_snapshot`]).
     status_probing: Arc<AtomicBool>,
-    permission_request_error: Mutex<Option<String>>,
     form_fill_store: FormFillArtifactStore,
     form_fill_state_override: Mutex<Option<String>>,
     /// `computerUseGenerationGate`: closed when the beta turns off.
@@ -491,7 +490,6 @@ impl DesktopComputerUse {
             cached_status: Arc::new(Mutex::new(None)),
             status_epoch: Arc::new(AtomicU64::new(0)),
             status_probing: Arc::new(AtomicBool::new(false)),
-            permission_request_error: Mutex::new(None),
             form_fill_store,
             form_fill_state_override: Mutex::new(None),
             generation_gate,
@@ -656,9 +654,19 @@ impl DesktopComputerUse {
 
     /// Forces a fresh `computerUse:status(true)` probe and updates the UI cache.
     pub fn refresh_status(&self) -> Result<ComputerUseStatus, String> {
+        let asked = self.status_epoch.load(Ordering::SeqCst);
         let res = self.probe_status(true);
-        self.store_status(Some(res.clone()));
+        self.store_unless_older(asked, &res);
         res
+    }
+
+    /// [`Self::store_status`] for a question asked at `asked`, unless Computer Use was turned on or
+    /// off, or someone else had an answer, since.
+    fn store_unless_older(&self, asked: u64, answer: &Result<ComputerUseStatus, String>) {
+        let mut cached = self.cached_status.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.status_epoch.compare_exchange(asked, asked + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            *cached = Some(answer.clone());
+        }
     }
 
     /// Toggles the Computer Use beta gate through `ComputerUseSettingsCoordinator` and returns the
@@ -678,23 +686,13 @@ impl DesktopComputerUse {
         if !self.supported() {
             return Ok(unsupported_computer_use_status());
         }
+        let asked = self.status_epoch.load(Ordering::SeqCst);
         let res = block_on_cu(self.status_service.request_permissions(RequestPermissionsOptions::default()))
             .map_err(|e| e.message);
-        match &res {
-            Ok(status) => {
-                *self.permission_request_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                self.store_status(Some(Ok(status.clone())));
-            }
-            Err(err) => {
-                *self.permission_request_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(err.clone());
-            }
+        if res.is_ok() {
+            self.store_unless_older(asked, &res);
         }
         res
-    }
-
-    /// Last permission request error, if any.
-    pub fn last_permission_request_error(&self) -> Option<String> {
-        self.permission_request_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Settings → Computer Use → Reset chat permissions (`resetComputerUseGrants`): live streams drop

@@ -423,3 +423,25 @@ impl App {
             && self.open_chat_id().is_some_and(|chat| self.design_pane.stacked_pane(chat) == DesignPane::Canvas)
     }
 }
+
+impl aiden_feature_design_mode::canvas_shell::design_canvas_view::HasDesignCanvasShell for App {
+    fn shell(&self) -> &aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
+        &self.design_pane.shell
+    }
+
+    fn shell_mut(&mut self) -> &mut aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
+        &mut self.design_pane.shell
+    }
+
+    fn app_chip(&self, pal: &aiden_ui::Pal, ty: &aiden_ui::Type) -> Option<rune::El> {
+        crate::view::design_app_chip(self, pal, ty)
+    }
+
+    fn canvas_expanded(&self) -> Option<bool> {
+        expanded(self)
+    }
+
+    fn toggle_canvas_expanded(&mut self, tx: &mut rune::Tx) {
+        toggle_expanded(self, tx);
+    }
+}

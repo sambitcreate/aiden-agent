@@ -262,6 +262,12 @@ fn is_managed(workspace: &Object) -> bool {
     workspace.get("managedWorktree").is_some_and(|value| !value.is_null())
 }
 
+/// What works in a workspace stops before its access or its memory changes.
+fn stops_work(existing: &Object, next: &Object) -> bool {
+    text(next, "permission") != text(existing, "permission")
+        || next.get("memoryEnabled") != existing.get("memoryEnabled")
+}
+
 fn require_id(value: &str, name: &str) -> Result<(), String> {
     if value.is_empty() { Err(format!("Expected non-empty string for \"{name}\".")) } else { Ok(()) }
 }
@@ -576,6 +582,12 @@ impl WorkspaceService {
         Ok((workspace, held))
     }
 
+    /// Saving `patch` first stops what works in the workspace, which can take seconds.
+    pub fn stops_work(&self, id: &str, patch: &Value) -> Result<bool, String> {
+        let Some(existing) = self.host.get_workspace(id)? else { return Ok(false) };
+        Ok(stops_work(&existing, &patched(&existing, patch)?))
+    }
+
     /// `update(id, patch, options)`.
     pub fn update(&self, id: &str, patch: &Value, options: MutationOptions<'_>) -> Result<Object, String> {
         require_id(id, "id")?;
@@ -622,7 +634,7 @@ impl WorkspaceService {
         };
         let permission = text(&existing, "permission");
         let access_changed = text(&next, "permission") != permission;
-        if !access_changed && next.get("memoryEnabled") == existing.get("memoryEnabled") {
+        if !stops_work(&existing, &next) {
             let saved = host.save_workspace(&next, Some(&before_save))?;
             host.changed();
             report_mode_change();
