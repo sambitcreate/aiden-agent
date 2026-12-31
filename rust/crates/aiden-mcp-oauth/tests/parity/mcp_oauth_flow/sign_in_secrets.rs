@@ -18,7 +18,7 @@ struct EchoingServer {
 
 impl McpOAuthConnectionPorts for EchoingServer {
     fn probe(&self, _server: &McpServer) -> ProbeOutcome {
-        ProbeOutcome::SignInRequired
+        ProbeOutcome::SignInRequired(SignInChallenge::default())
     }
 
     fn verify(&self, _server: &McpServer, tokens: &OAuthTokens) -> ProbeOutcome {

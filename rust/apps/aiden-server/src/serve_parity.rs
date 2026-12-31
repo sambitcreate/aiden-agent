@@ -22,7 +22,6 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
@@ -1738,19 +1737,19 @@ pub mod mcp_and_oauth {
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
-    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url};
+    use aiden_mcp::server::is_mcp_loopback_service_url;
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
-    use aiden_mcp_oauth::issuer::accepts_mcp_oauth_callback_issuers;
-    use aiden_mcp_oauth::session::ClientInformation;
     use std::sync::PoisonError;
 
     mod command;
+    mod login;
     mod migration;
     mod presets;
     mod replies;
     mod sign_in;
     mod turn_sign_ins;
     pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
+    pub use login::{McpLoginOptions, mcp_login};
     pub(crate) use migration::{mcp_files_ready, report_mcp_unavailable};
     pub use migration::{
         migrate_aiden_mcp_config, migrate_aiden_mcp_config_once, migrate_aiden_mcp_config_with_hooks,
@@ -1854,202 +1853,6 @@ pub mod mcp_and_oauth {
         let cancel = CancellationToken::new();
         let resp = http_request("GET", raw_url, &headers, Vec::new(), Duration::from_secs(30), false, &cancel).await?;
         Ok((resp.status, resp.text()))
-    }
-
-    /// Options for [`mcp_login`].
-    #[derive(Clone, Default)]
-    pub struct McpLoginOptions {
-        /// Optional callback invoked with the authorization URL (defaults to printing instructions).
-        pub open_browser: Option<Arc<dyn Fn(String) + Send + Sync>>,
-        /// Optional custom loopback callback binding & timeout.
-        pub loopback: Option<McpOAuthLoopback>,
-    }
-
-    fn pkce_challenge(verifier: &str) -> String {
-        let digest = Sha256::digest(verifier.as_bytes());
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
-    }
-
-    /// Performs MCP OAuth PKCE sign-in (with RFC 8414 / OIDC discovery, issuer verification,
-    /// HTTPS enforcement, DCR or pre-registered confidential client, and encrypted credential storage).
-    ///
-    /// # Errors
-    /// Returns an error if discovery, registration, callback validation, or token exchange fails.
-    pub async fn mcp_login(agent_dir: &Path, server: &Value, options: McpLoginOptions) -> Result<Value, String> {
-        let client_secret = resolve_client_secret(agent_dir, server).await?;
-        let pre_registered_id = server
-            .get("oauthClientId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-
-        let cancel = CancellationToken::new();
-        let meta = sign_in::authorization_server(server).await?;
-        let require_iss = meta.requires_authorization_response_iss();
-        let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
-
-        let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
-        let listener = aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", loopback.port))
-            .and_then(tokio::net::TcpListener::from_std)
-            .map_err(|e| format!("Cannot bind OAuth loopback listener: {e}"))?;
-        let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let redirect_uri = if loopback.port == 0 {
-            format!("http://127.0.0.1:{bound_port}/callback")
-        } else {
-            loopback.redirect_uri.clone()
-        };
-
-        // Determine client_id & client_secret (pre-registered or Dynamic Client Registration).
-        // A configured client's secret stays in its own entry, where `mcp add` can replace it.
-        let (client, effective_secret) = if let Some(cid) = pre_registered_id {
-            (ClientInformation::new(cid), client_secret)
-        } else {
-            let reg_ep = meta
-                .registration_endpoint
-                .ok_or_else(|| "OAuth server does not support dynamic client registration.".to_owned())?;
-            let client_name =
-                aiden_mcp::presets::mcp_oauth_client_name_for_server(&McpServer::from_value(&sj_to_aj(server)));
-            let reg_body = json!({
-                "client_name": client_name,
-                "redirect_uris": [redirect_uri],
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-            });
-            let reg_resp = http_request(
-                "POST",
-                &reg_ep,
-                &[("content-type".to_owned(), "application/json".to_owned())],
-                serde_json::to_vec(&reg_body).map_err(|e| e.to_string())?,
-                Duration::from_secs(15),
-                false,
-                &cancel,
-            )
-            .await?;
-            if !(200..300).contains(&reg_resp.status) {
-                return Err(format!("OAuth client registration failed (HTTP {}).", reg_resp.status));
-            }
-            let reg_json: Value = serde_json::from_slice(&reg_resp.body).map_err(|e| e.to_string())?;
-            // Kept whole: a refresh needs to know how this client proves itself, and until when.
-            let client = ClientInformation::from_value(&sj_to_aj(&reg_json))
-                .ok_or_else(|| "DCR response missing client_id.".to_owned())?;
-            let secret = client.client_secret.clone();
-            (client, secret)
-        };
-        let client_id = client.client_id.clone();
-
-        let state_token = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
-        let code_verifier = hex_encode(&OsRandom.bytes(32).map_err(|e| e.to_string())?);
-        let code_challenge = pkce_challenge(&code_verifier);
-
-        let mut auth_url = url::Url::parse(&auth_endpoint).map_err(|e| e.to_string())?;
-        auth_url
-            .query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &client_id)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("state", &state_token)
-            .append_pair("code_challenge", &code_challenge)
-            .append_pair("code_challenge_method", "S256");
-
-        if let Some(open) = options.open_browser {
-            open(auth_url.to_string());
-        } else {
-            eprintln!("Open this URL to sign in:\n{auth_url}");
-        }
-
-        // Wait up to overall `loopback.timeout_ms` for a valid callback (rejecting bad state/iss with 400).
-        let overall_deadline = tokio::time::Instant::now() + Duration::from_millis(loopback.timeout_ms.max(1_000));
-        // A browser may open a connection it never uses, so each is read on its own.
-        let mut readers = tokio::task::JoinSet::new();
-        let auth_code = loop {
-            let next = async {
-                loop {
-                    tokio::select! {
-                        accepted = listener.accept() => {
-                            let (mut sock, _) = accepted.map_err(|e| format!("Callback accept failed: {e}"))?;
-                            readers.spawn(async move {
-                                let mut buf = vec![0u8; 8192];
-                                let n = sock.read(&mut buf).await.unwrap_or(0);
-                                buf.truncate(n);
-                                (sock, buf)
-                            });
-                        }
-                        Some(Ok(request)) = readers.join_next() => return Ok::<_, String>(request),
-                    }
-                }
-            };
-            let (mut sock, buf) = tokio::time::timeout_at(overall_deadline, next)
-                .await
-                .map_err(|_| "Timed out waiting for OAuth sign-in callback.".to_owned())??;
-            let req_text = String::from_utf8_lossy(&buf);
-            let req_line = req_text.lines().next().unwrap_or("");
-            let path = req_line.split_whitespace().nth(1).unwrap_or("/");
-            let cb_url = url::Url::parse(&format!("http://127.0.0.1:{bound_port}{path}")).ok();
-            let mut got_code = None;
-            let mut got_state = None;
-            let mut issuers = Vec::new();
-            if let Some(u) = cb_url {
-                for (k, v) in u.query_pairs() {
-                    match k.as_ref() {
-                        "code" => got_code = Some(v.into_owned()),
-                        "state" => got_state = Some(v.into_owned()),
-                        "iss" => issuers.push(v.into_owned()),
-                        _ => {}
-                    }
-                }
-            }
-            let valid_state = got_state.as_deref() == Some(state_token.as_str());
-            let valid_iss = accepts_mcp_oauth_callback_issuers(&issuers, Some(&issuer), require_iss);
-            if let Some(code) = got_code.filter(|c| !c.is_empty())
-                && valid_state
-                && valid_iss
-            {
-                let body = "<html><body><h1>Connected</h1><p>You may close this window.</p></body></html>";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ignored = sock.write_all(resp.as_bytes()).await;
-                let _ignored = sock.shutdown().await;
-                break code;
-            }
-            let err_body = "Invalid OAuth callback parameters (state or iss mismatch).";
-            let resp = format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                err_body.len(),
-                err_body
-            );
-            let _ignored = sock.write_all(resp.as_bytes()).await;
-            let _ignored = sock.shutdown().await;
-        };
-
-        // Exchange authorization code for tokens over real `ureq` TLS.
-        let mut form = url::form_urlencoded::Serializer::new(String::new());
-        form.append_pair("grant_type", "authorization_code")
-            .append_pair("code", &auth_code)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("client_id", &client_id)
-            .append_pair("code_verifier", &code_verifier);
-        if let Some(ref sec) = effective_secret {
-            form.append_pair("client_secret", sec);
-        }
-        let token_resp = http_request(
-            "POST",
-            &token_endpoint,
-            &[("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
-            form.finish().into_bytes(),
-            Duration::from_secs(15),
-            false,
-            &cancel,
-        )
-        .await?;
-        if !(200..300).contains(&token_resp.status) {
-            return Err(format!("OAuth token exchange failed (HTTP {}).", token_resp.status));
-        }
-        sign_in::save_sign_in(agent_dir, server, client, &token_resp.body).await?;
-        Ok(json!({ "authorized": true }))
     }
 
     type McpToolExecFn = Arc<

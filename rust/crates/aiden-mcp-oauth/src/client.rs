@@ -523,14 +523,20 @@ pub fn is_loopback_oauth_host(host: &str) -> bool {
     is_mcp_loopback_service_host(host)
 }
 
-/// `registerClient`: RFC 7591 dynamic client registration at `registration_endpoint`.
+/// `registerClient`: RFC 7591 dynamic client registration at `registration_endpoint`, for the
+/// `scope` the sign-in asks for: a server may refuse any other later.
 pub fn register_client(
     http: &dyn HttpClient,
     registration_endpoint: &str,
     client_metadata: &McpOAuthClientMetadata,
+    scope: Option<&str>,
     timeout: Duration,
 ) -> Result<crate::session::ClientInformation, McpOAuthFailure> {
-    let body = aiden_json::to_string(&client_metadata.to_value());
+    let mut document = client_metadata.to_value();
+    if let (Value::Object(document), Some(scope)) = (&mut document, scope) {
+        document.insert("scope".to_owned(), Value::from(scope));
+    }
+    let body = aiden_json::to_string(&document);
     let request = HttpRequest::post(registration_endpoint, body)
         .with_header("content-type", "application/json")
         .with_timeout(timeout);
@@ -765,8 +771,8 @@ pub struct CodeExchangeRequest<'a> {
     pub redirect_uri: &'a str,
     /// The PKCE verifier.
     pub verifier: &'a str,
-    /// The resource indicator.
-    pub resource: &'a str,
+    /// The resource indicator ([`select_resource`]).
+    pub resource: Option<&'a str>,
 }
 
 /// Exchange `request.code` at `token_endpoint`.
@@ -778,18 +784,18 @@ pub fn exchange_code(
     request: &CodeExchangeRequest<'_>,
     timeout: Duration,
 ) -> Result<OAuthTokens, McpOAuthFailure> {
-    let pairs = vec![
+    let mut pairs = vec![
         ("grant_type", "authorization_code"),
         ("code", request.code),
         ("redirect_uri", request.redirect_uri),
         ("code_verifier", request.verifier),
-        ("resource", request.resource),
     ];
+    pairs.extend(request.resource.map(|resource| ("resource", resource)));
     token_request(http, token_endpoint, client, supported_auth_methods, pairs, timeout)
 }
 
-/// `selectResource`: the resource indicator (RFC 8707) of a token request, `None` without
-/// protected-resource metadata.
+/// `selectResource`: the resource indicator (RFC 8707) of a sign-in and its token requests, `None`
+/// without protected-resource metadata.
 ///
 /// # Errors
 /// Returns an error when the metadata is for another server.
@@ -833,7 +839,7 @@ pub fn authorization_request_url(
     state: &str,
     challenge: &str,
     scope: Option<&str>,
-    resource: &str,
+    resource: Option<&str>,
 ) -> Result<url::Url, McpOAuthFailure> {
     let mut url = url::Url::parse(endpoint).map_err(|error| McpOAuthFailure::plain(error.to_string()))?;
     {
@@ -844,7 +850,9 @@ pub fn authorization_request_url(
         query.append_pair("code_challenge", challenge);
         query.append_pair("code_challenge_method", "S256");
         query.append_pair("state", state);
-        query.append_pair("resource", resource);
+        if let Some(resource) = resource {
+            query.append_pair("resource", resource);
+        }
         if let Some(scope) = scope.filter(|scope| !scope.is_empty()) {
             query.append_pair("scope", scope);
         }

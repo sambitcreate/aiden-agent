@@ -166,6 +166,12 @@ impl DiscoveryState {
         self.authorization_server_metadata.is_none()
     }
 
+    /// Whether this found no protected-resource document because it did not look at `named`, the place
+    /// a 401 says it is.
+    pub(crate) fn missed(&self, named: Option<&str>) -> bool {
+        named.is_some() && self.resource_metadata.is_none() && self.resource_metadata_url.as_deref() != named
+    }
+
     /// Where the authorization server is asked: as its document says, or, when it has none, at the
     /// addresses Pi falls back to (`flow.js`: `/authorize`, `/token` and `/register` of its origin).
     ///

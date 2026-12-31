@@ -4,21 +4,25 @@
 //! token never goes out under another account.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_mcp::secrets::is_mcp_field_secret_marker;
 use aiden_mcp::server::{McpServer, mcp_oauth_metadata_url_for_server};
 use aiden_mcp_oauth::cleanup::mcp_authority_connection_snapshot;
-use aiden_mcp_oauth::client::{DiscoveryOptions, discover_mcp_oauth, refresh_tokens, select_resource};
-use aiden_mcp_oauth::hook::challenge_resource_metadata_url;
+use aiden_mcp_oauth::client::{
+    CodeExchangeRequest, DiscoveryOptions, McpOAuthClientMetadata, Pkce, authorization_request_url, discover_mcp_oauth,
+    exchange_code, refresh_tokens, register_client, select_resource,
+};
+use aiden_mcp_oauth::hook::{SignInChallenge, challenge_resource_metadata_url};
 use aiden_mcp_oauth::http::UreqHttp;
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
-use aiden_mcp_oauth::metadata::AuthorizationServerMetadata;
+use aiden_mcp_oauth::metadata::{AuthorizationServerMetadata, DiscoveryState};
 use aiden_mcp_oauth::renewals::{self, RENEWALS_AT_QUIT, Renewals};
 use aiden_mcp_oauth::session::{
     ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_after_token_invalidation,
-    session_matches_mcp_binding, session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
-    usable_mcp_client_information,
+    session_for_mcp_authorization_attempt, session_matches_mcp_binding, session_with_refreshed_mcp_tokens,
+    session_with_saved_mcp_tokens, usable_mcp_client_information,
 };
 use aiden_mcp_oauth::{McpOAuthFailure, explain_mcp_oauth_failure};
 use serde_json::{Value, json};
@@ -139,28 +143,25 @@ pub(super) fn incarnation(session: &McpOAuthSession) -> String {
     })
 }
 
-/// Saves a finished sign-in in place of the last one. `answer` is the token endpoint's answer.
+/// The session a new sign-in fills in place of the last one, with the scopes that one was granted. One
+/// that can't be read is replaced: signing in again is how a person mends it.
+pub(super) async fn sign_in_attempt(agent_dir: &Path, server: &Value) -> Result<McpOAuthSession, String> {
+    let binding = mcp_oauth_binding_for_server(server)?;
+    let last = stored_session(agent_dir, server).await.unwrap_or_default();
+    Ok(session_for_mcp_authorization_attempt(&last, &binding, uuid::Uuid::new_v4().to_string()))
+}
+
+/// Saves a finished sign-in in place of the last one: `session` with the `tokens` it received.
 pub(super) async fn save_sign_in(
     agent_dir: &Path,
     server: &Value,
-    client: ClientInformation,
-    answer: &[u8],
+    session: &McpOAuthSession,
+    tokens: &OAuthTokens,
 ) -> Result<(), String> {
     let binding = mcp_oauth_binding_for_server(server)?;
-    let mut session = McpOAuthSession::bound(binding.as_str());
-    session.client_information = Some(client);
-    session.grant_id = Some(uuid::Uuid::new_v4().to_string());
-    let session = session_with_saved_mcp_tokens(&session, &binding, &tokens(answer)?, None, now_ms() as f64);
+    let session = session_with_saved_mcp_tokens(session, &binding, tokens, None, now_ms() as f64);
     InsightCredentials::new(agent_dir).write(&mcp_credential_id(server), &session.to_json_text()).await?;
     delete_shared_sign_in(agent_dir, server).await
-}
-
-fn tokens(answer: &[u8]) -> Result<OAuthTokens, String> {
-    serde_json::from_slice::<Value>(answer)
-        .ok()
-        .and_then(|answer| OAuthTokens::from_value(&sj_to_aj(&answer)))
-        .filter(|tokens| !tokens.access_token.is_empty())
-        .ok_or_else(|| "The OAuth server did not answer with an access token.".to_owned())
 }
 
 /// Renews the tokens of `server` after it refused `refused`, once across all `aiden` processes: one
@@ -259,10 +260,16 @@ async fn renew_sign_in(agent_dir: &Path, server: &Value, refused: &str, challeng
 }
 
 /// The client `server` names itself, which a session never stores (`configuredClient`).
-async fn configured_client(agent_dir: &Path, server: &Value) -> Result<Option<ClientInformation>, String> {
+pub(super) async fn configured_client(agent_dir: &Path, server: &Value) -> Result<Option<ClientInformation>, String> {
     let Some(id) = text(server, "oauthClientId").map(str::trim).filter(|id| !id.is_empty()) else { return Ok(None) };
     let client_secret = resolve_client_secret(agent_dir, server).await?;
     Ok(Some(ClientInformation { client_secret, ..ClientInformation::new(id) }))
+}
+
+/// What a sign-in stores of `client`: of one that `server` names itself, only the name.
+pub(super) fn stored_client(server: &Value, client: ClientInformation) -> ClientInformation {
+    let own = text(server, "oauthClientId").is_some_and(|id| !id.trim().is_empty());
+    if own { ClientInformation::new(client.client_id) } else { client }
 }
 
 /// Deletes the tokens of `ended`, and with `client_ended` its registration too, then asks for a new
@@ -315,7 +322,7 @@ impl Renewal {
     }
 
     fn ask(&self, found: &Discovered) -> Result<OAuthTokens, McpOAuthFailure> {
-        let Discovered { http, authority, guessed, resource } = found;
+        let Discovered { http, authority, state, resource } = found;
         refresh_tokens(
             http,
             &authority.token_endpoint,
@@ -325,18 +332,91 @@ impl Renewal {
             resource.as_deref(),
             OAUTH_REQUEST_TIMEOUT,
         )
-        .map_err(|failure| failure.from_guessed_address(*guessed))
+        .map_err(|failure| failure.from_guessed_address(state.is_guessed()))
     }
 }
 
 /// Where the sign-in of a connector is made and renewed.
-struct Discovered {
+pub(super) struct Discovered {
     http: UreqHttp,
     authority: AuthorizationServerMetadata,
-    /// The server has no metadata document, so its addresses are a guess.
-    guessed: bool,
+    /// What was found, and where. Without a document of the server, its addresses are a guess.
+    pub(super) state: DiscoveryState,
     /// The `resource` the tokens are for, when the connector describes one.
     resource: Option<String>,
+}
+
+impl Discovered {
+    /// The page where a person signs in.
+    ///
+    /// # Errors
+    /// Returns an error when the server's address for it is none.
+    pub(super) fn authorization_page(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        state: &str,
+        pkce: &Pkce,
+        scope: Option<&str>,
+    ) -> Result<url::Url, String> {
+        let (page, resource) = (&self.authority.authorization_endpoint, self.resource.as_deref());
+        authorization_request_url(page, client_id, redirect_uri, state, &pkce.challenge, scope, resource)
+            .map_err(|failure| explain_mcp_oauth_failure(&failure).message)
+    }
+}
+
+/// Runs one step of a sign-in, which blocks on the network.
+async fn step<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, McpOAuthFailure> + Send + 'static,
+) -> Result<T, String> {
+    let done = tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?;
+    done.map_err(|failure| explain_mcp_oauth_failure(&failure).message)
+}
+
+/// Registers Aiden as `name` with the authorization server, for the `scope` it will ask for. The answer is
+/// kept whole: a refresh needs to know how this client proves itself, and until when.
+///
+/// # Errors
+/// Returns why the server registered nobody.
+pub(super) async fn register(
+    found: &Arc<Discovered>,
+    name: &str,
+    redirect_uri: &str,
+    scope: Option<&str>,
+) -> Result<ClientInformation, String> {
+    let endpoint = found
+        .authority
+        .registration_endpoint
+        .clone()
+        .ok_or_else(|| "OAuth server does not support dynamic client registration.".to_owned())?;
+    let (found, scope) = (Arc::clone(found), scope.map(str::to_owned));
+    let client = McpOAuthClientMetadata::new(Some(name), redirect_uri);
+    step(move || register_client(&found.http, &endpoint, &client, scope.as_deref(), OAUTH_REQUEST_TIMEOUT)).await
+}
+
+/// Exchanges the browser's `code` for tokens.
+///
+/// # Errors
+/// Returns why the server gave none.
+pub(super) async fn exchange(
+    found: &Arc<Discovered>,
+    client: ClientInformation,
+    code: String,
+    redirect_uri: String,
+    verifier: String,
+) -> Result<OAuthTokens, String> {
+    let found = Arc::clone(found);
+    step(move || {
+        let request = CodeExchangeRequest {
+            code: &code,
+            redirect_uri: &redirect_uri,
+            verifier: &verifier,
+            resource: found.resource.as_deref(),
+        };
+        let methods = found.authority.token_endpoint_auth_methods();
+        exchange_code(&found.http, &found.authority.token_endpoint, &client, &methods, &request, OAUTH_REQUEST_TIMEOUT)
+    })
+    .await
 }
 
 /// Finds the authorization server of `server`, for a sign-in and for each renewal: a sign-in with a
@@ -355,29 +435,30 @@ fn discover(server: &McpServer, resource_metadata_url: Option<String>) -> Result
         timeout: OAUTH_REQUEST_TIMEOUT,
         is_current: None,
     };
-    let found = discover_mcp_oauth(&http, &options)?;
-    let resource = select_resource(service_url, found.resource_metadata.as_ref())?;
-    let authority = found.authorization_server()?;
-    Ok(Discovered { http, authority, guessed: found.is_guessed(), resource })
+    let state = discover_mcp_oauth(&http, &options)?;
+    let resource = select_resource(service_url, state.resource_metadata.as_ref())?;
+    let authority = state.authorization_server()?;
+    Ok(Discovered { http, authority, state, resource })
 }
 
-/// The authorization server a person signs in to for `server`.
+/// The authorization server a person signs in to for `server`, and the scope to ask it for.
 ///
 /// # Errors
 /// Returns why there is none that Aiden can use.
-pub(super) async fn authorization_server(server: &Value) -> Result<AuthorizationServerMetadata, String> {
+pub(super) async fn authorization_server(server: &Value) -> Result<(Arc<Discovered>, Option<String>), String> {
     let server = McpServer::from_value(&sj_to_aj(server));
     let service_url = server.url.clone().ok_or_else(|| "MCP OAuth server is missing url.".to_owned())?;
-    // The refusal of a request without a sign-in may name the place of the resource metadata.
+    // The refusal of a request without a sign-in may name the place of the resource metadata, and a scope.
     let json = [("content-type".to_owned(), "application/json".to_owned())];
     let cancel = CancellationToken::new();
     let refusal = http_request("POST", &service_url, &json, b"{}".to_vec(), PROBE_TIMEOUT, false, &cancel).await;
-    let named = refusal
-        .ok()
-        .and_then(|refusal| refusal.headers.get("www-authenticate").and_then(|it| challenge_resource_metadata_url(it)));
-    let found =
-        tokio::task::spawn_blocking(move || discover(&server, named)).await.map_err(|error| error.to_string())?;
-    found.map(|found| found.authority).map_err(|failure| explain_mcp_oauth_failure(&failure).message)
+    let header = refusal.ok().and_then(|refusal| refusal.headers.get("www-authenticate").cloned());
+    let challenge =
+        SignInChallenge::from_header(header.as_deref(), &service_url).map_err(|error| error.message().to_owned())?;
+    let named = challenge.resource_metadata_url.clone();
+    let found = step(move || discover(&server, named)).await?;
+    let wanted = challenge.wanted_scope(found.state.resource_metadata.as_ref());
+    Ok((Arc::new(found), wanted))
 }
 
 /// What a Bot's permission for `server` stands on (`mcpCredentialSignature`): its connection and its

@@ -1378,7 +1378,7 @@ mod issuer_bound_flow {
             &flow.state,
             "challenge",
             Some("files.read"),
-            SERVICE,
+            Some(SERVICE),
         )
         .expect("authorization URL");
         let browser = flow.authorization_url(&url, Some("files.write")).expect("the browser URL");
@@ -1409,7 +1409,7 @@ mod issuer_bound_flow {
                 code: &exchange.authorization_code,
                 redirect_uri: "http://127.0.0.1:49152/callback",
                 verifier: "verifier",
-                resource: SERVICE,
+                resource: Some(SERVICE),
             },
             Duration::from_secs(5),
         )
@@ -1455,7 +1455,7 @@ mod issuer_bound_flow {
             &flow.state,
             "challenge",
             None,
-            SERVICE,
+            Some(SERVICE),
         )
         .expect("authorization URL");
         flow.authorization_url(&url, None).expect("the browser URL");
@@ -1578,7 +1578,7 @@ mod issuer_bound_flow {
                     &flow.state,
                     "challenge",
                     None,
-                    "https://resource.example.test/mcp",
+                    Some("https://resource.example.test/mcp"),
                 )
                 .expect("authorization URL");
                 let browser = flow.authorization_url(&url, None).expect("the browser URL");
@@ -1604,7 +1604,7 @@ mod issuer_bound_flow {
                         code: &code,
                         redirect_uri: "http://127.0.0.1:49152/callback",
                         verifier: "verifier",
-                        resource: "https://resource.example.test/mcp",
+                        resource: Some("https://resource.example.test/mcp"),
                     },
                     Duration::from_secs(5),
                 )
@@ -1769,7 +1769,7 @@ mod issuer_bound_flow {
             &flow.state,
             "challenge",
             Some(&scope),
-            "https://service.test/mcp",
+            Some("https://service.test/mcp"),
         )
         .expect("authorization URL");
         let browser = flow.authorization_url(&url, Some("files.old")).expect("the browser URL");
@@ -1797,7 +1797,7 @@ mod issuer_bound_flow {
                 code: &code,
                 redirect_uri: "http://127.0.0.1:41390/callback",
                 verifier: "verifier",
-                resource: "https://service.test/mcp",
+                resource: Some("https://service.test/mcp"),
             },
             Duration::from_secs(5),
         )
@@ -1829,17 +1829,24 @@ mod transport_hook_and_parsers {
     use aiden_mcp::http_transport::{AuthChallenge, HttpAuthProvider, McpHttpTransport};
     use aiden_mcp::rpc::{CallOptions, McpClient, McpError, McpFuture, McpRequester};
     use aiden_mcp::server::{McpServer, McpTransport};
-    use aiden_mcp_oauth::client::{McpOAuthClientMetadata, parse_authorization_server_metadata, register_client};
+    use aiden_mcp_oauth::client::{
+        McpOAuthClientMetadata, McpOAuthFailure, parse_authorization_server_metadata, register_client,
+    };
     use aiden_mcp_oauth::hook::McpOAuthAuthProvider;
     use aiden_mcp_oauth::http::{HttpRequest, HttpResponse};
     use aiden_mcp_oauth::operation::McpOAuthOperationGate;
     use aiden_mcp_oauth::provider::{
         McpOAuthLoopbackConfig, McpOAuthProviderMode, McpOAuthRuntime, McpOAuthStatusSink, RefreshLocks,
     };
-    use aiden_mcp_oauth::session::{clear_mcp_step_up_scope, mcp_interactive_authorization_scope};
+    use aiden_mcp_oauth::session::{ClientInformation, clear_mcp_step_up_scope, mcp_interactive_authorization_scope};
     use aiden_mcp_oauth::store::{McpOAuthSessionSource, McpOAuthSessionStore, McpOAuthStoreError};
 
     use crate::support::{ClosureHttp, value};
+
+    fn register(http: &dyn aiden_mcp_oauth::http::HttpClient) -> Result<ClientInformation, McpOAuthFailure> {
+        let document = McpOAuthClientMetadata::new(None, "http://127.0.0.1:49152/callback");
+        register_client(http, "https://login.example.test/register", &document, None, Duration::from_secs(5))
+    }
 
     fn metadata(text: &str) -> Option<aiden_mcp_oauth::metadata::AuthorizationServerMetadata> {
         parse_authorization_server_metadata(&value(text))
@@ -1863,10 +1870,7 @@ mod transport_hook_and_parsers {
                 r#"{"client_id":"dcr-client","redirect_uris":["http://127.0.0.1:49152/callback"],"client_secret":null,"client_secret_expires_at":null,"client_uri":"","logo_uri":null,"scope":"","software_version":null}"#,
             ))
         });
-        let metadata_document = McpOAuthClientMetadata::new(None, "http://127.0.0.1:49152/callback");
-        let client =
-            register_client(&http, "https://login.example.test/register", &metadata_document, Duration::from_secs(5))
-                .expect("a null secret is no secret");
+        let client = register(&http).expect("a null secret is no secret");
         assert_eq!(client.client_id, "dcr-client");
         assert_eq!(client.client_secret, None);
         assert!(client.client_secret_expires_at.is_none());
@@ -1878,7 +1882,7 @@ mod transport_hook_and_parsers {
             "state",
             "challenge",
             None,
-            "https://mcp.example.test/mcp",
+            Some("https://mcp.example.test/mcp"),
         )
         .expect("the consent page URL");
         assert_eq!(
@@ -1897,12 +1901,7 @@ mod transport_hook_and_parsers {
         let http = ClosureHttp(|_request: &HttpRequest| {
             Ok(HttpResponse::json(201, r#"{"client_id":null,"redirect_uris":["http://127.0.0.1:49152/callback"]}"#))
         });
-        let metadata_document = McpOAuthClientMetadata::new(None, "http://127.0.0.1:49152/callback");
-        assert!(
-            register_client(&http, "https://login.example.test/register", &metadata_document, Duration::from_secs(5))
-                .is_err(),
-            "a null client_id is no registration"
-        );
+        assert!(register(&http).is_err(), "a null client_id is no registration");
     }
 
     /// A provider that hands out "narrow" and reports the sign-in a step-up needs.
