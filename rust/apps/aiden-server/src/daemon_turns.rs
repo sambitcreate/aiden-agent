@@ -147,7 +147,7 @@ use recovery::{NextStep, Recovery, RecoverySettings, model_settings_key};
 use request_headers::{ConfiguredHeaders, ProviderHeaders, RequestHeaders};
 use spilled_output::{TurnSpills, remove_leftovers, temporary_folder};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
-use system_prompt::{OwnPrompt, chat_prompt, offer_for_access};
+use system_prompt::{OwnPrompt, chat_prompt, offer_for_access, scheduled_prompt};
 use thinking::turn_thinking_level;
 use turn_prompt::{Intake, copied_prompt, project_pdfs, remember_pdf_names, turn_prompt};
 pub use usage::{record_usages, usage_summary, usage_summary_for_range};
@@ -6230,7 +6230,7 @@ where
         None => None,
     };
 
-    let mut system_parts = vec!["You are Aiden executing a scheduled task.".to_owned()];
+    let mut system_parts = vec![scheduled_prompt(OwnPrompt::read(agent_dir)?)];
     if let Ok(global_root) = capture_canonical_directory_identity(agent_dir, false)
         && let Some(global_agents) = read_cli_agents_instructions(&global_root)?
         && !global_agents.trim().is_empty()

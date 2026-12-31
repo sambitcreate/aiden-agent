@@ -56,7 +56,7 @@ fn core_prompt(access: Option<WorkspaceAccess>) -> String {
     )
 }
 
-/// What the person wrote in the agent folder to tell every chat: `SYSTEM.md` in place of Aiden's own
+/// What the person wrote in the agent folder to tell every chat and task: `SYSTEM.md` in place of Aiden's own
 /// start, and `APPEND_SYSTEM.md` behind it (`DefaultResourceLoader`). The same files in a workspace are
 /// not trusted, and not read.
 #[derive(Default)]
@@ -78,6 +78,21 @@ impl OwnPrompt {
         let addition = read("APPEND_SYSTEM.md")?.filter(|text| !text.is_empty());
         Ok(Self { start, addition })
     }
+
+    /// The person's start, or else `ours`, with their addition behind it.
+    fn around(self, ours: impl FnOnce() -> String) -> String {
+        let mut prompt = self.start.unwrap_or_else(ours);
+        if let Some(addition) = self.addition {
+            prompt.push_str(&format!("\n\n<addendum>\n{addition}\n</addendum>"));
+        }
+        prompt
+    }
+}
+
+/// The start of a scheduled task's instructions, up to the person's `AGENTS.md`. A task's session loads
+/// the same two files as a chat (`packages/cli/src/scheduled-inference.ts`).
+pub(super) fn scheduled_prompt(own: OwnPrompt) -> String {
+    own.around(|| "You are Aiden executing a scheduled task.".to_owned())
 }
 
 /// The start of a chat's instructions, up to the person's `AGENTS.md`. `model` and `cwd` follow as Pi
@@ -91,10 +106,7 @@ pub(super) fn chat_prompt(
     let (id, provider) = (&model.id, &model.provider);
     let name = if model.name.is_empty() { id } else { &model.name };
     let details = if name == id { format!("provider: {provider}") } else { format!("id: {id}, provider: {provider}") };
-    let mut prompt = own.start.unwrap_or_else(|| core_prompt(access));
-    if let Some(addition) = own.addition {
-        prompt.push_str(&format!("\n\n<addendum>\n{addition}\n</addendum>"));
-    }
+    let mut prompt = own.around(|| core_prompt(access));
     prompt.push_str(&format!("\n\n<model>\nYou are powered by the model {name} ({details}).\n</model>"));
     if let Some(cwd) = cwd {
         prompt.push_str(&format!("\n\n<cwd>\n{}\n</cwd>", cwd.to_string_lossy()));

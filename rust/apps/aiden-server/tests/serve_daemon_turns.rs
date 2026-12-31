@@ -20,6 +20,7 @@ mod serve_daemon_turns {
     pub mod memory_approvals;
     pub mod npm_chats;
     pub mod on_demand_tools;
+    pub mod own_system_prompt;
     pub mod own_tools;
     pub mod provider_billing;
     pub mod provider_requests;
