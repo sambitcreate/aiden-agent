@@ -120,3 +120,8 @@ Made while mapping the mocks onto the code (2026-12-31). The mocks set the look;
 ### Scan
 
 - Pairing opens full screen on every device, always with Close. The check draws when the code is read, together with "Connecting to…", so it isn't taken for success.
+
+### Owner's answers (2026-12-31)
+
+- **Live voice call** follows the app's light or dark appearance, as the mock shows. This replaces the earlier always-dark decision noted in `AidenLiveVoiceEntry.swift`. The scan camera stays dark, because it sits on a live picture.
+- **New Bot** keeps its four steps ("Meet your Bot"), restyled to the calm look. The single page in A-NewBot is not built.
