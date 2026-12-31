@@ -386,6 +386,9 @@ fn activity_heatmap(summary: &UsageSummary, look: &Look) -> El {
     let active_days = count(summary.totals.active_days);
     let pitch = CELL + CELL_GAP;
     let grid_w = calendar.week_count as f32 * pitch - CELL_GAP;
+    // The weekday names share the rows (`grid-rows-7`), so a row is as tall as their line.
+    let day_h = t.mini.line_height.max(CELL);
+    let day_pitch = day_h + CELL_GAP;
 
     let mut months = el().h(16.0).w(grid_w).mb(4.0).a11y_hidden();
     let mut previous: Option<usize> = None;
@@ -402,14 +405,13 @@ fn activity_heatmap(summary: &UsageSummary, look: &Look) -> El {
         }
         previous = Some(month.week_index);
     }
-    let mut weekdays = el().w(26.0).h(7.0 * pitch - CELL_GAP).a11y_hidden();
+    let mut weekdays = el().w(26.0).h(7.0 * day_pitch - CELL_GAP).a11y_hidden();
     for (day, label) in [(1.0, "Mon"), (3.0, "Wed"), (5.0, "Fri")] {
-        let top = day * pitch + CELL / 2.0 - t.mini.line_height / 2.0;
-        weekdays = weekdays.child(text(label).font(t.mini).color(p.text3).absolute(0.0, top));
+        weekdays = weekdays.child(text(label).font(t.mini).color(p.text3).absolute(0.0, day * day_pitch));
     }
     let mut weeks = row().gap(CELL_GAP).a11y_hidden();
     for week in calendar.cells.chunks(7) {
-        let mut column = col().gap(CELL_GAP);
+        let mut column = col().gap(day_pitch - CELL);
         for cell in week {
             let square = el().size(CELL, CELL).radius(2.0);
             column = column.child(if cell.in_range {
@@ -433,8 +435,13 @@ fn activity_heatmap(summary: &UsageSummary, look: &Look) -> El {
         .min_w(0.0)
         .pb(4.0)
         .scroll_x()
-        .child(row().pl(34.0).w((grid_w + 34.0).max(280.0)).child(months))
-        .child(row().gap(8.0).w((grid_w + 34.0).max(280.0)).child(weekdays).child(weeks));
+        // A sideways scroller lays its children in a row: the two lines are one child.
+        .child(
+            col()
+                .w((grid_w + 34.0).max(280.0))
+                .child(row().pl(34.0).child(months))
+                .child(row().gap(8.0).child(weekdays).child(weeks)),
+        );
 
     let mut table = col().key("profile-activity-table").role("table").label("Daily model activity");
     let active: Vec<&ActivityCell> =

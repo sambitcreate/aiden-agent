@@ -14,7 +14,7 @@ use aiden_ui::components::text::{BadgeColor, badge};
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::save_banner::{SaveOptions, save_banner, save_patch};
-use crate::widgets::{field, field_with_hint, info_hint, settings_group};
+use crate::widgets::{dialog_field, dialog_fields, field_with_hint, info_hint, settings_group};
 use crate::{Look, SettingsHost};
 
 const SAVE_SCOPE: &str = "skills";
@@ -500,14 +500,12 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
     let title =
         if editor.original_name.is_empty() { "New skill".to_owned() } else { format!("Edit {}", editor.original_name) };
     let can_save = !editor.name.text.trim().is_empty() && !editor.instructions.text.trim().is_empty();
-    let form = settings_group(
+    let form = dialog_fields(
         "settings-skill-editor-fields",
-        "",
-        None,
         vec![
-            field(
+            dialog_field(
                 "settings-skill-editor-name-row",
-                "Name",
+                ("Name", None),
                 None,
                 input(
                     "settings-skill-editor-name",
@@ -528,9 +526,9 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                 FieldLayout::Split,
                 look,
             ),
-            field(
+            dialog_field(
                 "settings-skill-editor-desc-row",
-                "Description",
+                ("Description", None),
                 Some("Shown to the model so it knows when to use this skill."),
                 input(
                     "settings-skill-editor-description",
@@ -550,9 +548,9 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                 FieldLayout::Split,
                 look,
             ),
-            field(
+            dialog_field(
                 "settings-skill-editor-instr-row",
-                "Instructions",
+                ("Instructions", None),
                 Some("Required. Loaded when the model invokes the skill."),
                 textarea(
                     "settings-skill-editor-instructions",
@@ -568,7 +566,9 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                     },
                     p,
                     t,
-                ),
+                )
+                .min_h(160.0)
+                .max_h(320.0),
                 FieldLayout::Vertical,
                 look,
             ),

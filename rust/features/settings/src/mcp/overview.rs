@@ -1,7 +1,7 @@
 //! The Connectors overview's heading, and whether a connector's own page is open in its place.
 
 use aiden_mcp::server::McpServer;
-use rune::{El, col, row, text};
+use rune::{El, row, text};
 
 use crate::widgets::info_hint;
 use crate::{Look, SettingsHost};
@@ -43,22 +43,16 @@ pub(super) fn heading<H: SettingsHost + 'static>(host: &H, actions: El, look: &L
             "Enabled connectors give the assistant their tools. Tool inputs are sent to that service.\n\nFolder access in a workspace is a separate permission.",
             look,
         ));
-    let title_block = col().grow(1.0).min_w(0.0).child(title_row).child(
-        text("Connect apps and tool servers the assistant can use.")
-            .font(t.small.lh(t.small.size * 1.5))
-            .color(p.text2)
-            .mt(6.0)
-            .wrap(),
-    );
     let mut heading = row()
         .key("settings-page-heading")
-        .mx(4.0)
-        .mb(26.0)
+        .w_full()
+        .px(4.0)
+        .mb(20.0)
         .min_w(0.0)
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(16.0)
-        .child(title_block)
+        .child(title_row)
         .child(actions);
     if crate::host::is_narrow_content(host) {
         heading = heading.flex_wrap();

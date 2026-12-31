@@ -975,7 +975,7 @@ pub fn apply_composer_stream_text(app: &mut App, session_id: &str, committed: &s
         return false;
     };
     // A Bot's composer takes the words once they are final.
-    if app.bots_ui.voice_bot.is_none() {
+    if crate::dictation::fills_composer(app) {
         app.composer.edit = rune::TextEdit::new(preview);
     }
     true
@@ -988,6 +988,13 @@ pub fn apply_composer_dictation_result(app: &mut App, raw_transcript: &str) {
     let entries =
         aiden_voice::dictionary::parse_dictation_dictionary(raw.get("dictationDictionary").unwrap_or(&Value::Null));
     let corrected = apply_dictation_dictionary(raw_transcript, &entries);
+    if app.dictation.quick_chat {
+        let words = crate::quick_chat::window::QuickChatWindowCommand::Dictated(corrected);
+        app.quick_chat_bridge.send_to_window(words);
+        app.composer.before_dictation = None;
+        app.composer_dictation = ComposerDictationState::default();
+        return;
+    }
     if crate::bots::chat_sync::take_transcript(app, &corrected) {
         app.composer.before_dictation = None;
         app.composer_dictation = ComposerDictationState::default();
@@ -1004,7 +1011,7 @@ pub fn apply_composer_dictation_result(app: &mut App, raw_transcript: &str) {
 pub fn restore_composer_draft(app: &mut App) {
     let restored = app.composer_dictation.cancel();
     let before = app.composer.before_dictation.take();
-    if app.bots_ui.voice_bot.is_none() {
+    if crate::dictation::fills_composer(app) {
         let focused = app.composer.edit.focused;
         // The same box as before, so whose words it holds is still known.
         app.composer.edit =

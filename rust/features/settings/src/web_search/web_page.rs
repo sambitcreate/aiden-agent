@@ -176,7 +176,7 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
                 Some(badge(status_label, status_color, false, p, t)),
                 Some(&extract_desc),
                 extract_controls,
-                FieldLayout::Split,
+                FieldLayout::Trailing,
                 Chrome::Settings,
                 p,
                 t,

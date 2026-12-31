@@ -73,7 +73,7 @@ fn entry_item(entry: &MenuEntry) -> Option<&MenuItem> {
         | MenuEntry::Radio { item, .. }
         | MenuEntry::Option { item, .. }
         | MenuEntry::Sub { item, .. } => Some(item),
-        MenuEntry::Label(_) | MenuEntry::Separator => None,
+        MenuEntry::Label(_) | MenuEntry::Heading { .. } | MenuEntry::Separator => None,
     }
 }
 

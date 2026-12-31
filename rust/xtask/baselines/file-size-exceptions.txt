@@ -20,7 +20,6 @@ rust/apps/aiden-desktop/src/hosts/settings.rs 3003
 rust/apps/aiden-desktop/src/live.rs 2091
 rust/apps/aiden-desktop/src/peers.rs 2782
 rust/apps/aiden-desktop/src/providers/mod.rs 1551
-rust/apps/aiden-desktop/src/quick_chat/state.rs 1541
 rust/apps/aiden-desktop/src/remote_api.rs 2193
 rust/apps/aiden-desktop/src/remote_chat.rs 1619
 rust/apps/aiden-desktop/src/schedule_runtime.rs 2177
@@ -285,7 +284,6 @@ rust/features/live/src/live_ribbon.rs 1890
 rust/features/models/src/slider_settings.rs 1529
 rust/features/settings/src/image_generation.rs 1596
 rust/features/settings/src/mcp/view.rs 2766
-rust/features/settings/src/remote_access/view.rs 1608
 rust/features/settings/src/subagents.rs 2728
 rust/features/settings/src/web_search/view.rs 2370
 rust/features/settings/tests/parity/mcp_settings.rs 2043

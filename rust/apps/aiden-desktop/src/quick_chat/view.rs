@@ -7,17 +7,23 @@
 use aiden_icons::lucide;
 use aiden_shell_core::quick_chat::QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER;
 use aiden_theme::generated::RADII;
+use aiden_ui::activity_mark::{ActivityMark, MarkProps, view as activity_mark};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::{Pal, ShapeExt, Type, pal::to_shadow};
-use rune::{El, Key, Tx, col, el, icon, row, text, text_input};
+use aiden_ui::components::field::Focus;
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, MenuTone, menu, menu_trigger};
+use aiden_ui::shape::ShapeExt;
+use aiden_ui::{Motion, Pal, Type, pal::Tone, pal::to_shadow};
+use rune::{Align, El, Key, ScrollSpec, Side, Tx, col, el, icon, row, text, text_input};
 
 use aiden_feature_approvals::ApprovalsHost;
 use aiden_feature_models::ModelsHost;
 
+use crate::attach_workspace::{AttachableWorkspace, Destinations, FilesQuestion, destination_dialog, files_dialog};
 use crate::quick_chat::state::{
-    QuickChatHost, QuickChatStage, QuickChatTargetMode, QuickChatWorkspace, handle_attach_workspace, handle_discard,
-    handle_expand, handle_new_chat, handle_pick_attachments, handle_promote_ephemeral, handle_send, handle_stop,
-    toggle_target_popover,
+    FolderUse, QuickChatAttachment, QuickChatChat, QuickChatHost, QuickChatStage, QuickChatTargetMode,
+    QuickChatVoiceStage, QuickChatWorkspace, commit_attach, handle_attach_workspace, handle_discard, handle_expand,
+    handle_new_chat, handle_pick_attachments, handle_promote_ephemeral, handle_send, handle_stop, open_attach_dialog,
+    remove_attachment, toggle_target_popover,
 };
 
 /// Element keys matching React `data-testid` attributes.
@@ -28,6 +34,8 @@ pub const STARTER_CARD_KEY: &str = "quick-chat-composer-starter";
 pub const STAGE_MODAL_KEY: &str = "quick-chat-stage-modal";
 pub const MINI_MODAL_KEY: &str = "quick-chat-mini-modal";
 pub const INPUT_KEY: &str = "quick-chat-input";
+/// The composer while files hang over it.
+pub const DRAG_TINT_KEY: &str = "quick-chat-drag-tint";
 pub const TARGET_CHIP_KEY: &str = "quick-chat-target-chip";
 pub const TARGET_POPOVER_KEY: &str = "quick-chat-target-popover";
 pub const SEND_BTN_KEY: &str = "quick-chat-send-btn";
@@ -48,6 +56,20 @@ pub const MODEL_TRIGGER_KEY: &str = aiden_feature_models::popover::TRIGGER_KEY;
 pub const MODEL_DIALOG_KEY: &str = aiden_feature_models::popover::POPOVER_KEY;
 pub const AGENT_SLIDER_KEY: &str = aiden_feature_models::popover::THUMB_KEY;
 pub const ATTACH_DIALOG_KEY: &str = "quick-chat-attach-dialog";
+/// The attach dialog's filter field.
+pub const ATTACH_FILTER_KEY: &str = "quick-chat-attach-filter";
+/// The composer's mic.
+pub const VOICE_BTN_KEY: &str = "quick-chat-voice-btn";
+/// What the attach dialog's keys start with.
+const ATTACH_KEY: &str = "quick-chat-attach";
+/// What the target menu's rows start with.
+const TARGET_ROW_KEY: &str = "qc-target";
+/// What the status menu's rows start with; the ids below complete [`SAVE_BTN_KEY`] and its two
+/// neighbours.
+const STATUS_ROW_KEY: &str = "quick-chat";
+const SAVE_ROW: &str = "save-btn";
+const ATTACH_ROW: &str = "attach-workspace-btn";
+const DISCARD_ROW: &str = "discard-btn";
 
 fn target_chip_label(mode: &QuickChatTargetMode, workspaces: &[QuickChatWorkspace]) -> String {
     match mode {
@@ -66,13 +88,6 @@ fn with_dialog_shadow(mut node: El, p: &Pal) -> El {
     node
 }
 
-fn with_popover_shadow(mut node: El, p: &Pal) -> El {
-    for s in p.elevation.popover {
-        node = node.box_shadow(to_shadow(s));
-    }
-    node
-}
-
 /// The transparent stage around the card. It leaves a gutter for the card's shadow, except on the
 /// compact stage, where the compositor frames the window and would frame the gutter too.
 fn stage(key: &'static str, compact: bool) -> El {
@@ -81,124 +96,222 @@ fn stage(key: &'static str, compact: bool) -> El {
 }
 
 /// The card's corners and shadow: the compositor draws both on the compact stage.
-fn card_frame(card: El, compact: bool, radius: f32, p: &Pal) -> El {
-    if compact { card } else { with_dialog_shadow(card.radius(radius), p) }
+fn card_frame(card: El, compact: bool, shape: impl FnOnce(El) -> El, p: &Pal) -> El {
+    if compact { card } else { with_dialog_shadow(shape(card), p) }
 }
 
-/// Top-level `FloatingChatApp` view.
-pub fn floating_chat_view<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H) -> El {
-    let st = host.qc_state();
+/// Top-level `FloatingChatApp` view. `transcript` draws the conversation (`MessageList compact`)
+/// and `question` is the agent's open question; the window brings both.
+pub fn floating_chat_view<H: QuickChatHost + ModelsHost + ApprovalsHost>(
+    host: &H,
+    transcript: impl FnOnce() -> El,
+    question: Option<El>,
+) -> El {
     let (p, t, m) = host.qc_look();
-    match st.stage {
-        QuickChatStage::Starter => starter_stage(host, &p, &t, m.reduced),
-        QuickChatStage::Modal => modal_stage(host, &p, &t, m.reduced),
+    match host.qc_state().stage {
+        QuickChatStage::Starter => starter_stage(host, &p, &t, &m),
+        QuickChatStage::Modal => modal_stage(host, transcript(), question, &p, &t, &m),
     }
 }
 
-fn starter_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
+fn starter_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, m: &Motion) -> El {
     let compact = host.qc_compact_stage();
-    let mut stage = stage(STAGE_STARTER_KEY, compact);
-
-    // Popovers expand upward above the starter bar.
-    if let Some(popover) = target_popover(host, p, t, reduced) {
-        stage = stage.child(popover);
-    }
-
-    let mut bar = el().key(STARTER_BAR_KEY).w_full().child(floating_composer(host, true, p, t, reduced));
+    let mut bar = el().key(STARTER_BAR_KEY).w_full().child(floating_composer(host, true, p, t, m));
     bar = if compact { bar.h(QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER.height as f32) } else { bar.max_w(512.0) };
-    stage.child(bar)
+    let stage = stage(STAGE_STARTER_KEY, compact).child(bar);
+    match target_menu(host, p, t, m) {
+        Some(menu) => stage.child(menu),
+        None => stage,
+    }
 }
 
-fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
+/// The header's icon buttons: `transparent small`, secondary ink until hovered.
+fn header_button<H: QuickChatHost>(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static rune::Icon,
+    size: f32,
+    reduced: bool,
+    p: &Pal,
+) -> Button<H> {
+    Button::new(key, label)
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .icon(glyph)
+        .icon_only()
+        .icon_size(size)
+        .tint(p.text2)
+        .hover_tint(p.text)
+        .reduced(reduced)
+}
+
+/// The pill in the header's middle: a temporary chat's in the warning colours, a saved one's muted.
+fn status_pill<H: QuickChatHost>(chat: &QuickChatChat, open: bool, reduced: bool, p: &Pal, t: &Type) -> El {
+    let (label, name, glyph) = if chat.ephemeral {
+        ("Temporary", "Temporary chat options", &lucide::CLOCK)
+    } else {
+        ("Chats", "Chats options", &lucide::MESSAGE_CIRCLE)
+    };
+    let warning = p.status(Tone::Warning);
+    let ink = if chat.ephemeral { warning.ink } else { p.text2 };
+    let content = row()
+        .items_center()
+        .gap(6.0)
+        .child(icon(glyph, 14.0).color(ink))
+        .child(text(label).font(t.regular).color(ink).nowrap())
+        .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(ink).opacity(0.7));
+    let pill = Button::new(STATUS_PILL_KEY, label)
+        .variant(if chat.ephemeral { Variant::Transparent } else { Variant::Muted })
+        .size(Size::Small)
+        .aria_label(name)
+        .content(content)
+        .padding(10.0)
+        .reduced(reduced)
+        .on_press(|s: &mut H, _| {
+            let st = s.qc_state_mut();
+            st.menu_row = None;
+            st.status_menu_open = !st.status_menu_open;
+        })
+        .build(p, t)
+        .max_w(190.0);
+    let pill = if chat.ephemeral { pill.fill(warning.surface).hover_fill(warning.surface) } else { pill };
+    menu_trigger(pill, open)
+}
+
+fn status_menu<H: QuickChatHost>(chat: &QuickChatChat, host: &H, p: &Pal, t: &Type, m: &Motion) -> El {
+    let st = host.qc_state();
+    let title = if chat.title.is_empty() { "Quick Chat" } else { &chat.title };
+    let note = if chat.ephemeral { "Hidden from sidebar until saved" } else { "Saved in Chats \u{b7} No workspace" };
+    let mut entries = vec![MenuEntry::Heading { title: title.to_owned(), note: note.to_owned() }, MenuEntry::Separator];
+    if chat.ephemeral {
+        entries.push(
+            MenuItem::new(SAVE_ROW, "Save to Chats")
+                .icon(&lucide::BOOKMARK)
+                .disabled(st.promoting || st.sending)
+                .into(),
+        );
+    }
+    entries.push(
+        MenuItem::new(ATTACH_ROW, "Attach to workspace…")
+            .icon(&lucide::FOLDER_PLUS)
+            .disabled(st.is_generating() || st.sending)
+            .into(),
+    );
+    if chat.ephemeral {
+        entries.push(MenuEntry::Separator);
+        entries.push(
+            MenuItem::new(DISCARD_ROW, "Discard temporary chat")
+                .icon(&lucide::TRASH_2)
+                .tone(MenuTone::StatusRed)
+                .into(),
+        );
+    }
+    menu(
+        STATUS_ROW_KEY,
+        STATUS_PILL_KEY,
+        &entries,
+        st.menu_row,
+        MenuHandlers {
+            select: std::rc::Rc::new(|s: &mut H, id: &str, tx: &mut Tx| {
+                s.qc_state_mut().status_menu_open = false;
+                match id {
+                    SAVE_ROW => handle_promote_ephemeral(s),
+                    ATTACH_ROW => open_attach_dialog(s, tx),
+                    DISCARD_ROW => handle_discard(s),
+                    _ => {}
+                }
+            }),
+            highlight: std::rc::Rc::new(|s: &mut H, row| s.qc_state_mut().menu_row = row),
+            dismiss: Box::new(|s: &mut H, _| s.qc_state_mut().status_menu_open = false),
+        },
+        m,
+        p,
+        t,
+    )
+    .anchored(STATUS_PILL_KEY, Side::Bottom, Align::Center, 8.0)
+    .key(STATUS_MENU_KEY)
+    .label("Quick chat options")
+    .w(240.0)
+}
+
+/// `AttachWorkspaceDialog`, over the window's card.
+fn attach_dialog<H: QuickChatHost>(host: &H, look: &(Pal, Type, Motion)) -> El {
+    let attach = &host.qc_state().attach;
+    let close = |s: &mut H| s.qc_state_mut().attach_dialog_open = false;
+    if let Some((target, files)) = &attach.files {
+        return files_dialog(
+            FilesQuestion {
+                key: ATTACH_KEY,
+                target,
+                files,
+                error: attach.error.as_deref(),
+                commit: |s: &mut H, target, action| commit_attach(s, &target.id, Some(action)),
+                back: |s| {
+                    s.qc_state_mut().attach.files = None;
+                    s.qc_state_mut().attach.error = None;
+                },
+                close,
+                viewport: host.qc_viewport(),
+            },
+            look,
+        );
+    }
+    let targets = host
+        .qc_workspaces()
+        .into_iter()
+        .filter(|w| !w.no_workspace)
+        .map(|w| AttachableWorkspace { id: w.id, name: w.name, folder: w.folder_path })
+        .collect();
+    destination_dialog(
+        Destinations {
+            key: ATTACH_KEY,
+            targets,
+            query: &attach.query,
+            query_mut: |s: &mut H| &mut s.qc_state_mut().attach.query,
+            query_focus: Focus {
+                focused: attach.query_focused,
+                set: |s: &mut H, on| s.qc_state_mut().attach.query_focused = on,
+            },
+            error: attach.error.as_deref(),
+            pick: |s, target| handle_attach_workspace(s, &target),
+            no_workspace: None,
+            open_folder: |s, tx| s.qc_open_folder(FolderUse::Attach, tx),
+            close,
+            viewport: host.qc_viewport(),
+        },
+        look,
+    )
+}
+
+fn modal_header<H: QuickChatHost>(host: &H, reduced: bool, p: &Pal, t: &Type) -> El {
     let st = host.qc_state();
     let workspaces = host.qc_workspaces();
     let chat = st.chat.as_ref();
-    let active_ws = chat.and_then(|c| workspaces.iter().find(|w| w.id == c.workspace_id));
-    let is_no_ws = active_ws.is_some_and(|w| w.no_workspace);
-    let has_lifecycle_menu = chat.is_some_and(|c| c.ephemeral || is_no_ws);
-
-    // Header bar (draggable region with close, centered status pill / workspace / title, new + expand)
-    let close_btn = Button::new(CLOSE_BTN_KEY, "Hide Quick Chat")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::X)
-        .icon_only()
-        .reduced(reduced)
-        .on_press(|s: &mut H, _| s.qc_hide())
-        .build(p, t);
-
-    let center_header = if let (true, Some(chat)) = (has_lifecycle_menu, chat) {
-        let pill_label = if chat.ephemeral { "Temporary" } else { "Chats" };
-        let aria = if chat.ephemeral { "Temporary chat options" } else { "Chats options" };
-        let mut pill = el()
-            .key(STATUS_PILL_KEY)
-            .role("button")
-            .label(aria)
-            .focusable(true)
-            .button_shape()
-            .px(10.0)
-            .py(4.0)
-            .fill(if chat.ephemeral { p.status[3].surface } else { p.well })
-            .hover_fill(p.list_hover)
-            .focus_ring(2.0, 2.0, p.focus_ring)
-            .on_press(|s: &mut H| {
-                let open = s.qc_state().status_menu_open;
-                s.qc_state_mut().status_menu_open = !open;
-            })
+    let workspace = chat.and_then(|c| workspaces.iter().find(|w| w.id == c.workspace_id));
+    let title = |words: &str| text(words.to_owned()).font(t.small_strong).color(p.text).nowrap().truncate();
+    let middle = match (chat, workspace) {
+        (Some(chat), _) if has_lifecycle_menu(chat, workspace) => {
+            status_pill::<H>(chat, st.status_menu_open, reduced, p, t)
+        }
+        (Some(_), Some(workspace)) => row()
+            .key(ATTACHED_WORKSPACE_KEY)
+            .max_w_full()
+            .items_center()
+            .gap(6.0)
+            .child(icon(&lucide::FOLDER, 14.0).color(p.text2))
             .child(
-                row()
-                    .items_center()
-                    .gap(6.0)
-                    .child(
-                        icon(if chat.ephemeral { &lucide::CLOCK } else { &lucide::MESSAGE_CIRCLE }, 14.0)
-                            .color(if chat.ephemeral { p.status[3].ink } else { p.text2 }),
-                    )
-                    .child(text(pill_label).font(t.small_strong).color(if chat.ephemeral {
-                        p.status[3].ink
-                    } else {
-                        p.text2
-                    }))
-                    .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(p.text3)),
-            );
-        if st.status_menu_open {
-            pill = pill.expanded(true);
-        }
-        col().items_center().child(pill)
-    } else if let (Some(chat), Some(ws)) = (chat, active_ws) {
-        if !chat.ephemeral && !ws.no_workspace {
-            row()
-                .key(ATTACHED_WORKSPACE_KEY)
-                .items_center()
-                .gap(6.0)
-                .child(icon(&lucide::FOLDER, 14.0).color(p.text2))
-                .child(text(ws.name.clone()).font(t.small_strong).color(p.text2))
-        } else {
-            text(if chat.title.is_empty() { "Quick Chat" } else { &chat.title }).font(t.small_strong).color(p.text)
-        }
-    } else {
-        text("Quick Chat").font(t.small_strong).color(p.text)
+                text(workspace.name.clone())
+                    .font(t.small_strong)
+                    .color(p.text2)
+                    .min_w(0.0)
+                    .shrink()
+                    .nowrap()
+                    .truncate(),
+            ),
+        (Some(chat), None) if !chat.title.is_empty() => title(&chat.title),
+        _ => title("Quick Chat"),
     };
-
-    let new_btn = Button::new(NEW_BTN_KEY, "New quick chat")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::SQUARE_PEN)
-        .icon_only()
-        .reduced(reduced)
-        .on_press(|s: &mut H, _| handle_new_chat(s))
-        .build(p, t);
-
-    let expand_btn = Button::new(EXPAND_MODAL_KEY, "Expand to Aiden")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::MAXIMIZE_2)
-        .icon_only()
-        .disabled(st.expanding || st.sending)
-        .reduced(reduced)
-        .on_press(|s: &mut H, _| handle_expand(s))
-        .build(p, t);
-
-    let header = row()
+    row()
         .key("quick-chat-header")
         .window_drag()
         .w_full()
@@ -208,51 +321,48 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
         .px(12.0)
         .py(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
-        .child(close_btn)
-        .child(center_header)
-        .child(row().items_center().gap(4.0).child(new_btn).child(expand_btn));
+        .child(
+            header_button::<H>(CLOSE_BTN_KEY, "Hide Quick Chat", &lucide::X, 16.0, reduced, p)
+                .on_press(|s: &mut H, _| s.qc_hide())
+                .build(p, t),
+        )
+        .child(row().min_w(0.0).grow(1.0).shrink().items_center().justify_center().child(middle))
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(
+                    header_button::<H>(NEW_BTN_KEY, "New quick chat", &lucide::SQUARE_PEN, 14.0, reduced, p)
+                        .on_press(|s: &mut H, _| handle_new_chat(s))
+                        .build(p, t),
+                )
+                .child(
+                    header_button::<H>(EXPAND_MODAL_KEY, "Expand to Aiden", &lucide::MAXIMIZE_2, 14.0, reduced, p)
+                        .disabled(st.expanding || st.sending)
+                        .on_press(|s: &mut H, _| handle_expand(s))
+                        .build(p, t),
+                ),
+        )
+}
 
-    // Transcript area
-    let mut transcript = col().key("quick-chat-transcript").w_full().grow(1.0).min_h(0.0).px(16.0).py(12.0).gap(12.0);
-    if let Some(chat) = chat {
-        for msg in &chat.messages {
-            let is_user = msg.role == "user";
-            let bubble = if is_user {
-                el().key(format!("qc-msg-{}", msg.id))
-                    .radius(RADII.card)
-                    .fill(p.well)
-                    .px(12.0)
-                    .py(8.0)
-                    .child(text(msg.content.clone()).font(t.regular).color(p.text).wrap())
-            } else {
-                el().key(format!("qc-msg-{}", msg.id))
-                    .w_full()
-                    .child(text(msg.content.clone()).font(t.regular).color(p.text).wrap())
-            };
-            transcript = transcript.child(bubble);
-        }
-    }
-    if let Some(streaming) = &st.streaming_text {
-        let streaming_el = if streaming.is_empty() {
-            text("Thinking…").key("quick-chat-thinking").font(t.small).color(p.text2)
-        } else {
-            text(streaming.clone()).key("quick-chat-streaming").font(t.regular).color(p.text).wrap()
-        };
-        transcript = transcript.child(streaming_el);
-    }
-    if let Some(err) = &st.error {
-        transcript = transcript.child(
-            el().key("quick-chat-error")
-                .radius(RADII.control)
-                .fill(p.status[1].surface)
-                .px(12.0)
-                .py(8.0)
-                .child(text(err.clone()).font(t.small).color(p.status[1].ink).wrap()),
-        );
-    }
+/// A temporary chat, or one saved without a workspace, can still be saved, attached or discarded.
+fn has_lifecycle_menu(chat: &QuickChatChat, workspace: Option<&QuickChatWorkspace>) -> bool {
+    chat.ephemeral || workspace.is_some_and(|w| w.no_workspace)
+}
+
+fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(
+    host: &H,
+    transcript: El,
+    question: Option<El>,
+    p: &Pal,
+    t: &Type,
+    m: &Motion,
+) -> El {
+    let st = host.qc_state();
+    let reduced = m.reduced;
 
     // Footer stack: priority-ordered detached `BannerStack` (status queued banner -> attention
-    // approval card), then the floating composer.
+    // approval card and question), then the floating composer.
     use aiden_ui::components::banner_stack::{
         BannerGroup, BannerSlot, BannerStack, BannerSurface, BannerTone, ComposerBanner,
     };
@@ -285,10 +395,13 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
             aiden_feature_approvals::view_with(host, p, t),
         ));
     }
+    if let Some(question) = question {
+        stack = stack.slot(BannerSlot::custom("quick-chat-questionnaire", BannerGroup::Attention, question));
+    }
     if let Some(banners) = stack.build(p, t) {
         footer = footer.child(banners);
     }
-    footer = footer.child(floating_composer(host, false, p, t, reduced));
+    footer = footer.child(floating_composer(host, false, p, t, m));
 
     let compact = host.qc_compact_stage();
     let mut card = card_frame(
@@ -300,189 +413,145 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
             .max_w(460.0)
             .h_full()
             .fill(p.window_base)
-            .child(header)
+            .child(modal_header(host, reduced, p, t))
             .child(transcript)
             .child(footer),
         compact,
-        RADII.sheet,
+        |card| card.radius(RADII.sheet),
         p,
     );
-
-    // Status pill menu overlay
     if st.status_menu_open
-        && let Some(chat) = chat
+        && let Some(chat) = &st.chat
     {
-        let can_attach = !st.is_generating() && (chat.ephemeral || is_no_ws);
-        let mut menu_col = with_popover_shadow(
-            col()
-                .key(STATUS_MENU_KEY)
-                .role("menu")
-                .label("Quick chat options")
-                .w(240.0)
-                .radius(RADII.popover)
-                .fill(p.popover)
-                .padding(6.0)
-                .gap(2.0),
-            p,
-        );
-        menu_col = menu_col.child(
-            col()
-                .px(10.0)
-                .py(6.0)
-                .child(
-                    text(if chat.title.is_empty() { "Quick Chat" } else { &chat.title })
-                        .font(t.small_strong)
-                        .color(p.text),
-                )
-                .child(
-                    text(if chat.ephemeral {
-                        "Hidden from sidebar until saved"
-                    } else {
-                        "Saved in Chats · No workspace"
-                    })
-                    .font(t.mini)
-                    .color(p.text3),
-                ),
-        );
-        if chat.ephemeral {
-            menu_col = menu_col.child(
-                Button::new(SAVE_BTN_KEY, "Save to Chats")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .disabled(st.promoting || st.sending)
-                    .reduced(reduced)
-                    .on_press(|s: &mut H, _| handle_promote_ephemeral(s))
-                    .build(p, t),
-            );
-        }
-        menu_col = menu_col.child(
-            Button::new(ATTACH_WORKSPACE_BTN_KEY, "Attach to workspace…")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .disabled(!can_attach || st.sending)
-                .reduced(reduced)
-                .on_press(|s: &mut H, _| {
-                    s.qc_state_mut().status_menu_open = false;
-                    s.qc_state_mut().attach_dialog_open = true;
-                })
-                .build(p, t),
-        );
-        if chat.ephemeral {
-            menu_col = menu_col.child(
-                Button::new(DISCARD_BTN_KEY, "Discard temporary chat")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .reduced(reduced)
-                    .on_press(|s: &mut H, _| handle_discard(s))
-                    .build(p, t),
-            );
-        }
-        card = card.child(menu_col);
+        card = card.child(status_menu(chat, host, p, t, m));
     }
-
-    // Attach to workspace dialog
-    if st.attach_dialog_open {
-        let mut ws_list = col().gap(6.0).w_full();
-        for ws in workspaces.iter().filter(|w| !w.no_workspace) {
-            let ws_id = ws.id.clone();
-            let ws_name = ws.name.clone();
-            ws_list = ws_list.child(
-                Button::new(format!("quick-chat-attach-ws-{ws_id}"), ws_name)
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .reduced(reduced)
-                    .on_press(move |s: &mut H, _| handle_attach_workspace(s, &ws_id))
-                    .build(p, t),
-            );
-        }
-        let attach_dlg = with_dialog_shadow(
-            col()
-                .key(ATTACH_DIALOG_KEY)
-                .role("dialog")
-                .label("Attach to workspace")
-                .w(360.0)
-                .radius(RADII.dialog)
-                .fill(p.popover)
-                .padding(16.0)
-                .gap(12.0)
-                .child(text("Attach to workspace").font(t.heading2).color(p.text))
-                .child(ws_list)
-                .child(
-                    Button::new("quick-chat-attach-cancel", "Cancel")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .reduced(reduced)
-                        .on_press(|s: &mut H, _| s.qc_state_mut().attach_dialog_open = false)
-                        .build(p, t),
-                ),
-            p,
-        );
-        card = card.child(attach_dlg);
-    }
-
-    stage(STAGE_MODAL_KEY, compact).child(card)
+    let stage = stage(STAGE_MODAL_KEY, compact).child(card);
+    if st.attach_dialog_open { stage.child(attach_dialog(host, &(*p, *t, *m))) } else { stage }
 }
 
-fn floating_composer<H: QuickChatHost + ModelsHost>(
-    host: &H,
-    is_starter: bool,
-    p: &Pal,
-    t: &Type,
-    reduced: bool,
-) -> El {
+/// A file or picture on the next message, with its Remove button.
+fn attachment_pill<H: QuickChatHost>(attachment: &QuickChatAttachment, reduced: bool, p: &Pal, t: &Type) -> El {
+    let id = attachment.id.clone();
+    row()
+        .key(format!("quick-chat-att-{}", attachment.id))
+        .max_w(180.0)
+        .items_center()
+        .gap(6.0)
+        .radius(RADII.control)
+        .fill(p.control)
+        .pl(8.0)
+        .pr(4.0)
+        .py(2.0)
+        .child(icon(if attachment.kind == "image" { &lucide::IMAGE } else { &lucide::FILE_TEXT }, 14.0).color(p.text2))
+        .child(
+            text(attachment.name.clone())
+                .font(t.small)
+                .color(p.text)
+                .min_w(0.0)
+                .shrink()
+                .nowrap()
+                .truncate()
+                .help(attachment.name.clone()),
+        )
+        .child(
+            Button::new(format!("quick-chat-att-remove-{}", attachment.id), format!("Remove {}", attachment.name))
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::X)
+                .icon_only()
+                .icon_size(12.0)
+                .tint(p.text3)
+                .hover_tint(p.text)
+                .reduced(reduced)
+                .on_press(move |s: &mut H, _| remove_attachment(s, &id))
+                .build(p, t)
+                .w(24.0)
+                .h(24.0),
+        )
+}
+
+fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, p: &Pal, t: &Type, m: &Motion) -> El {
     let st = host.qc_state();
-    let workspaces = host.qc_workspaces();
+    let reduced = m.reduced;
 
     // Only the starter card is the window; the modal's composer keeps its own shape.
     let compact = is_starter && host.qc_compact_stage();
-    let mut shell = card_frame(
-        col()
-            .key(if is_starter { STARTER_CARD_KEY } else { "quick-chat-composer-modal" })
-            .w_full()
-            .fill(p.popover)
-            .px(16.0)
-            .py(12.0)
-            .gap(8.0),
-        compact,
-        RADII.composer,
-        p,
-    );
+    let card = col()
+        .key(if is_starter { STARTER_CARD_KEY } else { "quick-chat-composer-modal" })
+        .w_full()
+        .fill(p.popover)
+        .padding(10.0)
+        .gap(8.0)
+        .on_drop_hover(|s: &mut H, over: bool, _tx: &mut Tx| s.qc_state_mut().drag_active = over)
+        .on_drop_files(|s: &mut H, paths: &[std::path::PathBuf], _tx: &mut Tx| {
+            s.qc_state_mut().drag_active = false;
+            s.qc_read_files(paths);
+        });
+    // `shadow-dialog` for the starter, `shadow-composer` inside the window's card.
+    let mut shell = if is_starter {
+        card_frame(card, compact, |card| card.squircle(RADII.composer), p)
+    } else {
+        p.elevation.composer.iter().fold(card.squircle(RADII.composer), |card, s| card.box_shadow(to_shadow(s)))
+    };
     if compact {
         shell = shell.h_full();
     }
 
-    // Attachment chips
     if !st.attachments.is_empty() {
-        let mut chips = row().key("quick-chat-attachments").w_full().gap(6.0);
-        for att in &st.attachments {
-            chips = chips.child(
-                row()
-                    .key(format!("quick-chat-att-{}", att.id))
-                    .items_center()
-                    .gap(4.0)
-                    .radius(RADII.control)
-                    .fill(p.well)
-                    .px(8.0)
-                    .py(4.0)
-                    .child(icon(&lucide::FILE_TEXT, 12.0).color(p.text2))
-                    .child(text(att.name.clone()).font(t.small).color(p.text)),
-            );
-        }
-        shell = shell.child(chips);
+        let pills = st.attachments.iter().map(|attachment| attachment_pill::<H>(attachment, reduced, p, t));
+        shell = shell.child(
+            row()
+                .key("quick-chat-attachments")
+                .label("Attachments")
+                .w_full()
+                .flex_wrap()
+                .gap(6.0)
+                .children(pills.collect::<Vec<_>>()),
+        );
     }
 
-    // Composer text input
-    let placeholder = if is_starter { "Ask Aiden anything…" } else { "Message Aiden…" };
-    let mut input = text_input(&st.input, t.regular)
+    // Composer text input. While dictation listens, the words heard follow the draft, read-only.
+    let (label, placeholder) = if is_starter {
+        ("Ask Aiden anything", "Ask Aiden anything…")
+    } else {
+        ("Reply in Quick Chat", "Follow up…")
+    };
+    let heard = (!st.voice.live.trim().is_empty()).then(|| {
+        let gap = if st.input.text.is_empty() { "" } else { " " };
+        rune::TextEdit::new(format!("{}{gap}{}", st.input.text, st.voice.live.trim()))
+    });
+    let mut input = text_input(heard.as_ref().unwrap_or(&st.input), t.regular)
         .key(INPUT_KEY)
-        .label(placeholder)
+        .label(label)
         .placeholder(placeholder, p.text3)
         .color(p.text)
+        .caret(p.text, p.list_selection)
         .w_full()
-        .on_edit(|s: &mut H| &mut s.qc_state_mut().input);
+        .px(6.0)
+        .py(2.0)
+        .read_only(heard.is_some());
+    // `max-h-[140px]`, or as much as the compact card leaves.
+    if !compact {
+        input = input.max_h(140.0);
+    }
+    if heard.is_none() {
+        input = input.on_edit(|s: &mut H| &mut s.qc_state_mut().input);
+    }
     if st.input_focused {
         input = input.autofocus();
     }
+    let input = input.on_input_paste(|s: &mut H, clip, _tx: &mut Tx| {
+        if clip.files().is_empty() && clip.image().is_none() {
+            return false;
+        }
+        if !clip.files().is_empty() {
+            s.qc_read_files(clip.files());
+        }
+        if let Some(image) = clip.image() {
+            s.qc_paste_image(image.png());
+        }
+        clip.text().is_empty()
+    });
     let input = input.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
         if ev.key == Key::Enter && !ev.mods.shift {
             handle_send(s);
@@ -505,12 +574,7 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
         row().key("quick-chat-input-row").w_full().items_start().gap(8.0).child(input.grow(1.0).min_w(0.0));
     if is_starter {
         input_row = input_row.child(
-            Button::new(EXPAND_STARTER_KEY, "Expand to Aiden")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .icon(&lucide::MAXIMIZE_2)
-                .icon_only()
-                .reduced(reduced)
+            header_button::<H>(EXPAND_STARTER_KEY, "Expand to Aiden", &lucide::MAXIMIZE_2, 14.0, reduced, p)
                 .on_press(|s: &mut H, _| handle_expand(s))
                 .build(p, t),
         );
@@ -518,138 +582,213 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
     if compact {
         input_row = input_row.min_h(0.0).grow(1.0);
     }
-    shell = shell.child(input_row);
+    let shell = shell.child(input_row).child(composer_toolbar(host, is_starter, p, t, m));
+    if !st.drag_active {
+        return shell;
+    }
+    // `bg-list-hover` while files hang over the card. It is a tint: in main it takes the place of
+    // the card's colour, here it lies on it, so the card does not turn see-through.
+    let tint = el().key(DRAG_TINT_KEY).a11y_hidden().absolute(0.0, 0.0).w_full().h_full().fill(p.list_hover);
+    shell.child(if compact { tint } else { tint.squircle(RADII.composer) })
+}
 
-    // Bottom toolbar row: [+] [target chip (starter only)] ... [model trigger] [expand (starter only)] [send/stop]
-    let attach_btn = Button::new(ATTACH_BTN_KEY, "Attach files")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::PLUS)
-        .icon_only()
-        .reduced(reduced)
-        .on_press(|s: &mut H, tx| handle_pick_attachments(s, tx))
-        .build(p, t);
-
-    let mut left_controls = row().items_center().gap(6.0).child(attach_btn);
-
+/// The bottom row: [+] [target chip (starter only)] ... [model trigger] [mic] [send or stop].
+fn composer_toolbar<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, p: &Pal, t: &Type, m: &Motion) -> El {
+    let st = host.qc_state();
+    let reduced = m.reduced;
+    let mut left = row().min_w(0.0).shrink().items_center().gap(4.0).child(
+        header_button::<H>(ATTACH_BTN_KEY, "Attach files or images", &lucide::PLUS, 16.0, reduced, p)
+            .on_press(|s: &mut H, tx| handle_pick_attachments(s, tx))
+            .build(p, t),
+    );
     if is_starter {
-        let chip_text = target_chip_label(&st.target_mode, &workspaces);
-        let chip = el()
-            .key(TARGET_CHIP_KEY)
-            .role("button")
-            .label(chip_text.clone())
-            .focusable(true)
-            .button_shape()
-            .px(10.0)
-            .py(4.0)
-            .fill(p.well)
-            .hover_fill(p.list_hover)
-            .focus_ring(2.0, 2.0, p.focus_ring)
-            .on_press(|s: &mut H| toggle_target_popover(s))
-            .child(
-                row()
-                    .items_center()
-                    .gap(4.0)
-                    .child(text(chip_text).font(t.small).color(p.text))
-                    .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(p.text3)),
-            );
-        left_controls = left_controls.child(chip);
+        left = left.child(target_chip(host, reduced, p, t));
     }
 
     // `AgentModelPopover` (`showDetails={false}`): the main window's trigger, Agent Slider,
-    // Other models and stop reassignment, over Quick Chat's own pick.
-    let look = aiden_feature_models::Look { p: *p, t: *t, m: aiden_ui::Motion::new(reduced) };
-    // It leads the right-hand group (`justify-end`), so the popover's end edge meets it.
-    let model_btn = aiden_feature_models::popover::agent_model_popover(host, &look);
-    let mut right_controls = row().items_center().justify_end().gap(6.0).min_w(0.0).child(model_btn);
+    // Other models and stop reassignment, over Quick Chat's own pick. It leads the right-hand
+    // group (`justify-end`), so the popover's end edge meets it.
+    let look = aiden_feature_models::Look { p: *p, t: *t, m: *m };
+    let right = row()
+        .items_center()
+        .justify_end()
+        .gap(4.0)
+        .min_w(0.0)
+        .grow(1.0)
+        .child(aiden_feature_models::popover::agent_model_popover(host, &look))
+        .child(voice_button::<H>(st.voice.stage, reduced, p, t));
 
-    if st.is_generating() {
-        let stop_ink = aiden_ui::components::button::look(p, Variant::Muted, false).ink;
-        let stop_btn = Button::new(STOP_BTN_KEY, "Stop generating")
-            .variant(Variant::Muted)
+    // Stop takes Send's place until there is a follow-up to queue.
+    let nothing_to_send = st.input.text.trim().is_empty() && st.attachments.is_empty();
+    let last = if st.is_generating() && nothing_to_send {
+        Button::new(STOP_BTN_KEY, "Stop response")
+            .variant(Variant::Filled)
             .size(Size::Small)
             .icon_only()
             .reduced(reduced)
             .on_press(|s: &mut H, _| handle_stop(s))
             .build(p, t)
-            .child(el().w(10.0).h(10.0).radius(4.0 / 3.0).fill(stop_ink).a11y_hidden());
-        right_controls = right_controls.child(stop_btn);
-    }
-
-    let send_btn = Button::new(SEND_BTN_KEY, if st.is_generating() { "Queue message" } else { "Send message" })
-        .variant(Variant::Filled)
-        .size(Size::Small)
-        .icon(&lucide::ARROW_UP)
-        .icon_only()
-        .disabled(!st.can_send())
-        .reduced(reduced)
-        .on_press(|s: &mut H, _| handle_send(s))
-        .build(p, t);
-    right_controls = right_controls.child(send_btn);
-
-    let toolbar = row().w_full().items_center().justify_between().gap(8.0).child(left_controls).child(right_controls);
-
-    shell.child(toolbar)
+            .child(stop_square(aiden_ui::components::button::look(p, Variant::Filled, false).ink))
+    } else {
+        Button::new(SEND_BTN_KEY, if st.is_generating() { "Queue follow-up" } else { "Send" })
+            .variant(Variant::Accent)
+            .size(Size::Small)
+            .icon(&lucide::ARROW_UP)
+            .icon_only()
+            .icon_size(14.0)
+            .disabled(!st.can_send())
+            .reduced(reduced)
+            .on_press(|s: &mut H, _| handle_send(s))
+            .build(p, t)
+    };
+    row()
+        .key("quick-chat-actions")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(left)
+        .child(right.child(last))
 }
 
-fn target_popover<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> Option<El> {
-    if !host.qc_state().target_popover_open {
+/// `<Square className="size-3 fill-current" />`.
+fn stop_square(ink: rune::Color) -> El {
+    el().w(10.0).h(10.0).radius(4.0 / 3.0).fill(ink).a11y_hidden()
+}
+
+/// The mic (`useVoiceRecorder`): it listens, stops, and waits while the words are written.
+fn voice_button<H: QuickChatHost>(stage: QuickChatVoiceStage, reduced: bool, p: &Pal, t: &Type) -> El {
+    let press = |s: &mut H, _: &mut Tx| s.qc_toggle_voice();
+    match stage {
+        QuickChatVoiceStage::Recording => Button::new(VOICE_BTN_KEY, "Stop voice input")
+            .variant(Variant::Destructive)
+            .size(Size::Small)
+            .icon_only()
+            .reduced(reduced)
+            .on_press(press)
+            .build(p, t)
+            .child(stop_square(aiden_ui::components::button::look(p, Variant::Destructive, false).ink)),
+        stage => {
+            let button = header_button::<H>(VOICE_BTN_KEY, "Voice input", &lucide::MIC, 14.0, reduced, p);
+            if stage == QuickChatVoiceStage::Transcribing {
+                let mark = MarkProps { mark: ActivityMark::HelixCalm, size: 14.0, active: true, level: None };
+                return button.content(activity_mark(mark, p.text2, reduced, 0.0)).disabled(true).build(p, t);
+            }
+            button.on_press(press).build(p, t)
+        }
+    }
+}
+
+fn target_glyph(mode: &QuickChatTargetMode, p: &Pal) -> (&'static rune::Icon, rune::Color) {
+    match mode {
+        QuickChatTargetMode::Ephemeral => (&lucide::CLOCK, p.status(Tone::Warning).ink),
+        QuickChatTargetMode::NoWorkspace => (&lucide::MESSAGE_CIRCLE, p.text2),
+        QuickChatTargetMode::Workspace { .. } => (&lucide::FOLDER, p.text2),
+    }
+}
+
+/// Where the next chat goes: a small transparent button that opens [`target_menu`].
+fn target_chip<H: QuickChatHost>(host: &H, reduced: bool, p: &Pal, t: &Type) -> El {
+    let st = host.qc_state();
+    let label = target_chip_label(&st.target_mode, &host.qc_workspaces());
+    let (glyph, ink) = target_glyph(&st.target_mode, p);
+    let content = row()
+        .min_w(0.0)
+        .shrink()
+        .items_center()
+        .gap(6.0)
+        .child(icon(glyph, 14.0).color(ink))
+        .child(text(label.clone()).font(t.regular).color(p.text2).min_w(0.0).shrink().nowrap().truncate())
+        .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(p.text2).opacity(0.7));
+    let chip = Button::new(TARGET_CHIP_KEY, label.clone())
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .aria_label(format!("Chat mode: {label}"))
+        .content(content)
+        .padding(8.0)
+        .reduced(reduced)
+        .on_press(|s: &mut H, _| toggle_target_popover(s))
+        .build(p, t)
+        .max_w(152.0)
+        .min_w(0.0)
+        .shrink();
+    menu_trigger(chip, st.target_popover_open)
+}
+
+/// The target chip's menu: Temporary, No workspace, the project workspaces, and another folder.
+fn target_menu<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, m: &Motion) -> Option<El> {
+    let st = host.qc_state();
+    if !st.target_popover_open {
         return None;
     }
-    let workspaces = host.qc_workspaces();
-    let mut pop = with_popover_shadow(
-        col()
-            .key(TARGET_POPOVER_KEY)
-            .role("menu")
-            .label("Quick chat destination")
-            .w(260.0)
-            .radius(RADII.popover)
-            .fill(p.popover)
-            .padding(8.0)
-            .gap(4.0)
-            .mb(8.0),
-        p,
-    );
-    pop = pop
-        .child(
-            Button::new("qc-target-ephemeral", "Temporary")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .reduced(reduced)
-                .on_press(|s: &mut H, _| {
-                    s.qc_state_mut().target_mode_touched = true;
-                    s.qc_state_mut().target_mode = QuickChatTargetMode::Ephemeral;
-                    toggle_target_popover(s);
-                })
-                .build(p, t),
-        )
-        .child(
-            Button::new("qc-target-no-workspace", "No workspace")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .reduced(reduced)
-                .on_press(|s: &mut H, _| {
-                    s.qc_state_mut().target_mode_touched = true;
-                    s.qc_state_mut().target_mode = QuickChatTargetMode::NoWorkspace;
-                    toggle_target_popover(s);
-                })
-                .build(p, t),
-        );
-    for ws in workspaces.iter().filter(|w| !w.no_workspace) {
-        let ws_id = ws.id.clone();
-        let ws_name = ws.name.clone();
-        pop = pop.child(
-            Button::new(format!("qc-target-ws-{ws_id}"), ws_name)
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .reduced(reduced)
-                .on_press(move |s: &mut H, _| {
-                    s.qc_state_mut().target_mode_touched = true;
-                    s.qc_state_mut().target_mode = QuickChatTargetMode::Workspace { workspace_id: ws_id.clone() };
-                    toggle_target_popover(s);
-                })
-                .build(p, t),
-        );
+    let radio = |id: &str, label: &str, sublabel: Option<&str>, mode: &QuickChatTargetMode| {
+        let (glyph, ink) = target_glyph(mode, p);
+        let mut item = MenuItem::new(id, label).icon(glyph).icon_ink(ink);
+        item.sublabel = sublabel.map(str::to_owned);
+        MenuEntry::Radio { item, checked: st.target_mode == *mode }
+    };
+    let mut entries = vec![
+        radio(
+            "ephemeral",
+            "Temporary",
+            Some("Hidden from sidebar until saved or attached"),
+            &QuickChatTargetMode::Ephemeral,
+        ),
+        radio(
+            "no-workspace",
+            "No workspace",
+            Some("Saved to Chats without a project folder"),
+            &QuickChatTargetMode::NoWorkspace,
+        ),
+    ];
+    let workspaces: Vec<QuickChatWorkspace> = host.qc_workspaces().into_iter().filter(|w| !w.no_workspace).collect();
+    if !workspaces.is_empty() {
+        entries.push(MenuEntry::Separator);
     }
-    Some(pop)
+    for ws in &workspaces {
+        let mode = QuickChatTargetMode::Workspace { workspace_id: ws.id.clone() };
+        entries.push(radio(&format!("ws-{}", ws.id), &ws.name, None, &mode));
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuItem::new("open-folder", "Open folder…").icon(&lucide::FOLDER_PLUS).into());
+    Some(
+        menu(
+            TARGET_ROW_KEY,
+            TARGET_CHIP_KEY,
+            &entries,
+            st.menu_row,
+            MenuHandlers {
+                select: std::rc::Rc::new(|s: &mut H, id: &str, tx: &mut Tx| {
+                    toggle_target_popover(s);
+                    let mode = match id {
+                        "ephemeral" => QuickChatTargetMode::Ephemeral,
+                        "no-workspace" => QuickChatTargetMode::NoWorkspace,
+                        "open-folder" => return s.qc_open_folder(FolderUse::Target, tx),
+                        id => QuickChatTargetMode::Workspace {
+                            workspace_id: id.strip_prefix("ws-").unwrap_or(id).to_owned(),
+                        },
+                    };
+                    s.qc_state_mut().target_mode_touched = true;
+                    s.qc_state_mut().target_mode = mode;
+                }),
+                highlight: std::rc::Rc::new(|s: &mut H, row| s.qc_state_mut().menu_row = row),
+                dismiss: Box::new(|s: &mut H, _| {
+                    if s.qc_state().target_popover_open {
+                        toggle_target_popover(s);
+                    }
+                }),
+            },
+            m,
+            p,
+            t,
+        )
+        .anchored(TARGET_CHIP_KEY, Side::Top, Align::Start, 8.0)
+        .key(TARGET_POPOVER_KEY)
+        .label("Quick chat destination")
+        .w(256.0)
+        // The grown window's room above the chip; a long list of workspaces scrolls.
+        .max_h(420.0)
+        .scroll(ScrollSpec::default()),
+    )
 }

@@ -344,8 +344,8 @@ records it in the status file.
 
 ## Rune pin notes
 
-- Rune is pinned at `4742921e0157d2570791a668f265fe8e48da3707` (`rune`, `rune-core`, and
-  `rune-kit`, whose package is now `rune-kit-core`). Rune draws, shapes text, opens windows and
+- Rune is pinned at `4742921e0157d2570791a668f265fe8e48da3707` (`rune`, `rune-core`,
+  `rune-headless`, and `rune-kit`, whose package is now `rune-kit-core`). Rune draws, shapes text, opens windows and
   serves accessibility with its own crates, so the workspace has no `[patch.crates-io]` block. Every
   rev stays equal; arch-check reads the lockfile.
 - The workspace declares `rune` with `default-features = false` and names every feature Aiden relies

@@ -7,7 +7,7 @@ use aiden_ui::components::overlay::info_hint;
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
 };
-use aiden_ui::components::text::{BadgeColor, badge, callout};
+use aiden_ui::components::text::{BadgeColor, badge, callout, callout_note};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::preferences::{DictationActivationMode, DictationLinuxPasteMethod};
@@ -439,8 +439,9 @@ fn accessibility_row<S: 'static>(
             };
             let (grant, open) = (on_patch.clone(), on_patch.clone());
             let buttons = row()
+                .flex_wrap()
                 .gap(8.0)
-                .mt(12.0)
+                .mt(8.0)
                 .child(small_button(
                     "accessibility-grant",
                     if requesting { "Checking…" } else { "Grant access" },
@@ -464,10 +465,8 @@ fn accessibility_row<S: 'static>(
                     t,
                 ))
                 .child(check("accessibility-check", requesting));
-            let mut c = col().child(callout(title, Some(body), Some(tone), p, t)).child(buttons).busy(requesting);
-            if matches!(status, AccessibilityPermission::Error(_)) {
-                c = c.role("alert");
-            }
+            // The actions sit inside the callout, which speaks up only for a failed check.
+            let c = callout(title, Some(body), Some(tone), p, t).child(buttons).busy(requesting);
             field(
                 "accessibility-field",
                 "Accessibility access",
@@ -500,7 +499,7 @@ fn linux_paste_rows<S: 'static>(
             list: "paste-opt",
             label: "Dictation paste method",
             value: paste_method_label(method),
-            width: None,
+            width: Some(176.0),
             disabled: false,
             busy: state.paste_busy,
             options: [
@@ -578,9 +577,8 @@ pub fn dictation_shortcut_view<S: 'static>(
         rows.extend(crate::inset_banner(banners.linux_paste));
         rows.extend(linux_paste_rows(state, access, on_patch.clone(), m, p, t));
     } else {
-        rows.push(col().key("dictation-copy-only").px(16.0).py(12.0).child(callout(
+        rows.push(col().key("dictation-copy-only").px(16.0).py(12.0).child(callout_note(
             "Completed transcripts are copied to the clipboard so you can paste them into any app.",
-            None,
             Some(Tone::Accent),
             p,
             t,
@@ -603,7 +601,7 @@ pub fn dictation_shortcut_view<S: 'static>(
                 list: "mode-opt",
                 label: "Dictation shortcut behavior",
                 value: mode_label(mode),
-                width: None,
+                width: Some(176.0),
                 // Not disabled while it saves: the trigger keeps focus, and the newest choice wins.
                 disabled: false,
                 busy: state.behavior_busy,

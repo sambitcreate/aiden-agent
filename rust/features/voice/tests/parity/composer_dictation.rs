@@ -1,7 +1,9 @@
 //! Component tests of `ComposerDictationState` and the pill. Not a port: the TS composer-dictation cases are live (streaming) dictation, pending in the ledger.
 
 use aiden_feature_voice::composer_dictation::{ComposerDictationPhase, ComposerDictationState, composer_mic_button};
-use aiden_feature_voice::pill::{DictationPillStage, DictationPillState, PILL_HEIGHT, PILL_WIDTH, dictation_pill_view};
+use aiden_feature_voice::pill::{
+    DictationPillStage, DictationPillState, PILL_HEIGHT, PILL_WIDTH, SavedAudioRetry, dictation_pill_view,
+};
 use aiden_rune_test::Harness;
 use rune::{Cx, El, col, text};
 
@@ -104,7 +106,7 @@ fn the_pill_names_a_slow_model_load_only_while_it_transcribes() {
             pill,
             |pill: &DictationPillState, _| {
                 let (p, t) = test_look();
-                dictation_pill_view(pill, |_: &mut DictationPillState| {}, |_| {}, |_| {}, &p, &t)
+                dictation_pill_view(pill, |_: &mut DictationPillState| {}, |_| {}, &p, &t)
             },
             (PILL_WIDTH, PILL_HEIGHT),
             false,
@@ -135,7 +137,6 @@ fn dictation_pill_renders_280x56_and_retry_dismiss_controls() {
             let (p, t) = test_look();
             dictation_pill_view(
                 &s.pill,
-                |st: &mut PillHost| st.events.push("stop"),
                 |st: &mut PillHost| st.events.push("retry"),
                 |st: &mut PillHost| st.events.push("dismiss"),
                 &p,
@@ -150,4 +151,77 @@ fn dictation_pill_renders_280x56_and_retry_dismiss_controls() {
     click_key(&mut h, "pill-retry");
     click_key(&mut h, "pill-dismiss");
     assert_eq!(h.state().events, vec!["retry", "dismiss"]);
+}
+
+/// Rust-only (`pill-app.tsx`: `flex h-full w-full items-center justify-center` around
+/// `min-h-10 max-w-[272px]`): the pill is as wide as what it says, in the middle of its window,
+/// and draws nothing while it is idle.
+#[test]
+fn the_pill_hugs_its_words_in_the_middle_of_its_window() {
+    let bar = |pill: DictationPillState| {
+        let mut h = Harness::mount(
+            pill,
+            |pill: &DictationPillState, _| {
+                let (p, t) = test_look();
+                dictation_pill_view(pill, |_: &mut DictationPillState| {}, |_| {}, &p, &t)
+            },
+            (PILL_WIDTH, PILL_HEIGHT),
+            false,
+        );
+        h.settle();
+        (h.by_key("dictation-pill-bar").map(|bar| bar.info.rect), h)
+    };
+    let at = |stage| DictationPillState { stage, ..DictationPillState::default() };
+    assert!(bar(at(DictationPillStage::Idle)).0.is_none());
+
+    let (short, _) = bar(at(DictationPillStage::Done { label: "Pasted".into() }));
+    let short = short.expect("a pill");
+    assert!(short[2] < 140.0, "as wide as its word: {short:?}");
+    assert!((short[0] + short[2] / 2.0 - PILL_WIDTH / 2.0).abs() < 1.0, "in the middle: {short:?}");
+
+    let long = "The voice provider did not answer and the recording could not be sent a second time either.";
+    let (long, _) = bar(at(DictationPillStage::Error { message: long.into(), retryable: true }));
+    let long = long.expect("a pill");
+    assert!(long[2] <= 272.0 && long[3] <= PILL_HEIGHT, "inside its window: {long:?}");
+}
+
+/// Rust-only (`pill-app.tsx`): while it records the pill counts the time and shows the
+/// coordinator's hint, and only the X ends it; a paid retry asks in its own words.
+#[test]
+fn the_pill_counts_a_recording_and_asks_before_a_paid_retry() {
+    let mount = |pill: DictationPillState| {
+        let mut h = Harness::mount(
+            pill,
+            |pill: &DictationPillState, _| {
+                let (p, t) = test_look();
+                dictation_pill_view(pill, |_: &mut DictationPillState| {}, |_| {}, &p, &t)
+            },
+            (PILL_WIDTH, PILL_HEIGHT),
+            false,
+        );
+        h.settle();
+        h
+    };
+    let recording = DictationPillState {
+        stage: DictationPillStage::Listening { preview: String::new() },
+        elapsed_seconds: 65,
+        ..DictationPillState::default()
+    };
+    let h = mount(recording.clone());
+    assert!(has_text(&h, "1:05"));
+    assert!(h.by_key("pill-waveform").is_some());
+    assert!(h.by_role("button", "Cancel dictation").is_some());
+
+    let h = mount(DictationPillState { hint: "Release to stop".into(), ..recording });
+    assert!(has_text(&h, "Release to stop"));
+    assert!(h.by_key("pill-waveform").is_none(), "the hint stands in its place");
+
+    let asked = DictationPillState {
+        stage: DictationPillStage::Error { message: "Retry saved audio? May cost more.".into(), retryable: true },
+        saved_audio: SavedAudioRetry::Asked,
+        ..DictationPillState::default()
+    };
+    let h = mount(asked);
+    assert!(has_text(&h, "Retry"), "Retry says its name here");
+    assert!(h.by_role("button", "Cancel paid Gemini retry").is_some());
 }

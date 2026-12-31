@@ -521,6 +521,10 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn transcript_image(&self, _scope: &str, _src: &str) -> aiden_markdown::ImageView {
         aiden_markdown::ImageView::default()
     }
+    /// `<MessageList compact>`: Quick Chat's small window sets the rows closer (`gap-4 p-4`).
+    fn compact(&self) -> bool {
+        false
+    }
     /// Maximum width for the centered transcript column (`None` fills the pane).
     fn chat_max_width(&self) -> Option<f32> {
         Some(crate::list::CHAT_COLUMN_MAX_W)
@@ -548,6 +552,10 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// A side panel floats over the conversation (`DismissHoverSurfaces when={floating}`): the
     /// entering edge closes the transcript's open hover cards and tooltips once.
     fn floating_panel_open(&self) -> bool {
+        false
+    }
+    /// Whether the host draws [`crate::list::window_dialogs`] itself, over its whole window.
+    fn draws_window_dialogs(&self) -> bool {
         false
     }
     /// Overlays the transcript opens over its scrollport (a popover, dialog or alert dialog):

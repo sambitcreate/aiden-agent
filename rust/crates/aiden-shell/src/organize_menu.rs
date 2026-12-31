@@ -75,12 +75,11 @@ pub fn organize_entries(
         radio(OrganizeChoice::View(SidebarView::Recent), "Recent", view == SidebarView::Recent, Some(&lucide::ROWS_3)),
     ];
     if inbox {
-        e.push(radio(
-            OrganizeChoice::View(SidebarView::Inbox),
-            "Inbox (Beta)",
-            view == SidebarView::Inbox,
-            Some(&lucide::INBOX),
-        ));
+        let view_inbox = OrganizeChoice::View(SidebarView::Inbox);
+        e.push(MenuEntry::Radio {
+            item: MenuItem::new(&view_inbox.id(), "Inbox (Beta)").icon(&lucide::INBOX).chip("Inbox", "Beta"),
+            checked: view == SidebarView::Inbox,
+        });
     }
     // The Inbox orders itself by what needs the person, so chat sorts don't apply.
     if view != SidebarView::Inbox {

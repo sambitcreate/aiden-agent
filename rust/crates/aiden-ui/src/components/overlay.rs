@@ -5,13 +5,17 @@
 //! [`PopoverState`]); `sync` joins or leaves the app's [`LayerStack`] so custom layers know what
 //! covers them. Escape reaches overlays first ([`route_escape`]), then uncovered custom layers.
 
+mod menu_item;
+
+pub use menu_item::{MenuItem, MenuTone, color_swatch};
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use aiden_theme::generated::{RADII, Z};
 use rune::{
-    Align, El, HasPopup, Icon, Key, KeyEvent, OverlayTarget, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text,
+    Align, El, HasPopup, Key, KeyEvent, OverlayTarget, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text,
 };
 
 use crate::components::button::{Button, Variant as ButtonVariant};
@@ -578,6 +582,22 @@ pub fn dialog<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    dialog_with_icon(None, frame, state, body, footer, dismiss, m, p, t)
+}
+
+/// [`dialog`] with a service's mark before the title (`flex items-center gap-2.5`).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn dialog_with_icon<S: 'static>(
+    mark: Option<El>,
+    frame: DialogFrame<'_>,
+    state: &DialogState,
+    body: El,
+    footer: Option<El>,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let DialogFrame { key, title, description, size, layer, viewport } = frame;
     let blocked = state.dismiss_blocked();
     let opener = state.opener.clone();
@@ -585,6 +605,8 @@ pub fn dialog<S: 'static>(
     // `returnFocus`: the opener, else the message box, else the app root, the ring only for the
     // keyboard. Rune's `return_focus` keeps a focus the app moved on purpose.
     let modality = state.modality;
+    let heading =
+        text(title.to_owned()).key(format!("{key}-title")).role("heading").level(2).font(t.heading2).color(p.text);
     let mut content = col()
         .key(key.to_owned())
         .role("dialog")
@@ -607,9 +629,10 @@ pub fn dialog<S: 'static>(
                 dialog_return_focus(opener.as_deref(), &closing, ring, tx);
             }
         })
-        .child(
-            text(title.to_owned()).key(format!("{key}-title")).role("heading").level(2).font(t.heading2).color(p.text),
-        );
+        .child(match mark {
+            Some(mark) => row().items_center().gap(10.0).child(mark.a11y_hidden()).child(heading),
+            None => heading,
+        });
     content = if size == DialogSize::Full {
         content.h(viewport.1 * 0.94).max_h(viewport.1 * 0.94)
     } else {
@@ -834,119 +857,6 @@ pub fn popup_entrance(t_ms: f32, duration_ms: f32, reduced: bool) -> (f32, f32) 
     (s0 + (1.0 - s0) * e, e)
 }
 
-/// A menu row's colour (`DropdownMenuItem color`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MenuTone {
-    #[default]
-    Default,
-    /// `color="red"`: `--support-red` ink, danger highlight.
-    Red,
-    /// `color="status-red"`: `--status-red` ink, danger highlight.
-    StatusRed,
-}
-
-/// A colour shown as a dot (`size-3.5 rounded-full`): in a menu's row and on the select it opens.
-pub fn color_swatch(color: rune::Color, p: &Pal) -> El {
-    let dot = crate::ShapeExt::circle(el().size(14.0, 14.0)).fill(color).a11y_hidden();
-    // The popover's own colour, for "no colour", shows by its edge only.
-    if color == p.popover { p.apply_shadows(dot, p.elevation.control) } else { dot }
-}
-
-/// One menu item.
-#[derive(Clone, Debug)]
-pub struct MenuItem {
-    pub id: String,
-    pub label: String,
-    /// Optional trailing detail span (`ml-4 shrink-0 text-small text-tertiary`), e.g. Snooze times.
-    pub detail: Option<String>,
-    /// Optional second line under the label (`mt-0.5 block text-small text-tertiary`).
-    pub sublabel: Option<String>,
-    pub icon: Option<&'static Icon>,
-    pub tone: MenuTone,
-    pub disabled: bool,
-    pub help: Option<String>,
-    /// A round sample of the colour the row picks, before its words.
-    pub swatch: Option<rune::Color>,
-    /// The row's key where it isn't `<menu key>-<id>`.
-    pub key: Option<String>,
-    /// The row's accessible name where it says more than its label.
-    pub spoken: Option<String>,
-    /// A disabled row the keyboard still reaches (`aria-disabled`), to say why it is off.
-    pub reachable: bool,
-}
-
-impl MenuItem {
-    pub fn new(id: &str, label: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            label: label.to_owned(),
-            detail: None,
-            sublabel: None,
-            icon: None,
-            tone: MenuTone::Default,
-            disabled: false,
-            help: None,
-            swatch: None,
-            key: None,
-            spoken: None,
-            reachable: false,
-        }
-    }
-
-    pub fn keyed(mut self, key: impl Into<String>) -> Self {
-        self.key = Some(key.into());
-        self
-    }
-
-    pub fn spoken(mut self, name: impl Into<String>) -> Self {
-        self.spoken = Some(name.into());
-        self
-    }
-
-    /// Turns the row off and leaves it in reach of the keyboard.
-    pub fn off_but_reachable(mut self) -> Self {
-        self.disabled = true;
-        self.reachable = true;
-        self
-    }
-
-    /// The key of this row in the menu `menu`.
-    fn row_key(&self, menu: &str) -> String {
-        self.key.clone().unwrap_or_else(|| format!("{menu}-{}", self.id))
-    }
-
-    pub fn detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-
-    /// Adds the second line; it wraps, and the icon stays with the first line (`items-start`).
-    pub fn sublabel(mut self, sublabel: impl Into<String>) -> Self {
-        self.sublabel = Some(sublabel.into());
-        self
-    }
-
-    pub fn icon(mut self, icon: &'static Icon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    pub fn tone(mut self, tone: MenuTone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn help(mut self, help: impl Into<String>) -> Self {
-        self.help = Some(help.into());
-        self
-    }
-}
-
 /// One row of a menu (`DropdownMenu*` / `ContextMenu*` parts).
 #[derive(Clone, Debug)]
 pub enum MenuEntry {
@@ -954,6 +864,9 @@ pub enum MenuEntry {
     Item(MenuItem),
     /// `DropdownMenuLabel`: `px 8 py 6 small-strong tertiary`.
     Label(String),
+    /// What the menu is about, above its rows: `px-2.5 py-1.5`, a `small-strong` title with a
+    /// `mini` note under it.
+    Heading { title: String, note: String },
     /// `DropdownMenuSeparator`: `my 4 h 1 separator`.
     Separator,
     /// `DropdownMenuCheckboxItem`: `pl 28`, a 14 pt check at left 8, optional sublabel.
@@ -979,7 +892,7 @@ impl MenuEntry {
             | MenuEntry::Radio { item: i, .. }
             | MenuEntry::Option { item: i, .. }
             | MenuEntry::Sub { item: i, .. } => Some(i),
-            MenuEntry::Label(_) | MenuEntry::Separator => None,
+            MenuEntry::Label(_) | MenuEntry::Heading { .. } | MenuEntry::Separator => None,
         }
     }
 
@@ -987,6 +900,7 @@ impl MenuEntry {
     pub fn label(&self) -> &str {
         match self {
             MenuEntry::Label(l) => l,
+            MenuEntry::Heading { title, .. } => title,
             MenuEntry::Separator => "",
             _ => self.row_item().map_or("", |i| i.label.as_str()),
         }
@@ -1134,6 +1048,16 @@ pub fn menu<S: 'static>(
                 content = content.child(text(l.clone()).role("label").font(t.small).color(p.text3).px(8.0).py(6.0));
                 continue;
             }
+            MenuEntry::Heading { title, note } => {
+                content = content.child(
+                    col()
+                        .px(10.0)
+                        .py(6.0)
+                        .child(text(title.clone()).font(t.small_strong).color(p.text).nowrap().truncate())
+                        .child(text(note.clone()).font(t.mini).color(p.text3).wrap()),
+                );
+                continue;
+            }
             MenuEntry::Separator => {
                 content = content.child(el().role("separator").h(1.0).my(4.0).w_full().fill(p.separator));
                 continue;
@@ -1195,18 +1119,20 @@ pub fn menu<S: 'static>(
             row_el = row_el.child(color_swatch(color, p));
         }
         if let Some(i) = item.icon {
-            let glyph = icon(i, 16.0).color(ink);
+            let glyph = icon(i, 16.0).color(item.icon_ink.filter(|_| !lit).unwrap_or(ink));
             row_el = if item.sublabel.is_some() {
                 row_el.items_start().py(8.0).child(glyph.mt(2.0))
             } else {
                 row_el.child(glyph)
             };
         }
-        let label = text(item.label.clone()).font(t.regular).color(ink);
+        let shown = item.chip.map_or_else(|| item.label.clone(), |(label, _)| label.to_owned());
+        let label = text(shown).font(t.regular).color(ink);
         row_el =
             match entry {
-                MenuEntry::Item(MenuItem { sublabel: Some(sub), .. }) => {
-                    row_el.description(sub.clone()).child(col().min_w(0.0).gap(2.0).child(label).child(
+                MenuEntry::Item(MenuItem { sublabel: Some(sub), .. })
+                | MenuEntry::Radio { item: MenuItem { sublabel: Some(sub), .. }, .. } => {
+                    row_el.description(sub.clone()).child(col().min_w(0.0).shrink().gap(2.0).child(label).child(
                         text(sub.clone()).font(t.small).color(if lit { ink } else { p.text3 }).max_w(232.0).wrap(),
                     ))
                 }
@@ -1217,7 +1143,7 @@ pub fn menu<S: 'static>(
                 }
                 _ if item.detail.is_some() => {
                     let detail = item.detail.as_deref().unwrap_or_default();
-                    row_el.child(label.truncate().grow(1.0).min_w(0.0)).child(
+                    row_el.child(label.nowrap()).child(el().grow(1.0)).child(
                         text(detail.to_owned())
                             .key(format!("{key}-{}-detail", item.id))
                             .font(t.small)
@@ -1225,8 +1151,13 @@ pub fn menu<S: 'static>(
                             .ml(16.0),
                     )
                 }
-                _ => row_el.child(label),
+                _ => row_el.child(label.min_w(0.0).shrink().nowrap().truncate()),
             };
+        if let Some((_, chip)) = item.chip {
+            row_el = row_el
+                .child(el().grow(1.0))
+                .child(el().px(6.0).radius(RADII.pill).fill(p.control).child(text(chip).font(t.mini).color(p.text3)));
+        }
         if let MenuEntry::Sub { open, .. } = entry {
             row_el = row_el
                 .has_popup(HasPopup::Menu)

@@ -80,7 +80,7 @@ use aiden_feature_devices::{
     DeviceMiniPlayerRect, DevicesCommand, DevicesHost, DevicesUiState, HostMaintenanceUi, SshHostRowState,
     ToolUpdateNotice, Viewer3dInput, ViewerMode, ViewerStreamStatus, acquire_viewer_grant, apply_event_feed_updates,
     device_mini_player, device_mini_player_source, devices_panel, finish_device_action, floating_device_kind,
-    ingest_foreground_chunk, read_device_settings, simulator_settings, simulator_ssh_hosts_section_with_host,
+    ingest_foreground_chunk, read_device_settings, simulator_settings_around, simulator_ssh_hosts_section_with_host,
     ssh_host_editor_form,
 };
 use aiden_ui::components::overlay::{
@@ -4668,16 +4668,10 @@ pub fn simulator_settings_page(
 pub fn simulator_settings_view(s: &App) -> El {
     let (p, t, _) = kit(s);
     let streaming_enabled = s.devices.service_state.as_ref().is_some_and(|st| st.consent.streaming);
-    let mut root = col()
-        .key("settings-simulators-page")
-        .w_full()
-        .h_full()
-        .gap(16.0)
-        .child(simulator_settings(s, s.devices.devices_enabled()));
     let ui = &s.devices.ui.ssh_editor;
     let editor_draft = ui.open.then(|| ui.draft());
     let install_confirm = ui.install_confirm.clone();
-    root = root.child(simulator_ssh_hosts_section_with_host(
+    let hosts = simulator_ssh_hosts_section_with_host(
         s,
         &p,
         &t,
@@ -4685,9 +4679,12 @@ pub fn simulator_settings_view(s: &App) -> El {
         &s.devices.ssh_hosts,
         editor_draft.as_ref(),
         install_confirm.as_deref(),
-    ));
-
-    root
+    );
+    col().key("settings-simulators-page").w_full().h_full().child(simulator_settings_around(
+        s,
+        s.devices.devices_enabled(),
+        Some(hosts),
+    ))
 }
 
 struct DesktopPeerRegistryPort {

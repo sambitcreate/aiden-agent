@@ -1477,6 +1477,7 @@ dependencies = [
  "aiden-limits",
  "aiden-mcp",
  "aiden-peer",
+ "aiden-provider-prefs",
  "aiden-rune-test",
  "aiden-schedule",
  "aiden-settings-core",
@@ -2940,6 +2941,7 @@ dependencies = [
  "pretty_assertions",
  "rune",
  "rune-core",
+ "rune-headless",
  "serde",
  "serde_json",
 ]

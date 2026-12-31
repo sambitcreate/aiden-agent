@@ -1,0 +1,2168 @@
+{
+  "about": "Answers for the picture walk (rust/tools/reference-shots/tour.mjs): the state the Rust walk (apps/aiden-desktop/tests/e2e/look) reaches by using the app.",
+  "localStorage": {
+    "aiden-agent.providerId": "custom:lmstudio",
+    "aiden-agent.model": "aiden-e2e-vision",
+    "aiden-agent.workspaceId": "aiden-e2e-workspace"
+  },
+  "channels": {
+    "tts:status": {
+      "settings": {
+        "version": 1,
+        "enabled": false,
+        "credentialSource": "saved-google",
+        "model": "gemini-3.8-flash-tts",
+        "selectedVoice": null,
+        "delivery": { "preset": "neutral", "note": "" },
+        "reading": { "inlineCode": true, "fencedCode": false },
+        "audioRetention": "session"
+      },
+      "settingsRevision": "r1",
+      "credentialReady": false,
+      "credentialSourceLabel": "",
+      "synthesisReady": false,
+      "latestSource": { "source": null, "reason": "no-response" },
+      "job": null
+    },
+    "tts:voices:starter": [],
+    "tts:voices:list": [],
+  "dictation:ready": true,
+  "quickChat:setMode": true,
+  "quickChat:hide": true,
+  "quickChat:suppressBlur": true,
+    "providers:list": [
+      {
+        "id": "custom:lmstudio",
+        "kind": "openai",
+        "label": "LM Studio (local)",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "deployment": "local",
+        "models": [
+          "aiden-e2e-vision"
+        ],
+        "defaultModel": "aiden-e2e-vision",
+        "needsKey": false,
+        "hasKey": false
+      }
+    ],
+    "providers:refreshIfStale": {
+      "providers": [
+        {
+          "id": "custom:lmstudio",
+          "kind": "openai",
+          "label": "LM Studio (local)",
+          "baseUrl": "http://127.0.0.1:1234/v1",
+          "deployment": "local",
+          "models": [
+            "aiden-e2e-vision"
+          ],
+          "defaultModel": "aiden-e2e-vision",
+          "needsKey": false,
+          "hasKey": false
+        }
+      ],
+      "errors": []
+    },
+    "workspaces:list": [
+      {
+        "id": "aiden-e2e-workspace",
+        "name": "Aiden",
+        "folderPath": "/Users/me/Aiden",
+        "permission": "full",
+        "createdAt": 1,
+        "updatedAt": 1
+      }
+    ],
+    "workspaces:gitInfo": {
+      "isRepo": true,
+      "branch": "main",
+      "detached": false
+    },
+    "profile:get": {
+      "name": "E2E Local User"
+    },
+    "settings:get": {
+      "sidebar": {
+        "view": "projects",
+        "expandedWorkspaceIds": [
+          "aiden-e2e-workspace"
+        ]
+      }
+    },
+    "chats:list": [],
+    "webSearch:get": {
+      "settings": {
+        "version": 2,
+        "enabled": true,
+        "selection": {
+          "mode": "automatic",
+          "route": [
+            {
+              "providerId": "exa",
+              "credentialMode": "anonymous"
+            }
+          ],
+          "fallbackOn": [
+            "transient",
+            "quota",
+            "network",
+            "invalid-response",
+            "unsupported"
+          ]
+        },
+        "providerConfig": {}
+      },
+      "providers": [
+        {
+          "id": "openai",
+          "label": "OpenAI",
+          "description": "Search through OpenAI's hosted web-search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "domain-filters",
+            "existing-provider-auth"
+          ],
+          "privacyUrl": "https://openai.com/policies/privacy-policy",
+          "termsUrl": "https://openai.com/policies/terms-of-use",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "brave",
+          "label": "Brave Search",
+          "description": "Search the web through Brave Search's API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "domain-filters"
+          ],
+          "privacyUrl": "https://api-dashboard.search.brave.com/privacy-policy",
+          "termsUrl": "https://api-dashboard.search.brave.com/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "parallel",
+          "label": "Parallel",
+          "description": "Search through Parallel's hosted search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "domain-filters"
+          ],
+          "privacyUrl": "https://parallel.ai/privacy",
+          "termsUrl": "https://parallel.ai/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "parallel-mcp",
+          "label": "Parallel MCP",
+          "description": "Search through Parallel's hosted MCP service.",
+          "credentialKind": "optional-api-key",
+          "costClass": "provider-free",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "anonymous"
+          ],
+          "privacyUrl": "https://parallel.ai/privacy",
+          "termsUrl": "https://parallel.ai/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "tinyfish",
+          "label": "TinyFish",
+          "description": "Search through TinyFish's hosted web agent service.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://tinyfish.ai/privacy",
+          "termsUrl": "https://tinyfish.ai/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "search1api",
+          "label": "Search1API",
+          "description": "Search through Search1API's hosted search service.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://search1api.com/privacy-policy",
+          "termsUrl": "https://search1api.com/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "searchinfinity",
+          "label": "Searchinfinity",
+          "description": "Search through BytePlus Search Infinity.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://www.byteplus.com/en/privacy",
+          "termsUrl": "https://www.byteplus.com/en/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "querit",
+          "label": "Querit",
+          "description": "Search through Querit's hosted search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://www.querit.ai/en/privacy",
+          "termsUrl": "https://www.querit.ai/en/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "tavily",
+          "label": "Tavily",
+          "description": "Search through Tavily's AI-search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "domain-filters"
+          ],
+          "privacyUrl": "https://tavily.com/privacy",
+          "termsUrl": "https://tavily.com/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "firecrawl",
+          "label": "Firecrawl",
+          "description": "Search through a reviewed Firecrawl hosted or self-hosted endpoint.",
+          "credentialKind": "endpoint-and-api-key",
+          "costClass": "self-hosted",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "self-hosted"
+          ],
+          "privacyUrl": "https://www.firecrawl.dev/privacy",
+          "termsUrl": "https://www.firecrawl.dev/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "jina",
+          "label": "Jina",
+          "description": "Search through Jina AI's hosted reader/search service.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://jina.ai/legal/privacy-policy",
+          "termsUrl": "https://jina.ai/legal/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "searxng",
+          "label": "SearXNG",
+          "description": "Search through an endpoint the user explicitly hosts or selects.",
+          "credentialKind": "endpoint",
+          "costClass": "self-hosted",
+          "capabilities": [
+            "search",
+            "domain-filters",
+            "self-hosted"
+          ],
+          "privacyUrl": "https://docs.searxng.org/",
+          "termsUrl": "https://docs.searxng.org/",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "duckduckgo",
+          "label": "DuckDuckGo",
+          "description": "Search through DuckDuckGo's explicit experimental HTML route.",
+          "credentialKind": "none",
+          "costClass": "provider-free",
+          "capabilities": [
+            "search",
+            "anonymous"
+          ],
+          "privacyUrl": "https://duckduckgo.com/privacy",
+          "termsUrl": "https://duckduckgo.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "not-required",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "perplexity",
+          "label": "Perplexity",
+          "description": "Search through Perplexity's hosted API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://www.perplexity.ai/privacy",
+          "termsUrl": "https://www.perplexity.ai/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "gemini",
+          "label": "Gemini",
+          "description": "Search through Google's Gemini API web-search capability.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://policies.google.com/privacy",
+          "termsUrl": "https://policies.google.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "kimi",
+          "label": "Kimi",
+          "description": "Search through Kimi Code Plan's explicitly bound session.",
+          "credentialKind": "existing-provider-auth",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "existing-provider-auth"
+          ],
+          "privacyUrl": "https://www.kimi.com/privacy",
+          "termsUrl": "https://www.kimi.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "exa",
+          "label": "Exa",
+          "description": "Search through Exa's built-in anonymous MCP route or your API key.",
+          "credentialKind": "optional-api-key",
+          "costClass": "built-in-free",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "anonymous"
+          ],
+          "privacyUrl": "https://exa.ai/privacy-policy",
+          "termsUrl": "https://exa.ai/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": false,
+          "automaticByDefault": true,
+          "configurationStatus": "not-required",
+          "ready": true,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "serpdive",
+          "label": "SERPdive",
+          "description": "Search through SERPdive's hosted retrieval API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "domain-filters"
+          ],
+          "privacyUrl": "https://serpdive.com/privacy",
+          "termsUrl": "https://serpdive.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "kagi",
+          "label": "Kagi",
+          "description": "Search through Kagi's hosted search API.",
+          "credentialKind": "api-key",
+          "costClass": "paid",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://kagi.com/privacy",
+          "termsUrl": "https://kagi.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "ollama",
+          "label": "Ollama Cloud",
+          "description": "Search through Ollama Cloud's hosted web-search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://ollama.com/privacy",
+          "termsUrl": "https://ollama.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "anysearch",
+          "label": "AnySearch",
+          "description": "Search through AnySearch's explicit hosted route.",
+          "credentialKind": "optional-api-key",
+          "costClass": "provider-free",
+          "capabilities": [
+            "search",
+            "anonymous"
+          ],
+          "privacyUrl": "https://anysearch.com/privacy",
+          "termsUrl": "https://anysearch.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "xai",
+          "label": "xAI",
+          "description": "Search through xAI's hosted Responses web-search capability.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "existing-provider-auth"
+          ],
+          "privacyUrl": "https://x.ai/legal/privacy-policy",
+          "termsUrl": "https://x.ai/legal/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "brightdata",
+          "label": "Bright Data",
+          "description": "Search through Bright Data's explicit SERP route.",
+          "credentialKind": "api-key-and-zone",
+          "costClass": "paid",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://brightdata.com/legal/privacy-policy",
+          "termsUrl": "https://brightdata.com/legal/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "serpbase",
+          "label": "SerpBase",
+          "description": "SerpBase requires a reviewed no-secret-in-URL contract before release.",
+          "credentialKind": "api-key",
+          "costClass": "paid",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://serpbase.dev/privacy",
+          "termsUrl": "https://serpbase.dev/terms",
+          "adapterVersion": 1,
+          "releaseState": "blocked",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "invalid",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "serper",
+          "label": "Serper",
+          "description": "Search through Serper's explicit Google Search API route.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content",
+            "domain-filters"
+          ],
+          "privacyUrl": "https://serper.dev/privacy-policy",
+          "termsUrl": "https://serper.dev/terms-of-service",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "valyu",
+          "label": "Valyu",
+          "description": "Search through Valyu's hosted search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://www.valyu.ai/privacy",
+          "termsUrl": "https://www.valyu.ai/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "bocha",
+          "label": "Bocha",
+          "description": "Search through Bocha AI's hosted web-search API.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://bochaai.com/privacy",
+          "termsUrl": "https://bochaai.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "experimental",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        },
+        {
+          "id": "xcrawl",
+          "label": "XCrawl",
+          "description": "Search through XCrawl's explicit hosted SERP route.",
+          "credentialKind": "api-key",
+          "costClass": "quota",
+          "capabilities": [
+            "search",
+            "search-with-content"
+          ],
+          "privacyUrl": "https://xcrawl.com/privacy",
+          "termsUrl": "https://xcrawl.com/terms",
+          "adapterVersion": 1,
+          "releaseState": "shipped",
+          "explicitOnly": true,
+          "automaticByDefault": false,
+          "configurationStatus": "needs-setup",
+          "ready": false,
+          "configuredCredentialModes": []
+        }
+      ],
+      "selection": {
+        "mode": "automatic",
+        "route": [
+          {
+            "providerId": "exa",
+            "credentialMode": "anonymous"
+          }
+        ],
+        "fallbackOn": [
+          "transient",
+          "quota",
+          "network",
+          "invalid-response",
+          "unsupported"
+        ]
+      },
+      "route": [
+        {
+          "providerId": "exa",
+          "credentialMode": "anonymous"
+        }
+      ],
+      "routeReadiness": [
+        {
+          "providerId": "exa",
+          "ready": true,
+          "configurationStatus": "not-required"
+        }
+      ],
+      "existingAuth": {
+        "options": [],
+        "status": {
+          "targetProviderId": "openai",
+          "state": "not-consented",
+          "configured": false
+        }
+      }
+    },
+    "mcp:list": [],
+    "mcp:liveStatus": [],
+    "mcp:launchApprovals": [],
+    "mcp:presets": [
+      {
+        "preset": {
+          "id": "composio",
+          "name": "Composio",
+          "tagline": "One API key connects Gmail, Google Calendar, Slack and hundreds more apps.",
+          "vendor": "By Composio",
+          "category": "Productivity",
+          "docsUrl": "https://docs.composio.dev/docs/composio-connect",
+          "url": "https://connect.composio.dev/mcp",
+          "auth": {
+            "kind": "apiKey",
+            "headerName": "x-consumer-api-key",
+            "keyLabel": "Composio API key",
+            "keyHelpUrl": "https://dashboard.composio.dev"
+          },
+          "searchAliases": [
+            "Gmail",
+            "Google Calendar",
+            "Outlook Email",
+            "Outlook Calendar",
+            "Slack",
+            "Teams",
+            "Google Drive",
+            "Google Docs",
+            "Google Sheets",
+            "Microsoft Teams",
+            "Outlook",
+            "OneDrive",
+            "SharePoint",
+            "Zoom",
+            "Shopify",
+            "HubSpot",
+            "Salesforce",
+            "Asana",
+            "Trello",
+            "Discord"
+          ],
+          "aliasHint": "Gmail, Slack and 500+ apps through Composio",
+          "transport": "http"
+        },
+        "serverId": "preset-composio",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "linear",
+          "name": "Linear",
+          "tagline": "Plan and build products: issues, projects and initiatives.",
+          "vendor": "By Linear",
+          "category": "Productivity",
+          "docsUrl": "https://linear.app/docs/mcp",
+          "url": "https://mcp.linear.app/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-linear",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "atlassian-rovo",
+          "name": "Atlassian Rovo",
+          "tagline": "Work with Jira and Confluence from the conversation.",
+          "vendor": "By Atlassian",
+          "category": "Productivity",
+          "docsUrl": "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+          "url": "https://mcp.atlassian.com/v1/mcp/authv2",
+          "auth": {
+            "kind": "oauth"
+          },
+          "searchAliases": [
+            "Jira",
+            "Confluence"
+          ],
+          "transport": "http"
+        },
+        "serverId": "preset-atlassian-rovo",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "canva",
+          "name": "Canva",
+          "tagline": "Create, refine and review Canva designs.",
+          "vendor": "By Canva",
+          "category": "Creativity",
+          "docsUrl": "https://www.canva.com/help/mcp-agent-setup/",
+          "url": "https://mcp.canva.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-canva",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "figma",
+          "name": "Figma",
+          "tagline": "Inspect designs, extract specs and implement from Figma's hosted server.",
+          "vendor": "By Figma",
+          "category": "Creativity",
+          "docsUrl": "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
+          "url": "https://mcp.figma.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "availability": {
+            "kind": "unavailable",
+            "reason": "Figma only lets approved apps connect to its hosted server, and Aiden isn’t approved yet. Use Figma Desktop instead.",
+            "alternativeId": "figma-desktop"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-figma",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "figma-desktop",
+          "name": "Figma Desktop",
+          "tagline": "Use the designs open in the Figma desktop app. Needs Dev Mode’s desktop MCP server and a Dev or Full seat.",
+          "vendor": "By Figma",
+          "category": "Creativity",
+          "docsUrl": "https://developers.figma.com/docs/figma-mcp-server/local-server-installation/",
+          "url": "http://127.0.0.1:3845/mcp",
+          "auth": {
+            "kind": "none"
+          },
+          "local": true,
+          "transport": "http"
+        },
+        "serverId": "preset-figma-desktop",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "imcp",
+          "name": "iMCP",
+          "tagline": "Calendar, Contacts, Messages, Reminders and more from this Mac, through the free iMCP app.",
+          "vendor": "By Mattt",
+          "category": "Productivity",
+          "docsUrl": "https://github.com/mattt/iMCP#readme",
+          "auth": {
+            "kind": "none"
+          },
+          "macApp": {
+            "bundleName": "iMCP.app",
+            "bundleId": "co.dododo.iMCP",
+            "processName": "iMCP",
+            "serverPath": "Contents/MacOS/imcp-server",
+            "downloadUrl": "https://imcp.app/download",
+            "homebrewCask": "mattt/tap/iMCP",
+            "minimumMacOS": "15.3",
+            "chooseAccess": "In iMCP’s menu bar menu, turn on only the services you want Aiden to use, such as Calendar or Reminders. The first time Aiden connects, iMCP asks whether to allow “aiden-agent”: choose Allow.",
+            "troubleshooting": "In iMCP, check that Enable MCP Server is on and that you allowed “aiden-agent”. In System Settings → Privacy & Security → Local Network, turn on imcp-server."
+          },
+          "searchAliases": [
+            "Apple Calendar",
+            "Apple Contacts",
+            "Messages",
+            "iMessage",
+            "Reminders",
+            "Apple Notes",
+            "Apple Mail",
+            "Apple Maps",
+            "Apple Music",
+            "Shortcuts",
+            "Voice Memos",
+            "Weather"
+          ],
+          "aliasHint": "Calendar, Messages and more from this Mac through iMCP",
+          "transport": "stdio"
+        },
+        "serverId": "preset-imcp",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "stripe",
+          "name": "Stripe",
+          "tagline": "Create products, prices and payment links, and run Stripe operations.",
+          "vendor": "By Stripe",
+          "category": "Finance",
+          "docsUrl": "https://docs.stripe.com/mcp",
+          "url": "https://mcp.stripe.com",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-stripe",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "vercel",
+          "name": "Vercel",
+          "tagline": "Build, preview and deploy Vercel projects.",
+          "vendor": "By Vercel",
+          "category": "Developer Tools",
+          "docsUrl": "https://vercel.com/docs/agent-resources/vercel-mcp",
+          "url": "https://mcp.vercel.com",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-vercel",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "github",
+          "name": "GitHub",
+          "tagline": "Inspect repositories, triage pull requests and issues, and debug CI.",
+          "vendor": "By GitHub",
+          "category": "Developer Tools",
+          "docsUrl": "https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server",
+          "url": "https://api.githubcopilot.com/mcp/",
+          "auth": {
+            "kind": "apiKey",
+            "headerName": "Authorization",
+            "headerValuePrefix": "Bearer ",
+            "keyLabel": "GitHub personal access token",
+            "keyHelpUrl": "https://github.com/settings/personal-access-tokens"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-github",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "notion",
+          "name": "Notion",
+          "tagline": "Search, read and update pages and databases in your workspace.",
+          "vendor": "By Notion",
+          "category": "Productivity",
+          "docsUrl": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+          "url": "https://mcp.notion.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-notion",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "cloudflare",
+          "name": "Cloudflare",
+          "tagline": "Workers, Wrangler and the Cloudflare API.",
+          "vendor": "By Cloudflare",
+          "category": "Developer Tools",
+          "docsUrl": "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+          "url": "https://mcp.cloudflare.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-cloudflare",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "sentry",
+          "name": "Sentry",
+          "tagline": "Inspect recent issues, events and performance in Sentry.",
+          "vendor": "By Sentry",
+          "category": "Developer Tools",
+          "docsUrl": "https://mcp.sentry.dev/",
+          "url": "https://mcp.sentry.dev/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-sentry",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "granola",
+          "name": "Granola",
+          "tagline": "Bring meeting history and notes into the conversation.",
+          "vendor": "By Granola",
+          "category": "Productivity",
+          "docsUrl": "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+          "url": "https://mcp.granola.ai/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-granola",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "monday-com",
+          "name": "monday.com",
+          "tagline": "Search boards and create or update items, columns and assignments.",
+          "vendor": "By monday.com",
+          "category": "Productivity",
+          "docsUrl": "https://developer.monday.com/api-reference/docs/integrate-with-monday-mcp",
+          "url": "https://mcp.monday.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-monday-com",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "supabase",
+          "name": "Supabase",
+          "tagline": "Manage projects, SQL, schemas and edge functions.",
+          "vendor": "By Supabase",
+          "category": "Developer Tools",
+          "docsUrl": "https://supabase.com/docs/guides/ai-tools/mcp",
+          "url": "https://mcp.supabase.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-supabase",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "datadog",
+          "name": "Datadog (Preview)",
+          "tagline": "Analyze and act on Datadog telemetry (US1 preview).",
+          "vendor": "By Datadog",
+          "category": "Developer Tools",
+          "docsUrl": "https://docs.datadoghq.com/mcp_server/",
+          "url": "https://mcp.datadoghq.com/v1/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-datadog",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "airtable",
+          "name": "Airtable",
+          "tagline": "Ask questions and create or update records in Airtable.",
+          "vendor": "By Airtable",
+          "category": "Productivity",
+          "docsUrl": "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
+          "url": "https://mcp.airtable.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-airtable",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "posthog",
+          "name": "PostHog",
+          "tagline": "Product analytics, flags, experiments, errors and LLM analytics.",
+          "vendor": "By PostHog",
+          "category": "Data & Analytics",
+          "docsUrl": "https://posthog.com/docs/model-context-protocol",
+          "url": "https://mcp.posthog.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-posthog",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "umami",
+          "name": "Umami Analytics",
+          "tagline": "Website traffic, events, funnels and retention from Umami Cloud or your own server.",
+          "vendor": "By Umami",
+          "category": "Data & Analytics",
+          "docsUrl": "https://docs.umami.is/docs/mcp",
+          "url": "https://cloud.umami.is/mcp",
+          "auth": {
+            "kind": "apiKey",
+            "headerName": "Authorization",
+            "headerValuePrefix": "Bearer ",
+            "keyLabel": "Umami Cloud API key",
+            "keyHelpUrl": "https://cloud.umami.is/settings/api-keys"
+          },
+          "selfHosted": {
+            "cloudLabel": "Umami Cloud",
+            "cloudDescription": "Hosted at cloud.umami.is/mcp. Uses a Cloud API key (Pro, Business or Enterprise).",
+            "selfHostedLabel": "Self-hosted",
+            "selfHostedDescription": "Your own Umami v3.4.0+ server with MCP_ENABLED=1 and a self-hosted API key.",
+            "urlPlaceholder": "https://analytics.example.com/mcp",
+            "urlDescription": "Your Umami instance’s /mcp endpoint (HTTPS, or HTTP on localhost). Include any base path, e.g. /umami/mcp.",
+            "defaultPath": "/mcp",
+            "cloudKeyLabel": "Umami Cloud API key",
+            "cloudKeyPlaceholder": "api_…",
+            "selfHostedKeyLabel": "Umami API key",
+            "selfHostedKeyPlaceholder": "umami_…",
+            "cloudDocsUrl": "https://docs.umami.is/docs/cloud/mcp",
+            "selfHostedDocsUrl": "https://docs.umami.is/docs/mcp",
+            "selfHostedKeyHelpUrl": "https://docs.umami.is/docs/mcp#step-2-create-an-api-key",
+            "selfHostedKeyHelpLabel": "How to create a self-hosted API key"
+          },
+          "searchAliases": [
+            "Umami Cloud",
+            "Web Analytics",
+            "Website Analytics"
+          ],
+          "transport": "http"
+        },
+        "serverId": "preset-umami",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "dropbox",
+          "name": "Dropbox",
+          "tagline": "Find files, save generated content and create sharing links.",
+          "vendor": "By Dropbox",
+          "category": "Productivity",
+          "docsUrl": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+          "url": "https://mcp.dropbox.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-dropbox",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "clickup",
+          "name": "ClickUp",
+          "tagline": "Manage ClickUp tasks, docs and spaces.",
+          "vendor": "By ClickUp",
+          "category": "Productivity",
+          "docsUrl": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+          "url": "https://mcp.clickup.com/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-clickup",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "consensus",
+          "name": "Consensus",
+          "tagline": "Search and synthesize 220M+ peer-reviewed papers.",
+          "vendor": "By Consensus",
+          "category": "Education & Research",
+          "docsUrl": "https://consensus.app/home/mcp/",
+          "url": "https://mcp.consensus.app/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-consensus",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      },
+      {
+        "preset": {
+          "id": "higgsfield",
+          "name": "Higgsfield",
+          "tagline": "Generate images and videos from text or a photo. Uses your plan’s credits.",
+          "vendor": "By Higgsfield",
+          "category": "Creativity",
+          "docsUrl": "https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp",
+          "url": "https://mcp.higgsfield.ai/mcp",
+          "auth": {
+            "kind": "oauth"
+          },
+          "transport": "http"
+        },
+        "serverId": "preset-higgsfield",
+        "configured": false,
+        "enabled": true,
+        "ready": false
+      }
+    ],
+    "localModels:list": [
+      {
+        "id": "parakeet-v3-metal",
+        "name": "Parakeet TDT 0.6B v3 · Metal",
+        "description": "Parakeet v3 on this Mac's GPU. About 2.5 times faster, and shows words as you speak.",
+        "sizeLabel": "740 MB",
+        "quant": "Q8_0",
+        "languagesLabel": "25 languages",
+        "accuracy": 0.9,
+        "speed": 0.95,
+        "recommended": true,
+        "installed": false,
+        "languages": [
+          "bg",
+          "hr",
+          "cs",
+          "da",
+          "nl",
+          "en",
+          "et",
+          "fi",
+          "fr",
+          "de",
+          "el",
+          "hu",
+          "it",
+          "lv",
+          "lt",
+          "mt",
+          "pl",
+          "pt",
+          "ro",
+          "ru",
+          "sk",
+          "sl",
+          "es",
+          "sv",
+          "uk"
+        ],
+        "capabilities": {
+          "autoDetect": true,
+          "languageHint": false,
+          "translateToEnglish": false,
+          "maxWindowSeconds": null
+        },
+        "license": {
+          "name": "CC-BY-4.0 (NVIDIA)",
+          "url": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      },
+      {
+        "id": "parakeet-v3",
+        "name": "Parakeet TDT 0.6B v3",
+        "description": "Fast and accurate across 25 European languages.",
+        "sizeLabel": "487 MB",
+        "quant": "int8",
+        "languagesLabel": "25 languages",
+        "accuracy": 0.88,
+        "speed": 0.79,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "bg",
+          "hr",
+          "cs",
+          "da",
+          "nl",
+          "en",
+          "et",
+          "fi",
+          "fr",
+          "de",
+          "el",
+          "hu",
+          "it",
+          "lv",
+          "lt",
+          "mt",
+          "pl",
+          "pt",
+          "ro",
+          "ru",
+          "sk",
+          "sl",
+          "es",
+          "sv",
+          "uk"
+        ],
+        "capabilities": {
+          "autoDetect": true,
+          "languageHint": false,
+          "translateToEnglish": false,
+          "maxWindowSeconds": null
+        },
+        "license": {
+          "name": "CC-BY-4.0 (NVIDIA)",
+          "url": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      },
+      {
+        "id": "parakeet-unified-en-0.6b",
+        "name": "Parakeet Unified English 0.6B",
+        "description": "Streams your words as you speak, and finishes the moment you stop. English only.",
+        "sizeLabel": "731 MB",
+        "quant": "Q8_0",
+        "languagesLabel": "English",
+        "accuracy": 0.91,
+        "speed": 0.95,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "en"
+        ],
+        "capabilities": {
+          "autoDetect": false,
+          "languageHint": false,
+          "translateToEnglish": false,
+          "maxWindowSeconds": null
+        },
+        "license": {
+          "name": "CC-BY-4.0 (NVIDIA)",
+          "url": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      },
+      {
+        "id": "nemotron-3.5-asr-streaming-0.6b",
+        "name": "Nemotron 3.5 Streaming 0.6B",
+        "description": "Streams your words as you speak in 28 languages, and finishes the moment you stop.",
+        "sizeLabel": "751 MB",
+        "quant": "Q8_0",
+        "languagesLabel": "28 languages",
+        "accuracy": 0.85,
+        "speed": 0.9,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "en",
+          "es",
+          "fr",
+          "it",
+          "pt",
+          "nl",
+          "de",
+          "tr",
+          "ru",
+          "ar",
+          "hi",
+          "ja",
+          "ko",
+          "vi",
+          "uk",
+          "pl",
+          "sv",
+          "cs",
+          "no",
+          "da",
+          "bg",
+          "fi",
+          "hr",
+          "sk",
+          "zh",
+          "hu",
+          "ro",
+          "et"
+        ],
+        "capabilities": {
+          "autoDetect": true,
+          "languageHint": true,
+          "translateToEnglish": false,
+          "maxWindowSeconds": null
+        },
+        "license": {
+          "name": "OpenMDW-1.1 (NVIDIA)",
+          "url": "https://openmdw.ai/license/1-1/"
+        }
+      },
+      {
+        "id": "parakeet-v2",
+        "name": "Parakeet TDT 0.6B v2",
+        "description": "English only, and the most accurate model for English.",
+        "sizeLabel": "482 MB",
+        "quant": "int8",
+        "languagesLabel": "English",
+        "accuracy": 0.89,
+        "speed": 0.85,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "en"
+        ],
+        "capabilities": {
+          "autoDetect": false,
+          "languageHint": false,
+          "translateToEnglish": false,
+          "maxWindowSeconds": null
+        },
+        "license": {
+          "name": "CC-BY-4.0 (NVIDIA)",
+          "url": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      },
+      {
+        "id": "canary-180m-flash",
+        "name": "Canary 180M Flash",
+        "description": "Small and very fast. English, German, Spanish and French, with translation to English.",
+        "sizeLabel": "154 MB",
+        "quant": "int8",
+        "languagesLabel": "English, German, Spanish, French",
+        "accuracy": 0.88,
+        "speed": 0.98,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "en",
+          "de",
+          "es",
+          "fr"
+        ],
+        "capabilities": {
+          "autoDetect": false,
+          "languageHint": true,
+          "translateToEnglish": true,
+          "maxWindowSeconds": null
+        },
+        "license": {
+          "name": "CC-BY-4.0 (NVIDIA)",
+          "url": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      },
+      {
+        "id": "whisper-turbo",
+        "name": "Whisper Large v3 Turbo",
+        "description": "Broadest language coverage. Slower than the others.",
+        "sizeLabel": "564 MB",
+        "quant": "int8",
+        "languagesLabel": "99 languages",
+        "accuracy": 0.88,
+        "speed": 0.35,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "en",
+          "zh",
+          "de",
+          "es",
+          "ru",
+          "ko",
+          "fr",
+          "ja",
+          "pt",
+          "tr",
+          "pl",
+          "ca",
+          "nl",
+          "ar",
+          "sv",
+          "it",
+          "id",
+          "hi",
+          "fi",
+          "vi",
+          "he",
+          "uk",
+          "el",
+          "ms",
+          "cs",
+          "ro",
+          "da",
+          "hu",
+          "ta",
+          "no",
+          "th",
+          "ur",
+          "hr",
+          "bg",
+          "lt",
+          "la",
+          "mi",
+          "ml",
+          "cy",
+          "sk",
+          "te",
+          "fa",
+          "lv",
+          "bn",
+          "sr",
+          "az",
+          "sl",
+          "kn",
+          "et",
+          "mk",
+          "br",
+          "eu",
+          "is",
+          "hy",
+          "ne",
+          "mn",
+          "bs",
+          "kk",
+          "sq",
+          "sw",
+          "gl",
+          "mr",
+          "pa",
+          "si",
+          "km",
+          "sn",
+          "yo",
+          "so",
+          "af",
+          "oc",
+          "ka",
+          "be",
+          "tg",
+          "sd",
+          "gu",
+          "am",
+          "yi",
+          "lo",
+          "uz",
+          "fo",
+          "ht",
+          "ps",
+          "tk",
+          "nn",
+          "mt",
+          "sa",
+          "lb",
+          "my",
+          "bo",
+          "tl",
+          "mg",
+          "as",
+          "tt",
+          "haw",
+          "ln",
+          "ha",
+          "ba",
+          "jw",
+          "su"
+        ],
+        "capabilities": {
+          "autoDetect": true,
+          "languageHint": true,
+          "translateToEnglish": false,
+          "maxWindowSeconds": 30
+        },
+        "license": {
+          "name": "MIT (OpenAI Whisper)",
+          "url": "https://github.com/openai/whisper/blob/main/LICENSE"
+        }
+      },
+      {
+        "id": "sense-voice",
+        "name": "SenseVoice Small",
+        "description": "Fast Chinese, Cantonese, English, Japanese and Korean.",
+        "sizeLabel": "163 MB",
+        "quant": "int8",
+        "languagesLabel": "Chinese, Cantonese, English, Japanese, Korean",
+        "accuracy": 0.81,
+        "speed": 0.98,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "zh",
+          "yue",
+          "en",
+          "ja",
+          "ko"
+        ],
+        "capabilities": {
+          "autoDetect": true,
+          "languageHint": true,
+          "translateToEnglish": false,
+          "maxWindowSeconds": 30
+        },
+        "license": {
+          "name": "FunASR Model License 1.1",
+          "url": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+          "attribution": "SenseVoice Small, Alibaba FunAudioLLM"
+        }
+      },
+      {
+        "id": "moonshine-base-en",
+        "name": "Moonshine Base",
+        "description": "Tiny English model for computers with little free memory.",
+        "sizeLabel": "111 MB",
+        "quant": "int8",
+        "languagesLabel": "English",
+        "accuracy": 0.8,
+        "speed": 0.99,
+        "recommended": false,
+        "installed": false,
+        "languages": [
+          "en"
+        ],
+        "capabilities": {
+          "autoDetect": false,
+          "languageHint": false,
+          "translateToEnglish": false,
+          "maxWindowSeconds": 30
+        },
+        "license": {
+          "name": "MIT (Moonshine English models)",
+          "url": "https://github.com/moonshine-ai/moonshine/blob/main/LICENSE"
+        }
+      }
+    ],
+    "localVoice:status": {
+      "ready": true,
+      "error": null
+    },
+    "subagents:agents:list": {
+      "enabled": true,
+      "agents": []
+    },
+    "subagents:watchdog:list": {
+      "enabled": true,
+      "items": []
+    },
+    "workspaces:memoryFacts": [],
+    "skills:list": [],
+    "hooks:list": {
+      "available": true,
+      "hooks": [],
+      "paused": false,
+      "disabledByEnvironment": false,
+      "workspaceFiles": [],
+      "proposals": [],
+      "workspaces": [
+        {
+          "workspaceRoot": "/Users/me/Aiden",
+          "name": "Aiden"
+        }
+      ]
+    },
+    "hooks:runLog": [],
+    "computerUse:status": {
+      "ready": false,
+      "available": true,
+      "retryable": false,
+      "canRequestPermissions": false,
+      "detail": "Computer Use is off.",
+      "permissions": {
+        "accessibility": false,
+        "screenRecording": false
+      }
+    },
+    "formFill:status": {
+      "enabled": false,
+      "status": {
+        "state": "not-downloaded"
+      }
+    },
+    "assistant-live:status": {
+      "available": false,
+      "reason": "missing-provider",
+      "state": "idle"
+    },
+    "aiden:media:status": "granted",
+    "aiden:accessibility:status": true,
+    "tts:voices:starter": [],
+    "schedule:settings": {
+      "enabled": true,
+      "defaultMode": "llm",
+      "defaultPermission": "read-only",
+      "defaultMcpEnabled": false,
+      "defaultNotify": true,
+      "defaultTimezone": "UTC",
+      "keepAwakeWhileWorking": true
+    },
+    "schedule:keepAwakeStatus": {
+      "supported": true,
+      "enabled": true,
+      "holding": false,
+      "pausedWhileIdle": false,
+      "counts": {}
+    },
+    "botComputers:status": {
+      "setup": {
+        "kind": "not_set_up"
+      },
+      "settings": {
+        "maxRunning": 2,
+        "idleStopMinutes": 10,
+        "defaultComputerMode": "shared"
+      },
+      "diskUsedBytes": 0,
+      "vms": [],
+      "computers": [],
+      "requirements": {
+        "downloadBytes": 3221225472,
+        "baseDiskBytes": 8000000000,
+        "setupFreeBytes": 24696061952,
+        "memoryPerComputerBytes": 4294967296,
+        "baseVersion": "13",
+        "maxRunningLimit": 4
+      }
+    },
+    "devices:get-state": {
+      "hostStatus": "stopped",
+      "hostStatuses": {},
+      "hosts": [],
+      "consent": {
+        "streaming": false,
+        "agentAccess": false,
+        "peerSharing": false
+      },
+      "devices": [],
+      "sessions": [],
+      "toolVersions": {
+        "hub": "1.0.0",
+        "agent": "1.0.0"
+      }
+    },
+    "devices:toolchain": {
+      "tools": [
+        {
+          "id": "hub",
+          "name": "expo-device-hub",
+          "pinned": "1.0.0",
+          "installed": []
+        },
+        {
+          "id": "agent",
+          "name": "agent-device",
+          "pinned": "1.0.0",
+          "installed": []
+        }
+      ]
+    },
+    "remote:mcpStatus": {
+      "supported": true,
+      "enabled": false,
+      "running": false
+    },
+    "remote:mcpListApps": [],
+    "storage:report": {
+      "totalBytes": 65536,
+      "categories": [
+        {
+          "id": "worktrees",
+          "bytes": 0,
+          "itemCount": 0,
+          "complete": true
+        },
+        {
+          "id": "threads",
+          "bytes": 0,
+          "itemCount": 0
+        },
+        {
+          "id": "browser",
+          "bytes": 0,
+          "itemCount": 0
+        },
+        {
+          "id": "models",
+          "bytes": 0,
+          "itemCount": 0
+        },
+        {
+          "id": "logs",
+          "bytes": 65536,
+          "itemCount": 1,
+          "complete": true
+        },
+        {
+          "id": "bot-computers",
+          "bytes": 0,
+          "itemCount": 0
+        }
+      ],
+      "worktrees": [],
+      "threads": [],
+      "browserCacheBytes": 0,
+      "scan": {
+        "status": "ready",
+        "scannedAt": 1767225600000,
+        "error": null,
+        "truncated": false
+      }
+    },
+    "voice:resolveProvider": {
+      "kind": "needs-setup",
+      "reason": "no-provider"
+    },
+    "imageGeneration:state": {
+      "providers": [
+        {
+          "id": "openrouter",
+          "name": "OpenRouter",
+          "key": {
+            "connected": false,
+            "source": null
+          },
+          "fetchedAt": null,
+          "fetchedCount": 0,
+          "fetchRequiresKey": false
+        },
+        {
+          "id": "replicate",
+          "name": "Replicate",
+          "key": {
+            "connected": false,
+            "source": null
+          },
+          "fetchedAt": null,
+          "fetchedCount": 0,
+          "fetchRequiresKey": true
+        },
+        {
+          "id": "fal",
+          "name": "fal",
+          "key": {
+            "connected": false,
+            "source": null
+          },
+          "fetchedAt": null,
+          "fetchedCount": 0,
+          "fetchRequiresKey": false
+        }
+      ],
+      "models": [
+        {
+          "provider": "fal",
+          "id": "blackforestlabs/flux-3/text-to-image",
+          "name": "FLUX.3",
+          "maker": "black-forest-labs",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/flux-2-max",
+          "name": "FLUX.2 Max",
+          "maker": "black-forest-labs",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/flux-2-pro",
+          "name": "FLUX.2 Pro",
+          "maker": "black-forest-labs",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/flux-2/klein/9b",
+          "name": "FLUX.2 Klein 9B",
+          "maker": "black-forest-labs",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/flux-pro/kontext/max/text-to-image",
+          "name": "FLUX Kontext Max",
+          "maker": "black-forest-labs",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/flux/schnell",
+          "name": "FLUX Schnell",
+          "maker": "black-forest-labs",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "google/nano-banana-2.1",
+          "name": "Nano Banana 2.1",
+          "maker": "google",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/nano-banana-pro",
+          "name": "Nano Banana Pro",
+          "maker": "google",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "openai/gpt-image-2",
+          "name": "GPT Image 2",
+          "maker": "openai",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "openai/gpt-image-2.5/flare/text-to-image",
+          "name": "GPT Image 2.5 Flare",
+          "maker": "openai",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "bytedance/seedream/v5/pro/text-to-image",
+          "name": "Seedream 5 Pro",
+          "maker": "bytedance",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "bytedance/seedream/v5/flash/text-to-image",
+          "name": "Seedream 5 Flash",
+          "maker": "bytedance",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "xai/grok-imagine-image/v2.0/text-to-image",
+          "name": "Grok Imagine 2",
+          "maker": "xai",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "ideogram/v4.5",
+          "name": "Ideogram 4.5",
+          "maker": "ideogram",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/recraft/v4.1/pro/text-to-image",
+          "name": "Recraft 4.1 Pro",
+          "maker": "recraft",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "alibaba/qwen-image-3/text-to-image",
+          "name": "Qwen Image 3",
+          "maker": "qwen",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "microsoft/mai-image-2.5-pro",
+          "name": "MAI Image 2.5 Pro",
+          "maker": "microsoft",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "meta/muse-image/text-to-image",
+          "name": "Muse Image",
+          "maker": "meta",
+          "acceptsReferenceImages": true,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "krea/v2/large/text-to-image",
+          "name": "Krea 2 Large",
+          "maker": "krea",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/hunyuan-image/v3/instruct/text-to-image",
+          "name": "Hunyuan Image 3",
+          "maker": "tencent-hunyuan",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/kling-image/v3/text-to-image",
+          "name": "Kling Image 3",
+          "maker": "kling",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "bria/fibo-gen-1.5/text-to-image",
+          "name": "Bria FIBO",
+          "maker": "bria",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/stable-diffusion-v35-large",
+          "name": "Stable Diffusion 3.5 Large",
+          "maker": "stability-ai",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        },
+        {
+          "provider": "fal",
+          "id": "fal-ai/minimax/image-01",
+          "name": "MiniMax Image 01",
+          "maker": "minimax",
+          "acceptsReferenceImages": false,
+          "enabled": true,
+          "origin": "curated"
+        }
+      ],
+      "defaultModel": null
+    },
+    "usage:summary": null,
+    "schedule:preview": [
+      1767258000000,
+      1767344400000,
+      1767603600000
+    ],
+    "webSearch:pages:get": {
+      "settings": {
+        "version": 1,
+        "enabled": true,
+        "extract": {
+          "enabled": false,
+          "model": "cloudflare-clairic"
+        }
+      },
+      "webSearchEnabled": true,
+      "extract": {
+        "hasAccountId": false,
+        "keyCount": 0,
+        "ready": false,
+        "active": false
+      }
+    },
+    "remote:peerDiscoveryStart": {
+      "scanning": false,
+      "devices": []
+    },
+    "remote:peerDiscoveryStop": null,
+    "mcp:toolList": null,
+    "storage:preview": {
+      "action": "clear-logs",
+      "inactiveDays": 14,
+      "items": [
+        {
+          "id": "logs",
+          "label": "Diagnostic logs",
+          "bytes": 65536,
+          "kind": "logs"
+        }
+      ],
+      "skipped": [],
+      "totalBytes": 65536,
+      "totalComplete": true
+    }
+  }
+}

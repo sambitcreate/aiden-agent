@@ -5,6 +5,7 @@
 pub mod detail;
 pub mod fields;
 pub mod icons;
+mod mac_app_setup;
 mod overview;
 pub mod probe;
 pub mod view;
@@ -42,8 +43,8 @@ pub use fields::{
     McpShareableProviderView, PROVIDER_AUTH_NONE, PROVIDER_AUTH_SELECT_KEY, args_to_lines,
     composio_service_requires_review, is_composio_service_connection, lines_to_args, mcp_oauth_client_secret_draft,
     mcp_oauth_client_secret_value, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_provider_auth_fields,
-    mcp_secret_field_drafts, mcp_secret_field_record, mcp_shareable_providers, new_secret_value,
-    provider_connector_key_sharing, provider_key_shareable,
+    mcp_provider_auth_fields_with, mcp_secret_field_drafts, mcp_secret_field_record, mcp_shareable_providers,
+    new_secret_value, provider_connector_key_sharing, provider_key_shareable,
 };
 pub use icons::{
     COMPOSIO_ICON_PATH, IMCP_ICON_PATH, PLUGIN_ICON_CATALOG_IDS, PLUGIN_ICON_SLUGS, PresetIconMark, SIMPLE_ICON_PATHS,
@@ -517,6 +518,8 @@ pub struct McpSettingsUi {
     pub search_focused: bool,
     pub category: String,
     pub overflow_open: bool,
+    /// The highlighted row of that menu.
+    pub overflow_highlight: Option<usize>,
     pub resetting: bool,
     pub toggling: BTreeSet<String>,
     /// Connectors whose model-access or tool save is in flight (survives leaving their page).

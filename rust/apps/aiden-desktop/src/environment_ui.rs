@@ -2579,11 +2579,15 @@ fn workspace_settings_dialog(s: &App) -> El {
     let look = aiden_feature_settings::SettingsHost::settings_look(s);
     let approval_fields =
         (!ws_id.is_empty()).then(|| aiden_feature_settings::approvals::workspace_approval_fields::<App>(s, &look));
-    let body =
-        aiden_feature_settings::workspace_settings::workspace_settings_dialog_body::<App>(s, approval_fields, &look);
+    let body = aiden_feature_settings::workspace_settings::workspace_settings_dialog_body::<App>(
+        s,
+        approval_fields,
+        s.viewport().1,
+        &look,
+    );
     let footer = row().w_full().justify_end().child(
         Button::<App>::new(WS_SETTINGS_DONE_KEY, "Done")
-            .size(Size::Small)
+            .variant(Variant::Filled)
             .on_press(|s: &mut App, _| s.close_workspace_settings())
             .build(&p, &t),
     );

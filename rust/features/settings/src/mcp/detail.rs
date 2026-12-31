@@ -108,7 +108,7 @@ pub fn connector_tile<H: SettingsHost + 'static>(
     let mut meta =
         col().w_full().min_w(0.0).items_center().gap(6.0).child(text(name).font(t.strong).color(p.text).truncate());
     if let Some(st) = status {
-        meta = meta.child(badge(&st.label, badge_color(st.color), true, p, t));
+        meta = meta.child(badge(&st.label, badge_color(st.color), false, p, t));
     }
 
     let server_id = server.id.clone();
@@ -200,7 +200,7 @@ pub fn connector_detail<H: SettingsHost + 'static>(
         .items_center()
         .flex_wrap();
     if let Some(st) = status {
-        status_row = status_row.child(badge(&st.label, badge_color(st.color), true, p, t));
+        status_row = status_row.child(badge(&st.label, badge_color(st.color), false, p, t));
     }
     if needs_fix {
         let server_for_fix = server.clone();

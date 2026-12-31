@@ -867,10 +867,10 @@ fn limits_select<H: SettingsHost + 'static>(
         t,
     )
     .min_w(0.0);
-    // React: `<SelectTrigger className="justify-self-end @[540px]:max-w-48">`; the trigger is
-    // `w-full min-w-0`, so a long label truncates inside the 192 px cap instead of widening the
-    // field (the Linux face measures a longer model label and the row overflowed the page).
-    let mut control = row().w(192.0).min_w(0.0).justify_end().child(trigger.grow(1.0));
+    // The trigger is `w-full min-w-0` and fills the field's column: the page's
+    // `.settings-field-control > *` (settings.css:85) wins over the trigger's own `max-w-48`.
+    // A long label truncates instead of widening the field.
+    let mut control = row().w_full().min_w(0.0).child(trigger.grow(1.0));
     if open {
         control = control.child(menu(
             &format!("{key}-menu"),

@@ -181,7 +181,12 @@ impl crate::app::App {
         &mut self,
         send: &DraftFirstSend<'_>,
     ) -> Result<(String, Option<aiden_chat_orchestration::ChatTurnLease>), String> {
-        let envelope = first_message_envelope(send);
+        let mut envelope = first_message_envelope(send);
+        if self.draft_is_temporary(send.chat_id)
+            && let Some(envelope) = envelope.as_object_mut()
+        {
+            envelope.insert("ephemeral", true.into());
+        }
         let parsed = parse_chat_first_message(Some(&envelope)).map_err(|error| error.to_string())?;
         let committer = self.first_message_committer();
         let skill_workspace = send.skill.map(|skill| skill.workspace_id.as_str()).filter(|id| !id.is_empty());

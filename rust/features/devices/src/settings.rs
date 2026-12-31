@@ -111,6 +111,12 @@ impl Look {
         field(key, label, Some(description), control, FieldLayout::Trailing, Chrome::Settings, &self.p, &self.t)
     }
 
+    /// A field without a switch: its control ends the right half (`.settings-field-horizontal`).
+    fn half_field(&self, key: &str, label: &str, description: &str, control: El) -> El {
+        let control = row().justify_end().child(control);
+        field(key, label, Some(description), control, FieldLayout::Split, Chrome::Settings, &self.p, &self.t)
+    }
+
     fn button<H: DevicesHost>(&self, key: impl Into<String>, label: &str) -> Button<H> {
         Button::<H>::new(key.into(), label).variant(Variant::Transparent).size(Size::Small).reduced(self.reduced)
     }
@@ -188,7 +194,7 @@ fn permissions<H: DevicesHost>(host: &H, state: &DeviceServiceState, look: &Look
         })
         .collect();
     fields.push(
-        look.field(
+        look.half_field(
             "sim-settings-status",
             "Status",
             "Checked when this page opens. Aiden never polls in the background.",
@@ -326,7 +332,7 @@ fn helper_field<H: DevicesHost>(helper: &Helper<'_>, look: &Look) -> El {
                 .build(p, t),
         );
     }
-    look.field(&format!("sim-tool-{id}"), name, &notes.join(" "), control)
+    look.half_field(&format!("sim-tool-{id}"), name, &notes.join(" "), control)
 }
 
 fn helper_tools<H: DevicesHost>(host: &H, helpers: &[Helper<'_>], look: &Look) -> El {
@@ -347,7 +353,7 @@ fn helper_tools<H: DevicesHost>(host: &H, helpers: &[Helper<'_>], look: &Look) -
     }
     let stale = helpers.iter().any(Helper::stale);
     body = body
-        .child(look.field(
+        .child(look.half_field(
             "sim-check-versions-field",
             "Check device tool versions",
             "Reads the versions installed and running on this Mac and on your SSH hosts. Nothing is installed or changed.",
@@ -356,7 +362,7 @@ fn helper_tools<H: DevicesHost>(host: &H, helpers: &[Helper<'_>], look: &Look) -
                 .on_press(|h, tx| h.on_device_command(DevicesCommand::InspectTools, tx))
                 .build(p, t),
         ))
-        .child(look.field(
+        .child(look.half_field(
             "sim-prune-field",
             "Prune old versions",
             "Delete helper versions Aiden no longer uses. The pinned versions stay.",
@@ -508,6 +514,21 @@ pub fn simulator_dialogs<H: DevicesHost>(host: &H) -> Vec<El> {
 
 /// Renders Settings → Simulators.
 pub fn simulator_settings<H: DevicesHost>(host: &H, has_devices_capability: bool) -> El {
+    simulator_settings_around(host, has_devices_capability, None)
+}
+
+/// [`simulator_settings`] with the app's own SSH hosts section `hosts` in its place, before Workspace.
+pub fn simulator_settings_around<H: DevicesHost>(host: &H, has_devices_capability: bool, hosts: Option<El>) -> El {
+    let page = col()
+        .key("simulator-settings-page")
+        .w_full()
+        .child(device_service_settings(host, has_devices_capability))
+        .children(hosts);
+    if simulator_settings_visible(has_devices_capability) { page.child(workspace_settings(host)) } else { page }
+}
+
+/// Permissions, helper tools and their removal.
+fn device_service_settings<H: DevicesHost>(host: &H, has_devices_capability: bool) -> El {
     let look = Look::of(host);
     let (p, t) = (&look.p, &look.t);
     if !simulator_settings_visible(has_devices_capability) {
@@ -523,25 +544,6 @@ pub fn simulator_settings<H: DevicesHost>(host: &H, has_devices_capability: bool
         return look.field_set("simulator-settings-loading", "Permissions", vec![copy.px(16.0).py(12.0)]);
     };
     let helpers = helpers(state);
-    let workspace = look.field_set(
-        "sim-settings-workspace",
-        "Workspace",
-        vec![look.field(
-            "sim-settings-auto-float-field",
-            "Auto-show floating device",
-            "Show chat simulators in a floating player. Turn off to open them in the Environment tab instead.",
-            {
-                let on = ui.auto_show_floating;
-                tx_switch::<H>(
-                    "sim-settings-auto-float",
-                    "Auto-show floating device",
-                    (on, false),
-                    move |h, tx| h.on_device_command(DevicesCommand::SetAutoShowFloating { enabled: !on }, tx),
-                    p,
-                )
-            },
-        )],
-    );
     let any_installed = helpers.iter().any(|helper| !helper.installed().is_empty());
     let consent = &state.consent;
     let any_granted = consent.streaming || consent.agent_access || consent.peer_sharing || consent.mobile_sharing;
@@ -550,7 +552,7 @@ pub fn simulator_settings<H: DevicesHost>(host: &H, has_devices_capability: bool
         "sim-remove-section",
         "",
         vec![
-            look.field(
+            look.half_field(
                 "sim-remove-field",
                 "Remove installed tools",
                 "Turn every simulator permission off, stop the helpers, and delete their files and screenshots.",
@@ -566,7 +568,6 @@ pub fn simulator_settings<H: DevicesHost>(host: &H, has_devices_capability: bool
         .key("simulator-settings")
         .w_full()
         .child(permissions(host, state, &look))
-        .child(workspace)
         .child(helper_tools(host, &helpers, &look))
         .child(remove);
     if let Some(error) = &ui.maintenance.last_error {
@@ -606,6 +607,33 @@ fn open_editor<H: DevicesHost>(host: &mut H, config: Option<&SshDeviceHostConfig
     editor.menu_for = None;
 }
 
+/// The Workspace section, last on the page: how devices appear around the chat
+/// (`DeviceWorkspaceSettingsView`). It needs no device service.
+fn workspace_settings<H: DevicesHost>(host: &H) -> El {
+    let look = Look::of(host);
+    let p = &look.p;
+    let ui = host.devices_ui();
+    look.field_set(
+        "sim-settings-workspace",
+        "Workspace",
+        vec![look.field(
+            "sim-settings-auto-float-field",
+            "Auto-show floating device",
+            "Show chat simulators in a floating player. Turn off to open them in the Environment tab instead.",
+            {
+                let on = ui.auto_show_floating;
+                tx_switch::<H>(
+                    "sim-settings-auto-float",
+                    "Auto-show floating device",
+                    (on, false),
+                    move |h, tx| h.on_device_command(DevicesCommand::SetAutoShowFloating { enabled: !on }, tx),
+                    p,
+                )
+            },
+        )],
+    )
+}
+
 /// Renders the Settings → Simulators → SSH hosts section. The host app owns the add and edit dialog
 /// (`draft` while it is open), the Remove confirmation, and the Install confirmation (see
 /// [`simulator_dialogs`]); `_install_confirm_host` is kept for source compatibility.
@@ -641,8 +669,8 @@ pub fn simulator_ssh_hosts_section_with_host<H: DevicesHost>(
             t,
         )),
         Some("Reach a Mac over SSH. Aiden never stores passwords and connects only when you ask."),
-        add.build(p, t),
-        FieldLayout::Trailing,
+        row().justify_end().child(add.build(p, t)),
+        FieldLayout::Split,
         Chrome::Settings,
         p,
         t,

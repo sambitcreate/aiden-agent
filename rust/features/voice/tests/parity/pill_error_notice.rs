@@ -17,7 +17,6 @@ fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
     dictation_pill_view(
         &s.pill,
-        |_: &mut Host| {},
         |h: &mut Host| h.pressed.push("retry"),
         |h: &mut Host| h.pressed.push("dismiss"),
         &p,
@@ -97,11 +96,11 @@ fn retrys_label_shows_while_it_is_hovered_or_focused() {
             &pill,
             |_: &mut RevealHost| {},
             |_: &mut RevealHost| {},
-            |_: &mut RevealHost| {},
             |s: &mut RevealHost, reveal| match reveal {
                 aiden_feature_voice::pill::RetryReveal::Hover(on) => s.hover = on,
                 aiden_feature_voice::pill::RetryReveal::Focus(on) => s.focus = on,
             },
+            true,
             &p,
             &t,
         )

@@ -112,11 +112,11 @@ fn quick_chat_attachment(attachment: Attachment) -> QuickChatAttachment {
     }
 }
 
-/// Reserves what a Quick Chat message still has room for, before its dialog opens.
-pub(crate) fn admit_quick_chat_pick(
-    bridge: &QuickChatBridge,
-    attachments: &[QuickChatAttachment],
-) -> Result<AdmittedPick, String> {
+/// What a full message says to one more file.
+pub(crate) const QUICK_CHAT_FULL: &str = "Attachment limit reached for this message.";
+
+/// What a Quick Chat message still has room for; `None` when it is full.
+pub(crate) fn quick_chat_room(attachments: &[QuickChatAttachment]) -> Option<AttachmentRoom> {
     let used: u64 = attachments.iter().map(|a| a.size).sum();
     let room = AttachmentRoom {
         slots: attachment_slots_remaining(attachments.len() as f64),
@@ -124,10 +124,26 @@ pub(crate) fn admit_quick_chat_pick(
         images: true,
         pdfs: PdfIntake::Accepted,
     };
-    if room.is_empty() {
-        return Err("Attachment limit reached for this message.".to_owned());
-    }
+    (!room.is_empty()).then_some(room)
+}
+
+/// Reserves what a Quick Chat message still has room for, before its dialog opens.
+pub(crate) fn admit_quick_chat_pick(
+    bridge: &QuickChatBridge,
+    attachments: &[QuickChatAttachment],
+) -> Result<AdmittedPick, String> {
+    let room = quick_chat_room(attachments).ok_or_else(|| QUICK_CHAT_FULL.to_owned())?;
     AdmittedPick::admit(bridge, QUICK_CHAT_DOCUMENT, room)
+}
+
+/// The picture pasted into a Quick Chat message.
+pub(crate) fn read_quick_chat_image(
+    bridge: &QuickChatBridge,
+    png: &[u8],
+    room: AttachmentRoom,
+) -> Result<Vec<QuickChatAttachment>, String> {
+    let read = read_image(bridge, QUICK_CHAT_DOCUMENT, png, room)?;
+    Ok(read.into_iter().map(quick_chat_attachment).collect())
 }
 
 /// The files picked for a Quick Chat message, and what to say about any that were left out.
@@ -156,9 +172,18 @@ pub(crate) fn read_clipboard_image(
     png: &[u8],
     room: AttachmentRoom,
 ) -> Result<Vec<Attachment>, String> {
+    read_image(bridge, MAIN_DOCUMENT, png, room)
+}
+
+fn read_image(
+    bridge: &QuickChatBridge,
+    document: &str,
+    png: &[u8],
+    room: AttachmentRoom,
+) -> Result<Vec<Attachment>, String> {
     let images = [ClipboardImage { mime_type: "image/png", bytes: png }];
     let payload = validate_clipboard_attachments(&images, room.slots, room.bytes)?;
-    let lease = bridge.attachment_admission().acquire(MAIN_DOCUMENT, payload.count(), payload.representation_bytes)?;
+    let lease = bridge.attachment_admission().acquire(document, payload.count(), payload.representation_bytes)?;
     materialize_clipboard_attachments(&payload, &|| lease.is_active())
 }
 

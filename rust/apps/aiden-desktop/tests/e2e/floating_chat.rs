@@ -1,9 +1,11 @@
 //! port-of: tests/e2e/floating-chat.spec.ts
 
+mod handoff;
+
 use aiden_desktop::quick_chat::state::QuickChatAttachment;
 use aiden_desktop::quick_chat::view::{
     ATTACH_DIALOG_KEY, ATTACH_WORKSPACE_BTN_KEY, ATTACHED_WORKSPACE_KEY, EXPAND_MODAL_KEY, INPUT_KEY, MINI_MODAL_KEY,
-    SEND_BTN_KEY, STARTER_BAR_KEY, STARTER_CARD_KEY, STATUS_PILL_KEY, STOP_BTN_KEY, TARGET_CHIP_KEY,
+    SEND_BTN_KEY, STARTER_BAR_KEY, STARTER_CARD_KEY, STATUS_PILL_KEY, STOP_BTN_KEY, TARGET_CHIP_KEY, VOICE_BTN_KEY,
 };
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_WORKSPACE_ID, Options};
 use aiden_keymap::CommandId;
@@ -149,7 +151,8 @@ fn floating_starter_morphs_to_mini_modal_stays_ephemeral_until_attached_to_works
 
     open_quick_chat(&mut app);
     assert!(app.quick_chat.by_key(STARTER_BAR_KEY).is_some());
-    assert_eq!(app.quick_chat.by_key(TARGET_CHIP_KEY).unwrap().name(), Some("Temporary"));
+    // `aria-label={`Chat mode: ${targetChipLabel(…)}`}` (`floating-composer.tsx:488`).
+    assert_eq!(app.quick_chat.by_key(TARGET_CHIP_KEY).unwrap().name(), Some("Chat mode: Temporary"));
     assert!(!qc_text(&app).to_lowercase().contains("share screen"));
 
     // Verify starter window stage size (624x240) via aiden-shell-core placement.
@@ -826,4 +829,82 @@ fn temporary_chats_left_behind_go_at_the_next_start_and_no_others() {
     assert_eq!(std::fs::read_to_string(aside).expect("its text"), HALF_A_CHAT);
     let shown = |id: &str| app.state().sidebar.chats.iter().any(|chat| chat.id == id);
     assert!(shown("ordinary") && shown("promoted"), "the sidebar has them");
+}
+
+/// Rust-only: Quick Chat draws its conversation with the main window's transcript (`MessageList
+/// compact`): what you said is a bubble at the end, the answer runs from the start, and Markdown is
+/// drawn, not spelled out.
+#[test]
+fn quick_chat_draws_the_conversation_as_the_main_window_does() {
+    let mut app = launch_seeded();
+    open_quick_chat(&mut app);
+    fill_and_enter(&mut app, "What is **on** my plate?");
+    app.wait_until("the answer", |app| qc_text(app).contains(E2E_ASSISTANT_RESPONSE));
+    let words = |app: &AppHarness, needle: &str| {
+        let found =
+            app.quick_chat.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains(needle)));
+        found.unwrap_or_else(|| panic!("no {needle:?} in {}", qc_text(app))).rect
+    };
+    let card = qc_rect(&app, MINI_MODAL_KEY);
+    let (asked, answered) = (words(&app, "my plate?"), words(&app, E2E_ASSISTANT_RESPONSE));
+    assert!(asked[0] > card[0] + card[2] / 4.0, "the question is at the end: {asked:?} in {card:?}");
+    assert!(answered[0] - card[0] < 32.0, "the answer starts at the card's edge: {answered:?} in {card:?}");
+    assert!(asked[1] < answered[1], "in the order they were said");
+}
+
+/// Rust-only: a formula is typeset off the window's thread, so Quick Chat draws a finished answer
+/// again when it is ready, as the main window does.
+#[test]
+fn quick_chat_typesets_the_formulas_of_an_answer() {
+    const TEX: &str = "\\int_0^{7} \\frac{x}{q} \\neq \\sqrt{7}";
+    let mut app = launch_seeded();
+    app.provider
+        .enqueue_tool_scenario(aiden_e2e::ToolScenario {
+            prompt: "Show me a formula".to_owned(),
+            calls: Vec::new(),
+            final_text: format!("Here it is.\n\n$$\n{TEX}\n$$\n\nThat is all."),
+        })
+        .expect("a scripted reply");
+    open_quick_chat(&mut app);
+    fill_and_enter(&mut app, "Show me a formula");
+    app.wait_until("the typeset formula", |app| {
+        app.quick_chat.elements().iter().any(|e| e.role == "img" && e.label.as_deref() == Some(TEX))
+    });
+}
+
+/// Rust-only: Quick Chat's mic is the main window's recorder. The words go into the box that
+/// asked for them, and the main window's box stays as it was.
+#[test]
+fn words_spoken_into_quick_chat_stay_in_quick_chat() {
+    let (base_url, seen) = crate::voice_dictation::transcription_server("call the plumber");
+    aiden_desktop::providers::services::install_memory_keyring_for_test();
+    let options = Options::default().with_workspace("Aiden E2E workspace").with_env("OPENAI_API_KEY", "sk-test-voice");
+    let mut app = AppHarness::launch(options);
+    app.finish_lm_studio_onboarding();
+    crate::voice_dictation::route_openai_to(&mut app, &base_url);
+    app.h.update(|s, _| {
+        s.services
+            .settings
+            .set(&aiden_json::json!({ "voiceProvider": "openai", "voiceModel": "gpt-4o-mini-transcribe" }))
+            .expect("settings saved");
+    });
+    open_quick_chat(&mut app);
+    app.quick_chat.focus(INPUT_KEY);
+    app.quick_chat.type_text("Remind me:");
+    app.quick_chat.click(VOICE_BTN_KEY);
+    app.wait_until("Quick Chat listens", |app| {
+        app.quick_chat.by_key(VOICE_BTN_KEY).is_some_and(|mic| mic.name() == Some("Stop voice input"))
+    });
+    assert!(app.button("Stop recording").is_none(), "the main window's mic is not the one that listens");
+    for _ in 0..20 {
+        app.pump();
+    }
+    app.quick_chat.click(VOICE_BTN_KEY);
+    app.wait_until("the words", |app| app.quick_chat.state().state.input.text.contains("call the plumber"));
+    assert!(!seen.lock().unwrap().is_empty(), "the recording was sent");
+    assert_eq!(app.quick_chat.state().state.input.text, "Remind me: call the plumber");
+    assert_eq!(app.state().composer.edit.text, "", "the main message box is untouched");
+    app.wait_until("the mic rests", |app| {
+        app.quick_chat.by_key(VOICE_BTN_KEY).is_some_and(|mic| mic.name() == Some("Voice input"))
+    });
 }

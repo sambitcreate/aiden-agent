@@ -22,6 +22,7 @@ use crate::turns::rollback::TurnPlace;
 
 mod open;
 pub(crate) use open::OpenedTranscripts;
+pub(crate) use open::transcript_messages;
 mod pressure;
 pub(crate) use pressure::PricedContext;
 
@@ -614,6 +615,10 @@ impl TranscriptHost for App {
                 != Some(GenerativeUiInlineVisuals::Off),
         }
     }
+    /// The chat is one pane beside the sidebar: `view::root` draws these over the window.
+    fn draws_window_dialogs(&self) -> bool {
+        true
+    }
     fn markdown_theme(&self) -> MarkdownTheme {
         MarkdownTheme::new(&self.applied, self.applied.reduce_motion)
     }
@@ -666,32 +671,78 @@ impl TranscriptHost for App {
         )
     }
     fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
-        let cache = std::sync::Arc::clone(&self.shell_cores.image_cache);
-        let previews = std::rc::Rc::clone(&self.shell_cores.svg_previews);
-        let decoding = std::rc::Rc::clone(&self.shell_cores.decoding);
-        std::rc::Rc::new(move |svg: &str| {
-            let image = {
-                let mut map = previews.borrow_mut();
-                if let Some(existing) = map.get(svg) {
-                    existing.clone()
-                } else {
-                    if map.len() >= 64 {
-                        map.clear();
-                    }
-                    let img = cache.svg(svg.as_bytes().to_vec(), 512.0, 2.0);
-                    map.insert(svg.to_owned(), img.clone());
-                    img
-                }
-            };
-            if !image.is_ready() {
-                decoding.borrow_mut().push(image);
-                aiden_markdown::SvgDrawing::Pending
-            } else if image.error().is_some() {
-                aiden_markdown::SvgDrawing::Failed
+        let cores = &self.shell_cores;
+        drawn_svg(&cores.image_cache, &cores.svg_previews, &cores.decoding)
+    }
+}
+
+/// Draws the SVG blocks of a reply. `previews` keeps the ones drawn, and a drawing still being
+/// made waits in `decoding`.
+pub(crate) fn drawn_svg(
+    cache: &std::sync::Arc<rune::ImageCache>,
+    previews: &std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, rune::Image>>>,
+    decoding: &std::rc::Rc<std::cell::RefCell<Vec<rune::Image>>>,
+) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
+    let cache = std::sync::Arc::clone(cache);
+    let previews = std::rc::Rc::clone(previews);
+    let decoding = std::rc::Rc::clone(decoding);
+    std::rc::Rc::new(move |svg: &str| {
+        let image = {
+            let mut map = previews.borrow_mut();
+            if let Some(existing) = map.get(svg) {
+                existing.clone()
             } else {
-                aiden_markdown::SvgDrawing::Ready(image)
+                if map.len() >= 64 {
+                    map.clear();
+                }
+                let img = cache.svg(svg.as_bytes().to_vec(), 512.0, 2.0);
+                map.insert(svg.to_owned(), img.clone());
+                img
             }
-        })
+        };
+        if !image.is_ready() {
+            decoding.borrow_mut().push(image);
+            aiden_markdown::SvgDrawing::Pending
+        } else if image.error().is_some() {
+            aiden_markdown::SvgDrawing::Failed
+        } else {
+            aiden_markdown::SvgDrawing::Ready(image)
+        }
+    })
+}
+
+/// The picture of an image attachment, from its own bytes or from the chat it is saved in.
+pub(crate) fn stored_attachment_image(
+    chats: &aiden_chats::ChatStore,
+    cache: &rune::ImageCache,
+    attachment: &aiden_protocol::Attachment,
+) -> Option<rune::Image> {
+    if let Some(data) = attachment.data.as_deref() {
+        use base64::Engine as _;
+        return base64::engine::general_purpose::STANDARD.decode(data).ok().map(|bytes| cache.load(bytes));
+    }
+    let url = attachment.url.as_deref().filter(|url| url.starts_with("aiden-attachment:"))?;
+    let answer = aiden_chats::renderer::handle_chat_attachment_request(
+        chats,
+        &aiden_chats::renderer::AttachmentRequest {
+            method: "GET".to_owned(),
+            url: url.to_owned(),
+            if_none_match: None,
+        },
+    );
+    (answer.status == 200 && !answer.body.is_empty()).then(|| cache.load(answer.body))
+}
+
+/// The Settings choice for work details as the transcript reads it.
+pub(crate) fn work_details_mode(
+    choice: aiden_theme::WorkDetails,
+) -> aiden_transcript_core::work_details::WorkDetailsMode {
+    use aiden_transcript_core::work_details::WorkDetailsMode as Mode;
+    match choice {
+        aiden_theme::WorkDetails::Compact => Mode::Compact,
+        aiden_theme::WorkDetails::Standard => Mode::Standard,
+        aiden_theme::WorkDetails::Detailed => Mode::Detailed,
+        aiden_theme::WorkDetails::Verbose => Mode::Verbose,
     }
 }
 

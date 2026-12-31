@@ -9,11 +9,14 @@ use crate::app::App;
 /// recorded or turned into words for the chat the person left is thrown away, and its box holds
 /// again what it held before.
 pub(crate) fn drop_composer(s: &mut App) {
-    // A Bot's box is not the one that changed chats.
-    let idle = ComposerDictationPhase::Idle;
-    if s.composer_dictation.phase == idle || s.bots_ui.voice_bot.is_some() {
-        return;
+    // A Bot's box, or Quick Chat's, is not the one that changed chats.
+    if s.composer_dictation.phase != ComposerDictationPhase::Idle && super::fills_composer(s) {
+        drop_recording(s);
     }
+}
+
+/// Throws away what is being recorded or turned into words for a composer.
+pub(super) fn drop_recording(s: &mut App) {
     if s.dictation.composer_awaits_recorded_retry() {
         s.dictation.recorded_retry_dialog.close(&mut s.shell.layers);
     }
