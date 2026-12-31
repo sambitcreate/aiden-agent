@@ -1,5 +1,6 @@
 //! port-of: renderer/components/devices-panel.test.tsx
 
+use aiden_devices::client::device_tab_key;
 use aiden_devices::shared::devices::{
     DeviceHostInfo, DeviceHostKind, DeviceHostStatus, DeviceKind, DevicePlatform, DevicePlatformAvailability,
     DeviceServiceState, DeviceSettings, DeviceSummary,
@@ -235,16 +236,24 @@ fn an_open_session_for_this_chat_renders_the_viewer_other_chats_see_the_list() {
 fn each_device_tab_shows_its_own_session_and_no_selection_shows_the_picker() {
     let mut state = ready(vec![iphone(), ipad()]);
     state.sessions = vec![session(CHAT, "local", "UDID-1"), session(CHAT, "local", "UDID-2")];
-    let mut host = TestHost::with_state(state);
-    host.ui.workspace.update_tabs(CHAT, |tabs| tabs.open_picker());
-    let mut page = Page::panel(host);
+    let mut page = Page::panel(TestHost::with_state(state));
     let shown = |page: &Page| page.at("devices-viewer").map(|viewer| viewer.name);
-    page.click("device-tab-local-UDID-2");
+    // The tabs stand in the window's own strip; the panel gets the chosen one.
+    let choose = |page: &mut Page, device: Option<&str>| {
+        let tab = device.map(|id| device_tab_key("local", id));
+        page.update(|host| {
+            host.ui.selected_session = device.map(|id| ("local".to_owned(), id.to_owned()));
+            host.ui.workspace.update_tabs(CHAT, |tabs| match tab {
+                Some(tab) => tabs.select(&tab),
+                None => tabs.open_picker(),
+            });
+        });
+    };
+    choose(&mut page, Some("UDID-2"));
     assert_eq!(shown(&page).as_deref(), Some("iPad Air"));
-    assert!(page.control("tab", "iPad Air").is("selected"));
-    page.click("device-tab-local-UDID-1");
+    choose(&mut page, Some("UDID-1"));
     assert_eq!(shown(&page).as_deref(), Some("iPhone 17 Pro"));
-    page.click("device-tab-picker");
+    choose(&mut page, None);
     assert_eq!(shown(&page), None);
     assert!(page.has("Boot and open iPad Air"));
     // A tab whose session already ended falls back to the picker rather than another device.

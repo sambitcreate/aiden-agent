@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: Review with one file's changes open.",
+  "story": "review-diff",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Changes')"
+    },
+    {
+      "click": "button:has-text('app.ts')"
+    }
+  ]
+}

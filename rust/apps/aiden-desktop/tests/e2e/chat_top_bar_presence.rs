@@ -8,6 +8,7 @@ use aiden_chats::NewChat;
 use aiden_core::Platform;
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_composer::ComposerHost;
 use aiden_json::Value;
 use aiden_shell::host::TopBarToolTab;
 use aiden_shell::top_bar::{TERMINAL_TOGGLE_KEY, TOOLS_MENU_KEY, tool_button_key};
@@ -36,7 +37,7 @@ fn set_access(app: &mut AppHarness, permission: &str) {
     let ws = workspace_id(app);
     let permission = permission.to_owned();
     app.h.update(move |s, _| s.set_workspace_permission(&ws, &permission));
-    app.pump();
+    app.wait_until("the access to be saved", |a| !ComposerHost::approvals_saving(a.state()));
 }
 
 fn chat_suffix(app: &AppHarness) -> String {
@@ -173,8 +174,8 @@ fn a_chat_switch_mid_slide_shows_the_next_chats_header_at_once() {
 
     // The next chat has access off: Files must not linger while its slide-in runs out.
     let back = first.clone();
+    set_access(&mut app, "none");
     app.h.update(move |s, _| {
-        s.set_workspace_permission(&workspace_id_of(s), "none");
         s.reload_chats();
         s.navigate(Route::Chat { chat_id: back });
     });
@@ -198,8 +199,4 @@ fn a_chat_switch_mid_slide_shows_the_next_chats_header_at_once() {
         "the next chat shows its header at once"
     );
     let _ = third;
-}
-
-fn workspace_id_of(s: &aiden_desktop::app::App) -> String {
-    s.composer_snap.active_workspace_id.clone().expect("active workspace")
 }

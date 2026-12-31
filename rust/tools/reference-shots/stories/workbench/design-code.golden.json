@@ -1,0 +1,22 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the side panel's Code.",
+  "story": "design-code",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": ".react-flow__node-shape"
+    },
+    {
+      "click": "[aria-label='Show side panel']"
+    },
+    {
+      "click": "aside [role=radio]:has-text('Code')"
+    }
+  ]
+}

@@ -79,3 +79,55 @@ fn the_top_bar_takes_clicks_on_a_narrow_canvas() {
     h.click_at(x, y);
     assert_eq!(h.state().panel.open, !open);
 }
+
+/// Beside the open side panel the canvas can be narrower than its actions. They run over the
+/// panel's edge then, so its own button still closes it (`StudioCanvas` floats them).
+#[test]
+fn the_side_panel_closes_from_its_button_however_narrow_the_canvas_is() {
+    for width in [590.0_f32, 420.0] {
+        let ipc = default_backend().shared();
+        let mut shell = DesignCanvasShell::new("ws-1", "chat-1", true, ipc.clone(), BTreeMap::new());
+        shell.panel.open = true;
+        let mut h = Harness::mount(
+            ShellTestHost { shell, ipc },
+            |host, _| {
+                let (pal, ty, motion) = test_theme(false);
+                design_canvas_view_with(host, &pal, &ty, &motion)
+            },
+            (width, 800.0),
+            false,
+        );
+        h.update(|s, _| s.set_view_size((f64::from(width) - 352.0, 800.0)));
+        let button = h.by_role("button", "Hide side panel").expect("the panel button");
+        assert!(h.hittable(&button), "{width}: {:?}", button.info.rect);
+        let (x, y) = center(&h, button.key());
+        h.click_at(x, y);
+        assert!(!h.state().panel.open, "{width}");
+    }
+}
+
+/// The pane narrows at once when the side panel opens, and its tools with it: a bar that slid over
+/// the panel would take the first press meant for one of its tabs.
+#[test]
+fn the_tools_stand_beside_the_side_panel_from_its_first_frame() {
+    let ipc = default_backend().shared();
+    let shell = DesignCanvasShell::new("ws-1", "chat-1", true, ipc.clone(), BTreeMap::new());
+    let mut h = Harness::mount(
+        ShellTestHost { shell, ipc },
+        |host, _| {
+            let (pal, ty, motion) = test_theme(false);
+            design_canvas_view_with(host, &pal, &ty, &motion)
+        },
+        (900.0, 800.0),
+        true,
+    );
+    h.settle();
+    let button = h.by_role("button", "Show side panel").expect("the panel button");
+    h.click_node(&button);
+    h.advance(16.0);
+    let opening = h.by_role("toolbar", "Canvas view").expect("the actions").info.rect;
+    let tab = h.by_role("radio", "Tweaks").expect("the panel's tab");
+    assert!(h.hittable(&tab), "{:?} under {opening:?}", tab.info.rect);
+    h.settle();
+    assert_eq!(h.by_role("toolbar", "Canvas view").expect("the actions").info.rect, opening);
+}

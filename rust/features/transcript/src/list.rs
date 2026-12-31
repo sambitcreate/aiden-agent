@@ -1228,8 +1228,9 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 Some(RowSlot::Message { index, key }) => {
                     let build = || {
                         let find = row_painter(h, key, &theme.pal);
-                        let row =
-                            settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_first_user());
+                        let row = aiden_markdown::math::collect(key, || {
+                            settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_first_user())
+                        });
                         row_heights::marked(h, *index, key, row).animated_changes()
                     };
                     // A settled row reuses its subtree while nothing it reads changes; a row

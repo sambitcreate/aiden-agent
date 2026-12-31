@@ -298,6 +298,12 @@ fn the_chips(app: &mut AppHarness, id: &str) {
     app.click_button("Add to chat: 13px padding");
     app.wait_until("one chip", |a| chips(a).len() == 1);
     assert!(chips(app)[0].starts_with("Consistency: 1 value, 0 drifts"), "{:?}", chips(app));
+    // The message box grows for its chip; Playwright's click waits until its target stands still.
+    let before = std::cell::Cell::new([0.0; 4]);
+    app.wait_until("the message box at rest", move |a| {
+        let now = a.role("list", CHIPS).expect("the chips").info.rect;
+        before.replace(now) == now
+    });
     let list = app.role("list", CHIPS).expect("the chips").info.path;
     let remove =
         app.within(&list, "button").into_iter().find(|b| b.name().is_some_and(|n| n.starts_with("Remove Consistency")));

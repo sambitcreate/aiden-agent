@@ -604,6 +604,14 @@ Captures pin the page timezone to UTC (the Rust goldens use a fixed UTC clock) a
 Chromium through `lib/chromium-classic-scrollbars.sh` (`-AppleShowScrollBars Always`; Playwright
 rejects non-flag `args`), so scrollbar gutters do not depend on the host's settings.
 
+The `workbench` shard shows the workbench beside a chat (launcher, Review, Files, Browser, Terminal,
+Context, Subagents, Devices, Artifacts), Quick View, the design canvas and Images, as the whole
+v0.75.0 app draws them over stubbed answers. Its stories have no golden: `apps/aiden-desktop/tests/e2e/look_workbench/mod.rs`
+puts the running Rust app in the same states and, with `AIDEN_SNAP_DIR` set, writes
+`<state>-<light|dark>.png` for a person to compare with the React picture. A fixture may name another
+with `extends` and give only what differs. Main's browser menus and its Browser settings open from
+native menus, so there is no React picture of them.
+
 #### 3.6.1a Reviewed differences from the React references
 
 `golden::assert_story` compares every story with React first, at the limits of section 3.3 (they are

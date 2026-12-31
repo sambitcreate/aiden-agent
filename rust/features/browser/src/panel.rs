@@ -11,15 +11,19 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::Motion;
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::controls::progress;
+use aiden_ui::components::field::Focus;
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{
-    Align, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, PointerEvent, SurfaceFit, Tx, WheelEvent, col, el,
-    icon, row, text, text_input,
+    Align, Color, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, PointerEvent, SurfaceFit, Tx, WheelEvent, col,
+    el, icon, row, text, text_input,
 };
 
 use crate::host::{BrowserHost, BrowserPanelCommand, BrowserPanelVariant, browser_hold_notice};
 use crate::more_menu::browser_more_menu;
+use crate::start_page::{browser_empty_state, note_style};
 
 /// Key for the address bar (`aria-label="Search or enter URL"`).
 pub const BROWSER_ADDRESS_KEY: &str = "browser-address-input";
@@ -69,7 +73,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         tab.is_some_and(|tb| !tb.url.is_empty() && tb.url != "about:blank" && tb.error.is_none() && !tb.crashed);
     let grab_active = !bot && tab.is_some_and(|tb| tb.grabbing == Some(true));
 
-    let mut panel = col().key("browser-panel").w_full().h_full().min_h(0.0).fill(p.window_base);
+    let mut panel = col().key("browser-panel").w_full().h_full().min_h(0.0).fill(p.popover);
     // Select listboxes (Radix portals them out): mounted after the content, at the panel root.
     let mut popups: Vec<El> = Vec::new();
     let ui_state = host.browser_ui();
@@ -99,7 +103,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
 
     // 1. Internal tab strip row (tabs hidden when integrated into the shared Environment strip,
     // while keeping "New browser tab" and profile picker accessible).
-    let mut tab_strip = row().key("browser-tab-strip").w_full().items_center().gap(4.0).px(8.0).py(4.0);
+    let mut tab_strip = row().key("browser-tab-strip").w_full().h(40.0).items_center().gap(5.0).px(9.0);
 
     if !integrated || tab.is_some_and(|tb| tb.floating) {
         let mut tablist = row()
@@ -107,7 +111,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
             .role("tablist")
             .label("Browser tabs")
             .items_center()
-            .gap(4.0)
+            .gap(3.0)
             .grow(1.0)
             .shrink()
             .min_w(0.0)
@@ -123,13 +127,15 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                 let mut tab_wrap = row()
                     .key(format!("browser-tab-{}", item.id))
                     .items_center()
-                    .gap(2.0)
-                    .min_w(0.0)
+                    .min_w(104.0)
+                    .max_w(220.0)
+                    .grow(1.0)
                     .shrink()
                     .radius(RADII.control)
-                    .fill(if selected { p.list_hover } else { rune::Color::TRANSPARENT })
-                    .px(6.0)
-                    .h(26.0)
+                    .fill(if selected { p.control } else { rune::Color::TRANSPARENT })
+                    .pl(2.0)
+                    .pr(4.0)
+                    .h(29.0)
                     .child(
                         row()
                             .key(format!("browser-tab-btn-{}", item.id))
@@ -145,7 +151,12 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                             // when it has none or it failed to load.
                             .items_center()
                             .gap(7.0)
+                            .h_full()
+                            .px(6.0)
+                            .button_shape()
+                            .hover_fill(p.list_hover)
                             .min_w(0.0)
+                            .grow(1.0)
                             .shrink()
                             .child(match item.favicon.as_deref().and_then(|url| host.browser_favicon(url)) {
                                 Some(image) => el()
@@ -156,7 +167,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                                     .size(15.0, 15.0),
                                 None => icon(&lucide::GLOBE, 15.0).color(p.text2),
                             })
-                            .child(text(title.to_owned()).font(t.small).color(p.text).min_w(0.0).truncate()),
+                            .child(text(title.to_owned()).font(t.button).color(p.text).min_w(0.0).truncate()),
                     );
                 if item.audible || item.muted {
                     tab_wrap = tab_wrap.child(
@@ -266,7 +277,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         .role("group")
         .label("Browser navigation")
         .items_center()
-        .gap(2.0)
+        .gap(1.0)
         .child(
             Button::<H>::new("browser-back-btn", "Back")
                 .variant(Variant::Transparent)
@@ -330,21 +341,21 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         );
 
     let addr_tab_id = active_tab_id.clone();
-    let address_input = text_input(&ui.address, t.small)
+    let address_input = text_input(&ui.address, t.button)
         .key(BROWSER_ADDRESS_KEY)
         .role("textbox")
         .label("Search or enter URL")
         .single_line()
-        .placeholder("Search or enter URL", p.text3)
+        .placeholder("Search or enter URL", p.text2)
         .caret(p.text, p.list_selection)
         .grow(1.0)
         .min_w(0.0)
-        .h(28.0)
-        .px(10.0)
-        .py(5.0)
+        .h(30.0)
+        .px(8.0)
+        .py(4.0)
         .radius(RADII.control)
         .fill(p.input)
-        .border(1.0, p.border_field)
+        .hover_fill(if ui.address_focused { p.input } else { p.list_hover })
         .color(p.text)
         .on_edit(|h: &mut H| {
             h.browser_ui_mut().address_focused = true;
@@ -374,10 +385,10 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
     let mut chrome = row()
         .key("browser-chrome")
         .w_full()
+        .h(41.0)
         .items_center()
-        .gap(4.0)
-        .px(8.0)
-        .py(4.0)
+        .gap(5.0)
+        .px(9.0)
         .child(nav_group)
         .child(address_input);
 
@@ -385,11 +396,12 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         let grab_tab_id = active_tab_id.clone();
         chrome = chrome.child(
             Button::<H>::new("browser-grab-btn", if grab_active { "Stop grabbing" } else { "Grab element" })
-                .variant(if grab_active { Variant::Muted } else { Variant::Transparent })
+                .variant(Variant::Transparent)
                 .size(Size::Small)
-                .icon(&lucide::MOUSE_POINTER_CLICK)
+                .icon(&lucide::MOUSE_POINTER_2)
                 .icon_only()
                 .pressed(grab_active)
+                .tint(if grab_active { p.accent_text } else { p.text })
                 .disabled(!ready)
                 .reduced(reduced)
                 .on_press(move |h: &mut H, tx: &mut Tx| {
@@ -400,7 +412,9 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                         );
                     }
                 })
-                .build(&p, &t),
+                .build(&p, &t)
+                .fill(if grab_active { p.list_selection } else { rune::Color::TRANSPARENT })
+                .help("Grab element"),
         );
         let ann_tab_id = active_tab_id.clone();
         chrome = chrome.child(
@@ -420,7 +434,8 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                     h.on_browser_command(BrowserPanelCommand::Annotate { tab_id: tab_id.clone(), enabled: true }, tx);
                 }
             })
-            .build(&p, &t),
+            .build(&p, &t)
+            .help("Annotate"),
         );
     }
 
@@ -470,18 +485,23 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                 true
             }),
     );
-    panel = panel.child(chrome);
+    panel = panel.child(chrome).child(el().w_full().h(1.0).fill(p.separator));
+    if loading {
+        panel = panel.child(progress("browser-loading", "Loading page", None, &p).h(2.0));
+    }
 
     // 3. Optional status strips (device toolbar, grab status, agent status, hold notice, error alert).
     if let Some(tb) = tab
         && tb.viewport.mode == BrowserViewportMode::Responsive
     {
-        panel = panel.child(device_toolbar::<H>(ui, &mut popups, tb, reduced, &p, &t));
+        panel = panel
+            .child(device_toolbar::<H>(ui, &mut popups, tb, reduced, &p, &t))
+            .child(el().w_full().h(1.0).fill(p.separator));
     }
 
     if picker_active {
         panel = panel.child(
-            row().key("browser-picker-status").role("status").w_full().px(10.0).py(6.0).fill(p.control).child(
+            row().key("browser-picker-status").role("status").w_full().px(12.0).py(6.0).fill(p.well).child(
                 text("Select an element or highlighted text. Press Esc to cancel.")
                     .font(t.small)
                     .color(p.text2)
@@ -499,9 +519,9 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .px(10.0)
+                .px(12.0)
                 .py(6.0)
-                .fill(p.control)
+                .fill(p.well)
                 .child(
                     text(
                         "Click an element to grab for chat · ↑↓ parent/child · ⇧Click to add multiple · Esc to cancel",
@@ -535,9 +555,9 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                 .key("browser-agent-status")
                 .role("status")
                 .w_full()
-                .px(10.0)
+                .px(12.0)
                 .py(6.0)
-                .fill(p.control)
+                .fill(p.well)
                 .child(text(format!("{who} is using this browser")).font(t.small).color(p.text2)),
         );
     }
@@ -546,11 +566,10 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         && let Some(tb) = tab
         && let Some(hold) = tb.held_for_person
     {
-        panel = panel.child(
-            row().key("browser-hold-status").role("status").w_full().px(10.0).py(6.0).fill(p.control).child(
+        panel =
+            panel.child(row().key("browser-hold-status").role("status").w_full().px(12.0).py(6.0).fill(p.well).child(
                 text(browser_hold_notice(hold.reason, host.browser_agent_name())).font(t.small).color(p.text2).wrap(),
-            ),
-        );
+            ));
     }
 
     // Before the first state read, or once the page itself shows it, the content area says why.
@@ -569,9 +588,9 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                     .justify_between()
                     .gap(8.0)
                     .px(10.0)
-                    .py(6.0)
+                    .py(5.0)
                     .fill(p.status[1].surface)
-                    .child(text(err.to_owned()).font(t.small).color(p.status[1].ink).wrap().grow(1.0).min_w(0.0))
+                    .child(text(err.to_owned()).font(note_style(&t)).color(p.status[1].ink).wrap().grow(1.0).min_w(0.0))
                     .child(
                         Button::<H>::new("browser-error-dismiss", "Dismiss browser error")
                             .variant(Variant::Transparent)
@@ -600,12 +619,12 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
     }
 
     // 4. Content area: crashed/error, empty/start page, or live CEF sidecar viewport slot.
-    let mut content = col().key("browser-content").w_full().grow(1.0).min_h(0.0).fill(p.well);
+    let mut content = col().key("browser-content").w_full().grow(1.0).min_h(0.0);
     // NOTE O-browser8: `.browser-content[data-responsive="true"] .browser-native-slot { inset: 10px }`
     // and `BrowserViewportResizeHandles` while the responsive page shows (not annotating, not floating).
     let responsive = tab.is_some_and(|tb| tb.viewport.mode == BrowserViewportMode::Responsive);
     if responsive {
-        content = content.padding(10.0);
+        content = content.padding(10.0).fill(p.well);
     }
     let viewport_handles = match tab {
         Some(tb) if responsive && ready && !annotation_open && !tb.floating => {
@@ -624,7 +643,12 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         content = content.child(browser_empty_state::<H>(state, bot, host.browser_agent_name(), reduced, &p, &t));
     } else if annotation_open && let Some(editor) = ui_state.annotation.as_ref() {
         // NOTE O-browser5a2: the editor covers the page (the native view hides while it is open).
-        content = content.child(crate::annotation::annotation_editor::<H>(editor, reduced, &p, &t));
+        content = content.child(crate::annotation::annotation_editor::<H>(
+            &mut crate::annotation::Selects { ui: ui_state, popups: &mut popups, reduced },
+            editor,
+            &p,
+            &t,
+        ));
     } else if let Some(tb) = tab {
         if let Some(surface) = host.browser_surface(&tb.id) {
             content = content.child(browser_live_surface::<H>(&tb.id, surface));
@@ -686,7 +710,11 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
         panel = panel.child(browser_more_menu::<H>(tab, state, bot, ui.more_menu_highlighted, reduced, &p, &t));
     }
     if ui.profile_menu_open && !bot {
-        panel = panel.child(browser_profile_menu::<H>(state, ui.profile_menu_highlighted, reduced, &p, &t));
+        let chosen = tab
+            .map(|tb| tb.profile_id.as_str())
+            .or_else(|| state.map(|s| s.defaults.profile_id.as_str()))
+            .unwrap_or("default");
+        panel = panel.child(browser_profile_menu::<H>(state, chosen, ui.profile_menu_highlighted, reduced, &p, &t));
     }
     // `BrowserSettings` is a Radix Dialog portaled to `<body>`: hosts mount it at window level
     // through [`crate::settings::browser_settings_overlay`], never inside this panel's box.
@@ -752,22 +780,40 @@ fn device_toolbar<H: BrowserHost>(
                       access: fn(&mut H) -> &mut rune::TextEdit,
                       set: fn(&mut H, bool),
                       submit: fn(&mut H, &mut Tx)| {
-        // `Input className="h-7 w-18 px-2"`.
-        aiden_ui::components::field::input_submitting::<H>(
-            key,
-            label,
-            edit,
-            access,
-            "",
-            (!valid, false),
-            aiden_ui::components::field::Focus { focused: ui.settings_focus == Some(key), set },
-            Some(submit),
-            p,
-            t,
-        )
-        .w(72.0)
-        .h(28.0)
-        .px(8.0)
+        // `.browser-device-toolbar input`: 48 by 25, its number in the middle, filled while in use.
+        let focused = ui.settings_focus == Some(key);
+        let fill = if focused {
+            p.input
+        } else if valid {
+            Color::TRANSPARENT
+        } else {
+            p.status(Tone::Red).surface
+        };
+        row()
+            .key(format!("{key}-shell"))
+            .items_center()
+            .w(48.0)
+            .h(25.0)
+            .px(2.0)
+            .radius(RADII.control)
+            .border(1.0, p.border_field)
+            .fill(fill)
+            .focus_within_flat()
+            .child(
+                Focus { focused, set }
+                    .attach(text_input(edit, t.small))
+                    .key(key)
+                    .label(label.to_owned())
+                    .single_line()
+                    .align(Align::Center)
+                    .caret(p.text, p.list_selection)
+                    .color(p.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .invalid(!valid)
+                    .on_edit(access)
+                    .on_submit(submit),
+            )
     };
     let width = size_field(
         "browser-viewport-width",
@@ -794,11 +840,10 @@ fn device_toolbar<H: BrowserHost>(
         .role("group")
         .label("Browser device toolbar")
         .w_full()
+        .h(34.0)
         .items_center()
-        .gap(6.0)
-        .px(10.0)
-        .py(4.0)
-        .fill(p.control)
+        .gap(3.0)
+        .px(7.0)
         .child(preset)
         .child(width)
         .child(text("×").font(t.small).color(p.text2))
@@ -909,153 +954,9 @@ fn commit_viewport_size<H: BrowserHost>(h: &mut H, dimension: aiden_browser::ui_
     }
 }
 
-fn browser_empty_state<H: BrowserHost>(
-    state: Option<&BrowserState>,
-    bot: bool,
-    agent_name: Option<&str>,
-    reduced: bool,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let Some(st) = state else {
-        return col()
-            .w_full()
-            .grow(1.0)
-            .items_center()
-            .justify_center()
-            .padding(24.0)
-            .child(text("Opening browser…").role("status").font(t.small).color(p.text2));
-    };
-
-    if bot {
-        let who = agent_name.unwrap_or("The Bot");
-        return col()
-            .w_full()
-            .grow(1.0)
-            .items_center()
-            .justify_center()
-            .padding(24.0)
-            .gap(6.0)
-            .child(icon(&lucide::GLOBE, 24.0).color(p.text3))
-            .child(text("No page open").font(t.strong).color(p.text))
-            .child(
-                text(format!("{who} opens pages here, with its own sign-ins. You can also enter a URL above."))
-                    .font(t.small)
-                    .color(p.text2)
-                    .wrap(),
-            );
-    }
-
-    if st.history.is_empty() && st.servers.is_empty() {
-        return col()
-            .w_full()
-            .grow(1.0)
-            .items_center()
-            .justify_center()
-            .padding(24.0)
-            .gap(6.0)
-            .child(icon(&lucide::GLOBE, 24.0).color(p.text3))
-            .child(text("No page open").font(t.strong).color(p.text))
-            .child(
-                text("Enter a URL above, or run a dev server in your workspace. Local servers appear here automatically.")
-                    .font(t.small)
-                    .color(p.text2)
-                    .wrap(),
-            );
-    }
-
-    let mut page = col().w_full().grow(1.0).padding(16.0).gap(16.0);
-    if !st.history.is_empty() {
-        let mut list = col().w_full().gap(4.0).child(text("Recently used").font(t.small_strong).color(p.text2));
-        for entry in st.history.iter().take(10) {
-            let url_open = entry.url.clone();
-            let url_rm = entry.url.clone();
-            let display = if entry.title.is_empty() { entry.url.clone() } else { entry.title.clone() };
-            list = list.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .fill(p.control)
-                    .child(
-                        col()
-                            .role("button")
-                            .label(display.clone())
-                            .focusable(true)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .on_press(move |h: &mut H, tx: &mut Tx| {
-                                h.on_browser_command(
-                                    BrowserPanelCommand::Create { url: Some(url_open.clone()), profile_id: None },
-                                    tx,
-                                );
-                            })
-                            .child(text(display.clone()).font(t.small).color(p.text).truncate())
-                            .child(text(entry.url.clone()).font(t.mini).color(p.text3).truncate()),
-                    )
-                    .child(
-                        Button::<H>::new(
-                            format!("browser-hist-rm-{}", entry.url),
-                            format!("Remove {display} from history"),
-                        )
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .icon(&lucide::X)
-                        .icon_only()
-                        .reduced(reduced)
-                        .on_press(move |h: &mut H, tx: &mut Tx| {
-                            h.on_browser_command(BrowserPanelCommand::HistoryRemove { url: url_rm.clone() }, tx);
-                        })
-                        .build(p, t),
-                    ),
-            );
-        }
-        page = page.child(list);
-    }
-
-    if !st.servers.is_empty() {
-        let mut list = col().w_full().gap(4.0).child(text("Local servers").font(t.small_strong).color(p.text2));
-        for srv in &st.servers {
-            let url_open = srv.url.clone();
-            list = list.child(
-                row()
-                    .role("button")
-                    .label(srv.label.clone())
-                    .focusable(true)
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .px(8.0)
-                    .py(6.0)
-                    .button_shape()
-                    .fill(p.control)
-                    .on_press(move |h: &mut H, tx: &mut Tx| {
-                        h.on_browser_command(
-                            BrowserPanelCommand::Create { url: Some(url_open.clone()), profile_id: None },
-                            tx,
-                        );
-                    })
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(text(srv.label.clone()).font(t.small).color(p.text).truncate())
-                            .child(text(srv.url.clone()).font(t.mini).color(p.text3).truncate()),
-                    ),
-            );
-        }
-        page = page.child(list);
-    }
-
-    page
-}
-
 fn browser_profile_menu<H: BrowserHost>(
     state: Option<&BrowserState>,
+    chosen: &str,
     highlighted: Option<usize>,
     reduced: bool,
     p: &Pal,
@@ -1064,7 +965,11 @@ fn browser_profile_menu<H: BrowserHost>(
     let mut entries = vec![MenuEntry::Label("Open a new tab in".to_owned())];
     if let Some(st) = state {
         for profile in &st.profiles {
-            entries.push(MenuEntry::Item(MenuItem::new(&format!("profile:{}", profile.id), &profile.name)));
+            entries.push(MenuEntry::Checkbox {
+                item: MenuItem::new(&format!("profile:{}", profile.id), &profile.name),
+                checked: profile.id == chosen,
+                sublabel: None,
+            });
         }
     }
     entries.push(MenuEntry::Separator);

@@ -1011,7 +1011,7 @@ impl TerminalHost for App {
 
     fn terminal_new_tab(&mut self, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
-        if let Err(error) = self.terminal.admit_session() {
+        if let Err(error) = workspaces::admit_shell(self, &ctx.workspace_id) {
             self.toast_error_now(&error, None);
             return;
         }
@@ -1052,7 +1052,7 @@ impl TerminalHost for App {
 
     fn terminal_split(&mut self, direction: SplitDirection, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
-        if let Err(error) = self.terminal.admit_session() {
+        if let Err(error) = workspaces::admit_shell(self, &ctx.workspace_id) {
             self.toast_error_now(&error, None);
             return;
         }

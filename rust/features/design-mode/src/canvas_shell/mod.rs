@@ -11,6 +11,7 @@ pub mod design_view;
 pub mod drawing;
 pub mod drawn_nodes;
 pub mod format_bar;
+pub mod frame_resize;
 pub mod images;
 pub mod ipc;
 pub mod live_feedback;

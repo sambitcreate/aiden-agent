@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use aiden_desktop::app_controls::{AppControlsHandlers, ColorDraft, app_controls_view};
+use aiden_desktop::app_controls::{AppControlsHandlers, AppControlsShown, ColorDraft, app_controls_view};
 use aiden_json::Value;
 use aiden_rune_test::Harness;
 use aiden_settings_service::app_controls_service::{AppControlRow, AppControlSnapshot};
@@ -13,6 +13,7 @@ use rune::{Cx, El, col};
 struct Card {
     rows: Vec<AppControlRow>,
     changes: Vec<(String, Value)>,
+    saving: Option<&'static str>,
     draft: ColorDraft,
 }
 
@@ -53,7 +54,8 @@ fn view(card: &Card, _: &mut Cx<Card>) -> El {
     let (p, t): (&Pal, &Type) = (&look.p, &look.t);
     let snapshot =
         AppControlSnapshot { title: "Memory", target: "This Mac".to_owned(), policy: "safe", rows: card.rows.clone() };
-    col().w_full().child(app_controls_view("card", &snapshot, None, &card.draft, &handlers, p, t))
+    let shown = AppControlsShown { open_select: None, saving: card.saving, draft: &card.draft };
+    col().w_full().child(app_controls_view("card", &snapshot, &shown, &handlers, p, t))
 }
 
 /// ts: host catalog renders accessible real switches and preserves scope and disabled state without effects
@@ -73,6 +75,18 @@ fn the_catalog_renders_real_switches_with_scope_and_disabled_state() {
     assert_eq!(h.state().changes, []);
     h.click_node(&switches[0]);
     assert_eq!(h.state().changes, [("memory.enabled".to_owned(), Value::from(true))]);
+}
+
+/// main disables every row and Refresh while one is saved (app-controls-panel.tsx:110-141).
+#[test]
+fn no_row_changes_while_one_is_being_saved() {
+    let card = Card { rows: memory(), saving: Some("memory.workspace"), ..Card::default() };
+    let mut h = Harness::mount(card, view, (640.0, 400.0), false);
+    for switch in h.all_by_role("switch") {
+        assert!(switch.info.disabled, "{switch:?}");
+        h.click_node(&switch);
+    }
+    assert_eq!(h.state().changes, []);
 }
 
 /// main's color row saves when the person is done with it, not at every step

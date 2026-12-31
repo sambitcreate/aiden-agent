@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the editor's History tab.",
+  "story": "images-history",
+  "path": "/images/aaaaaaaa-1111-4111-8111-111111111111",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('History')"
+    }
+  ]
+}

@@ -10,8 +10,11 @@ use aiden_composer_core::context_pressure::{
 use aiden_json::Value;
 use aiden_protocol::{ChatMessage, ChatRole};
 use aiden_theme::generated::RADII;
+use aiden_ui::components::text::{BadgeColor, badge_colors};
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{Color, El, col, el, row, text};
+
+use super::context_breakdown::chart_color;
 
 /// Aggregated durable usage across saved assistant messages (`recordedChatUsage`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,6 +137,20 @@ pub struct ChatContextDetails {
     pub compacting: bool,
 }
 
+/// What the page around [`chat_context_panel`] adds to the chat's own figures.
+pub struct ContextPanelOptions<H> {
+    /// The width the panel is drawn in: its two halves stand side by side from 760 points.
+    pub width: f32,
+    /// The time now, for the prompt cache's countdown.
+    pub now_ms: Option<f64>,
+    /// "MCP tools by server" is unfolded.
+    pub deferred_open: bool,
+    pub on_toggle_deferred: Option<fn(&mut H, &mut rune::Tx)>,
+    /// `new Date(at).toLocaleString()` in this computer's time zone.
+    pub date_time: fn(f64) -> String,
+}
+
+/// `Chip`: a grey badge in secondary ink, after its provider's mark when it has one.
 fn chip(key: &str, label: &str, icon_slug: Option<&'static str>, p: &Pal, t: &Type) -> El {
     let mut chip = row().key(key).items_center().gap(4.0).px(8.0).py(2.0).radius(RADII.pill).fill(p.control);
     if let Some(slug) = icon_slug {
@@ -147,14 +164,19 @@ fn chip(key: &str, label: &str, icon_slug: Option<&'static str>, p: &Pal, t: &Ty
 }
 
 /// Renders the `ChatContextPanel` (`renderer/components/chat-context-panel.tsx`).
-pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Type) -> El {
+pub fn chat_context_panel<H: 'static>(
+    details: Option<&ChatContextDetails>,
+    options: &ContextPanelOptions<H>,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let Some(details) = details else {
         return col()
             .key("chat-context-panel")
             .role("region")
             .label("Chat context details")
             .w_full()
-            .padding(16.0)
+            .padding(24.0)
             .child(text("Send a message to inspect this chat’s context.").font(t.small).color(p.text2).wrap());
     };
 
@@ -171,31 +193,39 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
     };
 
     // Next request section
-    let mut next_section = col()
-        .key("context-next-request")
-        .w_full()
-        .padding(16.0)
-        .gap(10.0)
-        .radius(RADII.card)
-        .fill(p.well)
-        .child(text("Next request").font(t.large_plain).color(p.text));
+    let updated = details.pressure.as_ref().map(|pr| {
+        let at = (options.date_time)(pr.computed_at);
+        let time = at.split_once(", ").map_or(at.as_str(), |(_, time)| time);
+        text(format!("Updated {time}")).key("context-updated").font(t.small).color(p.text3)
+    });
+    let mut next_section = card("context-next-request", p).child(
+        row()
+            .w_full()
+            .items_baseline()
+            .justify_between()
+            .gap(12.0)
+            .mb(16.0)
+            .child(text("Next request").font(t.large_plain).color(p.text))
+            .children(updated),
+    );
     if let Some(pr) = &details.pressure {
         let source_note = if pr.source == ContextPressureSource::ProviderAnchored {
             "Anchored to provider-reported usage; the breakdown is estimated."
         } else {
             "Estimated from the next request, including your draft."
         };
-        let breakdown = super::context_breakdown::context_breakdown_view::<()>(
+        let breakdown = super::context_breakdown::context_breakdown_view::<H>(
             pr,
             details.compacting,
             super::context_breakdown::ContextBreakdownLayout::Panel,
-            None,
-            false,
-            None,
+            options.now_ms,
+            options.deferred_open,
+            options.on_toggle_deferred,
             p,
             t,
         );
-        next_section = next_section.child(breakdown).child(text(source_note).font(t.mini).color(p.text3).wrap());
+        next_section =
+            next_section.child(breakdown).child(text(source_note).font(t.mini).color(p.text3).wrap().mt(12.0));
     } else {
         next_section = next_section.child(text("Context projection is unavailable.").font(t.small).color(p.text2));
     }
@@ -210,15 +240,16 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
     let provider_label = if details.provider_label.is_empty() { "Unknown provider" } else { &details.provider_label };
     let model_label = if details.model_label.is_empty() { "Unknown model" } else { &details.model_label };
     let title = if details.chat_title.is_empty() { "Untitled chat" } else { &details.chat_title };
-    let session_section = col()
-        .key("context-session")
-        .w_full()
-        .padding(16.0)
+    let date = |term: &'static str, at: f64| {
+        col()
+            .gap(2.0)
+            .child(text(term).role("term").font(t.small).color(p.text3))
+            .child(text((options.date_time)(at)).role("definition").font(t.small).color(p.text))
+    };
+    let session_section = card("context-session", p)
         .gap(8.0)
-        .radius(RADII.card)
-        .fill(p.well)
         .child(text("Session").font(t.large_plain).color(p.text))
-        .child(text(title.to_owned()).font(t.large_plain).color(p.text).wrap())
+        .child(text(title.to_owned()).font(t.large_strong).color(p.text).wrap())
         .child(
             row()
                 .w_full()
@@ -237,40 +268,46 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
                     p,
                     t,
                 )),
+        )
+        .child(
+            // `gap-x-8 gap-y-3`.
+            row()
+                .w_full()
+                .flex_wrap()
+                .gaps(12.0, 32.0)
+                .mt(4.0)
+                .child(date("Created", details.created_at))
+                .child(date("Last activity", details.updated_at)),
         );
 
     // Recorded usage section
-    let mut usage_header =
-        row().w_full().justify_between().items_center().child(text("Recorded usage").font(t.large_plain).color(p.text));
+    let mut usage_header = row()
+        .w_full()
+        .justify_between()
+        .items_baseline()
+        .child(text("Recorded usage").font(t.large_plain).color(p.text));
     if reported {
         let req_noun = if usage.requests == 1 { "request" } else { "requests" };
         usage_header = usage_header
             .child(text(format!("{} {req_noun}", format_grouped(usage.requests))).font(t.small).color(p.text3));
     }
-    let mut usage_section = col()
-        .key("context-recorded-usage")
-        .w_full()
-        .padding(16.0)
-        .gap(8.0)
-        .radius(RADII.card)
-        .fill(p.well)
-        .child(usage_header);
+    let mut usage_section = card("context-recorded-usage", p).gap(8.0).child(usage_header);
+    let parts = usage_parts(&usage, p);
 
     if reported {
         let mut headline = row()
             .w_full()
-            .items_center()
+            .items_baseline()
             .gap(8.0)
-            .child(text(format_usage_tokens(usage.total)).key("context-usage-total").font(t.large_strong).color(p.text))
-            .child(text("tokens").font(t.small).color(p.text2));
+            .child(text(format_usage_tokens(usage.total)).key("context-usage-total").font(t.heading1).color(p.text))
+            .child(text("tokens").font(t.regular).color(p.text2));
         if let Some(pct) = cache_percent {
-            headline = headline.child(el().grow(1.0)).child(
-                text(format!("{pct}% from cache")).key("context-usage-cache-badge").font(t.small).color(if pct > 0 {
-                    p.support[0].fill
-                } else {
-                    p.text2
-                }),
-            );
+            // A share is good news only above nothing.
+            let (fill, ink) = if pct > 0 { badge_colors(BadgeColor::Green, p) } else { (p.control, p.text2) };
+            headline =
+                headline.child(el().grow(1.0)).child(row().px(8.0).py(2.0).radius(RADII.pill).fill(fill).child(
+                    text(format!("{pct}% from cache")).key("context-usage-cache-badge").font(t.small).color(ink),
+                ));
         }
         usage_section = usage_section.child(headline);
     }
@@ -284,6 +321,17 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
         );
     }
 
+    if reported && parts.iter().any(|part| part.tokens > 0) {
+        let label: Vec<String> =
+            parts.iter().map(|part| format!("{} {}", part.label, format_grouped(part.tokens))).collect();
+        let mut bar =
+            row().key("context-usage-bar").role("img").label(label.join(", ")).w_full().h(8.0).gap(2.0).mt(4.0);
+        for part in parts.iter().filter(|part| part.tokens > 0) {
+            bar = bar.child(el().h(8.0).w(0.0).min_w(4.0).grow(part.tokens as f32).radius(RADII.pill).fill(part.fill));
+        }
+        usage_section = usage_section.child(bar);
+    }
+
     if !reported {
         let empty_msg = if usage.assistant_messages > 0 {
             "This provider hasn't reported token usage for this chat."
@@ -292,22 +340,30 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
         };
         usage_section = usage_section.child(text(empty_msg).font(t.small).color(p.text2).wrap());
     } else {
-        let dl_row = |term: &str, val: String, muted: bool| {
+        // `dt` with its dot, or indented to where the dots' names start.
+        let dl_row = |term: &str, val: String, dot: Option<Color>, muted: bool| {
+            let mut name = row().items_center().gap(8.0);
+            name = match dot {
+                Some(fill) => name.child(el().w(8.0).h(8.0).radius(RADII.pill).fill(fill)),
+                None => name.pl(16.0),
+            };
             row()
                 .w_full()
                 .justify_between()
-                .gap(12.0)
-                .child(text(term.to_owned()).font(t.small).color(if muted { p.text3 } else { p.text2 }))
+                .gap(16.0)
+                .child(name.child(text(term.to_owned()).font(t.small).color(if muted { p.text3 } else { p.text2 })))
                 .child(text(val).font(t.small).color(if muted { p.text3 } else { p.text }))
         };
+        let mut list = col().w_full().gap(6.0).mt(4.0);
+        for part in &parts {
+            list = list.child(dl_row(part.label, format_grouped(part.tokens), Some(part.fill), false));
+        }
         usage_section = usage_section
-            .child(dl_row("Cache read", format_grouped(usage.cache_read), false))
-            .child(dl_row("Input (excluding cache)", format_grouped(usage.input), false))
-            .child(dl_row("Cache write", format_grouped(usage.cache_write), false))
-            .child(dl_row("Output", format_grouped(usage.output), false))
-            .child(dl_row("Total reported tokens", format_grouped(usage.total), false))
-            .child(dl_row("Reasoning tokens", "Unavailable".to_owned(), true))
-            .child(dl_row("Total cost", "Unavailable".to_owned(), true))
+            .child(
+                list.child(dl_row("Total reported tokens", format_grouped(usage.total), None, false))
+                    .child(dl_row("Reasoning tokens", "Unavailable".to_owned(), None, true))
+                    .child(dl_row("Total cost", "Unavailable".to_owned(), None, true)),
+            )
             .child(
                 text(format!(
                     "Reported by {} of {} saved assistant turns. Repeated requests count each time; live work and subagents are not included.",
@@ -315,17 +371,43 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
                 ))
                 .font(t.mini)
                 .color(p.text3)
-                .wrap(),
+                .wrap()
+                .mt(4.0),
             );
     }
 
-    col()
+    // `@min-[760px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]`.
+    let wide = options.width >= 760.0;
+    let half = |share: f32| if wide { col().w(0.0).min_w(0.0).grow(share) } else { col().w_full() };
+    if wide { row().items_start() } else { col() }
         .key("chat-context-panel")
         .role("region")
         .label("Chat context details")
         .w_full()
-        .gap(12.0)
-        .child(next_section)
-        .child(session_section)
-        .child(usage_section)
+        .gap(16.0)
+        .child(half(1.2).child(next_section))
+        .child(half(1.0).gap(16.0).child(session_section).child(usage_section))
+}
+
+/// A `rounded-card bg-well p-4` section.
+fn card(key: &'static str, p: &Pal) -> El {
+    col().key(key).w_full().padding(16.0).radius(RADII.card).fill(p.well)
+}
+
+/// One of `USAGE_PARTS`: a share of the recorded tokens and its colour.
+struct UsagePart {
+    label: &'static str,
+    tokens: u64,
+    fill: Color,
+}
+
+fn usage_parts(usage: &RecordedChatUsage, p: &Pal) -> [UsagePart; 4] {
+    let input = chart_color(1, p);
+    [
+        // Faded: the same words as the input, only read from the cache.
+        UsagePart { label: "Cache read", tokens: usage.cache_read, fill: input.alpha(input.a * 0.4) },
+        UsagePart { label: "Input (excluding cache)", tokens: usage.input, fill: input },
+        UsagePart { label: "Cache write", tokens: usage.cache_write, fill: chart_color(6, p) },
+        UsagePart { label: "Output", tokens: usage.output, fill: chart_color(5, p) },
+    ]
 }

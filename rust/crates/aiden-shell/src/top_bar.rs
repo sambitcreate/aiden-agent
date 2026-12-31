@@ -266,6 +266,9 @@ fn workspace_tool_buttons<H: ShellHost>(
         r.child(child)
     };
     let mut group = row().key(TOOL_BUTTONS_KEY).items_center().gap(2.0);
+    if let Some(leading) = h.top_bar_leading() {
+        group = group.child(leading);
+    }
     // 1. Quick View toggle (leads the workspace tools).
     let qv_label = if tools.quick_view_open { "Hide Quick View" } else { "Show Quick View" };
     let quick_view = {
@@ -281,8 +284,8 @@ fn workspace_tool_buttons<H: ShellHost>(
                 }
                 ChatTopBarHost::toggle_quick_view(s, tx);
             })
+            .pressed(tools.quick_view_open)
             .build(p, t)
-            .checked(tools.quick_view_open)
             .help(qv_label.to_owned())
     };
     if !tight {
@@ -308,8 +311,8 @@ fn workspace_tool_buttons<H: ShellHost>(
                 }
                 ChatTopBarHost::toggle_terminal(s, tx);
             })
+            .pressed(tools.terminal_open)
             .build(p, t)
-            .checked(tools.terminal_open)
             .help(term_label.to_owned())
             .on_focus_change(move |h: &mut H, focused: bool, _tx| {
                 let ui = h.ui_mut();
@@ -343,8 +346,8 @@ fn workspace_tool_buttons<H: ShellHost>(
                     }
                     ChatTopBarHost::activate_workspace_tool(s, tab, tx);
                 })
+                .pressed(pressed)
                 .build(p, t)
-                .checked(pressed)
                 .help(tab.label().to_owned())
                 .on_focus_change(move |h: &mut H, focused: bool, _tx| {
                     let ui = h.ui_mut();
@@ -401,8 +404,8 @@ fn workspace_tool_buttons<H: ShellHost>(
                 }
                 ChatTopBarHost::toggle_environment(s, tx);
             })
+            .pressed(tools.environment_open)
             .build(p, t)
-            .checked(tools.environment_open)
             .help(env_label.to_owned()),
     );
     group
@@ -575,8 +578,13 @@ fn chat_top_bar_body<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El
             editors_group,
             look,
         ));
-    } else if let Some(group) = editors_group {
-        bar = bar.child(group);
+    } else {
+        if let Some(leading) = h.top_bar_leading() {
+            bar = bar.child(leading);
+        }
+        if let Some(group) = editors_group {
+            bar = bar.child(group);
+        }
     }
     bar
 }

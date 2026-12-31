@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use aiden_chat_orchestration::app_tools::terminal_panel::{TerminalOutput, TerminalSession};
 use aiden_terminal::{LocalPty, TerminalPhase};
 
-use super::{SplitDirection, TerminalState, spawn_ctx_in};
+use super::{SplitDirection, TerminalState, spawn_ctx_in, workspaces};
 use crate::app::App;
 use crate::quick_view::active_workspace_info;
 
@@ -30,7 +30,7 @@ fn describe(pane: &LocalPty) -> TerminalSession {
 /// Starts a shell in `cwd`. The person finds it as one more tab; the tab they use stays in front and
 /// a closed drawer stays closed.
 pub(crate) fn open(s: &mut App, workspace_id: String, cwd: PathBuf) -> Result<TerminalSession, String> {
-    s.terminal.admit_session()?;
+    workspaces::admit_shell(s, &workspace_id)?;
     if active_workspace_info(s).is_some_and(|(id, ..)| id == workspace_id) {
         s.terminal.enter_workspace(&workspace_id);
     }

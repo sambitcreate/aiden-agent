@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the comments waiting to be sent, open.",
+  "story": "design-frames-tray",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('2 comments for Aiden')"
+    }
+  ]
+}

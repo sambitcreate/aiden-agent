@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the Shapes menu.",
+  "story": "design-shapes-menu",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Shapes']"
+    }
+  ]
+}

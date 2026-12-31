@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the image viewer.",
+  "story": "images-viewer",
+  "path": "/images?view=images",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": ".image-library-grid button"
+    }
+  ]
+}

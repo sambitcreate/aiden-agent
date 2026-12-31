@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the Subagents tab without runs.",
+  "story": "subagents-empty",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button:has-text('More tools')"
+    },
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Subagents')"
+    }
+  ]
+}

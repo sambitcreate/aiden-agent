@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the page menu.",
+  "story": "design-page-menu",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label^='Page:']"
+    }
+  ]
+}

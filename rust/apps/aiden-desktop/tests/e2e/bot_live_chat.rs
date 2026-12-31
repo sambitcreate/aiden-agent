@@ -9,6 +9,7 @@ mod computer_use;
 mod connectors;
 mod folder_answer_ends;
 mod folder_answers;
+mod formulas;
 mod hooks;
 mod key_change;
 mod keyring;

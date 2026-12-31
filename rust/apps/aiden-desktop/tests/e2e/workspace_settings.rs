@@ -180,6 +180,7 @@ fn workspace_settings_lists_take_the_keys() {
     app.press("Enter");
     app.pump();
     assert_eq!(options(&app), 0);
+    app.wait_until("the access to be saved", |a| !a.is_disabled("combobox", "Folder access"));
     assert_eq!(workspace_record(&app).get("permission").and_then(Value::as_str), Some("none"));
     app.click_key(ACCESS);
     app.click_role("option", "Work in this folder");

@@ -18,7 +18,7 @@ use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Value};
 use aiden_protocol::GenerationCancellationOrigin;
 
-use super::{GenerationService, Live, QUITTING, lock};
+use super::{GenerationService, Live, QUITTING, WorkspaceRefusalProbe, lock};
 
 /// The Stop a starting turn got: why, and whether the prompt goes back to the composer.
 type EarlyStop = (GenerationCancellationOrigin, bool);
@@ -61,6 +61,19 @@ impl Drop for Preparation<'_> {
 }
 
 impl GenerationService {
+    /// Registers a probe identifying chats currently being deleted (blocks run-input admission).
+    pub fn with_is_chat_deleting(self, probe: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
+        *lock(&self.0.is_chat_deleting) = Some(probe);
+        self
+    }
+
+    /// Registers a probe that answers why no reply may start in a workspace now, given its id
+    /// (`workspaceMutationGate.isChanging`). Every turn asks it, whoever starts it.
+    pub fn with_workspace_refusal(self, probe: WorkspaceRefusalProbe) -> Self {
+        *lock(&self.0.workspace_refusal) = Some(probe);
+        self
+    }
+
     /// Admits `StartTurn` here and prepares the turn on a blocking thread, which answers `reply`.
     pub(super) fn begin_start(
         &self,
@@ -166,6 +179,11 @@ impl GenerationService {
         let persisted = chat.get("workspaceId").and_then(Value::as_str);
         if let Some(requested) = params.extra.get("workspaceId").and_then(Value::as_str) {
             authoritative_chat_workspace_id(persisted, Some(requested)).map_err(refused)?;
+        }
+        // The turn is among the starting ones by now, so a change that begins later finds and stops it.
+        let probe = lock(&self.0.workspace_refusal).clone();
+        if let Some(reason) = probe.zip(persisted).and_then(|(probe, workspace)| probe(workspace)) {
+            return Err(refused(&reason));
         }
         let requested = params.extra.get("mode").and_then(Value::as_str);
         match authoritative_chat_generation_mode(persisted, requested).map_err(refused)?.map(str::to_owned) {

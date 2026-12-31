@@ -113,7 +113,7 @@ pub(super) fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
             let words = col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(tool.label).font(t.button))
+                .child(text(tool.label).font(t.button).color(p.text))
                 .children(reason.map(|reason| text(reason).font(t.mini).color(p.text3).wrap()));
             let shortcut =
                 (tab == EnvironmentTab::Terminal).then(|| terminal_shortcut(s)).filter(|keys| !keys.is_empty());
