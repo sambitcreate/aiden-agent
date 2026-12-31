@@ -203,6 +203,7 @@ const MAX_DECODED_CHARACTERS = 128 * 1024;
 const MAX_WRAPPED_ENCODING_CHARACTERS = Math.ceil((MAX_DECODED_CHARACTERS * 8) / 5);
 const MAX_WRAPPED_ENCODING_CANDIDATES = 2_048;
 const MAX_WRAPPED_CANDIDATE_CHARACTERS = MAX_DECODED_CHARACTERS * 4;
+const MAX_WRAPPED_ALIVE_STEPS = 16_384;
 const ASSIGNMENT_CONFUSABLES: Readonly<Record<string, string>> = {
   Α: "A",
   Β: "B",
@@ -2722,6 +2723,7 @@ function decodeWrappedEncodingPayloads(
   let seenPayloads: Set<string> | undefined;
   let candidateCount = 0;
   let candidateCharacters = 0;
+  let aliveSteps = 0;
   let exhausted = false;
 
   const pushUnique = (decoded: string): void => {
@@ -2901,6 +2903,11 @@ function decodeWrappedEncodingPayloads(
           if (remainingChars > MAX_WRAPPED_ENCODING_CHARACTERS) exhausted = true;
           break;
         }
+        // Bound total surviving inner-loop work even when chunks stay alive
+        // without an encoding marker (for example, 40 KB of `A A ... A 2`).
+        if (++aliveSteps > MAX_WRAPPED_ALIVE_STEPS) {
+          return true;
+        }
         // Whitespace-separated prose routinely looks like a Base32 payload
         // after its spaces are removed (for example, "and report back").
         // Require the minimum payload size plus an encoding marker before
@@ -2908,7 +2915,18 @@ function decodeWrappedEncodingPayloads(
         // pass this gate, while ordinary word sequences remain prose.
         if (compactLen < 16 || !hasMarker) continue;
 
-        let emittedAny = false;
+        // Charge every surviving candidate (including padding-only or partial
+        // decode attempts that do not emit a non-empty payload, such as 40 KB
+        // of `= = =`) against the fail-closed work budgets.
+        candidateCount += 1;
+        candidateCharacters += compactLen;
+        if (
+          candidateCount > MAX_WRAPPED_ENCODING_CANDIDATES ||
+          candidateCharacters > MAX_WRAPPED_CANDIDATE_CHARACTERS
+        ) {
+          return true;
+        }
+
         if (
           wrappedB64State.utf8.alive &&
           wrappedB64State.utf8.len > 0 &&
@@ -2922,7 +2940,6 @@ function decodeWrappedEncodingPayloads(
               wrappedB64State.utf8.hasNonAscii,
             ),
           );
-          emittedAny = true;
         }
         if (
           wrappedHexState.utf8.alive &&
@@ -2938,27 +2955,14 @@ function decodeWrappedEncodingPayloads(
               wrappedHexState.utf8.hasNonAscii,
             ),
           );
-          emittedAny = true;
         }
         const b32StdDecoded = tryEmitBase32Stream(wrappedB32StdState);
         if (b32StdDecoded !== undefined) {
           pushUnique(b32StdDecoded);
-          emittedAny = true;
         }
         const b32HexDecoded = tryEmitBase32Stream(wrappedB32HexState);
         if (b32HexDecoded !== undefined) {
           pushUnique(b32HexDecoded);
-          emittedAny = true;
-        }
-        if (emittedAny) {
-          candidateCount += 1;
-          candidateCharacters += compactLen;
-          if (
-            candidateCount > MAX_WRAPPED_ENCODING_CANDIDATES ||
-            candidateCharacters > MAX_WRAPPED_CANDIDATE_CHARACTERS
-          ) {
-            return true;
-          }
         }
       }
     }

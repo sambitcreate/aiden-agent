@@ -966,3 +966,23 @@ test("adversarial wrapped/split encoded secrets and obfuscated keys remain redac
     `expected 25x60 partial findings < 2000ms CPU, took ${cpuMs.toFixed(1)}ms`,
   );
 });
+
+test("hostile 40 KB wrapped padding and alive-prefix runs fail closed quickly", () => {
+  const hostileRuns = [
+    { name: "40 KB of '= = = ...'", text: "= ".repeat(20_000).trimEnd() },
+    { name: "40 KB of 'A = = = ...'", text: `A ${"= ".repeat(20_000).trimEnd()}` },
+    { name: "40 KB of 'A A ... A 2'", text: `${"A ".repeat(20_000)}2` },
+  ];
+
+  for (const { name, text } of hostileRuns) {
+    const cpuStart = process.cpuUsage();
+    const detected = containsHighConfidenceSecretIncludingEncodings(text);
+    const sanitized = sanitizeSubagentText(text);
+    const elapsed = process.cpuUsage(cpuStart);
+    const cpuMs = (elapsed.user + elapsed.system) / 1000;
+
+    assert.equal(detected, true, `${name} must fail closed`);
+    assert.equal(sanitized, "[REDACTED ENCODED TEXT]", `${name} must redact closed`);
+    assert.ok(cpuMs < 200, `expected ${name} to bail quickly, took ${cpuMs.toFixed(1)}ms CPU`);
+  }
+});
