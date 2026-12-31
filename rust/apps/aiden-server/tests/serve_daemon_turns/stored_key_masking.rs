@@ -110,5 +110,10 @@ async fn a_key_from_a_named_variable_is_masked_until_it_is_no_longer_configured(
     f.server.push_step(reply("New key."));
     turn(&f, "2").await;
     assert!(command_shows(NAMED_KEY));
+    // Joined to text, the variable's value alone is still the secret.
+    save_key(&f, "team-${GATEWAY_PASS}");
+    f.server.push_step(reply("Joined key."));
+    turn(&f, "3").await;
+    assert!(!command_shows(NAMED_KEY));
     f.daemon.stop().await;
 }

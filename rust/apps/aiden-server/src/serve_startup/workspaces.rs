@@ -219,6 +219,8 @@ type WorkspaceStep = Arc<dyn Fn(String) -> BoxFut<'static, Result<(), String>> +
 
 /// What stops in a workspace before it changes, and what comes back after.
 pub(super) struct WorkspaceStops {
+    /// The gate every new reply asks.
+    mutations: Arc<WorkspaceMutationGate>,
     replies: WorkspaceStep,
     schedules: WorkspaceStep,
     resume_schedules: WorkspaceStep,
@@ -228,7 +230,12 @@ impl WorkspaceStops {
     /// Nothing runs: the control command without a server.
     fn none() -> Self {
         let nothing: WorkspaceStep = Arc::new(|_| Box::pin(async { Ok(()) }));
-        Self { replies: Arc::clone(&nothing), schedules: Arc::clone(&nothing), resume_schedules: nothing }
+        Self {
+            mutations: Arc::default(),
+            replies: Arc::clone(&nothing),
+            schedules: Arc::clone(&nothing),
+            resume_schedules: nothing,
+        }
     }
 
     /// The running server's replies, background subagents and scheduled tasks.
@@ -240,6 +247,7 @@ impl WorkspaceStops {
         let (chats, background) = (Arc::clone(chats), background.cloned());
         let (cancelled, resumed) = (Arc::clone(scheduler), Arc::clone(scheduler));
         Self {
+            mutations: Arc::clone(&chats.workspace_changes),
             replies: Arc::new(move |workspace_id| {
                 let (chats, background) = (Arc::clone(&chats), background.clone());
                 Box::pin(async move { stop_replies(&chats, background.as_deref(), &workspace_id).await })
@@ -434,8 +442,8 @@ impl CliWorkspaceRuntime {
     ) -> Self {
         let host = Arc::new(CliWorkspaceHost {
             agent_dir,
+            mutations: Arc::clone(&stops.mutations),
             stops,
-            mutations: Arc::default(),
             operations: Arc::default(),
             listeners: Mutex::default(),
             stderr,

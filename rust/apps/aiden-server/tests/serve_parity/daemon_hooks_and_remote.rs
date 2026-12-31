@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use aiden_agent_core::{CancelSignal, ToolUpdates};
@@ -28,7 +28,7 @@ use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{
     CliRemote, hooks_admin_command, hooks_command, start_cli_hooks, stop_cli_hooks, workspace_admin_command,
 };
-use aiden_tools::seam::ToolCall as SpecToolCall;
+use aiden_tools::seam::{ToolCall as SpecToolCall, ToolError, ToolResult, ToolSpec};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -1877,74 +1877,95 @@ async fn an_active_daemon_model_stream_completes_beyond_the_former_five_minute_w
     srv.close();
 }
 
+/// The reading tools of `folder`. Every look-up of a name tells `entered` and waits for `held`.
+fn tools_that_look_up(folder: &Path, entered: &Arc<Notify>, held: &Arc<Barrier>) -> Vec<ToolSpec> {
+    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let (entered, held) = (Arc::clone(entered), Arc::clone(held));
+    let look_up = Arc::new(move |_: &Path, _: Option<&AbortSignal>| {
+        entered.notify_one();
+        held.wait();
+        Ok(())
+    });
+    cli_workspace_coding_tools_with_precheck(folder, None, true, &env, Some(look_up)).unwrap()
+}
+
+async fn call_tool(
+    tools: &[ToolSpec],
+    name: &str,
+    params: &Value,
+    stop: &AbortSignal,
+) -> Result<ToolResult, ToolError> {
+    let tool = tools.iter().find(|tool| tool.name == name).unwrap().clone();
+    let call = SpecToolCall::new("call", aiden_json::parse(&params.to_string()).unwrap());
+    let stop = stop.clone();
+    tokio::task::spawn_blocking(move || tool.call(&call, Some(&stop))).await.unwrap()
+}
+
+/// Calls the tool, and stops it once its look-up hangs.
+async fn stop_when_it_hangs(
+    tools: &[ToolSpec],
+    name: &str,
+    params: &Value,
+    entered: &Notify,
+) -> Result<ToolResult, ToolError> {
+    let stop = AbortSignal::new();
+    let stopped = async {
+        entered.notified().await;
+        stop.abort();
+    };
+    tokio::join!(call_tool(tools, name, params, &stop), stopped).0
+}
+
+/// rust-only: a name that hangs in the file system keeps back the reads of its own owner until it answers,
+/// and nobody else's (`ownerKey`, main/services/foreground-read-scope.ts:49-64)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_up_that_hangs_fences_only_its_owner() {
+    let tmp = temp_dir();
+    let folders = ["stuck", "other"].map(|name| tmp.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("note.txt"), "Visible note").unwrap();
+    }
+    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let [plain, other] =
+        [&folders[0], &folders[1]].map(|folder| cli_workspace_coding_tools(folder, None, true, &env).unwrap());
+    let (entered, held) = (Arc::new(Notify::new()), Arc::new(Barrier::new(2)));
+    let hanging = tools_that_look_up(&folders[0], &entered, &held);
+    let (note, going) = (json!({ "path": "note.txt" }), AbortSignal::new());
+    assert!(stop_when_it_hangs(&hanging, "read_file", &note, &entered).await.unwrap_err().aborted);
+
+    let refused = call_tool(&plain, "read_file", &note, &going).await.unwrap_err();
+    assert!(refused.message.contains("still stalled"), "{}", refused.message);
+    let read = call_tool(&other, "read_file", &note, &going).await.unwrap();
+    assert!(format!("{read:?}").contains("Visible note"), "{read:?}");
+    held.wait();
+    let read = async {
+        while call_tool(&plain, "read_file", &note, &going).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), read).await.expect("the folder is read again");
+}
+
 /// ts: CLI credential prechecks preserve cancellation while a filesystem lookup is pending
 #[tokio::test]
 async fn cli_credential_prechecks_preserve_cancellation_while_a_filesystem_lookup_is_pending() {
-    let _tmp = temp_dir();
-    let dir = _tmp.path().to_path_buf();
-    let ws = dir.join("ws");
-    fs::create_dir_all(ws.join("src")).unwrap();
-    fs::write(ws.join("note.txt"), "Visible note").unwrap();
-
-    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let tmp = temp_dir();
     for (name, params) in [
         ("read_file", json!({ "path": "note.txt" })),
         ("list_dir", json!({ "path": "src" })),
         ("grep", json!({ "path": "src", "pattern": "note" })),
     ] {
-        let entered = Arc::new(Notify::new());
-        let done_pair = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let ent = Arc::clone(&entered);
-        let pair_hook = Arc::clone(&done_pair);
-
-        let tools = cli_workspace_coding_tools_with_precheck(
-            &ws,
-            None,
-            true,
-            &env,
-            Some(Arc::new(move |_p, signal| {
-                ent.notify_one();
-                let listener_id = signal.map(|sig| {
-                    let pair_cb = Arc::clone(&pair_hook);
-                    sig.add_listener(move || {
-                        let (lock, cv) = &*pair_cb;
-                        if let Ok(mut guard) = lock.lock() {
-                            *guard = true;
-                            cv.notify_all();
-                        }
-                    })
-                });
-                let (lock, cv) = &*pair_hook;
-                let mut guard = lock.lock().unwrap();
-                while !*guard && !signal.is_some_and(AbortSignal::aborted) {
-                    guard = cv.wait(guard).unwrap();
-                }
-                if let (Some(sig), Some(id)) = (signal, listener_id) {
-                    sig.remove_listener(id);
-                }
-                if signal.is_some_and(AbortSignal::aborted) {
-                    return Err("review cancelled".to_owned());
-                }
-                Ok(())
-            })),
-        )
-        .unwrap();
-        let tool = tools.into_iter().find(|t| t.name == name).unwrap();
-        let abort_signal = AbortSignal::new();
-        let abort_c = abort_signal.clone();
-        let aj = aiden_json::parse(&params.to_string()).unwrap();
-        let task = tokio::task::spawn_blocking(move || {
-            let call = SpecToolCall::new("call-precheck-cancel", aj);
-            tool.call(&call, Some(&abort_c))
-        });
-        entered.notified().await;
-        abort_signal.abort();
-        let err = task.await.unwrap().unwrap_err();
-        {
-            let (lock, cv) = &*done_pair;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-        }
-        assert!(err.message.contains("review cancelled"), "{name}: {}", err.message);
+        // A folder each: a look-up that hangs keeps back the others of its folder.
+        let folder = tmp.path().join(name);
+        fs::create_dir_all(folder.join("src")).unwrap();
+        fs::write(folder.join("note.txt"), "Visible note").unwrap();
+        let (entered, held) = (Arc::new(Notify::new()), Arc::new(Barrier::new(2)));
+        let tools = tools_that_look_up(&folder, &entered, &held);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), stop_when_it_hangs(&tools, name, &params, &entered));
+        // The look-up is still held.
+        let stopped = stopped.await.expect(name).unwrap_err();
+        assert!(stopped.aborted, "{name}: {}", stopped.message);
+        held.wait();
     }
 }

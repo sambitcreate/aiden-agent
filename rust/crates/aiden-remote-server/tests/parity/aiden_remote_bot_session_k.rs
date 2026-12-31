@@ -1166,3 +1166,44 @@ fn a_phone_reads_a_routines_report_as_a_message_of_the_bot() {
     let texts: Vec<_> = quiet.iter().map(|entry| entry.get("text").and_then(|text| text.as_str())).collect();
     assert_eq!(texts, [Some(said)]);
 }
+
+/// rust-only: the phones offer Retry only while the failed turn is the last entry (AidenBotSessionModel.swift:3556,
+/// AidenBotSessionController.kt:659). A routine's report that comes later is shown in front of it.
+#[tokio::test]
+async fn a_routines_report_after_a_failed_turn_keeps_retry_on_the_phone() {
+    let report = || {
+        let data = sjson!({
+            "notice": "routine_report", "routineId": "r-1", "routineName": "Morning brief", "runId": "run-1",
+            "text": "All checks passed.", "unverifiedTools": [], "at": 1_700_000_000_000_i64,
+        });
+        notice(3, data)
+    };
+    let failed = sjson!({ "id": 2, "kind": "pi.assistant", "model": [{
+        "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "down", "timestamp": 2,
+    }] });
+    let kinds = |session: &Value| -> Vec<String> {
+        let entries = session.get("entries").and_then(Value::as_array).unwrap();
+        let text = |entry: &Value, key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        entries.iter().map(|entry| format!("{} {}", text(entry, "type"), text(entry, "retryText"))).collect()
+    };
+    let driven = TestConversation::from_entries(vec![user(1, "Any mail?"), failed.clone()]);
+    let fake = fake_runtime(BotSessionState::Idle);
+    let service = session_service(runtime_variant(&fake, Some(driven.clone()), |_| {}));
+    let mut stream = open_stream(&service, BOT_ID).await;
+    stream.until(|s| !s.frames.is_empty(), "the first snapshot").await;
+
+    driven.emit(vec![user(1, "Any mail?"), failed.clone(), report()]).await;
+    // An open chat adds a single entry at its end, so it gets the whole list again.
+    stream
+        .until(|s| s.frames.iter().filter(|frame| frame_type(frame) == "snapshot").count() == 2, "the new order")
+        .await;
+    let expected = ["message ", "message ", "failed_turn Any mail?"];
+    assert_eq!(kinds(&snapshot_session(stream.frames.last().unwrap())), expected);
+    assert_eq!(kinds(&service.session(BOT_ID, AudienceOptions::default()).await.unwrap()), expected);
+
+    // The next message ends the offer, and everything stands in the order it happened in.
+    driven.emit(vec![user(1, "Any mail?"), failed, report(), user(4, "Never mind")]).await;
+    let session = service.session(BOT_ID, AudienceOptions::default()).await.unwrap();
+    assert_eq!(kinds(&session), ["message ", "failed_turn Any mail?", "message ", "message "]);
+    service.close().await;
+}

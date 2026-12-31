@@ -744,7 +744,12 @@ async fn revocation_closes_only_the_selected_device_streams_and_approval_expiry_
     let first = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
     let second = app.service.create("device-2", "stream-2", "chat-2", "turn-2").unwrap();
     send(&first, "chat:approval", json!({ "approvalId": "approval-1", "summary": "Change a file" }));
+    // An open reader knows it at once, also while its client reads too slowly to be asked for more.
+    let read = |device: &str, stream: &str| app.service.open_events(device, stream, 0, false).unwrap();
+    let (first_reader, second_reader) = (read("device-1", "stream-1"), read("device-2", "stream-2"));
+    assert!(!first_reader.is_closed());
     app.service.revoke_device("device-1").await.unwrap();
+    assert!(first_reader.is_closed() && !second_reader.is_closed());
     assert_eq!(code(app.service.status("device-1", "stream-1")), ErrorCode::NotFound);
     assert_eq!(app.service.status("device-2", "stream-2").unwrap().state, StreamState::Queued);
     assert_eq!(app.cancelled.lock().unwrap().len(), 1);

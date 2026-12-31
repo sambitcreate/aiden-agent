@@ -43,8 +43,11 @@ pub(super) fn remember_credential(file: &Path, id: &str, entry: &Value, credenti
 const FILLED_IN: &str = "#filled-in";
 
 /// Mask the key that the `configured` value of a provider in `models.json` stands for.
-pub(super) fn remember_filled_in_key(file: &Path, id: &str, configured: &str, key: &str) {
-    remember_stored_secrets(file, &format!("{id}{FILLED_IN}"), configured, [key]);
+/// A key may join text and variables (`team-$TOKEN`): each variable's value is a secret by itself, too.
+pub(super) fn remember_filled_in_key(file: &Path, id: &str, configured: &str, key: &str, env: &EnvSnapshot) {
+    let named = variables(configured);
+    let secrets = named.iter().filter_map(|name| env.get(name)).chain([key]);
+    remember_stored_secrets(file, &format!("{id}{FILLED_IN}"), configured, secrets);
 }
 
 /// The entry of one header; `whose` is the model it belongs to, or empty for the whole provider.

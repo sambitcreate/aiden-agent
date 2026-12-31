@@ -2915,6 +2915,12 @@ impl TurnRunner for CliDaemonTurnRunner {
                     Err(TurnRefusal::Busy)
                 }
                 Err(err) => {
+                    let payload = aiden_json::json!({
+                        "chatId": start.chat_id.as_str(),
+                        "streamId": start.stream_id.as_str(),
+                        "message": err.as_str(),
+                    });
+                    drop(start.owner.send("chat:error", &payload));
                     self.attention_runs.lock().unwrap_or_else(PoisonError::into_inner).remove(&start.chat_id);
                     self.remote_run_journal.settle(&start.stream_id);
                     lease.release();

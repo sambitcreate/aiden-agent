@@ -8,10 +8,20 @@ use aiden_bot_runtime::live_projection::{
 };
 use aiden_remote_host::host_feed::{BotLiveSignals, HostFeedBotSignalsCache};
 use aiden_remote_server::bots::session::{ApprovalsPort, Subscription};
+use futures_util::stream::StreamExt;
 
 use super::super::*;
 
 type Changed = Arc<dyn Fn() + Send + Sync>;
+
+/// How many Bots are read at once, as in the host feed's cache.
+const BOTS_AT_ONCE: usize = 4;
+
+/// The answers of `reads`, one for each Bot, with some of them under way at once (`eachBot`,
+/// packages/cli/src/remote-bots.ts:35-49).
+async fn each_bot<T, F: Future<Output = T>>(reads: impl Iterator<Item = F>) -> Vec<T> {
+    futures_util::stream::iter(reads).buffer_unordered(BOTS_AT_ONCE).collect().await
+}
 
 /// One view of the Bots, which lasts as long as the Remote service it is for.
 pub(in crate::serve_startup) struct CliBotSignals {
@@ -130,13 +140,11 @@ impl CliBotSignals {
 
     /// The Bots among `bot_ids` that wait for the person. One that can't be read hides no other.
     pub(in crate::serve_startup) async fn needs_you(&self, bot_ids: Vec<String>) -> HashSet<String> {
-        let mut waiting = HashSet::new();
-        for bot_id in bot_ids {
-            if self.live.needs_you(&bot_id).await.unwrap_or(false) {
-                waiting.insert(bot_id);
-            }
-        }
-        waiting
+        let reads = bot_ids.into_iter().map(|bot_id| async move {
+            let waits = self.live.needs_you(&bot_id).await.unwrap_or(false);
+            waits.then_some(bot_id)
+        });
+        each_bot(reads).await.into_iter().flatten().collect()
     }
 
     /// When each Bot was last active, and how its last turn ended.
@@ -144,8 +152,7 @@ impl CliBotSignals {
         &self,
         bot_ids: Vec<String>,
     ) -> HostResult<HashMap<String, BotRecency>> {
-        let mut recent = HashMap::new();
-        for bot_id in bot_ids {
+        let reads = bot_ids.into_iter().map(|bot_id| async move {
             let row = self.live.summary(&bot_id).await.ok();
             let ended = row.as_ref().and_then(|row| row.last_turn_end.as_ref());
             let last_turn_end =
@@ -154,9 +161,9 @@ impl CliBotSignals {
                 last_active_at: row.as_ref().and_then(|row| row.updated_at).map(|at| at as f64),
                 last_turn_end: last_turn_end.as_ref().map(serde_to_aiden_json),
             };
-            recent.insert(bot_id, recency);
-        }
-        Ok(recent)
+            Ok((bot_id, recency))
+        });
+        each_bot(reads).await.into_iter().collect()
     }
 
     pub(in crate::serve_startup) async fn close(&self) {
@@ -164,5 +171,27 @@ impl CliBotSignals {
         follows.into_iter().for_each(Subscription::call);
         drop(self.changed.lock().unwrap_or_else(PoisonError::into_inner).take());
         self.live.close(None).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// rust-only: the first list of the Bots reads several at once, and never all of them
+    #[tokio::test]
+    async fn the_bots_of_a_list_are_read_together_and_bounded() {
+        let (reading, together) = (AtomicUsize::new(0), tokio::sync::Barrier::new(BOTS_AT_ONCE));
+        let reads = (0..2 * BOTS_AT_ONCE).map(async |bot| {
+            assert!(reading.fetch_add(1, Ordering::SeqCst) < BOTS_AT_ONCE);
+            // Only opens for as many as may be read at once: one after another, this would never end.
+            let _ = together.wait().await;
+            let _ = reading.fetch_sub(1, Ordering::SeqCst);
+            bot
+        });
+        let answers = tokio::time::timeout(Duration::from_secs(5), each_bot(reads)).await;
+        let mut answers = answers.expect("the Bots are read together");
+        answers.sort_unstable();
+        assert_eq!(answers, (0..2 * BOTS_AT_ONCE).collect::<Vec<_>>());
     }
 }

@@ -3,8 +3,8 @@
 //! app and the npm CLI (`packages/cli/src/bots.ts:890-930`).
 
 use aiden_bot_runtime::bot_session_service::{
-    BotInputAttachment, BotReplyOutcome, BotSendInput, BotSessionErrorReason, BotSessionFailure, BotStopTarget,
-    BotWithdrawResult,
+    BOTS_HELD_ELSEWHERE_MESSAGE, BotInputAttachment, BotReplyOutcome, BotSendInput, BotSessionErrorReason,
+    BotSessionFailure, BotStopTarget, BotWithdrawResult,
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, SubmissionRecord};
 use aiden_bot_runtime::error::BotSignal;
@@ -19,6 +19,9 @@ use super::snapshot::name_of;
 const WAITS_FOR_RESUME: &str = "Bot turn was interrupted. Resume or dismiss before sending a new message.";
 /// What whoever waits for an answer is told when it could not be saved. The turn waits for Resume.
 const NOT_SAVED: &str = "The Bot's answer could not be saved. Resume to try again.";
+/// Two Aidens run on one profile, and the other one has the Bots.
+pub(super) const HELD_ELSEWHERE: &str =
+    "Another Aiden on this computer has the Bots of this profile open. Quit it, then try again.";
 /// A turn is between two states for less than this.
 const SETTLING: Duration = Duration::from_millis(50);
 /// How long whoever waits for an answer goes without looking again.
@@ -46,7 +49,10 @@ impl BotSendError {
 /// An error of this server's files, which main gives no reason either.
 impl From<String> for BotSendError {
     fn from(message: String) -> Self {
-        Self { reason: None, message }
+        match message == BOTS_HELD_ELSEWHERE_MESSAGE {
+            true => Self::because(BotSessionErrorReason::Unavailable, HELD_ELSEWHERE),
+            false => Self { reason: None, message },
+        }
     }
 }
 
@@ -100,6 +106,7 @@ fn run_id_of(request_id: Option<&str>) -> Option<&str> {
 fn send_refusal(bot_id: &str, failure: BotSessionFailure) -> BotSendError {
     use BotSessionErrorReason as Reason;
     let message = match failure.reason {
+        _ if failure.message == BOTS_HELD_ELSEWHERE_MESSAGE => HELD_ELSEWHERE.to_owned(),
         Some(Reason::BotBusy | Reason::ConversationBusy) => format!("Bot {bot_id} already has a running turn."),
         Some(Reason::BotPaused) => WAITS_FOR_RESUME.to_owned(),
         Some(Reason::PausedByPerson) => return paused_refusal(bot_id),
@@ -277,10 +284,7 @@ impl CliBots {
                 format!("Bot {bot_id} has no bound model. Configure a provider and model for this Bot before sending.");
             return Err(BotSendError::because(BotSessionErrorReason::NeedsModel, message));
         }
-        // The inner error is why a connection can't be used, a refusal like that of the access below.
-        let opened = async { Ok(self.open_connections(bot_id).await) };
-        let opened = self.bot_service.before_sending(slot, Some(stop.clone()), opened).await;
-        opened.map_err(|failure| send_refusal(bot_id, failure))?.map_err(BotSendError::model)?;
+        self.connect(slot, stop).await?;
         // Holds this thread, so a stop that comes now is only seen after it.
         let admitted = self.authority.admit(bot_id).map_err(BotSendError::model)?;
         if let Some(message) = self.spending_refusal(bot_id, run)? {
@@ -289,6 +293,43 @@ impl CliBots {
         self.admitted_model(&admitted, &admitted.authority().provider).map_err(BotSendError::model)?;
         let stopped = self.bot_service.before_sending(slot, Some(stop.clone()), async { Ok(()) }).await;
         stopped.map_err(|failure| send_refusal(bot_id, failure))
+    }
+
+    /// Opens the connections the Bot was given, or says which one can't be used. `stop` ends the wait.
+    async fn connect(&self, slot: &SessionSlot, stop: &BotSignal) -> Result<(), BotSendError> {
+        let bot_id = slot.bot_id();
+        // The inner error is why a connection can't be used, a refusal like that of the access.
+        let opened = async { Ok(self.open_connections(bot_id).await) };
+        let opened = self.bot_service.before_sending(slot, Some(stop.clone()), opened).await;
+        opened.map_err(|failure| send_refusal(bot_id, failure))?.map_err(BotSendError::model)
+    }
+
+    /// Opens the connections of a turn that waits for Resume. The check of the Bot's access comes next, and
+    /// it would take one that is away for a changed access.
+    pub(super) async fn connect_to_resume(self: &Arc<Self>, bot_id: &str) -> Result<(), BotSendError> {
+        self.host.bind(self);
+        self.durable_bot(bot_id)?;
+        if self.is_paused(bot_id)? || self.interrupted(bot_id).await?.is_none() {
+            return Ok(());
+        }
+        let slot = SessionSlot::main(bot_id);
+        let stop = self.bot_service.sending_stop(&slot, None);
+        let opened = self.connect(&slot, &stop).await;
+        // A Stop is no failure: the turn just does not go on.
+        if stop.aborted() { Ok(()) } else { opened }
+    }
+
+    /// The message whose turn was cut short and waits for Resume.
+    async fn interrupted(&self, bot_id: &str) -> Result<Option<SubmissionRecord>, BotSendError> {
+        let conversation = self.open_conversation(bot_id).await?;
+        let failed = |error: aiden_bot_runtime::durable_harness::DurableError| error.to_string();
+        let first = conversation.placed_inputs().map_err(failed)?.first().copied();
+        Ok(match first {
+            Some(id) if conversation.running_inputs().is_empty() => {
+                conversation.submission_by_id(id).map_err(failed)?
+            }
+            _ => None,
+        })
     }
 
     /// Answers the messages waiting for `bot_id` when nothing else will: the server took them and
@@ -481,15 +522,7 @@ impl CliBots {
         self.durable_bot(bot_id)?;
         let slot = SessionSlot::main(bot_id);
         let stop = self.bot_service.sending_stop(&slot, None);
-        let conversation = self.open_conversation(bot_id).await?;
-        let failed = |error: aiden_bot_runtime::durable_harness::DurableError| error.to_string();
-        let first = conversation.placed_inputs().map_err(failed)?.first().copied();
-        let waiting = match first {
-            Some(id) if conversation.running_inputs().is_empty() => {
-                conversation.submission_by_id(id).map_err(failed)?
-            }
-            _ => None,
-        };
+        let waiting = self.interrupted(bot_id).await?;
         if let Some(waiting) = &waiting {
             self.may_work(&slot, run_id_of(Some(&name_of(waiting))), &stop).await?;
         } else if self.is_paused(bot_id)? {

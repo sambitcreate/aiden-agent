@@ -2472,6 +2472,11 @@ impl HostRunCursor {
         }
     }
 
+    /// Whether the cursor was closed, or its device was removed.
+    pub fn is_closed(&self) -> bool {
+        self.closed || *self.close.borrow()
+    }
+
     /// Closes the cursor, releasing its slot.
     pub fn close(&mut self) {
         self.close_now();

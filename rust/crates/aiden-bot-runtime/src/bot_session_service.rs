@@ -154,8 +154,12 @@ impl BotSessionFailure {
         Self { reason: Some(reason), message: message.into(), authority: None }
     }
 
+    /// An error of the storage or the program. That another Aiden has the Bots is known by its words, as
+    /// the errors between here and the profile's lock are text.
     pub fn plain(error: impl std::fmt::Display) -> Self {
-        Self { reason: None, message: error.to_string(), authority: None }
+        let message = error.to_string();
+        let reason = (message == BOTS_HELD_ELSEWHERE_MESSAGE).then_some(BotSessionErrorReason::Unavailable);
+        Self { reason, message, authority: None }
     }
 }
 

@@ -77,13 +77,15 @@ use aiden_remote_host::chats::project_chat;
 use aiden_remote_host::ports::ModelsPort;
 use aiden_remote_server::catalog::RemoteModels;
 use aiden_shared::redaction::redact_diagnostic_text;
+use aiden_skills::workspace_gate::{WORKSPACE_CHANGING, WorkspaceAdmission, WorkspaceMutationGate};
 use aiden_tools::bounded_shell::agent_run_command_env;
 use aiden_tools::coding::{
     AssertReadPath, CodingToolsOptions, PinnedWorkspaceIdentity, build_coding_tools, build_pinned_coding_tools,
     is_environment_secret_path, is_protected_agent_config_path, summarize_tool_call,
 };
+use aiden_tools::foreground::{FOREGROUND_CANCELLED, ForegroundRun, ReadScope, SEARCH_ABANDONED, SEARCH_DEADLINE_MS};
 use aiden_tools::model_file_policy::{ProtectedPathFinalKind, is_protected_credential_path};
-use aiden_tools::seam::{ToolCall as SpecToolCall, ToolContent, ToolSpec};
+use aiden_tools::seam::{ToolCall as SpecToolCall, ToolContent, ToolError, ToolResult, ToolSpec};
 use aiden_tools::web::serve_web_search_tool;
 use base64::Engine as _;
 use rustix::fs::{FlockOperation, flock};
@@ -2211,6 +2213,7 @@ impl ProviderAuthPort for CliProviderAuth {
                 provider_id,
                 configured_key.unwrap_or_default(),
                 &configured,
+                &self.env,
             );
             return Ok(Some(configured));
         }
@@ -3290,7 +3293,9 @@ fn workspace_coding_tools(
 
     let mut options = CodingToolsOptions::new(coding_tool_env(env), Arc::new(SystemClock::new()));
     options.assert_read_path = Some(fence);
+    options.reads = ReadScope::owned_by(format!("workspace-root:{}", canonical_root.display()));
     shape(&mut options);
+    let reads = options.reads.clone();
 
     let raw_tools = if let Some(pin) = pinned {
         let expected = PinnedWorkspaceIdentity {
@@ -3314,23 +3319,34 @@ fn workspace_coding_tools(
             let lex = lexical_root.clone();
             let can = canonical_root.clone();
             let hook = read_precheck.clone();
+            let (reads, whole_file) = (reads.clone(), spec.name == "read_file");
             spec.execute = Arc::new(move |call, signal| {
-                if signal.is_some_and(ApprovalAbortSignal::aborted) {
-                    return Err(aiden_tools::seam::ToolError::new("Tool call aborted."));
-                }
-                if let Some(supplied) = call.arguments.get("path").and_then(Value::as_str) {
-                    if let Some(ref precheck) = hook {
-                        let candidate = if Path::new(supplied).is_absolute() {
-                            PathBuf::from(supplied)
-                        } else {
-                            lex.join(supplied)
-                        };
-                        precheck(&candidate, signal).map_err(aiden_tools::seam::ToolError::new)?;
+                let Some(supplied) = call.arguments.get("path").and_then(Value::as_str) else {
+                    return inner_exec(call, signal);
+                };
+                let (lex, can, hook, supplied) = (lex.clone(), can.clone(), hook.clone(), supplied.to_owned());
+                // Looking a name up can hang like a read, so it has the read's limit and its place in the
+                // pool: a stuck one holds up its own chat only.
+                let check = move |run: &ForegroundRun| {
+                    if let Some(precheck) = hook {
+                        precheck(&lex.join(&supplied), Some(run.signal())).map_err(ToolError::new)?;
                     }
-                    if signal.is_some_and(ApprovalAbortSignal::aborted) {
-                        return Err(aiden_tools::seam::ToolError::new("Tool call aborted."));
+                    run.check(FOREGROUND_CANCELLED)?;
+                    validate_supplied_read_path(&lex, &can, &supplied).map_err(ToolError::new)
+                };
+                if whole_file {
+                    reads.read("file", signal, check)?;
+                } else {
+                    let limit = Duration::from_millis(SEARCH_DEADLINE_MS);
+                    let checked = reads.reads().run(
+                        signal,
+                        Some(limit),
+                        move |run| check(run).map(|()| true).map_err(Into::into),
+                        || Ok(false),
+                    )?;
+                    if !checked {
+                        return Ok(ToolResult::text(SEARCH_ABANDONED));
                     }
-                    validate_supplied_read_path(&lex, &can, supplied).map_err(aiden_tools::seam::ToolError::new)?;
                 }
                 inner_exec(call, signal)
             });
@@ -3719,6 +3735,8 @@ pub struct DaemonChats {
     pub admission: ChatTurnAdmission,
     /// Chat deletion gate.
     pub deletion: Arc<ChatDeletionGate>,
+    /// `workspaceMutationGate`: no reply starts in a workspace while its access or record changes.
+    pub workspace_changes: Arc<WorkspaceMutationGate>,
     /// Turn custody owner.
     pub turns: Arc<DaemonTurnOwner<DaemonGenerationRun>>,
     /// Daemon approvals coordinator.
@@ -3864,6 +3882,7 @@ impl DaemonChats {
             runs,
             admission,
             deletion,
+            workspace_changes: Arc::default(),
             turns,
             approvals,
             run_journals: Arc::default(),
@@ -4527,6 +4546,15 @@ impl DaemonChats {
         {
             return Ok(false);
         }
+        // Held until the run can be found by whoever stops the workspace's replies. A Bot has no
+        // workspace; its own access stops it.
+        let workspace = match params.bot_audience_id {
+            Some(_) => None,
+            None => Some(self.workspace_changes.admit(&params.workspace_id).map_err(|refusal| {
+                self.admission.release_matching(&params.chat_id, stream_id, &owner.document_id);
+                refusal.to_string()
+            })?),
+        };
 
         if params.usage_source == "chat" && params.bot_audience_id.is_none() {
             let bg = lock(&self.background_subagents).clone();
@@ -4542,6 +4570,12 @@ impl DaemonChats {
                 return Err(err);
             }
         };
+
+        if workspace.as_ref().is_some_and(WorkspaceAdmission::aborted) {
+            session_lease.release().ok();
+            self.admission.release_matching(&params.chat_id, stream_id, &owner.document_id);
+            return Err(WORKSPACE_CHANGING.to_owned());
+        }
 
         let run = DaemonGenerationRun::new(stream_id, &owner.document_id, Some(params.workspace_id.clone()));
         let activity = Arc::clone(&self.activity);
@@ -4579,6 +4613,7 @@ impl DaemonChats {
             session_lease.release().ok();
             return Ok(false);
         }
+        drop(workspace);
 
         let this = Arc::clone(self);
         let stream_id_owned = stream_id.to_owned();
@@ -5027,6 +5062,7 @@ impl DaemonChats {
                 None,
                 |options| {
                     offer_for_access(options, initial_access);
+                    options.reads = ReadScope::owned_by(format!("chat:{}", params.chat_id));
                     options.spill = spills.as_ref().map(TurnSpills::spill);
                     options.timeout = one_shot.map_or(options.timeout, |one_shot| one_shot.command_timeout);
                 },

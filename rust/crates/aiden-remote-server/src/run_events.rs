@@ -32,6 +32,10 @@ impl SseCursor for RunSseCursor {
     fn close(&mut self, _finished: bool) {
         self.0.close();
     }
+
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
 }
 
 /// Opens the run's stream: [`open_run_sse`] is the router's entry point.
