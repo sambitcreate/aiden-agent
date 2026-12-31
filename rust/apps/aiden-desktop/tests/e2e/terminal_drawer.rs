@@ -112,7 +112,7 @@ fn the_workspace_terminal_hosts_libghostty_vt_instead_of_xterm_js() {
     let workspace_id = app.state().workspaces.iter().find(|w| !w.no_workspace).expect("workspace").id.clone();
     app.with_app(|s| {
         s.services.browser.set_engine_for_tests(std::sync::Arc::new(crate::browser_floating::OfflineEngine));
-        s.set_link_opening_preference(BrowserLinkOpening::External);
+        s.set_link_opening_preference(BrowserLinkOpening::External).expect("saved");
     });
     app.h.update(|s, tx| s.terminal_click_cell(pane_id, 5, 0, held, tx));
     app.pump();

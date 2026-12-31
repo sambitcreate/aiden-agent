@@ -29,6 +29,32 @@ impl Drop for FullDisk {
     }
 }
 
+/// A locked `settings.json` (Finder's Locked box) until this drops. It holds through the writes of
+/// other stores, which make the profile folder writable again.
+#[cfg(target_os = "macos")]
+struct LockedFile(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl LockedFile {
+    fn settings(app: &AppHarness) -> Self {
+        let file = Self(app.paths().user_data.join("settings.json"));
+        file.flag("uchg");
+        file
+    }
+
+    fn flag(&self, flag: &str) {
+        let status = std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&self.0).status();
+        assert!(status.is_ok_and(|status| status.success()), "chflags {flag} {}", self.0.display());
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        self.flag("nouchg");
+    }
+}
+
 /// Runs `act` while the profile takes no writes.
 pub(super) fn on_a_full_disk(app: &mut AppHarness, act: impl FnOnce(&mut AppHarness)) {
     let disk = FullDisk::at(&app.paths().user_data);
@@ -193,4 +219,90 @@ fn leaving_the_page_drops_a_change_that_did_not_save() {
     assert!(app.h.by_key("settings-save-banner-aiden-live").is_none());
     assert_ne!(saved(&app, "aidenLiveChatAccess"), Some(json!(false)), "the switch was never saved off");
     assert!(checked(&app, "live-chat-access-switch"), "so it still shows on");
+}
+
+/// Clicks `switch` while nothing can be saved, expects
+/// `banner` to say `failure` with the switch as it was, then has Retry change it.
+#[cfg(target_os = "macos")]
+fn waits_for_retry(app: &mut AppHarness, switch: &str, banner: &str, failure: &str) {
+    let before = checked(app, switch);
+    let locked = LockedFile::settings(app);
+    on_a_full_disk(app, |app| click_revealed(app, switch));
+    drop(locked);
+    app.wait_until(failure, |a| a.has_text_containing(failure));
+    assert_eq!(checked(app, switch), before, "{switch} shows what is saved");
+    assert!(app.state().live_toasts().is_empty(), "{switch}: the banner is the only report");
+
+    click_revealed(app, &format!("{banner}-retry"));
+    app.wait_until("the banner goes once it saved", |a| !a.has_text_containing(failure));
+    assert_ne!(checked(app, switch), before, "{switch} follows");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hooks_web_search_read_aloud_and_the_watchdog_each_wait_in_their_pages_banner_for_retry() {
+    let mut app = launched();
+    for (section, switch, scope, failure) in [
+        (SettingsSection::Hooks, "hooks-pause-all", "hooks", "Couldn’t change Pause all hooks."),
+        (
+            SettingsSection::Websearch,
+            aiden_feature_settings::web_search::view::MASTER_SWITCH_KEY,
+            "web-search",
+            "Couldn’t save Web Search settings.",
+        ),
+        (SettingsSection::Tts, "tts-enabled-switch", "tts", "Could not save Text to Speech settings."),
+        (
+            SettingsSection::SubagentWatchdog,
+            "watchdog-enable-switch",
+            "subagent-watchdog",
+            "Could not save second-model watchdog.",
+        ),
+    ] {
+        open_settings_section(&mut app, section);
+        app.wait_until(switch, |a| a.h.by_key(switch).is_some());
+        waits_for_retry(&mut app, switch, &format!("settings-save-banner-{scope}"), failure);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_chat_bubbles_change_that_does_not_save_waits_in_the_appearance_banner_for_retry() {
+    let mut app = launched();
+    open_settings_section(&mut app, SettingsSection::Experiments);
+    let style = |app: &AppHarness| saved(app, "appearance").and_then(|a| a.get("chatViewStyle").cloned());
+    let locked = LockedFile::settings(&app);
+    click_revealed(&mut app, "appearance-chat-bubbles");
+    app.advance_clock(aiden_feature_settings::appearance::SAVE_DEBOUNCE_MS as u64);
+    app.wait_until("the banner", |a| a.has_text_containing("Appearance changes are not saved"));
+    drop(locked);
+    assert_ne!(style(&app), Some(json!("cards")));
+    click_revealed(&mut app, "appearance-status-retry");
+    app.wait_until("the banner to go", |a| !a.has_text_containing("Appearance changes are not saved"));
+    assert_eq!(style(&app), Some(json!("cards")));
+}
+
+#[test]
+fn a_link_choice_that_does_not_save_waits_in_the_appearance_banner_for_retry() {
+    use aiden_browser::link_routing::BrowserLinkOpening;
+
+    let mut app = launched();
+    open_settings_section(&mut app, SettingsSection::Links);
+    let chosen = |app: &AppHarness| app.state().services.browser.defaults().link_opening;
+    let before = chosen(&app);
+    assert_ne!(before, BrowserLinkOpening::External);
+    let folder = app.paths().user_data.join("browser");
+    std::fs::create_dir_all(&folder).expect("the browser's folder");
+    let disk = FullDisk::at(&folder);
+    click_revealed(&mut app, aiden_feature_settings::appearance::BROWSER_LINK_OPENING_KEY);
+    app.h.settle();
+    app.click_role("option", "System browser");
+    app.pump();
+    drop(disk);
+    assert!(app.has_text_containing("Could not save Open chat links in."));
+    assert_eq!(chosen(&app), before, "the last choice stays");
+    click_revealed(&mut app, "appearance-status-retry");
+    app.pump();
+    assert!(!app.has_text_containing("Could not save Open chat links in."));
+    assert_eq!(chosen(&app), BrowserLinkOpening::External);
+    assert!(std::fs::read_to_string(folder.join("state.json")).expect("saved").contains("external"));
 }

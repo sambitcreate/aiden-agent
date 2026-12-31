@@ -1,8 +1,8 @@
-//! Parity check of the canonical `origin/main` 4-group / 13-page Settings map
+//! Parity check of the canonical `origin/main` 4-group / 12-page Settings map
 //! (PRs #1140, #1142, #1137) against the fixture extracted directly from
 //! `origin/main:renderer/shared/settings-section.ts`.
 //!
-//! The fixture was evaluated from v0.75.0's module, which this repository carries.
+//! The fixture was evaluated from the module at 652f186cf9, which this repository carries.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on unexpected values")]
 

@@ -1300,8 +1300,7 @@ impl SettingsHost for App {
     fn set_browser_link_opening(&mut self, value: &str) -> Result<(), String> {
         let pref = aiden_browser::link_routing::BrowserLinkOpening::parse(value)
             .ok_or_else(|| "Couldn't save this setting.".to_owned())?;
-        self.set_link_opening_preference(pref);
-        Ok(())
+        self.set_link_opening_preference(pref)
     }
 
     fn settings_raw(&self) -> Option<Value> {

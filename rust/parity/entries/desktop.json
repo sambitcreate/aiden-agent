@@ -380,8 +380,8 @@
       "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "011d6fb2ce6c6ec45cddc83e25f7538bffac400c800e581ca7bf33f0282973ea"
+      "commit": "652f186cf9",
+      "sha256": "4f19bb883bbbe8fcab3028aead3b7184c98379cb4462e3fcfa43c83cfc00da4e"
     }
   },
   {

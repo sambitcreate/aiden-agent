@@ -328,6 +328,35 @@ fn the_trust_links_open_their_pages_and_the_locked_note_is_always_there() {
     assert!(text_under(&h, &allow).contains("Choose Always on a card"));
 }
 
+/// ts: Add rule header action is a sibling button outside the disclosure trigger and never nested inside another button
+#[test]
+fn add_rule_header_action_is_a_sibling_button_outside_the_disclosure_trigger() {
+    for (never, fold, title, add, decision) in [
+        (false, "approval-rules-empty-fold", "Rules", "Add rule", ApprovalRuleDecision::Ask),
+        (true, group_key("Always allow"), "Always allow", "Add a rule to Always allow", ApprovalRuleDecision::Allow),
+    ] {
+        let mut host = base_host();
+        if never {
+            let never = aiden_json::Value::from(json!({ "approvalMode": "never" }));
+            host.set_stored(never.as_object().unwrap().clone());
+        } else {
+            host.approval_rules_rows = Some(Vec::new());
+        }
+        let mut h = mount_rules(host);
+        let trigger = h.by_key(fold).expect("the fold's button");
+        let name = trigger.name().expect("named").to_owned();
+        assert!(name.starts_with(title), "{name}");
+        assert!(!name.contains(add), "the action is no part of the fold's name: {name}");
+        assert!(!nodes_under(&h, &trigger, "button").iter().any(|node| node.name() == Some(add)));
+
+        let button = h.by_role("button", add).expect(add);
+        h.click_node(&button);
+        h.settle();
+        assert_eq!(h.state().ui.approval_rules.adding, Some(decision), "the button adds a rule");
+        assert!(!states(&h, fold).iter().any(|state| state == "expanded"), "and leaves the fold closed");
+    }
+}
+
 /// ts: what the person types becomes a site or a sentence a Bot is held to
 #[test]
 fn what_the_person_types_becomes_a_site_or_a_sentence_a_bot_is_held_to() {

@@ -94,10 +94,11 @@ impl App {
         }
         let id = workspace_id.to_owned();
         let patch = aiden_json::json!({ "permission": permission });
-        self.change_workspace(workspace_id, patch, move |s, saved| match saved {
-            Ok(()) if changes => s.end_follows_of(&id),
-            Ok(()) => {}
-            Err(error) => s.toast_error_now("Couldn't change access.", Some(&error)),
+        self.change_workspace(workspace_id, patch.clone(), move |s, saved| {
+            if changes && saved.is_ok() {
+                s.end_follows_of(&id);
+            }
+            s.workspace_save_landed(&id, patch, "Couldn't change access.", saved);
         });
     }
 

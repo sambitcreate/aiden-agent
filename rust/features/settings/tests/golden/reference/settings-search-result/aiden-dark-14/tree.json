@@ -38,9 +38,10 @@
               "states": [],
               "children": [
                 {
-                  "role": "searchbox",
+                  "role": "combobox",
                   "name": "Search settings",
                   "states": [
+                    "expanded",
                     "focused"
                   ],
                   "children": [
@@ -109,28 +110,21 @@
                           ]
                         },
                         {
-                          "role": "button",
-                          "name": "Preferences",
+                          "role": "generic",
+                          "name": "",
                           "states": [],
                           "children": [
                             {
-                              "role": "generic",
-                              "name": "",
+                              "role": "StaticText",
+                              "name": "Preferences",
                               "states": [],
-                              "children": [
-                                {
-                                  "role": "StaticText",
-                                  "name": "Preferences",
-                                  "states": [],
-                                  "children": []
-                                }
-                              ]
+                              "children": []
                             }
                           ]
                         },
                         {
                           "role": "option",
-                          "name": "Appearance Tab",
+                          "name": "Preferences: Appearance, Tab",
                           "states": [
                             "selected"
                           ],
@@ -588,12 +582,12 @@
                       ]
                     },
                     {
-                      "role": "group",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "DisclosureTriangle",
+                          "role": "button",
                           "name": "Diagnostics 0 B across 0 files · Crash capture off",
                           "states": [],
                           "children": [

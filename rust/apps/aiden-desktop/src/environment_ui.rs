@@ -2439,9 +2439,8 @@ impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
             }
             Err(err) => Err(err),
         };
-        if let Err(err) = saved {
-            self.toast_error_now(aiden_feature_settings::approvals::workspace_save_failure(&patch), Some(&err));
-        }
+        let failure = aiden_feature_settings::approvals::workspace_save_failure(&patch);
+        self.workspace_save_landed(&id, patch, failure, saved);
     }
 
     fn approvals_choice_open(&self) -> bool {
@@ -2495,6 +2494,7 @@ impl App {
             return;
         }
         self.environment_ui.workspace_settings_open = true;
+        self.settings_ui.saves.remove(WORKSPACE_SAVES);
         self.environment_ui.workspace_settings_workspace_id = Some(ws.id);
         self.environment_ui.workspace_settings_access_open = false;
         self.environment_ui.workspace_settings_approvals_open = false;
@@ -2527,6 +2527,7 @@ impl App {
 
     /// Closes the Workspace settings dialog.
     pub fn close_workspace_settings(&mut self) {
+        self.settings_ui.saves.remove(WORKSPACE_SAVES);
         self.environment_ui.workspace_settings_open = false;
         self.environment_ui.workspace_settings_access_open = false;
         self.environment_ui.workspace_settings_approvals_open = false;
@@ -2536,24 +2537,49 @@ impl App {
         self.environment_ui.workspace_settings_dialog.close(&mut self.shell.layers);
     }
 
-    /// `workspacesApi.update(id, { [key]: value })` from the Workspace settings dialog: merges one
-    /// field into the stored record and saves it through `saveWorkspace`, which stamps
-    /// `updatedAt` and normalizes the off-lists (`workspaceCapabilityFields`: trimmed, deduped,
-    /// sorted, dropped for a No workspace chat). `None` removes the key. A failed save shows
-    /// `failure` as TS's `toast.error`. Returns the saved workspace id.
-    fn save_workspace_field(&mut self, key: &str, value: Option<Value>, failure: &str) -> Option<String> {
-        let ws_id = self.workspace_settings_target_id()?;
-        let mut patch = Object::new();
-        patch.insert(key, value.unwrap_or(Value::Null));
-        let saved = self.update_workspace(&ws_id, &Value::Object(patch)).map(drop);
-        match saved {
-            Ok(()) => Some(ws_id),
-            Err(err) => {
-                self.toast_error_now(failure, Some(&err));
-                None
+    /// `patch(nextPatch, failure)` of the Workspace settings dialog (`useWorkspacePatch`), on the
+    /// workspace it shows. `workspacesApi.update` stamps `updatedAt` and normalizes the off-lists
+    /// (`workspaceCapabilityFields`: trimmed, deduped, sorted, dropped for a No workspace chat).
+    fn save_workspace_patch(&mut self, patch: Value, failure: &str) {
+        let Some(id) = self.workspace_settings_target_id() else { return };
+        if let Some(permission) = patch.get("permission").and_then(Value::as_str) {
+            self.set_workspace_permission(&id, permission);
+        } else if patch.get("memoryEnabled").is_some() {
+            let (workspace, change, failure) = (id.clone(), patch.clone(), failure.to_owned());
+            self.change_workspace(&id, patch, move |s, saved| {
+                s.workspace_save_landed(&workspace, change, &failure, saved);
+            });
+        } else {
+            let saved = self.update_workspace(&id, &patch).map(drop);
+            if saved.is_ok()
+                && patch.get("disabledSkills").is_some()
+                && let Some(skills) = &self.services.skills
+            {
+                skills.invalidate(Some(&id));
             }
+            self.workspace_save_landed(&id, patch, failure, saved);
         }
     }
+
+    /// A change of a workspace is saved or not: a failure stays in the banner of its dialog, and is
+    /// a toast once the dialog is closed or shows another workspace.
+    pub(crate) fn workspace_save_landed(
+        &mut self,
+        workspace_id: &str,
+        patch: Value,
+        failure: &str,
+        saved: Result<(), String>,
+    ) {
+        let shown = self.environment_ui.workspace_settings_open
+            && self.workspace_settings_target_id().as_deref() == Some(workspace_id);
+        if shown {
+            let state = self.settings_ui.saves.entry(WORKSPACE_SAVES.to_owned()).or_default();
+            state.save_with(patch, failure, Default::default(), |_| saved.clone());
+        } else if let Err(error) = saved {
+            self.toast_error_now(failure, Some(&error));
+        }
+    }
+
     fn workspace_str_list(&self, key: &str) -> Vec<String> {
         let Some(ws_id) = self.workspace_settings_target_id() else {
             return Vec::new();
@@ -2566,6 +2592,18 @@ impl App {
             .and_then(|v| v.get(key).and_then(Value::as_array).cloned())
             .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default()
+    }
+}
+
+/// The scope of the Workspace settings dialog's save banner.
+const WORKSPACE_SAVES: &str = "workspace-settings";
+
+/// The banner's Retry. A change that first stops the workspace's work lands later, and the banner
+/// stays until it does.
+fn retry_workspace_saves(app: &mut App, scope: &'static str) {
+    let failed = app.settings_ui.saves.get(scope).map(|saves| saves.retryable()).unwrap_or_default();
+    for save in failed {
+        app.save_workspace_patch(save.patch, &save.failure);
     }
 }
 
@@ -2583,6 +2621,14 @@ fn workspace_settings_dialog(s: &App) -> El {
     let body = aiden_feature_settings::workspace_settings::workspace_settings_dialog_body::<App>(
         s,
         approval_fields,
+        aiden_feature_settings::save_banner::save_banner_over(
+            s,
+            WORKSPACE_SAVES,
+            vec![WORKSPACE_SAVES],
+            16.0,
+            retry_workspace_saves,
+            &look,
+        ),
         s.viewport().1,
         &look,
     );
@@ -2631,12 +2677,8 @@ impl aiden_feature_settings::workspace_settings::WorkspaceMemoryHost for App {
             != Some(false)
     }
     fn set_workspace_memory_enabled(&mut self, enabled: bool) {
-        let Some(ws_id) = self.workspace_settings_target_id() else { return };
-        self.change_workspace(&ws_id, aiden_json::json!({ "memoryEnabled": enabled }), |s, saved| {
-            if let Err(error) = saved {
-                s.toast_error_now("Couldn't change memory for this workspace.", Some(&error));
-            }
-        });
+        let patch = aiden_json::json!({ "memoryEnabled": enabled });
+        self.save_workspace_patch(patch, "Couldn't change memory for this workspace.");
     }
     fn workspace_changing(&self) -> bool {
         self.workspace_settings_target_id().is_some_and(|id| self.workspace_is_changing(&id))
@@ -2673,7 +2715,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
     fn ws_set_name(&mut self, name: String) {
         let trimmed = name.trim().to_owned();
         if !trimmed.is_empty() {
-            self.save_workspace_field("name", Some(Value::from(trimmed.as_str())), "Couldn't rename this workspace.");
+            self.save_workspace_patch(aiden_json::json!({ "name": trimmed }), "Couldn't rename this workspace.");
         }
     }
     fn ws_open_folder(&mut self) {
@@ -2684,8 +2726,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
         }
     }
     fn ws_set_permission(&mut self, permission: &str) {
-        let Some(ws_id) = self.workspace_settings_target_id() else { return };
-        self.set_workspace_permission(&ws_id, permission);
+        self.save_workspace_patch(aiden_json::json!({ "permission": permission }), "Couldn't change access.");
     }
     fn ws_skills_enabled_globally(&self) -> bool {
         let doc = self.services.stores.settings.load().ok();
@@ -2719,10 +2760,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
     }
     fn ws_set_disabled_skills(&mut self, disabled: Vec<String>) {
         let list = (!disabled.is_empty()).then(|| Value::Array(disabled.into_iter().map(Value::from).collect()));
-        let saved_for = self.save_workspace_field("disabledSkills", list, "Couldn't save this skill choice.");
-        if let (Some(ws_id), Some(skills)) = (saved_for, &self.services.skills) {
-            skills.invalidate(Some(&ws_id));
-        }
+        self.save_workspace_patch(aiden_json::json!({ "disabledSkills": list }), "Couldn't save this skill choice.");
     }
     fn ws_connectors(&self) -> Vec<aiden_feature_settings::workspace_settings::WorkspaceConnectorItem> {
         let servers = self.services.mcp.configured_servers();
@@ -2757,7 +2795,8 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
     }
     fn ws_set_disabled_mcp_server_ids(&mut self, disabled: Vec<String>) {
         let list = (!disabled.is_empty()).then(|| Value::Array(disabled.into_iter().map(Value::from).collect()));
-        self.save_workspace_field("disabledMcpServerIds", list, "Couldn't save this connector choice.");
+        let patch = aiden_json::json!({ "disabledMcpServerIds": list });
+        self.save_workspace_patch(patch, "Couldn't save this connector choice.");
     }
     fn ws_open_skills_settings(&mut self, _tx: &mut Tx) {
         use aiden_feature_settings::workspace_settings::WorkspaceSettingsTab;

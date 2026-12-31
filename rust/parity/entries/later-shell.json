@@ -1416,8 +1416,8 @@
     ],
     "reason": "4/4 cases ported. Linux title bar only (view.rs draws aiden_shell::window_controls under WindowChrome::Aiden resolved at launch, app:window-state drives Maximize/Restore and full screen, Settings → Appearance Use system title bar applies on relaunch). Setup hit-tests the window controls over the onboarding usage-data What’s sent sheet (UsageDataSheetLink layer=\"onboarding\", live analytics registry, no network), as TS does.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "46f7af6d5ffc031dbc143a83183987718cec8006863266e327d04d7f86f49a7d"
+      "commit": "652f186cf9",
+      "sha256": "f88a6980d54e637d41f2d1997c5a23ce344c2b7813a9b342e328ab00b6bd3041"
     }
   }
 ]

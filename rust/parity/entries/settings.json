@@ -250,8 +250,8 @@
       "rust/features/settings/tests/parity/appearance_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "121494853c713a9f9034de63023c33c7df9ea17e797cbbb8e638c277c7f2a3ac"
+      "commit": "652f186cf9",
+      "sha256": "6257b0977308f1a703aca0e0ab0172894655947aaca20dc7b67c9a14496dc270"
     },
     "excludedCases": [
       {
@@ -278,8 +278,8 @@
       "rust/apps/aiden-desktop/tests/e2e/workspace_approvals.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "7f13930be265dde43fbffbea6d34a76d167674c0f301cb58981ea6b83baa3cb5"
+      "commit": "652f186cf9",
+      "sha256": "e3233dd5f374f7f8bcaa716f5dc1a02464e469aab72ef556e5de89f473f9ac21"
     }
   },
   {
@@ -326,8 +326,8 @@
       "rust/apps/aiden-desktop/tests/e2e/settings_unification/subpages.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "7f4fc121d0f1a25de53142de8e8b34f49b12b966260cce6552beb12b2b6ff0c2"
+      "commit": "652f186cf9",
+      "sha256": "16e056af419f9e570549b06d96802c5cc560dacb0bc1e37ad7323baeb34300ba"
     },
     "excludedCases": [
       {
@@ -451,8 +451,8 @@
       "rust/crates/aiden-settings-core/tests/parity/settings_section.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "56673839756ab85026e3a8a54474a8b6937f9bd98e4baf93dccbece77e7173d6"
+      "commit": "652f186cf9",
+      "sha256": "1e929a9fc02f014ed33b191de758f9341822af65c089b5fb0a986a77ab5b6186"
     },
     "excludedCases": [
       {

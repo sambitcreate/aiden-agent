@@ -1335,6 +1335,7 @@ dependencies = [
  "aiden-keymap",
  "aiden-provider-prefs",
  "aiden-rune-test",
+ "aiden-settings-core",
  "aiden-shared",
  "aiden-testkit",
  "aiden-theme",

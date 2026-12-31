@@ -170,7 +170,7 @@ impl TranscriptActions for App {
                 }
             }
             LinkOpenerEffect::SavePreference { preference } => {
-                self.set_link_opening_preference(preference);
+                self.choose_link_opening(preference);
             }
             LinkOpenerEffect::CopyText { text, success_toast } => {
                 tx.copy(text);
