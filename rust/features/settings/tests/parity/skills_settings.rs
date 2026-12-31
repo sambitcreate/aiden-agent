@@ -20,7 +20,7 @@ fn discovered_skill(index: usize, description: Option<&str>) -> DiscoveredSkillV
     }
 }
 
-fn own_skill() -> ConfiguredSkillView {
+pub fn own_skill() -> ConfiguredSkillView {
     ConfiguredSkillView {
         id: "skill-own".to_owned(),
         name: "Reviewer".to_owned(),
@@ -30,7 +30,7 @@ fn own_skill() -> ConfiguredSkillView {
     }
 }
 
-fn mount(configure: impl FnOnce(&mut FakeSettingsHost)) -> Harness<FakeSettingsHost> {
+pub fn mount(configure: impl FnOnce(&mut FakeSettingsHost)) -> Harness<FakeSettingsHost> {
     let mut host = FakeSettingsHost::new(SettingsSection::Skills);
     host.capabilities =
         SettingsCapabilities { ported: SectionSet::of(&[SettingsSection::Skills]), ..SettingsCapabilities::v0_1() };
