@@ -8,7 +8,7 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_feature_browser::panel::BROWSER_VIEWPORT_SLOT_KEY;
 use rune::Pick;
 
-use crate::workspace_panel::{
+use super::{
     LoopbackHttpBrowserEngine, fill_launcher_url_and_enter, open_environment_panel, separator_valuenow,
     spawn_fixture_http_server,
 };

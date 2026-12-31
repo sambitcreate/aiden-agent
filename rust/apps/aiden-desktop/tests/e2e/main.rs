@@ -16,7 +16,6 @@ mod account_sign_in;
 #[path = "account/spending.rs"]
 mod account_spending;
 mod acp_chat;
-mod activity_files;
 mod agent_flows;
 mod agent_slider_settings;
 mod aiden_mcp_settings;
@@ -409,7 +408,6 @@ mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
-mod focus_rings;
 mod helper_permissions;
 #[cfg(target_os = "macos")]
 mod html_guest_expand;
@@ -423,7 +421,6 @@ mod local_host_adapter;
 mod observed_local_run;
 mod onboarding_reset;
 mod online_signal;
-mod panel_divider_edge;
 mod pill_app;
 mod quick_view_component_cards;
 mod quick_view_section;

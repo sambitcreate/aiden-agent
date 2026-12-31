@@ -9,6 +9,7 @@ use aiden_shell_core::split::DividerKey;
 pub use aiden_shell_core::split::{SidebarLimits, SplitEffect, SplitEvent, SplitState};
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Orientation, Phase, ScrollSpec, Tx, col, el, row};
 
+use crate::focus::RING_REACH;
 use crate::layers::{LayerKind, LayerSlot, LayerStack};
 use crate::motion::Motion;
 use crate::pal::Pal;
@@ -28,6 +29,12 @@ pub const SCROLL_EDGE_FADE: f32 = 14.0;
 /// `scroller` with [`SCROLL_EDGE_FADE`] (`.scroll-edge-mask`).
 pub fn edge_faded(p: &Pal, scroller: El) -> El {
     p.apply_scroll_edge_fade(scroller, SCROLL_EDGE_FADE)
+}
+
+/// The list of a sidebar: [`edge_faded`], with room at its top for the first row's focus ring
+/// (`-mt-1 pt-1`, ui-split-view.tsx).
+pub fn sidebar_scroller(p: &Pal, scroller: El) -> El {
+    edge_faded(p, scroller).mt(-RING_REACH).pt(RING_REACH)
 }
 
 /// The divider's hit width (`w-[7px]`); `-mx-[3px]` leaves it 1 pt of layout.

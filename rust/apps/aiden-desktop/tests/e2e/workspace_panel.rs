@@ -1,5 +1,8 @@
 //! port-of: tests/e2e/workspace-panel.spec.ts
 
+mod activity_files;
+pub(crate) mod divider_edge;
+
 use aiden_desktop::environment_ui::{ENVIRONMENT_PANEL_KEY, ENVIRONMENT_RESIZE_KEY, ENVIRONMENT_SURFACE_MODE_KEY};
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value};
@@ -24,7 +27,7 @@ fn texts_under(app: &AppHarness, path: &str) -> String {
         .join(" ")
 }
 
-pub(crate) fn open_environment_panel(app: &mut AppHarness) {
+fn open_environment_panel(app: &mut AppHarness) {
     let toggle = app.h.by_key(ENVIRONMENT_TOGGLE_KEY).expect("environment toggle button");
     app.h.click_node(&toggle);
     app.pump();
@@ -35,7 +38,7 @@ fn tab_names(app: &AppHarness) -> Vec<String> {
     app.within(&panel.info.path, "tab").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect()
 }
 
-pub(crate) fn separator_valuenow(app: &AppHarness) -> Option<f64> {
+fn separator_valuenow(app: &AppHarness) -> Option<f64> {
     fn find(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
         if v.get("key").and_then(|k| k.as_str()).is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))) {
             return Some(v.clone());
@@ -1089,7 +1092,7 @@ fn closing_a_terminal_asks_first_only_while_a_program_is_running() {
 // Environment browser panel & shared tool tab strip (v0.4)
 // ---------------------------------------------------------------------------
 
-pub(crate) struct LoopbackHttpBrowserEngine;
+struct LoopbackHttpBrowserEngine;
 
 impl LoopbackHttpBrowserEngine {
     fn fetch_title(
@@ -1218,7 +1221,7 @@ impl aiden_browser::engine::BrowserEngine for LoopbackHttpBrowserEngine {
     }
 }
 
-pub(crate) fn spawn_fixture_http_server(
+fn spawn_fixture_http_server(
     handler: impl Fn(&str) -> String + Send + Sync + 'static,
 ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -1261,7 +1264,7 @@ fn install_loopback_browser(app: &mut AppHarness) {
     });
 }
 
-pub(crate) fn fill_launcher_url_and_enter(app: &mut AppHarness, url: &str) {
+fn fill_launcher_url_and_enter(app: &mut AppHarness, url: &str) {
     app.fill(aiden_desktop::browser::LAUNCHER_URL_KEY, url);
     app.press("Enter");
 }

@@ -130,7 +130,7 @@ pub enum FeedHeader {
     /// The last [`TICKER_ROWS`] lines, newest last.
     Ticker { rows: Vec<LineModel>, masked: bool, announce: String, live: bool },
     /// One line: the summary, or a lone compaction's own line.
-    Summary { text: Option<String>, line: Option<LineModel>, shimmer: bool },
+    Summary { text: Option<String>, line: Option<Box<LineModel>>, shimmer: bool },
 }
 
 /// The feed's whole presentation.
@@ -181,7 +181,9 @@ impl FeedModel {
                 let _ = newest;
                 FeedHeader::Ticker { masked: rows.len() == TICKER_ROWS, rows, announce, live: running }
             }
-            newest if step_in_header => FeedHeader::Summary { text: None, line: newest, shimmer: running },
+            newest if step_in_header => {
+                FeedHeader::Summary { text: None, line: newest.map(Box::new), shimmer: running }
+            }
             _ => FeedHeader::Summary { text: Some(summarize_activity(visible)), line: None, shimmer: running },
         };
         Some(Self {

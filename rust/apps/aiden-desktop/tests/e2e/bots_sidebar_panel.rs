@@ -26,7 +26,7 @@ use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 use aiden_shell_core::route::Route;
 use serde_json::json;
 
-use crate::panel_divider_edge::probe_divider_edge;
+use crate::workspace_panel::divider_edge::probe_divider_edge;
 
 const PLANNER_AT: i64 = 9_000_000_000_000;
 const INBOX_WAIT_ID: &str = "2a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d";

@@ -9,6 +9,8 @@
 //! palette (8.2), browser grab chip (8.2 browser) and Settings Agent Slider editor (not an 8.1(5)
 //! page) steps are later surfaces, named in the desktop ledger entry's reason.
 
+mod focus_rings;
+
 use std::path::PathBuf;
 
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
