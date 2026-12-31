@@ -335,10 +335,10 @@ Against the plan's targets:
 - Warm switch (`switch_to`) with 300 worktrees `<15 ms`: **missed on median** (`19.2–22.4 ms`), **well under on single-frame floor** (`min 8.7–11.3 ms`, down from `15.5 ms` in `IMPL-OPUS-I`; `+0.8–1.5 ms` 300-worktree overhead on `min`).
 - Warm switch of a 500-message chat at 0 worktrees `<5 ms`: **still missed** (`15.8 / 14.4 ms` median, `min 8.4 / 8.8 ms` vs `17.7 ms` / `min 10.9 ms` in `IMPL-OPUS-I`). Two structural floors remain: (1) `switch_to` calls `AppHarness::update(s.navigate)` (`rt.frame(0.0)`) followed by `app.pump()` (`rt.frame(16.0)`), where `TranscriptUi::open_chat` + `sync_with_tx` run on the `poll` pass and host load `10.1–12.4` adds variance; (2) a single full headless desktop frame switching 4 surfaces (Transcript + Sidebar + TopBar + Composer) plus untouched protector `lstat` (`~1.4–2 ms`) and Rune layout/shaping/a11y rebuild has a `~7–8 ms` `release-quick` floor (`1.9 ms` transcript-only + `~5–6 ms` shell/Rune frame, matching `⌘K` open at `5.8–6.3 ms`). Re-measuring on an idle host (load `< 6`, 0 `rustc` processes) and in fat-LTO `release` remains follow-up work.
 
-## The shipped `release` profile, packaged (2026-12-30)
+## The shipped `release` profile, packaged (2026-12-31)
 
-Apple M1 Max, macOS 27.0, AC power, load average 6. The trial package of `V75-TRY-PACKAGE` (commit
-`67d968b412`, fat LTO, `rust/tools/rustc-release-wrapper.sh`, signed ad hoc), measured with the
+Apple M1 Max, macOS 27.0, AC power, load average 5. The trial package (commit
+`25c918ae28`, fat LTO, `rust/tools/rustc-release-wrapper.sh`, signed ad hoc), measured with the
 program inside the app bundle, offscreen, seven runs:
 
 ```bash
@@ -347,17 +347,17 @@ RUNS=7 LIVE_FRAMES=0 tools/perf-baseline.sh "…/Aiden Agent Trial.app/Contents/
 
 | | `release-quick`, 2026-12-22 | `release`, packaged |
 | --- | --- | --- |
-| Start, render, exit (`chat-history`) | `0.55–0.65 s` | `0.49–0.54 s`, median `0.50 s` |
-| CPU time of a run | not noted | `0.51–0.57 s` |
-| Max RSS | `222 MB` | `259–262 MB` |
-| Peak footprint | `145–146 MB` | `204–207 MB` |
-| Program | `350.0 MB` | `228.9 MB` |
-| `__TEXT,__text` | `192.9 MB` | `153.9 MB` |
+| Start, render, exit (`chat-history`) | `0.55–0.65 s` | `0.49–0.51 s`, median `0.51 s` |
+| CPU time of a run | not noted | `0.51–0.53 s` |
+| Max RSS | `222 MB` | `260–262 MB` |
+| Peak footprint | `145–146 MB` | `205–207 MB` |
+| Program | `350.0 MB` | `231.6 MB` |
+| `__TEXT,__text` | `192.9 MB` | `155.8 MB` |
 | `__TEXT,__eh_frame` | `25.2 MB` | `0.05 MB` |
 
 - Without the wrapper the same `release` build has `13.6 MB` of `__eh_frame`, a `256.0 MB` program, and
   `package macos` refuses it.
-- The two columns are eight days of features apart, so the 60 MB more memory is not the profile's doing.
-- The whole app is `544 MB` (`245 MB` as a ZIP): browser engine `265 MB`, program `219 MB`, resources `59 MB`,
-  helpers `3 MB`. CuaDriver, lume and the Bot computers' Linux driver are not in it.
+- The two columns are nine days of features apart, so the 60 MB more memory is not the profile's doing.
+- The whole app is `567 MB` (`257 MB` as a ZIP): browser engine `265 MB`, program `221 MB`, resources `59 MB`,
+  helpers `24 MB`, of which lume is `21 MB`. CuaDriver and the Bot computers' Linux driver are not in it.
 - Not measured: a real window, and start-up from the Dock.

@@ -19,7 +19,7 @@ use super::signing::{
 };
 use super::{
     AIDEN_APP_NAME, AIDEN_BUNDLE_ID, AIDEN_SIGNING_TEAM_ID, AIDEN_TRIAL_APP_NAME, AIDEN_TRIAL_BUNDLE_ID, CommandRunner,
-    TRIAL_MARKER_FILE, app_update_yml_contents, audit_staged_tree_with_options, copy_dir_tree, copy_regular_file,
+    TRIAL_MARKER_FILE, app_update_yml_contents, audit_macos_bundle_with_vendors, copy_dir_tree, copy_regular_file,
     is_stable_release_version, set_unix_mode, sha512_base64_and_size, validate_package_version_reconciled,
     write_sha256sums,
 };
@@ -355,7 +355,7 @@ pub fn package_macos_release(
         .chain((!bot_driver).then_some("cua-driver-linux-arm64"))
         .collect();
 
-    if let Err(problems) = audit_staged_tree_with_options(&app_bundle, false, config.distribution) {
+    if let Err(problems) = audit_macos_bundle_with_vendors(&app_bundle, config.distribution, &config.vendor_pins) {
         return Err(format!("macOS bundle audit failed:\n{}", problems.join("\n")));
     }
     if let Err(problems) = audit_macos_bundle_links(&app_bundle) {

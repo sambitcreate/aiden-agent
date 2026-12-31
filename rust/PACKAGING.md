@@ -26,7 +26,7 @@ Packaging copies only allowlisted production artifacts from existing build outpu
    ```sh
    RUSTC_WRAPPER="$PWD/tools/rustc-release-wrapper.sh" CARGO_TARGET_DIR="$PWD/target/shipped" cargo build …
    ```
-   - Non-distribution (zero PostHog key — `package audit` fails closed if any `phc_` key is present):
+   - Non-distribution (zero PostHog key — `package audit` fails closed if any `phc_` key is present, except the maker's own inside a vendor program with the pinned SHA-256):
      ```sh
      cd rust && cargo build --release --locked -p aiden-desktop --bin aiden-desktop
      ```
@@ -168,6 +168,7 @@ cd rust && cargo xtask package macos \
 ```
 - `--trial` builds `Aiden Agent Trial.app` with its own bundle id (`com.sambitcreate.aiden-agent.trial`) and no `aiden://` registration, and writes `Resources/trial-copy`. The app sees that file and always uses `~/Library/Application Support/Aiden Agent Trial`, `~/.aiden-trial` and the Keychain item `Aiden Agent Trial Safe Storage`, as a development profile: no global shortcuts, no updates, the development Remote and MCP ports. Its two Bot access entries in the Keychain have the installed app's names and an account of their own, made from the folder's path; whoever deletes the folder has to delete them too (commands in `TRY-IT.md`), or the next trial copy keeps its Bots off.
 - `--allow-missing-vendor-apps` packages without `CuaDriver.app`, `lume.app` or the Linux driver if they were never vendored on this Mac, and prints which were left out.
+- `--require-browser-engine` stops when the browser engine is missing. Without it the app is packaged without a browser, and nothing says so.
 - `--browser-engine <app>` takes the browser engine from another place than `rust/target/Aiden Browser Engine.app`.
 - `--distribution` and `--enable-auto-updates` refuse `--trial` and `--allow-missing-vendor-apps`.
 - **Without `--trial` a release package is the real app:** opened by a double click it uses the installed Aiden's own profile (`docs/electron-cutover.md`).
@@ -192,7 +193,7 @@ Supported notarization flags (configure **exactly one** strategy; matches `scrip
 
 Signing & notarization sequence (fixed absolute paths, no shell; `--distribution` and `--enable-auto-updates` enforce Developer ID preflight + credentials and fail closed without them):
 1. Reconcile `--version` against `rust/Cargo.toml` and `<binary> --version`, and run `check_macos_release_preflight` (verifying keychain Developer ID Application identity for `5WP229CBB8` and exactly one notarization credential strategy).
-2. Audit the staged `.app` tree for forbidden files (`.env`, `.p12`, `.pfx`, `.pem`, `.key`, `.p8`, `id_rsa`, `id_ed25519`, `*-test`, `*-fixture`, `*.stamp`, shared-writable modes), private key PEM headers, and `phc_` PostHog project keys outside the main `--distribution` binary.
+2. Audit the staged `.app` tree for forbidden files (`.env`, `.p12`, `.pfx`, `.pem`, `.key`, `.p8`, `id_rsa`, `id_ed25519`, `*-test`, `*-fixture`, `*.stamp`, shared-writable modes), private key PEM headers, and `phc_` PostHog project keys outside the pinned vendor programs (exact path and SHA-256) and the main `--distribution` binary.
 3. Verify pinned `CuaDriver.app/Contents/MacOS/cua-driver` (exact SHA-256 + upstream designated requirement) and `lume.app` (exact byte size + SHA-256 + upstream requirement + `com.apple.security.virtualization` & `com.apple.vm.networking` entitlements) **before** signing.
    The load commands of every program and library in the bundle are read as well: each must name a system library or one inside the bundle, never a folder of the build Mac or Homebrew.
 4. When `Contents/Frameworks/Aiden Browser Engine.app` is bundled, sign its nested code strictly inside-out with `--options runtime --timestamp`: nested `.dylib`/`.so` and `.app`/`.xpc` inside `Chromium Embedded Framework.framework` → `Chromium Embedded Framework.framework` → all five `aiden-browser-engine Helper*.app` bundles (`entitlements.mac.inherit.plist`) → outer `Aiden Browser Engine.app` (`entitlements.mac.inherit.plist`). Then sign bundled speech `.dylib` files (`--options runtime --timestamp`) and both first-party Swift helper `.app` bundles (`Aiden Foundation Models Helper.app`, `Aiden CUA-S1 Forms Helper.app`) with `--options runtime --timestamp --entitlements resources/entitlements.mac.inherit.plist`.

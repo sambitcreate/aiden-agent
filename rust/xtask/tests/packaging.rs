@@ -26,8 +26,8 @@ use aiden_xtask::packaging::signing::{
 };
 use aiden_xtask::packaging::{
     AIDEN_APP_NAME, AIDEN_PACKAGE_NAME, AIDEN_SIGNING_TEAM_ID, CommandOutput, CommandRunner, app_update_yml_contents,
-    audit_staged_tree, audit_staged_tree_with_options, copy_dir_tree_preserving_internal_symlinks, sha256_file_hex,
-    sha512_base64_and_size,
+    audit_macos_bundle_with_vendors, audit_staged_tree, audit_staged_tree_with_options,
+    copy_dir_tree_preserving_internal_symlinks, sha256_file_hex, sha512_base64_and_size,
 };
 
 struct RecordedCall {
@@ -789,6 +789,57 @@ fn audit_rejects_secrets_posthog_keys_p8_ssh_keys_pem_test_binaries_and_allows_d
         audit_staged_tree_with_options(&dist_root, false, true).is_err(),
         "dist must still reject PostHog key leaked in resource file"
     );
+}
+
+#[test]
+fn a_vendor_program_may_hold_its_makers_analytics_key_only_when_it_is_the_pinned_one() {
+    const KEY: &[u8] = b"vendor phc_1234567890abcdefghij1234 program";
+    let tmp = tempfile::tempdir().unwrap();
+    let hex_sha256 = |bytes: &[u8]| {
+        let file = tmp.path().join("hashed");
+        std::fs::write(&file, bytes).unwrap();
+        sha256_file_hex(&file).unwrap()
+    };
+    let pins = VendorPins {
+        cua_driver_sha256: hex_sha256(KEY),
+        lume_binary_sha256: hex_sha256(KEY),
+        linux_guest_driver_sha256: hex_sha256(KEY),
+        ..VendorPins::production()
+    };
+    for (index, rel) in [
+        "Contents/Helpers/CuaDriver.app/Contents/MacOS/cua-driver",
+        "Contents/Helpers/lume.app/Contents/MacOS/lume",
+        "Contents/Resources/bot-computers/cua-driver-linux-arm64/cua-driver",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = tmp.path().join(index.to_string());
+        let program = root.join(rel);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, KEY).unwrap();
+        for distribution in [false, true] {
+            assert_eq!(audit_macos_bundle_with_vendors(&root, distribution, &pins), Ok(()), "{rel}");
+        }
+        // Another program in its place, or the same bytes elsewhere, is refused as before.
+        let refused = audit_macos_bundle_with_vendors(&root, true, &VendorPins::production()).unwrap_err();
+        assert!(refused.iter().any(|p| p.contains("PostHog project key") && p.contains(rel)), "{refused:?}");
+        std::fs::write(program.with_file_name("other"), KEY).unwrap();
+        let refused = audit_macos_bundle_with_vendors(&root, true, &pins).unwrap_err();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].ends_with("/other"), "{refused:?}");
+        // The key is the only thing a vendor's program is excused for.
+        std::fs::write(&program, b"-----BEGIN PRIVATE KEY-----").unwrap();
+        let pem = hex_sha256(b"-----BEGIN PRIVATE KEY-----");
+        let pins = VendorPins {
+            cua_driver_sha256: pem.clone(),
+            lume_binary_sha256: pem.clone(),
+            linux_guest_driver_sha256: pem,
+            ..VendorPins::production()
+        };
+        let refused = audit_macos_bundle_with_vendors(&root, true, &pins).unwrap_err();
+        assert!(refused.iter().any(|p| p.contains("private key PEM") && p.contains(rel)), "{refused:?}");
+    }
 }
 
 #[test]

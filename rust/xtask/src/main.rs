@@ -574,8 +574,13 @@ fn package_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
             let is_linux = flag(rest, "--linux");
             let distribution = flag(rest, "--distribution");
             let bundle = PathBuf::from(&dir);
-            let audited = packaging::audit_staged_tree_with_options(&bundle, is_linux, distribution)
-                .and_then(|()| if is_linux { Ok(()) } else { packaging::links::audit_macos_bundle_links(&bundle) });
+            let audited = if is_linux {
+                packaging::audit_staged_tree_with_options(&bundle, true, distribution)
+            } else {
+                let pins = packaging::signing::VendorPins::production();
+                packaging::audit_macos_bundle_with_vendors(&bundle, distribution, &pins)
+                    .and_then(|()| packaging::links::audit_macos_bundle_links(&bundle))
+            };
             match audited {
                 Ok(()) => {
                     println!("package audit passed: {dir}");

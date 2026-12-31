@@ -82,7 +82,7 @@ cargo xtask package macos --version 0.1.0 --arch arm64 \
   --sign-identity - --trial --allow-missing-vendor-apps --require-browser-engine
 ```
 
-The release build takes 40 minutes on an M5 Max. [PACKAGING.md](rust/PACKAGING.md) explains the options and the signed build.
+The release build takes about 40 minutes on a fast Mac. [PACKAGING.md](rust/PACKAGING.md) explains the options and the signed build.
 
 ## 4. Never tried by a person
 
@@ -106,7 +106,7 @@ Unfinished work is on the local branches `claude/rust-port-lane-20` to `claude/r
 
 1. **A person tries the trial copy** ([rust/TRY-IT.md](rust/TRY-IT.md)) and what they find is fixed.
 2. **Signing and notarization:** the Developer ID certificate and the notary account. Terminals that outlive the app, updates and the reuse of Electron's Keychain entry work only with the real signature.
-3. **Vendor apps:** CuaDriver 0.84.1, lume 0.8.0 and the Linux driver for Bot computers have to be fetched on the Mac that packages (`npm run computer-use:vendor`, `npm run bot-computers:vendor`).
+3. **Vendor apps:** CuaDriver 0.84.1, lume 0.8.0 and the Linux driver for Bot computers have to be fetched on the Mac that packages (`npm run computer-use:vendor`, `npm run bot-computers:vendor`). The trial copy of 2026-12-31 has lume only; no package with all three has been made.
 4. **One real Set up of a Bot computer.** Then `SET_UP_OFF` in `rust/apps/aiden-desktop/src/bot_computers.rs` can go.
 5. **Updates:** an update from one signed Rust build to the next, and from Electron to Rust, with the way back.
 6. **`main` after v0.75.0:** merge it and port what is new. Expect wide conflicts.

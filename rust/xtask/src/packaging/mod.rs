@@ -460,6 +460,36 @@ pub fn audit_staged_tree(root: &Path, is_linux: bool) -> Result<(), Vec<String>>
 /// keys everywhere including binaries; `distribution = true` permits a compiled-in `phc_` key
 /// inside the main desktop binary only while still rejecting private keys and leaked resource keys).
 pub fn audit_staged_tree_with_options(root: &Path, is_linux: bool, distribution: bool) -> Result<(), Vec<String>> {
+    audit_tree(root, is_linux, distribution, None)
+}
+
+/// [`audit_staged_tree_with_options`] for a macOS bundle that may hold the pinned vendor apps. These
+/// programs carry their maker's own public PostHog key, so a vendor program may hold one, but only at its own
+/// place and only when its SHA-256 is the pinned one. Every other rule still applies to it.
+pub fn audit_macos_bundle_with_vendors(
+    root: &Path,
+    distribution: bool,
+    pins: &signing::VendorPins,
+) -> Result<(), Vec<String>> {
+    audit_tree(root, false, distribution, Some(pins))
+}
+
+fn is_pinned_vendor_program(path: &Path, rel: &str, pins: &signing::VendorPins) -> bool {
+    let pinned = match rel {
+        "Contents/Helpers/CuaDriver.app/Contents/MacOS/cua-driver" => &pins.cua_driver_sha256,
+        "Contents/Helpers/lume.app/Contents/MacOS/lume" => &pins.lume_binary_sha256,
+        "Contents/Resources/bot-computers/cua-driver-linux-arm64/cua-driver" => &pins.linux_guest_driver_sha256,
+        _ => return false,
+    };
+    sha256_file_hex(path).is_ok_and(|actual| actual == *pinned)
+}
+
+fn audit_tree(
+    root: &Path,
+    is_linux: bool,
+    distribution: bool,
+    vendors: Option<&signing::VendorPins>,
+) -> Result<(), Vec<String>> {
     let mut problems = Vec::new();
     for entry in WalkDir::new(root).follow_links(false).sort_by_file_name() {
         let Ok(entry) = entry else {
@@ -540,7 +570,8 @@ pub fn audit_staged_tree_with_options(root: &Path, is_linux: bool, distribution:
 
         // Content scan regular files for private keys and PostHog project keys.
         if entry.file_type().is_file() {
-            let allow_posthog = distribution && is_main_desktop_binary(&rel_str, is_linux);
+            let allow_posthog = (distribution && is_main_desktop_binary(&rel_str, is_linux))
+                || vendors.is_some_and(|pins| is_pinned_vendor_program(path, &rel_str, pins));
             match scan_file_for_secrets(path, allow_posthog) {
                 Ok(Some(reason)) => problems.push(format!("{reason}: {rel_str}")),
                 Ok(None) => {}
