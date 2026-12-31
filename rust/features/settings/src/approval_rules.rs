@@ -19,7 +19,6 @@ use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::Choice;
-use aiden_ui::components::field::hover_border;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
     alert_dialog, dialog, dialog_footer, menu,
@@ -1014,28 +1013,34 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
             .on_focus_change(|s: &mut H, on: bool, _tx: &mut Tx| {
                 s.settings_ui_mut().approval_rules.add_query_focused = on;
             });
+        // `CommandInput`: a glyph and the bare field over a hairline.
         let search_shell = row()
             .items_center()
+            .gap(8.0)
             .w_full()
             .h(36.0)
             .px(12.0)
-            .radius(RADII.control)
-            .border(1.0, p.border_field)
-            .hover_border(hover_border(p))
-            .fill(if ui.add_query_focused { p.control } else { p.input })
-            .focus_within_flat()
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
+            .child(rune::icon(&aiden_icons::lucide::SEARCH, 16.0).color(p.text3))
             .child(search_input);
 
-        let mut list = col().w_full().max_h(240.0).gap(4.0).padding(6.0);
+        // `h-[min(240px,calc(100vh-18rem))] overflow-y-auto p-1`.
+        let mut list = col()
+            .w_full()
+            .h(240.0_f32.min(viewport.1 - 288.0).max(0.0))
+            .padding(4.0)
+            .scroll(rune::ScrollSpec::default());
         if picker_options.is_none() {
-            list = list.child(text("Loading…").role("status").font(t.small).color(p.text2).px(8.0).py(12.0));
+            list = list.child(text("Loading…").role("status").font(t.small).color(p.text2).px(12.0).py(24.0));
         } else if group_order.is_empty() {
             list = list.child(
                 text("Type a site like example.com, or what a Bot shouldn’t do.")
                     .font(t.small)
-                    .color(p.text2)
-                    .px(8.0)
-                    .py(12.0)
+                    .color(p.text3)
+                    .w_full()
+                    .px(12.0)
+                    .py(24.0)
+                    .center()
                     .wrap(),
             );
         } else {
@@ -1046,8 +1051,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                 };
                 let mut g = col()
                     .w_full()
-                    .gap(2.0)
-                    .child(text(group_name.clone()).font(t.small_strong).color(p.text3).px(8.0).py(4.0));
+                    .child(text(group_name.clone()).font(t.small_strong).color(p.text3).px(8.0).pt(8.0).pb(4.0));
                 for opt in items {
                     let key = target_key(&opt.target);
                     let selected = chosen_key.as_deref() == Some(key.as_str());
@@ -1067,7 +1071,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                             .w_full()
                             .px(8.0)
                             .py(6.0)
-                            .radius(RADII.control)
+                            .radius(RADII.menu)
                             .fill(if selected { p.list_selection } else { aiden_ui::pal::CLEAR })
                             .hover_fill(if selected { p.list_selection } else { p.list_hover })
                             .focus_default(p)
@@ -1081,8 +1085,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
             }
         }
 
-        let command_box =
-            col().w_full().radius(RADII.card).fill(p.well).padding(8.0).gap(8.0).child(search_shell).child(list);
+        let command_box = col().w_full().radius(RADII.card).fill(p.well).child(search_shell).child(list);
 
         let mut body = col().w_full().gap(16.0).child(command_box);
         let decisions: &[ApprovalRuleDecision] = match &ui.add_chosen {

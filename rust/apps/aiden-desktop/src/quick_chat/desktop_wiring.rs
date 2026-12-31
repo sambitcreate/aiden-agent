@@ -15,7 +15,6 @@ use aiden_shell_core::quick_chat_handlers::{
     DesktopHandoffTicketStore, QuickChatEventSender, QuickChatHandlerCore, QuickChatHandlerHooks,
     QuickChatWindowControlPort,
 };
-use aiden_shell_core::route::Route;
 use aiden_ui::{Motion, Pal, Type};
 
 use crate::app::App;
@@ -225,29 +224,18 @@ impl QuickChatHost for App {
             return res;
         }
 
-        match req {
-            QuickChatExpandRequest::Draft { workspace_id, text, .. } => {
-                self.navigate(Route::Home);
-                if !workspace_id.is_empty() && workspace_id != "default" {
-                    self.composer_snap.active_workspace_id = Some(workspace_id);
-                }
-                self.composer.edit = rune::TextEdit::new(&text);
-                on_handoff_complete(self, QuickChatHandoffCompletePayload::Draft);
-                hide(self);
-                self.sync();
+        let done = match &req {
+            QuickChatExpandRequest::Draft { .. } => QuickChatHandoffCompletePayload::Draft,
+            QuickChatExpandRequest::Chat { chat_id, .. } => {
+                let _claimed = tickets.lock().unwrap_or_else(|e| e.into_inner()).claim_chat(chat_id);
+                QuickChatHandoffCompletePayload::Chat { chat_id: chat_id.clone() }
             }
-            QuickChatExpandRequest::Chat { chat_id, draft_text, .. } => {
-                // Claim the ticket and navigate main window to the active chat WITHOUT cancelling its turn!
-                let _claimed = tickets.lock().unwrap_or_else(|e| e.into_inner()).claim_chat(&chat_id);
-                self.navigate(Route::Chat { chat_id: chat_id.clone() });
-                if let Some(draft) = draft_text {
-                    self.composer.edit = rune::TextEdit::new(&draft);
-                }
-                on_handoff_complete(self, QuickChatHandoffCompletePayload::Chat { chat_id });
-                hide(self);
-                self.sync();
-            }
-        }
+        };
+        let thinking_level = self.quick_chat.selected_model.thinking_level.clone();
+        // The chat's running reply goes on.
+        on_handoff_complete(self, done);
+        hide(self);
+        super::handoff::take_over(self, req, thinking_level);
         QuickChatExpandResult { ok: true }
     }
 
@@ -258,6 +246,10 @@ impl QuickChatHost for App {
         let name = ws.get("name").and_then(Value::as_str).unwrap_or("No workspace").to_owned();
         let folder_path = ws.get("folderPath").and_then(Value::as_str).unwrap_or_default().to_owned();
         Ok(QuickChatWorkspace { id, name, folder_path, no_workspace: true })
+    }
+
+    fn qc_new_chat_id(&self) -> String {
+        self.services.chats.new_chat_id()
     }
 
     fn qc_create_with_first_message(&mut self, req: CreateFirstMessageReq) -> Result<QuickChatChat, String> {
@@ -338,7 +330,7 @@ impl QuickChatHost for App {
     }
 
     fn qc_attach_workspace(&mut self, chat_id: &str, workspace_id: &str) -> Result<Option<QuickChatChat>, String> {
-        let attached = super::state::attach_quick_chat(&self.chat_application(), chat_id, workspace_id)?;
+        let attached = super::state::attach_quick_chat(&self.chat_application(), chat_id, workspace_id, None)?;
         self.reload_workspaces();
         self.reload_chats();
         self.sync();

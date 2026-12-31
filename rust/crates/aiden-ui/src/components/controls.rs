@@ -175,6 +175,17 @@ fn roving<S: 'static>(
     }
 }
 
+/// Radix's roving keys for a radio group a feature lays out itself: option `index` of `values`,
+/// keyed by [`option_key`] in the group keyed `group`.
+pub fn radio_roving<S: 'static>(
+    group: &str,
+    values: &[String],
+    index: usize,
+    select: impl Fn(&mut S, &str) + 'static,
+) -> impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static {
+    roving(group.into(), values.into(), index, false, Rc::new(select))
+}
+
 /// `Segmented`: a labelled radiogroup of 28 px items on a control track (p 2, gap 2).
 pub fn segmented<S: 'static>(
     key: &str,

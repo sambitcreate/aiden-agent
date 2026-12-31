@@ -82,7 +82,12 @@ impl Type {
 
     /// The scale of an applied appearance, in its UI and code font families.
     pub fn of(applied: &aiden_theme::AppliedAppearance) -> Self {
-        Self::at(applied.ui_font_size(), applied.code_font_size())
+        Self::sized(applied, applied.ui_font_size())
+    }
+
+    /// `applied`'s fonts at another interface size, for a window that caps it.
+    pub fn sized(applied: &aiden_theme::AppliedAppearance, ui_font_size: f32) -> Self {
+        Self::at(ui_font_size, applied.code_font_size())
             .with_families(ui_family(applied.ui_font_family), code_family(applied.code_font_family))
     }
 

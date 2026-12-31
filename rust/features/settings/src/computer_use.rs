@@ -387,7 +387,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let footer = row()
         .w_full()
         .px(16.0)
-        .mt(4.0)
         .gap(6.0)
         .items_start()
         .child(
@@ -401,13 +400,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         )
         .child(hint);
 
-    col()
-        .key(PAGE_KEY)
-        .w_full()
-        .gap(16.0)
-        .children(save_banner::<H>(host, SAVE_SCOPE, 0.0, look))
-        .child(group)
-        .child(footer)
+    col().key(PAGE_KEY).w_full().children(save_banner::<H>(host, SAVE_SCOPE, 16.0, look)).child(group).child(footer)
 }
 
 /// Modal overlays owned by the Computer Use settings page (the beta enable confirmation dialog).

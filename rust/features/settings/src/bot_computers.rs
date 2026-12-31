@@ -1208,15 +1208,21 @@ fn dialogs<H: SettingsHost + 'static>(
     open
 }
 
-fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatus, look: &Look) -> El {
+/// The Bots' names, asked for only when a computer has Bots.
+fn bots_names<H: SettingsHost>(host: &H, status: &BotComputersStatus) -> BTreeMap<String, String> {
     let supported = !matches!(status.setup, BotComputerSetupState::Unsupported { .. });
-    let ready = matches!(status.setup, BotComputerSetupState::Ready { .. });
     let names_wanted = supported
         && status
             .vms
             .iter()
             .any(|vm| !vm.assigned_bot_ids.is_empty() || vm.active_bot_id.is_some() || !vm.queued_bot_ids.is_empty());
-    let names = if names_wanted { host.bot_computers_bot_names() } else { BTreeMap::new() };
+    if names_wanted { host.bot_computers_bot_names() } else { BTreeMap::new() }
+}
+
+fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatus, look: &Look) -> El {
+    let supported = !matches!(status.setup, BotComputerSetupState::Unsupported { .. });
+    let ready = matches!(status.setup, BotComputerSetupState::Ready { .. });
+    let names = bots_names(host, status);
     let mut page = col().key(PAGE_KEY).w_full();
     if let Some(notice) = &status.migration_notice {
         page = page.child(migration_notice::<H>(notice.freed_bytes, ui(host).busy(), look));
@@ -1232,11 +1238,29 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     if supported || (set_up_off(status) && something_stored(status)) {
         page = page.child(storage_group(host, status, look));
     }
-    page.children(dialogs(host, status, &names, look))
+    page
+}
+
+/// The page with its dialogs in it, for a window that has no Settings shell.
+pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    body(host, look).children(overlays(host, look))
+}
+
+/// The page's dialogs. The Settings shell mounts them at its root, so they centre in the window
+/// and not in the scrolled content column.
+pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let page = ui(host);
+    let any = [&page.confirm_remove, &page.create, &page.rename, &page.reset, &page.delete].iter().any(|d| d.open);
+    if !any || !host.bot_computers_supported() {
+        return Vec::new();
+    }
+    let Some(Ok(status)) = host.bot_computers_status() else { return Vec::new() };
+    let names = bots_names(host, &status);
+    dialogs(host, &status, &names, look)
 }
 
 /// Render Settings → Devices & Bots → Bot computers.
-pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+pub fn body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     // Without the Bot computers capability, ask the host for nothing.
     if !host.bot_computers_supported() {

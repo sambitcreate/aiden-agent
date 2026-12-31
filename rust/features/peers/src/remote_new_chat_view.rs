@@ -209,15 +209,15 @@ pub fn remote_new_chat_view_in_frame<S: 'static>(
                 .actions(actions),
         ));
     }
-    let mut footer = col().w_full().px(24.0);
+    let mut footer = col();
     if let Some(banners) = stack.build(p, t) {
         footer = footer.child(banners);
     }
-    let composer = match composer_slot {
+    let footer = footer.child(match composer_slot {
         // The app's composer carries the pickers in its context bar and action row
         // (`remoteContext`, `modelPicker`) and says why it cannot send (`readinessMessage`).
         Some(comp) => comp,
-        None => col().w_full().px(24.0).pb(16.0).child(bare_composer(
+        None => col().w_full().pb(16.0).child(bare_composer(
             snap,
             starting,
             on_machine_menu,
@@ -226,7 +226,7 @@ pub fn remote_new_chat_view_in_frame<S: 'static>(
             p,
             t,
         )),
-    };
+    });
 
     col()
         .key(REMOTE_NEW_CHAT_VIEW_KEY)
@@ -235,8 +235,7 @@ pub fn remote_new_chat_view_in_frame<S: 'static>(
         .fill(p.window_base)
         .child(header)
         .child(content)
-        .child(footer)
-        .child(composer)
+        .child(frame.dock.wrap(footer))
 }
 
 /// The composer's remote parts when the pane is drawn without the app's composer: the context

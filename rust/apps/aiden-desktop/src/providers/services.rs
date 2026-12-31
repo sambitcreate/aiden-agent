@@ -135,7 +135,7 @@ impl std::fmt::Debug for ProviderServices {
 /// because the process keyring is an in-memory one (COMMON.md rule 7).
 pub fn safe_storage_app_name(user_data: &std::path::Path) -> String {
     match user_data.file_name().and_then(|name| name.to_str()) {
-        Some(name @ ("Aiden Agent" | "Aiden Agent Dev")) => name.to_owned(),
+        Some(name @ ("Aiden Agent" | "Aiden Agent Dev" | crate::launch::trial::TRIAL_APP_NAME)) => name.to_owned(),
         _ => "Aiden Agent".to_owned(),
     }
 }

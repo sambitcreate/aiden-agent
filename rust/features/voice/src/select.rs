@@ -66,7 +66,11 @@ pub(crate) fn select<S: 'static>(
     if busy {
         trigger = trigger.busy(true);
     }
+    // A narrower select ends its row, as a compact control does in `.settings-field-horizontal`.
     let mut control = col().child(trigger);
+    if width.is_some() {
+        control = control.items_end();
+    }
     if shown {
         let entries: Vec<MenuEntry> = options
             .iter()

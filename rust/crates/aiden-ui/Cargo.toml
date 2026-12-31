@@ -9,6 +9,7 @@ description = "Design-system foundation: `Pal`, `Type`, `Motion`, shapes, focus,
 [dependencies]
 rune.workspace = true
 rune-core.workspace = true
+rune-headless.workspace = true
 aiden-core.workspace = true
 aiden-icons.workspace = true
 aiden-theme.workspace = true

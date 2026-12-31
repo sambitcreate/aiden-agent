@@ -883,7 +883,7 @@ mod tests {
     use aiden_bots::capability::authority::{BotAuthorityOptions, bot_capability_authority_account_for_canonical_root};
     use aiden_bots::capability::authority_item::{BotCapabilityAuthorityCommand, BotCapabilityCommandResult};
 
-    use super::{build_bot_capability_authorities, canonical_service_dir, skips_capability_anchor};
+    use super::{authority_options, build_bot_capability_authorities, canonical_service_dir, skips_capability_anchor};
 
     #[test]
     fn the_anchor_is_filed_under_the_same_path_before_and_after_its_folder_exists() {
@@ -895,6 +895,50 @@ mod tests {
         std::fs::create_dir_all(&service_dir).expect("service folder");
         assert_eq!(canonical_service_dir(&service_dir), first_launch);
         assert_eq!(first_launch, std::fs::canonicalize(&service_dir).expect("canonical"));
+    }
+
+    /// A trial copy that is removed without its two Keychain entries keeps the Bots of the next one
+    /// off, so the commands on its page have to name exactly the entries the app makes. They run here
+    /// with a stand-in for `security`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_trial_copys_page_deletes_the_keychain_entries_its_bots_leave() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = std::fs::canonicalize(dir.path()).expect("canonical home");
+        let service_dir = home
+            .join("Library/Application Support")
+            .join(crate::launch::trial::TRIAL_APP_NAME)
+            .join(aiden_bot_runtime::bot_app_adapters::BOT_SERVICE_DIRECTORY);
+        let made = Arc::new(Mutex::new(Vec::<String>::new()));
+        let made_ref = Arc::clone(&made);
+        let keychain: BotCapabilityAuthorityCommand = Arc::new(move |args, _stdin| {
+            made_ref.lock().unwrap().push(args[1..5].join(" "));
+            Ok(BotCapabilityCommandResult { exit_code: Some(44), stdout: String::new(), stderr: String::new() })
+        });
+        let options = authority_options(&service_dir, "darwin").with_command(keychain);
+        let authorities = build_bot_capability_authorities(&service_dir, "darwin", Some(options));
+        assert!(authorities.anchor.load().expect("anchor").is_none());
+        assert!(authorities.bootstrap_marker.load().expect("marker").is_none());
+
+        let page = include_str!("../../../../TRY-IT.md");
+        let commands = page.split("```sh\n").nth(1).and_then(|rest| rest.split("```").next()).expect("commands");
+        let bin = home.join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let security = bin.join("security");
+        std::fs::write(&security, "#!/bin/sh\necho \"$@\"\n").expect("stand-in");
+        std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell.args(["-c", commands]).env("HOME", &home).env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        let output = aiden_core::spawn_lock::spawn(shell.stdout(std::process::Stdio::piped()))
+            .and_then(std::process::Child::wait_with_output)
+            .expect("commands run");
+        let deleted = String::from_utf8(output.stdout).expect("text");
+        let expected: Vec<String> =
+            made.lock().unwrap().iter().map(|entry| format!("delete-generic-password {entry}")).collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(deleted.lines().collect::<Vec<_>>(), expected);
     }
 
     #[test]

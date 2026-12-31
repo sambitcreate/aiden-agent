@@ -523,18 +523,6 @@ fn gradient_at(stops: &[Color], at: f32) -> Color {
     css_mix(stops[(index + 1).min(last)], stops[index], (scaled - index as f32) * 100.0)
 }
 
-/// Renders the wave (`LiveRibbonWave`) as it stands, both ends fading into the pill.
-pub fn live_ribbon_wave(wave: &LiveRibbonWaveState) -> El {
-    let LiveRibbonWaveProps { motion, colors, width, height, .. } = wave.props();
-    let fade = width * 0.22;
-    canvas(wave.shape())
-        .key("live-ribbon-wave")
-        .size(width, height)
-        .a11y_hidden()
-        .data(LiveRibbonWaveInfo { motion, colors })
-        .clip_fade_linear(fade, 0.0, fade, 0.0)
-}
-
 /// What a `LiveOutline` was drawn with (`data-live-outline`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveOutlineColors(pub AidenLiveRibbonColors);

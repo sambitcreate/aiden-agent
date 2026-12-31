@@ -61,14 +61,24 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
         "sched-editor-source",
         "Source",
         Some(&source_text),
-        Button::<H>::new("sched-editor-find-sources", if chosen { "Find a different source" } else { "Find sources" })
-            .size(Size::Small)
-            .variant(Variant::Filled)
-            .on_press(|h, _| {
-                let found = h.scheduled_find_connector_sources();
-                h.scheduled_editor_action(EditorAction::SourcesFound(found));
-            })
-            .build(p, t),
+        Button::<H>::new(
+            "sched-editor-find-sources",
+            if ed.finding_sources {
+                "Finding…"
+            } else if chosen {
+                "Find a different source"
+            } else {
+                "Find sources"
+            },
+        )
+        .disabled(ed.finding_sources)
+        .size(Size::Small)
+        .variant(Variant::Filled)
+        .on_press(|h, _| {
+            h.scheduled_editor_action(EditorAction::FindingSources);
+            h.scheduled_start_find_connector_sources();
+        })
+        .build(p, t),
         FieldLayout::Trailing,
         look,
     ));

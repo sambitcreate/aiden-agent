@@ -744,3 +744,94 @@ fn bot_routines_run_pause_and_open_their_bot_from_the_task_list() {
     fill(&mut h, "scheduled-search", "OPS");
     assert!(has_text(&h, "Digest") && !has_text_containing(&h, "No matching"));
 }
+
+/// The day cell the open calendar has focus on, as "2026-10-22".
+fn focused_day(h: &Harness<MockView>) -> Option<String> {
+    h.focused().and_then(|key| key.split_once("-day-").map(|(_, day)| day.to_owned()))
+}
+
+#[test]
+fn a_calendar_sets_the_run_date_and_time_with_the_keyboard_alone() {
+    let mut initial = draft();
+    initial.cron = String::new();
+    initial.run_at = Some(Some(NOW + HOUR));
+    let mut h = editor(initial);
+    let day = |offset: i64| {
+        let text = local(NOW + HOUR + offset * DAY);
+        let (date, _) = text.split_once(',').expect("a date and a time");
+        let parts: Vec<&str> = date.split('/').collect();
+        format!("{}-{}-{}", parts[2], parts[0], parts[1])
+    };
+
+    h.focus("sched-editor-run-at-picker");
+    h.press("Enter");
+    h.settle();
+    assert!(h.by_role("dialog", "One-shot run date and time").is_some(), "the calendar opens");
+    assert_eq!(focused_day(&h).as_deref(), Some(day(0).as_str()), "on the field's own day");
+    h.press("Right");
+    h.press("Down");
+    h.settle();
+    assert_eq!(focused_day(&h).as_deref(), Some(day(8).as_str()), "a day right and a week down");
+    h.press("Enter");
+    h.settle();
+    assert_eq!(effective(&h).run_at, Some(Some(NOW + HOUR + 8 * DAY)), "the day changes, the time stays");
+
+    h.focus("sched-editor-run-at-clock-minute");
+    h.press("Up");
+    h.settle();
+    assert_eq!(effective(&h).run_at, Some(Some(NOW + HOUR + 8 * DAY + 60_000)), "the clock steps a minute");
+
+    h.press("Escape");
+    h.settle();
+    assert!(h.by_role("dialog", "One-shot run date and time").is_none(), "Escape closes the calendar only");
+    assert!(h.by_key("sched-editor-run-at").is_some());
+    assert_eq!(h.focused().as_deref(), Some("sched-editor-run-at-picker"), "focus returns to the button");
+}
+
+#[test]
+fn a_calendar_offers_no_day_before_today_or_more_than_a_year_ahead() {
+    let mut h = editor(draft());
+    assert!(h.click("sched-editor-expires-picker"));
+    h.settle();
+    let previous = h.by_role("button", "Previous month").expect("the month buttons");
+    assert!(previous.info.disabled, "there is no day to choose in an earlier month");
+    assert_eq!(effective(&h).expires_at, None, "opening the calendar sets nothing");
+    h.press("Enter");
+    h.settle();
+    assert_eq!(effective(&h).expires_at, Some(Some(NOW + HOUR)), "the first choice is an hour from now");
+    click_named(&mut h, "button", "Done");
+    h.settle();
+    assert!(h.by_role("dialog", "Stop automatically date and time").is_none());
+}
+
+#[test]
+fn the_time_field_takes_hours_minutes_and_half_days_and_changes_the_schedule() {
+    let mut initial = draft();
+    initial.cron = "0 9 * * *".to_owned();
+    let mut h = editor(initial);
+    assert!(h.by_role("group", "Scheduled task time").is_some());
+    h.focus("sched-editor-time-hour");
+    h.press("Up");
+    h.settle();
+    assert_eq!(effective(&h).cron, "0 10 * * *");
+    h.focus("sched-editor-time-minute");
+    h.press("3");
+    h.press("5");
+    h.settle();
+    assert_eq!(effective(&h).cron, "35 10 * * *");
+    h.focus("sched-editor-time-period");
+    h.press("p");
+    h.settle();
+    assert_eq!(effective(&h).cron, "35 22 * * *");
+}
+
+#[test]
+fn a_date_reads_the_way_the_computer_writes_it_and_either_way_can_be_typed() {
+    let shown = local(NOW);
+    assert!(shown.contains('/') && (shown.ends_with("AM") || shown.ends_with("PM")), "{shown}");
+    assert_eq!(parse_datetime_input("10/20/2026, 9:05 pm"), parse_datetime_input("2026-10-20T21:05"));
+    assert_eq!(parse_datetime_input("10/20/2026, 12:05 AM"), parse_datetime_input("2026-10-20 00:05"));
+    for bad in ["10/20/26, 9:00 AM", "13/20/2026, 9:00 AM", "10/20/2026, 13:00 PM", "10/20/2026, 0:30 AM"] {
+        assert_eq!(parse_datetime_input(bad), None, "{bad:?}");
+    }
+}

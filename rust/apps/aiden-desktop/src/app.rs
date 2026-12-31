@@ -2792,12 +2792,7 @@ impl App {
             .and_then(|l| l.live_timeline.clone())
             .or_else(|| self.turns.manual_compacting.get(&chat_id).and_then(Clone::clone));
         self.transcript.stream_complete = false;
-        self.transcript.work_details = match self.appearance.work_details {
-            aiden_theme::WorkDetails::Compact => aiden_transcript_core::work_details::WorkDetailsMode::Compact,
-            aiden_theme::WorkDetails::Standard => aiden_transcript_core::work_details::WorkDetailsMode::Standard,
-            aiden_theme::WorkDetails::Detailed => aiden_transcript_core::work_details::WorkDetailsMode::Detailed,
-            aiden_theme::WorkDetails::Verbose => aiden_transcript_core::work_details::WorkDetailsMode::Verbose,
-        };
+        self.transcript.work_details = crate::hosts::transcript::work_details_mode(self.appearance.work_details);
         self.transcript.retain_latest_work_details =
             self.appearance.work_details_collapse_timing == aiden_theme::CollapseTiming::NextInput;
         let is_open_persisted = self.open_chat_id() == Some(chat_id.as_str());
@@ -2841,36 +2836,7 @@ impl App {
             None
         };
         // `resolveAgentActivity`: the live edge's one line (Preparing, Thinking, Trying again…).
-        self.transcript.agent_activity = live.and_then(|l| {
-            let usage_limit_wait = l.usage_limit_wait.as_ref().map(|wait| {
-                let label = aiden_limits::usage_limits::usage_limit_wait_label(
-                    &wait.provider_label,
-                    wait.next_try_at,
-                    wait.trying,
-                    now,
-                    &crate::turns::limits::IanaLocalZone::system(),
-                );
-                aiden_transcript_core::activity::UsageLimitWait {
-                    trying: wait.trying,
-                    next_try_at: wait.next_try_at,
-                    label,
-                }
-            });
-            aiden_transcript_core::activity::resolve_agent_activity(
-                &aiden_transcript_core::activity::AgentActivityInput {
-                    is_starting: !l.received,
-                    is_stopping: l.stopping,
-                    is_model_loading: l.model_loading,
-                    streaming_text: Some(l.text.clone()),
-                    text_streaming: l.text_streaming(now as f64) && l.retry.is_none(),
-                    pending_approval: self.approvals.pending.is_some(),
-                    tool_activity: l.tool_activity.clone(),
-                    usage_limit_wait,
-                    model_call_retry: l.retry,
-                    now: now as f64,
-                },
-            )
-        });
+        self.transcript.agent_activity = live.and_then(|l| l.agent_activity(self.approvals.pending.is_some(), now));
         self.composer_snap.spending = if is_open_persisted {
             use aiden_generation_core::contracts::SpendingState as State;
             let requests = aiden_limits::spending_requests::SpendingRequests(&self.services.limits.spending);
@@ -3612,12 +3578,9 @@ impl App {
         self.approvals = restored;
     }
 
-    /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
-    pub fn new_chat(&mut self, workspace_id: Option<&str>) {
-        if self.turns.append_reconciliation_required {
-            return;
-        }
-        // A draft with unsent text or an in-flight first send is never reused as empty.
+    /// Before another draft opens: whether the one open now holds something, which it then keeps
+    /// (`setChatDraftHasContent`), with its workspace.
+    pub(crate) fn keep_draft(&mut self) -> bool {
         let on_draft = matches!(self.route(), Route::Home);
         // The draft's own text: from a page such as Profile the composer still holds it, and
         // beside an open chat it is the one put aside.
@@ -3629,26 +3592,35 @@ impl App {
                 .is_some_and(|(edit, attachments)| !edit.text.trim().is_empty() || !attachments.is_empty())
                 || crate::composer::chips::kept_for(self, &self.draft_id)
         };
-        let sending_draft = self.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == self.draft_id);
         if on_draft || typed {
-            // `setChatDraftHasContent`: a draft left with something in it keeps its record.
             self.shell_cores.drafts.set_has_content(&self.draft_id, typed);
         }
-        if typed || (on_draft && sending_draft) {
-            if typed {
-                let workspace = self.composer_snap.active_workspace_id.clone().unwrap_or_default();
-                if on_draft {
-                    self.draft_workspaces.insert(self.draft_id.clone(), workspace);
-                } else {
-                    self.draft_workspaces.entry(self.draft_id.clone()).or_insert(workspace);
-                }
+        if typed {
+            let workspace = self.composer_snap.active_workspace_id.clone().unwrap_or_default();
+            if on_draft {
+                self.draft_workspaces.insert(self.draft_id.clone(), workspace);
+            } else {
+                self.draft_workspaces.entry(self.draft_id.clone()).or_insert(workspace);
             }
+        }
+        typed
+    }
+
+    /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
+    pub fn new_chat(&mut self, workspace_id: Option<&str>) {
+        if self.turns.append_reconciliation_required {
+            return;
+        }
+        // A draft with unsent text or an in-flight first send is never reused as empty.
+        let on_draft = matches!(self.route(), Route::Home);
+        let typed = self.keep_draft();
+        let sending_draft = self.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == self.draft_id);
+        let elsewhere = workspace_id.is_some_and(|ws| self.composer_snap.active_workspace_id.as_deref() != Some(ws));
+        if typed || (on_draft && sending_draft) {
             self.draft_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
-        } else if on_draft
-            && let Some(ws) = workspace_id
-            && self.composer_snap.active_workspace_id.as_deref() != Some(ws)
-        {
-            // TS `findReusableChatDraft(workspaceId)` reuses an empty draft only in the same workspace.
+        } else if (on_draft && elsewhere) || (!sending_draft && self.draft_is_temporary(&self.draft_id)) {
+            // TS `findReusableChatDraft(workspaceId)`: never a Temporary draft, and an empty one only in the
+            // same workspace.
             let old =
                 std::mem::replace(&mut self.draft_id, aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref()));
             self.draft_workspaces.remove(&old);
@@ -3778,6 +3750,7 @@ impl App {
             UiEvent::Providers(event) => crate::providers::apply_event(self, event, tx),
             UiEvent::App(event) => match event {
                 AppEvent::TranscriptImageLoaded { src, result } => {
+                    self.quick_chat_bridge.picture_loaded(&src, &result);
                     self.transcript_ui.image_fetched_src(&src, result);
                 }
                 AppEvent::ChatTitleChanged { .. } => {

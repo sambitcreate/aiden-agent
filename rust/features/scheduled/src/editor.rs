@@ -24,6 +24,7 @@ use aiden_schedule::trigger::{
     ScheduledTaskConnectorSourceLabels, ScheduledTaskTrigger, ScheduledTaskWatchSource,
 };
 use aiden_schedule::types::{ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission};
+use aiden_ui::components::date_time::{Clock, DateTimePicker, DateTimeValue, TimeValue};
 use aiden_ui::components::overlay::DialogState;
 use rune::TextEdit;
 
@@ -185,6 +186,13 @@ pub struct CodemodeTest {
     pub error: Option<String>,
 }
 
+/// A date and time field, which opens a calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarField {
+    RunAt,
+    Expires,
+}
+
 /// One editor choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorAction {
@@ -193,6 +201,13 @@ pub enum EditorAction {
     Choose(EditorSelect, String),
     ToggleSelect(EditorSelect),
     CloseSelect,
+    /// Opens or closes a date and time field's calendar.
+    ToggleCalendar(CalendarField),
+    CloseCalendar,
+    /// The open calendar's date and time.
+    PickDateTime(DateTimeValue),
+    /// The Time field's segments make a whole time.
+    PickTime(TimeValue),
     Highlight(Option<usize>),
     ToggleMcp(String, bool),
     SetWebSearch(bool),
@@ -216,6 +231,8 @@ pub enum EditorAction {
         run: u64,
         result: Result<Vec<McpPushEventDescriptor>, String>,
     },
+    /// Find sources started.
+    FindingSources,
     /// Find sources finished.
     SourcesFound(Result<ConnectorSourceList, String>),
 }
@@ -245,6 +262,8 @@ pub struct ScheduledEditorState {
     pub advanced_open: bool,
     pub connector_sources: Option<ConnectorSourceList>,
     pub connector_error: Option<String>,
+    /// Find sources is at work.
+    pub finding_sources: bool,
     pub scripts: Vec<String>,
     pub name: TextEdit,
     pub prompt: TextEdit,
@@ -252,6 +271,8 @@ pub struct ScheduledEditorState {
     pub custom_cron: TextEdit,
     pub minutes: TextEdit,
     pub time: TextEdit,
+    /// The Time field's segments; what they say is copied to `time`.
+    pub clock: Clock,
     pub watch_url: TextEdit,
     pub sender: TextEdit,
     pub subject: TextEdit,
@@ -264,6 +285,9 @@ pub struct ScheduledEditorState {
     /// "Run at" and "Stop automatically": a date and time in this computer's time.
     pub run_at: TextEdit,
     pub expires_at: TextEdit,
+    /// The calendar of `open_calendar`'s field.
+    pub calendar: DateTimePicker,
+    pub open_calendar: Option<CalendarField>,
     pub check_code: TextEdit,
     pub check_args: TextEdit,
     pub mcp_event: TextEdit,
@@ -366,6 +390,15 @@ impl ScheduledEditorState {
         self.custom_cron = TextEdit::new(&self.schedule.custom_cron);
         self.minutes = TextEdit::new(self.schedule.minute_interval.to_string());
         self.time = TextEdit::new(&self.schedule.time);
+        self.clock = Clock::new(TimeValue::parse(&self.schedule.time));
+    }
+
+    /// The text of a field that has a calendar.
+    fn calendar_text(&mut self, field: CalendarField) -> &mut TextEdit {
+        match field {
+            CalendarField::RunAt => &mut self.run_at,
+            CalendarField::Expires => &mut self.expires_at,
+        }
     }
 
     fn load_time_texts(&mut self) {
@@ -810,6 +843,33 @@ pub fn apply(st: &mut ScheduledViewState, now_ms: i64, action: EditorAction) {
             ed.highlight = row;
             return;
         }
+        EditorAction::ToggleCalendar(field) => {
+            if ed.open_calendar == Some(field) {
+                ed.open_calendar = None;
+                return;
+            }
+            let fallback = schedule::civil_datetime(now_ms.saturating_add(3_600_000));
+            let shown = schedule::parse_datetime_input(&ed.calendar_text(field).text);
+            if let Some(fallback) = fallback {
+                ed.calendar = DateTimePicker::open(shown.and_then(schedule::civil_datetime), fallback);
+                ed.open_calendar = Some(field);
+            }
+            return;
+        }
+        EditorAction::CloseCalendar => {
+            ed.open_calendar = None;
+            return;
+        }
+        EditorAction::PickDateTime(value) => {
+            if let Some(field) = ed.open_calendar {
+                *ed.calendar_text(field) = TextEdit::new(schedule::datetime_text(value));
+            }
+            return;
+        }
+        EditorAction::PickTime(value) => {
+            ed.time = TextEdit::new(value.format_24(false));
+            return;
+        }
         EditorAction::ToggleAdvanced => {
             ed.advanced_open = !ed.advanced_open;
             return;
@@ -839,7 +899,13 @@ pub fn apply(st: &mut ScheduledViewState, now_ms: i64, action: EditorAction) {
             }
             return;
         }
+        EditorAction::FindingSources => {
+            ed.finding_sources = true;
+            ed.connector_error = None;
+            return;
+        }
         EditorAction::SourcesFound(result) => {
+            ed.finding_sources = false;
             match result {
                 Ok(list) => {
                     ed.connector_sources = Some(list);

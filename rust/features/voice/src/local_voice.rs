@@ -13,7 +13,7 @@ use aiden_ui::components::settings::{
 use aiden_ui::components::settings_subpage::{
     SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
 };
-use aiden_ui::components::text::{BadgeColor, badge, callout};
+use aiden_ui::components::text::{BadgeColor, badge, callout, callout_note};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, ShapeExt, Type};
 use rune::{El, col, el, icon, row, text, text_input};
@@ -359,9 +359,8 @@ pub fn local_voice_settings_view<S: 'static>(
 
     // ActiveModel.
     if state.installed().next().is_none() {
-        rows.push(col().key("local-no-models").px(16.0).py(12.0).child(callout(
+        rows.push(col().key("local-no-models").px(16.0).py(12.0).child(callout_note(
             "No on-device models yet. Download one to start transcribing locally.",
-            None,
             Some(Tone::Accent),
             p,
             t,

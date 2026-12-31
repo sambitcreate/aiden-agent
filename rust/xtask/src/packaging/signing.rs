@@ -232,8 +232,23 @@ fn run_checked(runner: &dyn CommandRunner, bin: &str, args: &[String], label: &s
 /// Verify pinned upstream vendor artifacts (`cua-driver` binary + `lume.app` bundle) for regular
 /// non-symlink files, exact SHA-256/byte size, upstream Apple Team ID designated requirements,
 /// and Lume's virtualization/vm.networking entitlements (`scripts/sign-macos.mjs:57-111`).
-pub fn verify_pinned_vendors(app_bundle: &Path, pins: &VendorPins, runner: &dyn CommandRunner) -> Result<(), String> {
+/// Without `all_required` a vendor app that is not in the bundle is passed over: `package macos`
+/// leaves one out only when asked to.
+pub fn verify_pinned_vendors(
+    app_bundle: &Path,
+    pins: &VendorPins,
+    all_required: bool,
+    runner: &dyn CommandRunner,
+) -> Result<(), String> {
     let helpers = app_bundle.join("Contents").join("Helpers");
+    let is_there = |name: &str| all_required || std::fs::symlink_metadata(helpers.join(name)).is_ok();
+    if is_there("CuaDriver.app") {
+        verify_pinned_cua_driver(&helpers, pins, runner)?;
+    }
+    if is_there("lume.app") { verify_pinned_lume(&helpers, pins, runner) } else { Ok(()) }
+}
+
+fn verify_pinned_cua_driver(helpers: &Path, pins: &VendorPins, runner: &dyn CommandRunner) -> Result<(), String> {
     let cua_driver = helpers.join("CuaDriver.app").join("Contents").join("MacOS").join("cua-driver");
     let cua_meta = std::fs::symlink_metadata(&cua_driver)
         .map_err(|_| format!("missing pinned cua-driver: {}", cua_driver.display()))?;
@@ -255,8 +270,10 @@ pub fn verify_pinned_vendors(app_bundle: &Path, pins: &VendorPins, runner: &dyn 
         format!("-R={cua_req}"),
         cua_driver.to_string_lossy().into_owned(),
     ];
-    run_checked(runner, CODESIGN_BIN, &cua_args, "verify pinned cua-driver")?;
+    run_checked(runner, CODESIGN_BIN, &cua_args, "verify pinned cua-driver")
+}
 
+fn verify_pinned_lume(helpers: &Path, pins: &VendorPins, runner: &dyn CommandRunner) -> Result<(), String> {
     let lume_app = helpers.join("lume.app");
     let lume_app_meta =
         std::fs::symlink_metadata(&lume_app).map_err(|_| format!("missing pinned lume.app: {}", lume_app.display()))?;
@@ -419,11 +436,12 @@ pub fn sign_macos_bundle_with_pins(
     }
 
     // 1. Verify pinned third-party hashes/requirements/entitlements before touching anything.
-    verify_pinned_vendors(app_bundle, pins, runner)?;
+    verify_pinned_vendors(app_bundle, pins, require_developer_id, runner)?;
 
+    // An ad-hoc signature carries no time, so Apple's time server is not asked for one.
+    let timestamp = if identity.trim() == "-" { "--timestamp=none" } else { "--timestamp" };
     let sign_as = |target: &Path, entitlements: Option<&Path>, identifier: Option<&str>| -> Result<(), String> {
-        let mut args =
-            vec!["--force".to_owned(), "--options".to_owned(), "runtime".to_owned(), "--timestamp".to_owned()];
+        let mut args = vec!["--force".to_owned(), "--options".to_owned(), "runtime".to_owned(), timestamp.to_owned()];
         if let Some(plist) = entitlements {
             args.extend(["--entitlements".to_owned(), plist.to_string_lossy().into_owned()]);
         }
@@ -483,11 +501,14 @@ pub fn sign_macos_bundle_with_pins(
     // NEVER re-signing the pinned upstream `cua-driver` binary (`scripts/sign-macos.mjs:134-152`).
     let cua_app = helpers_dir.join("CuaDriver.app");
     let cua_broker = cua_app.join("Contents").join("MacOS").join(CUA_DRIVER_HELPER_EXECUTABLE);
-    if !cua_broker.is_file() {
-        return Err(format!("missing Computer Use broker inside CuaDriver.app: {}", cua_broker.display()));
+    let has_cua_app = require_developer_id || cua_app.is_dir();
+    if has_cua_app {
+        if !cua_broker.is_file() {
+            return Err(format!("missing Computer Use broker inside CuaDriver.app: {}", cua_broker.display()));
+        }
+        sign_one(&cua_broker, Some(&minimal_entitlements))?;
+        sign_one(&cua_app, Some(&minimal_entitlements))?;
     }
-    sign_one(&cua_broker, Some(&minimal_entitlements))?;
-    sign_one(&cua_app, Some(&minimal_entitlements))?;
 
     // 6. Sign first-party Swift helper .app bundles with INHERITED entitlements (`sign-macos.mjs:139-155`).
     for bundle_name in MACOS_SIGNED_HELPER_APPS {
@@ -502,10 +523,9 @@ pub fn sign_macos_bundle_with_pins(
 
     // 8. Re-verify pinned vendor bundles (untouched) and verify browser sidecar nested bundles,
     // CuaDriver broker/bundle, and main bundle.
-    verify_pinned_vendors(app_bundle, pins, runner)?;
-    for target in
-        browser_verify_targets.iter().map(PathBuf::as_path).chain([cua_broker.as_path(), cua_app.as_path(), app_bundle])
-    {
+    verify_pinned_vendors(app_bundle, pins, require_developer_id, runner)?;
+    let cua_targets = [cua_broker.as_path(), cua_app.as_path()].into_iter().filter(|_| has_cua_app);
+    for target in browser_verify_targets.iter().map(PathBuf::as_path).chain(cua_targets).chain([app_bundle]) {
         let verify_args = vec![
             "--verify".to_owned(),
             "--deep".to_owned(),

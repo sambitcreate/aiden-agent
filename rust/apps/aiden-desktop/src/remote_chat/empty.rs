@@ -120,7 +120,7 @@ fn loading(p: &Pal) -> El {
 }
 
 fn centred() -> El {
-    col().key("remote-chat-empty").w_full().items_center().justify_center().gap(6.0)
+    col().key("remote-chat-empty").w_full().items_center().justify_center().gap(6.0).px(24.0).py(40.0)
 }
 
 fn empty(title: &str, description: Option<&str>, p: &Pal, t: &Type) -> El {

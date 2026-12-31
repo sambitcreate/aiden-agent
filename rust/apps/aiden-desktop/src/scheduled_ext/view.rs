@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use aiden_feature_scheduled::editor::{CodemodeTarget, EditorAction};
+use aiden_feature_scheduled::editor::{CodemodeTarget, ConnectorSourceChoice, ConnectorSourceList, EditorAction};
 use aiden_feature_scheduled::host::{ScheduledBotRoutineItem, ScheduledViewHost as _};
 use aiden_schedule::application::AppTestCodemodeInput;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
@@ -149,6 +149,33 @@ pub(crate) fn start_codemode_test(app: &mut App, target: CodemodeTarget, run: u6
         |scheduler| async move { scheduler.app.test_codemode(input).await },
         move |app, result| {
             app.scheduled_editor_action(EditorAction::CodemodeTested { target, run, result: Box::new(result) })
+        },
+    );
+}
+
+/// **Find sources** (`schedule:trigger-connector:find-sources`) over the connections that are open
+/// already (`findTaskConnectorSources`). Each Mail connector answers in its own time.
+pub(crate) fn start_find_sources(app: &mut App) {
+    in_background(
+        app,
+        |scheduler| async move { Ok(scheduler.connectors.find_sources().await) },
+        |app, found| {
+            let found = found.map(|list| ConnectorSourceList {
+                choices: list
+                    .choices
+                    .into_iter()
+                    .map(|choice| ConnectorSourceChoice {
+                        id: choice.id,
+                        template_id: choice.template_id,
+                        provider_label: choice.provider_label,
+                        account_label: choice.account_label,
+                        resource_label: choice.resource_label,
+                        available: choice.available,
+                    })
+                    .collect(),
+                unavailable_reasons: list.unavailable_reasons,
+            });
+            app.scheduled_editor_action(EditorAction::SourcesFound(found));
         },
     );
 }

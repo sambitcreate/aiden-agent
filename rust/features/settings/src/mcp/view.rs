@@ -19,26 +19,28 @@ use aiden_theme::generated::{RADII, SETTINGS};
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
-use aiden_ui::components::data::disclosure;
 use aiden_ui::components::field::{Density, Focus, ListSearch, SelectSize, input, select_trigger, textarea};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog, dialog_footer, menu,
+    dialog, dialog_footer, dialog_with_icon, menu,
 };
-use aiden_ui::components::settings::{FieldLayout, settings_card_fill};
+use aiden_ui::components::settings::{
+    Chrome, DisclosureVariant, FieldLayout, SettingsDisclosureExtras, field_rows, settings_card_fill,
+    settings_disclosure_with,
+};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
-use crate::mcp::detail;
 use crate::mcp::probe::{check_mac_app, save_preset, test_editor, test_preset};
 use crate::mcp::{
     McpAuthorizeResult, McpDisableState, McpEditorState, McpHostCall, McpPendingLaunchApproval,
     McpProviderAuthHandlers, McpRemoveState, McpSaveOptions, McpSecretFieldDraft, PresetHostingMode, PresetSetupState,
     dependents_who_use, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon,
-    mcp_provider_auth_fields, mcp_shareable_providers, new_secret_value, provider_connection,
+    mcp_provider_auth_fields_with, mcp_shareable_providers, new_secret_value, provider_connection,
 };
-use crate::widgets::{field, info_hint};
+use crate::mcp::{detail, mac_app_setup};
+use crate::widgets::{dialog_field, dialog_fields, info_hint, quiet_link};
 use crate::{Look, SettingsHost};
 
 pub const MCP_PAGE_KEY: &str = "settings-mcp-page";
@@ -416,7 +418,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&aiden_icons::lucide::ELLIPSIS)
-        .on_press(|h: &mut H, _tx| {
+        .on_press(|h: &mut H, tx: &mut Tx| {
+            // Opened by the keyboard, the first item takes the highlight; by the pointer, none.
+            h.settings_ui_mut().mcp.overflow_highlight = tx.by_keys().then_some(0);
             h.settings_ui_mut().mcp.overflow_open = !h.settings_ui().mcp.overflow_open;
         })
         .build(p, t);
@@ -470,13 +474,23 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 }
                 h.settings_ui_mut().mcp.resetting = false;
             }),
-            highlight: std::rc::Rc::new(|_h: &mut H, _row: Option<usize>| {}),
+            highlight: std::rc::Rc::new(|h: &mut H, row: Option<usize>| {
+                h.settings_ui_mut().mcp.overflow_highlight = row;
+            }),
             dismiss: Box::new(|h: &mut H, _tx: &mut Tx| {
                 h.settings_ui_mut().mcp.overflow_open = false;
             }),
         };
-        actions =
-            actions.child(menu("mcp-overflow-menu", MCP_MORE_ACTIONS_KEY, &items, Some(0), handlers, &look.m, p, t));
+        actions = actions.child(menu(
+            "mcp-overflow-menu",
+            MCP_MORE_ACTIONS_KEY,
+            &items,
+            ui.overflow_highlight,
+            handlers,
+            &look.m,
+            p,
+            t,
+        ));
     }
 
     let heading = super::overview::heading(host, actions, look);
@@ -524,7 +538,15 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .min_w(0.0)
                 .gap(12.0)
                 .child(
-                    text("Yours").role("heading").level(2).label("Yours").font(t.settings_group).color(p.text).mx(4.0),
+                    text("Yours")
+                        .role("heading")
+                        .level(2)
+                        .label("Yours")
+                        .font(t.settings_group)
+                        .color(p.text)
+                        .mx(4.0)
+                        // `.settings-group-title`'s own margin, on top of the section's gap.
+                        .mb(12.0),
                 )
                 .child(tiles),
         );
@@ -610,7 +632,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let directory_title = row()
         .items_center()
         .gap(6.0)
-        .child(text(dir_heading).role("heading").level(2).label(dir_heading).font(t.settings_group).color(p.text))
+        // `text-large-strong` keeps its size inside `.settings-group-title`, which gives the weight.
+        .child(text(dir_heading).role("heading").level(2).label(dir_heading).font(t.large_strong).color(p.text))
         .child(info_hint(
             host,
             MCP_DIRECTORY_HINT_KEY,
@@ -626,7 +649,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .w_full()
         .min_w(0.0)
         .gap(12.0)
-        .child(directory_title.mx(4.0))
+        .child(directory_title.mx(4.0).mb(12.0))
         .child(
             ListSearch {
                 key: MCP_SEARCH_KEY,
@@ -646,9 +669,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     if narrowed {
         let count_text = format!("{} connector{}", results.len(), if results.len() == 1 { "" } else { "s" });
-        directory = directory.child(text(count_text).font(t.small).color(p.text3));
+        directory = directory.child(text(count_text).font(t.small).color(p.text3)).child(grid);
+    } else {
+        // The empty count line still takes its place in the column's gaps.
+        directory = directory.child(grid.mt(12.0));
     }
-    directory = directory.child(grid);
 
     if !narrowed && results.len() > DIRECTORY_SHOWN_FIRST {
         let toggle_label =
@@ -738,8 +763,6 @@ fn connector_card<H: SettingsHost + 'static>(
         );
     }
 
-    body = body.child(text(&entry.vendor).font(t.small).color(p.text3).truncate().mt(2.0));
-
     let action = if let Some(saved_id) = owned_server_id {
         let target_id = saved_id.to_owned();
         Some(
@@ -809,7 +832,8 @@ fn connector_card<H: SettingsHost + 'static>(
         .fill(settings_card_fill(p))
         .focus_default(p)
         .child(
-            el().w(48.0)
+            el().self_start()
+                .w(48.0)
                 .h(48.0)
                 .radius(RADII.card)
                 .fill(p.control)
@@ -846,7 +870,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
             editor.url.text.trim().is_empty()
         };
 
-    let mut body = col().w_full().gap(12.0);
+    let mut body = col().w_full();
 
     // Dependents warning when editing an existing server's connection.
     if !editor.is_new
@@ -854,7 +878,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         && let Some(who) = dependents_who_use(&editor.dependents)
     {
         body = body.child(
-            el().w_full().padding(12.0).radius(RADII.card).fill(p.status(Tone::Warning).surface).child(
+            el().w_full().mb(12.0).padding(12.0).radius(RADII.card).fill(p.status(Tone::Warning).surface).child(
                 text(format!(
                     "{who} this server. Changing how Aiden connects to it asks for their approval again after you save."
                 ))
@@ -866,23 +890,125 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
     }
 
     // Name, Description, Connection transport selector.
-    body = body
-        .child(field(
-            "mcp-editor-name-field",
+    let mut rows: Vec<El> = Vec::new();
+    rows.push(dialog_field(
+        "mcp-editor-name-field",
+        ("Name", None),
+        None,
+        input(
+            "mcp-editor-name",
             "Name",
+            &editor.name,
+            |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").name,
+            "My connector",
+            (false, false),
+            Focus {
+                focused: editor.focused_field.as_deref() == Some("name"),
+                set: |h: &mut H, on| {
+                    if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                        ed.focused_field = on.then(|| "name".to_owned());
+                    }
+                },
+            },
+            p,
+            t,
+        )
+        .w_full(),
+        FieldLayout::Split,
+        look,
+    ));
+    rows.push(dialog_field(
+        "mcp-editor-description-field",
+        ("Description", None),
+        Some("Optional context to help Aiden find this connector’s tools."),
+        input(
+            "mcp-editor-description",
+            "Connector description",
+            &editor.description,
+            |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").description,
+            "",
+            (false, false),
+            Focus {
+                focused: editor.focused_field.as_deref() == Some("description"),
+                set: |h: &mut H, on| {
+                    if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                        ed.focused_field = on.then(|| "description".to_owned());
+                    }
+                },
+            },
+            p,
+            t,
+        ),
+        FieldLayout::Vertical,
+        look,
+    ));
+    rows.push(dialog_field(
+        "mcp-editor-connection-field",
+        ("Connection", None),
+        None,
+        {
+            let mut control = col().w_full().child(select_trigger(
+                MCP_EDITOR_CONNECTION_KEY,
+                "Connection",
+                transport_label(editor.transport),
+                editor.connection_menu_open,
+                (SelectSize::Small, false),
+                |host: &mut H| toggle_connection_menu(host),
+                p,
+                t,
+            ));
+            if editor.connection_menu_open {
+                let entries = [McpTransport::Stdio, McpTransport::Http]
+                    .map(|transport| MenuEntry::Item(MenuItem::new(transport.as_str(), transport_label(transport))));
+                control = control.child(menu(
+                    "mcp-editor-transport-menu",
+                    MCP_EDITOR_CONNECTION_KEY,
+                    &entries,
+                    Some(usize::from(editor.transport != McpTransport::Stdio)),
+                    MenuHandlers {
+                        select: std::rc::Rc::new(|h: &mut H, id: &str, _tx: &mut Tx| {
+                            if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                                ed.connection_menu_open = false;
+                                ed.transport = if id == McpTransport::Stdio.as_str() {
+                                    McpTransport::Stdio
+                                } else {
+                                    McpTransport::Http
+                                };
+                                ed.auth_provider.clear();
+                                ed.approved_provider_connection = None;
+                            }
+                        }),
+                        highlight: std::rc::Rc::new(|_h: &mut H, _row: Option<usize>| {}),
+                        dismiss: Box::new(|h: &mut H, _tx: &mut Tx| toggle_connection_menu(h)),
+                    },
+                    &look.m,
+                    p,
+                    t,
+                ));
+            }
+            control
+        },
+        FieldLayout::Split,
+        look,
+    ));
+
+    if editor.transport == McpTransport::Stdio {
+        rows.push(dialog_field(
+            "mcp-editor-command-field",
+            ("Command", None),
             None,
             input(
-                "mcp-editor-name",
-                "Name",
-                &editor.name,
-                |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").name,
-                "My connector",
+                "mcp-editor-command",
+                "Command",
+                &editor.command,
+                |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").command,
+                "npx",
                 (false, false),
                 Focus {
-                    focused: editor.focused_field.as_deref() == Some("name"),
+                    focused: editor.focused_field.as_deref() == Some("command"),
                     set: |h: &mut H, on| {
                         if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                            ed.focused_field = on.then(|| "name".to_owned());
+                            ed.focused_field = on.then(|| "command".to_owned());
                         }
                     },
                 },
@@ -892,114 +1018,8 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
             .w_full(),
             FieldLayout::Split,
             look,
-        ))
-        .child(field(
-            "mcp-editor-description-field",
-            "Description",
-            Some("Optional context to help Aiden find this connector’s tools."),
-            input(
-                "mcp-editor-description",
-                "Connector description",
-                &editor.description,
-                |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").description,
-                "",
-                (false, false),
-                Focus {
-                    focused: editor.focused_field.as_deref() == Some("description"),
-                    set: |h: &mut H, on| {
-                        if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                            ed.focused_field = on.then(|| "description".to_owned());
-                        }
-                    },
-                },
-                p,
-                t,
-            ),
-            FieldLayout::Vertical,
-            look,
-        ))
-        .child(field(
-            "mcp-editor-connection-field",
-            "Connection",
-            None,
-            {
-                let mut control = col().child(select_trigger(
-                    MCP_EDITOR_CONNECTION_KEY,
-                    "Connection",
-                    transport_label(editor.transport),
-                    editor.connection_menu_open,
-                    (SelectSize::Small, false),
-                    |host: &mut H| toggle_connection_menu(host),
-                    p,
-                    t,
-                ));
-                if editor.connection_menu_open {
-                    let entries = [McpTransport::Stdio, McpTransport::Http].map(|transport| {
-                        MenuEntry::Item(MenuItem::new(transport.as_str(), transport_label(transport)))
-                    });
-                    control = control.child(menu(
-                        "mcp-editor-transport-menu",
-                        MCP_EDITOR_CONNECTION_KEY,
-                        &entries,
-                        Some(usize::from(editor.transport != McpTransport::Stdio)),
-                        MenuHandlers {
-                            select: std::rc::Rc::new(|h: &mut H, id: &str, _tx: &mut Tx| {
-                                if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                                    ed.connection_menu_open = false;
-                                    ed.transport = if id == McpTransport::Stdio.as_str() {
-                                        McpTransport::Stdio
-                                    } else {
-                                        McpTransport::Http
-                                    };
-                                    ed.auth_provider.clear();
-                                    ed.approved_provider_connection = None;
-                                }
-                            }),
-                            highlight: std::rc::Rc::new(|_h: &mut H, _row: Option<usize>| {}),
-                            dismiss: Box::new(|h: &mut H, _tx: &mut Tx| toggle_connection_menu(h)),
-                        },
-                        &look.m,
-                        p,
-                        t,
-                    ));
-                }
-                control
-            },
-            FieldLayout::Trailing,
-            look,
         ));
-
-    if editor.transport == McpTransport::Stdio {
-        body = body
-            .child(field(
-                "mcp-editor-command-field",
-                "Command",
-                None,
-                input(
-                    "mcp-editor-command",
-                    "Command",
-                    &editor.command,
-                    |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").command,
-                    "npx",
-                    (false, false),
-                    Focus {
-                        focused: editor.focused_field.as_deref() == Some("command"),
-                        set: |h: &mut H, on| {
-                            if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                                ed.focused_field = on.then(|| "command".to_owned());
-                            }
-                        },
-                    },
-                    p,
-                    t,
-                )
-                .w_full(),
-                FieldLayout::Split,
-                look,
-            ))
-            .child(field(
-                "mcp-editor-args-field",
-                "Arguments",
+        rows.push(dialog_field("mcp-editor-args-field", ("Arguments", None),
                 Some("One argument per line, passed to the command exactly as written. Spaces inside a line stay part of that argument."),
                 textarea(
                     "mcp-editor-args",
@@ -1025,8 +1045,8 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                 .max_h(160.0),
                 FieldLayout::Vertical,
                 look,
-            ))
-            .child(secret_fields_section::<H>(true, &editor.env, editor.focused_field.as_deref(), false, look));
+            ));
+        rows.push(secret_fields_section::<H>(true, &editor.env, editor.focused_field.as_deref(), false, look));
     } else {
         let provider_locked = !editor.auth_provider.is_empty();
         let mut oauth_sw = switch(
@@ -1046,63 +1066,67 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         if provider_locked {
             oauth_sw = oauth_sw.disabled(true);
         }
-        body = body
-            .child(field(
-                "mcp-editor-url-field",
+        rows.push(dialog_field(
+            "mcp-editor-url-field",
+            ("Server URL", None),
+            None,
+            input(
+                "mcp-editor-url",
                 "Server URL",
-                None,
-                input(
-                    "mcp-editor-url",
-                    "Server URL",
-                    &editor.url,
-                    |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").url,
-                    "https://example.com/mcp",
-                    (false, false),
-                    Focus {
-                        focused: editor.focused_field.as_deref() == Some("url"),
-                        set: |h: &mut H, on| {
-                            if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                                ed.focused_field = on.then(|| "url".to_owned());
-                            }
-                        },
+                &editor.url,
+                |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").url,
+                "https://example.com/mcp",
+                (false, false),
+                Focus {
+                    focused: editor.focused_field.as_deref() == Some("url"),
+                    set: |h: &mut H, on| {
+                        if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                            ed.focused_field = on.then(|| "url".to_owned());
+                        }
                     },
-                    p,
-                    t,
-                )
-                .w_full(),
-                FieldLayout::Split,
-                look,
-            ))
-            .child(secret_fields_section::<H>(
-                false,
-                &editor.headers,
-                editor.focused_field.as_deref(),
-                provider_locked,
-                look,
-            ))
-            .child(field(
-                "mcp-editor-oauth-field",
-                "OAuth sign-in",
-                Some("For hosted servers that require browser authorization instead of (or with) a key."),
-                oauth_sw,
-                FieldLayout::Trailing,
-                look,
-            ));
+                },
+                p,
+                t,
+            )
+            .w_full(),
+            FieldLayout::Split,
+            look,
+        ));
+        rows.push(secret_fields_section::<H>(
+            false,
+            &editor.headers,
+            editor.focused_field.as_deref(),
+            provider_locked,
+            look,
+        ));
+        rows.push(dialog_field(
+            "mcp-editor-oauth-field",
+            ("OAuth sign-in", None),
+            Some("For hosted servers that require browser authorization instead of (or with) a key."),
+            oauth_sw,
+            FieldLayout::Trailing,
+            look,
+        ));
 
         let shareable = mcp_shareable_providers(&host.mcp_shareable_providers(), &editor.auth_provider);
         let provider_conn = provider_connection(&editor.auth_provider, &editor.url.text, editor.transport);
         let provider_approved = editor.approved_provider_connection.as_deref() == Some(provider_conn.as_str());
         let shareable_now = mcp_shareable_providers(&host.mcp_shareable_providers(), "");
         let provider_offered = shareable_now.iter().any(|item| item.id == editor.auth_provider);
-        body = body.child(mcp_provider_auth_fields(
-            &editor.auth_provider,
-            editor.url.text.trim(),
-            provider_approved,
-            editor.provider_authorizing,
-            editor.name.text.trim().is_empty()
-                || editor.url.text.trim().is_empty()
-                || editor.auth_provider.is_empty()
-                || (!provider_approved && !provider_offered),
+        let provider_disabled = editor.name.text.trim().is_empty()
+            || editor.url.text.trim().is_empty()
+            || editor.auth_provider.is_empty()
+            || (!provider_approved && !provider_offered);
+        rows.push(mcp_provider_auth_fields_with(
+            Some(info_hint(
+                host,
+                "mcp-provider-auth-hint",
+                "sharing a provider API key",
+                "Sends a built-in provider’s saved API key to this server as a bearer token. Sign-in and subscription credentials are never shared. Turn on “Let custom connectors use this key” for the provider in Settings → Providers first.",
+                look,
+            )),
+            (&editor.auth_provider, editor.url.text.trim()),
+            (provider_approved, editor.provider_authorizing, provider_disabled),
             &shareable,
             editor.provider_menu_open,
             McpProviderAuthHandlers {
@@ -1123,9 +1147,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
         ));
 
         if editor.oauth {
-            body = body.child(field(
-                "mcp-editor-oauth-client-id-field",
-                "OAuth client ID",
+            rows.push(dialog_field("mcp-editor-oauth-client-id-field", ("OAuth client ID", None),
                 Some(&format!(
                     "Optional, for servers that don’t register apps automatically. Register an app with the provider using the redirect URI {MCP_OAUTH_REDIRECT_URI}, then enter its client ID. Changing it requires signing in again."
                 )),
@@ -1217,9 +1239,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                         look,
                     )
                 };
-                body = body.child(field(
-                    "mcp-editor-oauth-client-secret-field",
-                    "OAuth client secret",
+                rows.push(dialog_field("mcp-editor-oauth-client-secret-field", ("OAuth client secret", None),
                     Some("Only if the provider issued one. Stored encrypted on this device, not in config.json, and never shown again."),
                     secret_control,
                     FieldLayout::Vertical,
@@ -1227,85 +1247,88 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                 ));
             }
 
-            body = body
-                .child(mcp_oauth_metadata_field(
-                    "mcp-editor-oauth-metadata",
-                    &editor.auth_server_metadata_url,
-                    editor.focused_field.as_deref() == Some("oauth_metadata"),
-                    |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").auth_server_metadata_url,
-                    |h: &mut H, on| {
+            rows.push(mcp_oauth_metadata_field(
+                "mcp-editor-oauth-metadata",
+                &editor.auth_server_metadata_url,
+                editor.focused_field.as_deref() == Some("oauth_metadata"),
+                |h: &mut H| &mut h.settings_ui_mut().mcp.editing.as_mut().expect("editor").auth_server_metadata_url,
+                |h: &mut H, on| {
+                    if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                        ed.focused_field = on.then(|| "oauth_metadata".to_owned());
+                    }
+                },
+                (&host.settings_ui().open_hint, |h: &mut H| &mut h.settings_ui_mut().open_hint),
+                look,
+            ));
+            rows.push(dialog_field(
+                "mcp-editor-authorize-field",
+                ("Authorize", None),
+                Some(if editor.authorizing {
+                    "Finish signing in in your browser, or cancel."
+                } else if editor.needs_sign_in {
+                    "Your sign-in expired or was revoked. Sign in again to reconnect."
+                } else if editor.is_authorized() {
+                    "Signed in. Re-run to refresh access."
+                } else {
+                    "Opens your browser to sign in."
+                }),
+                sign_in_controls(
+                    editor.authorizing,
+                    editor.is_authorized(),
+                    editor.needs_sign_in,
+                    editor.has_session,
+                    editor.signing_out,
+                    editor.url.text.trim().is_empty() || metadata_err.is_some(),
+                    |h: &mut H, _tx| editor_authorize(h),
+                    |h: &mut H, _tx| {
                         if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                            ed.focused_field = on.then(|| "oauth_metadata".to_owned());
+                            ed.cancelled_sign_in = true;
+                            ed.authorizing = false;
+                            let id = ed.original.id.clone();
+                            drop(h.mcp_cancel_authorize(&id));
                         }
                     },
-                    (&host.settings_ui().open_hint, |h: &mut H| &mut h.settings_ui_mut().open_hint),
-                    look,
-                ))
-                .child(field(
-                    "mcp-editor-authorize-field",
-                    "Authorize",
-                    Some(if editor.authorizing {
-                        "Finish signing in in your browser, or cancel."
-                    } else if editor.needs_sign_in {
-                        "Your sign-in expired or was revoked. Sign in again to reconnect."
-                    } else if editor.is_authorized() {
-                        "Signed in. Re-run to refresh access."
-                    } else {
-                        "Opens your browser to sign in."
-                    }),
-                    sign_in_controls(
-                        editor.authorizing,
-                        editor.is_authorized(),
-                        editor.needs_sign_in,
-                        editor.has_session,
-                        editor.signing_out,
-                        editor.url.text.trim().is_empty() || metadata_err.is_some(),
-                        |h: &mut H, _tx| editor_authorize(h),
-                        |h: &mut H, _tx| {
-                            if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                                ed.cancelled_sign_in = true;
-                                ed.authorizing = false;
-                                let id = ed.original.id.clone();
-                                drop(h.mcp_cancel_authorize(&id));
-                            }
-                        },
-                        |h: &mut H, _tx| {
-                            let Some(id) = h.settings_ui().mcp.editing.as_ref().map(|e| e.original.id.clone()) else {
-                                return;
-                            };
-                            match h.mcp_sign_out(&id) {
-                                Ok(()) => {
-                                    if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
-                                        ed.set_authorized(false);
-                                        ed.needs_sign_in = false;
-                                        ed.has_session = false;
-                                    }
-                                    h.toast_success("Signed out.", None);
+                    |h: &mut H, _tx| {
+                        let Some(id) = h.settings_ui().mcp.editing.as_ref().map(|e| e.original.id.clone()) else {
+                            return;
+                        };
+                        match h.mcp_sign_out(&id) {
+                            Ok(()) => {
+                                if let Some(ed) = h.settings_ui_mut().mcp.editing.as_mut() {
+                                    ed.set_authorized(false);
+                                    ed.needs_sign_in = false;
+                                    ed.has_session = false;
                                 }
-                                Err(err) => h.toast_error(&format!("Couldn’t sign out: {err}"), None),
+                                h.toast_success("Signed out.", None);
                             }
-                        },
-                        look,
-                    ),
-                    FieldLayout::Vertical,
+                            Err(err) => h.toast_error(&format!("Couldn’t sign out: {err}"), None),
+                        }
+                    },
                     look,
-                ));
+                ),
+                FieldLayout::Split,
+                look,
+            ));
         }
     }
 
-    body = body.child(field(
+    rows.push(dialog_field(
         "mcp-editor-test-field",
-        "Test",
+        ("Test", None),
         None,
-        Button::new("mcp-editor-test", if editor.testing.is_some() { "Connecting…" } else { "Test connection" })
-            .variant(Variant::Filled)
-            .size(Size::Small)
-            .disabled(editor.testing.is_some() || editor.name.text.trim().is_empty() || metadata_err.is_some())
-            .on_press(|h: &mut H, tx| test_editor(h, tx))
-            .build(p, t),
-        FieldLayout::Trailing,
+        row().child(
+            Button::new("mcp-editor-test", if editor.testing.is_some() { "Connecting…" } else { "Test connection" })
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .disabled(editor.testing.is_some() || editor.name.text.trim().is_empty() || metadata_err.is_some())
+                .on_press(|h: &mut H, tx| test_editor(h, tx))
+                .build(p, t),
+        ),
+        FieldLayout::Split,
         look,
     ));
+
+    body = body.child(dialog_fields("mcp-editor-fields", rows, look));
 
     if let Some(err) = &editor.save_error {
         body = body.child(
@@ -1488,9 +1511,9 @@ fn secret_fields_section<H: SettingsHost + 'static>(
                 .build(p, t),
         ),
     );
-    field(
+    dialog_field(
         if is_env { "mcp-editor-env-field" } else { "mcp-editor-headers-field" },
-        title,
+        (title, None),
         Some(STORED_SECRET_DESCRIPTION),
         rows,
         FieldLayout::Vertical,
@@ -1636,7 +1659,7 @@ fn sign_in_controls<H: SettingsHost + 'static>(
                 .build(p, t),
         );
         if needs_sign_in {
-            r = r.child(badge("Needs sign-in", BadgeColor::Warning, true, p, t));
+            r = r.child(badge("Needs sign-in", BadgeColor::Warning, false, p, t));
         } else if authorized {
             let green = p.status(Tone::Green).ink;
             r = r.child(
@@ -1895,6 +1918,27 @@ pub(super) fn close_custom_editor(host: &mut dyn SettingsHost) {
     }
 }
 
+/// The service behind a connector receives what its tools send (`ServiceAccessHint`).
+fn access_hint<H: SettingsHost + 'static>(host: &H, name: &str, look: &Look) -> El {
+    info_hint(
+        host,
+        "mcp-preset-access-hint",
+        &format!("what {name} receives"),
+        &format!("{name} receives the requests made with its tools. Review its account permissions when you sign in."),
+        look,
+    )
+}
+
+/// A quiet link that opens `url` in the browser.
+fn docs_link<H: SettingsHost + 'static>(key: &str, label: &str, url: &str, look: &Look) -> El {
+    let url = url.to_owned();
+    quiet_link(key, label, look, move |h: &mut H, _tx| {
+        if let Err(err) = h.open_external(&url) {
+            h.toast_error(&err, None);
+        }
+    })
+}
+
 #[allow(clippy::expect_used, reason = "dialog inputs only mount while setup state is Some")]
 fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupState, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
@@ -1904,24 +1948,31 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
     let title =
         if setup.existing.is_some() { format!("Manage {}", preset.name) } else { format!("Set up {}", preset.name) };
 
-    let mut body = col().w_full().gap(12.0);
+    let mut body = col().w_full();
+    let mut rows: Vec<El> = Vec::new();
     if !available {
         body = body.child(
-            el().role("note").w_full().padding(12.0).radius(RADII.card).fill(p.status(Tone::Warning).surface).child(
-                col()
-                    .gap(4.0)
-                    .child(
-                        text(format!("{} can’t be connected yet", preset.name))
-                            .font(t.small_strong)
-                            .color(p.status(Tone::Warning).ink),
-                    )
-                    .child(
-                        text(preset.availability.as_ref().map_or("", |a| a.reason.as_str()))
-                            .font(t.small)
-                            .color(p.status(Tone::Warning).ink)
-                            .wrap(),
-                    ),
-            ),
+            el().role("note")
+                .w_full()
+                .mb(12.0)
+                .padding(12.0)
+                .radius(RADII.card)
+                .fill(p.status(Tone::Warning).surface)
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(
+                            text(format!("{} can’t be connected yet", preset.name))
+                                .font(t.small_strong)
+                                .color(p.status(Tone::Warning).ink),
+                        )
+                        .child(
+                            text(preset.availability.as_ref().map_or("", |a| a.reason.as_str()))
+                                .font(t.small)
+                                .color(p.status(Tone::Warning).ink)
+                                .wrap(),
+                        ),
+                ),
         );
     } else if let Some(err) = &setup.state.error {
         let suffix = if setup.state.invalid_record {
@@ -1930,14 +1981,22 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
             "Try again, or re-enter your credentials below.".to_owned()
         };
         body = body.child(
-            el().role("alert").w_full().padding(12.0).radius(RADII.card).fill(p.status(Tone::Red).surface).child(
-                col()
-                    .gap(4.0)
-                    .child(
-                        text("This saved connection needs repair").font(t.small_strong).color(p.status(Tone::Red).ink),
-                    )
-                    .child(text(format!("{err} {suffix}")).font(t.small).color(p.status(Tone::Red).ink).wrap()),
-            ),
+            el().role("alert")
+                .w_full()
+                .mb(12.0)
+                .padding(12.0)
+                .radius(RADII.card)
+                .fill(p.status(Tone::Red).surface)
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(
+                            text("This saved connection needs repair")
+                                .font(t.small_strong)
+                                .color(p.status(Tone::Red).ink),
+                        )
+                        .child(text(format!("{err} {suffix}")).font(t.small).color(p.status(Tone::Red).ink).wrap()),
+                ),
         );
     }
 
@@ -1978,9 +2037,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         if busy {
             sw = sw.disabled(true);
         }
-        body = body.child(field(
+        rows.push(dialog_field(
             "mcp-preset-status-field",
-            "Status",
+            ("Status", None),
             Some(if setup.enabled {
                 "Tools from this server are available to the assistant."
             } else {
@@ -2014,53 +2073,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
     };
 
     if is_mac_app {
-        let mac = setup.mac_app.clone().unwrap_or_default();
-        let checking = setup.mac_app_check.is_some();
-        let app_name = preset.name.clone();
-        let found = match &setup.mac_app {
-            None => format!("Looking for {app_name}…"),
-            Some(_) if mac.installed => "Installed".to_owned(),
-            Some(_) => "Not installed".to_owned(),
-        };
-        body = body
-            .child(
-                row()
-                    .gap(8.0)
-                    .items_center()
-                    .child(text(found).font(t.small_strong).color(p.text))
-                    .child(text(if mac.open { "Open" } else { "Closed" }).font(t.small).color(p.text2)),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        Button::new("mcp-mac-check-again", if checking { "Checking…" } else { "Check again" })
-                            .variant(Variant::Filled)
-                            .size(Size::Small)
-                            .disabled(checking)
-                            .on_press(|h: &mut H, _tx| check_mac_app(h, false))
-                            .build(p, t),
-                    )
-                    .child(
-                        Button::new("mcp-mac-open-app", format!("Open {app_name}"))
-                            .variant(Variant::Filled)
-                            .size(Size::Small)
-                            .disabled(!mac.installed || checking)
-                            .on_press(|h: &mut H, _tx| check_mac_app(h, true))
-                            .build(p, t),
-                    ),
-            );
-        if let Some(cmd) = &mac.command {
-            body = body.child(text(cmd).font(t.code).color(p.text2).wrap());
-        }
-        if setup.mac_app_test_failed {
-            body = body.child(
-                text("Still not connecting? In iMCP, check that Enable MCP Server is on.")
-                    .font(t.small)
-                    .color(p.text2)
-                    .wrap(),
-            );
-        }
+        rows.extend(mac_app_setup::rows::<H>(setup, look));
     } else {
         if let Some(sh) = &preset.self_hosted {
             let cards = [
@@ -2077,9 +2090,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     badge: None,
                 },
             ];
-            body = body.child(field(
+            rows.push(dialog_field(
                 "mcp-preset-hosting-field",
-                "Hosting",
+                ("Hosting", None),
                 None,
                 radio_cards(
                     "mcp-preset-hosting",
@@ -2099,13 +2112,13 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     p,
                     t,
                 ),
-                FieldLayout::Vertical,
+                FieldLayout::Split,
                 look,
             ));
             if is_self_hosted_mode {
-                body = body.child(field(
+                rows.push(dialog_field(
                     "mcp-preset-self-hosted-url-field",
-                    "Server address",
+                    ("Server address", None),
                     Some(&sh.url_description),
                     input(
                         "mcp-preset-self-hosted-url",
@@ -2126,14 +2139,14 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                         t,
                     )
                     .w_full(),
-                    FieldLayout::Vertical,
+                    FieldLayout::Split,
                     look,
                 ));
             }
         }
-        let mut details = col().w_full().gap(12.0).child(field(
+        let mut details = vec![dialog_field(
             "mcp-preset-name-field",
-            "Name",
+            ("Name", None),
             None,
             input(
                 "mcp-preset-name",
@@ -2156,11 +2169,11 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
             .w_full(),
             FieldLayout::Split,
             look,
-        ));
+        )];
         if !is_self_hosted_mode {
-            details = details.child(field(
+            details.push(dialog_field(
                 "mcp-preset-url-field",
-                "Server address",
+                ("Server address", None),
                 Some(if preset.local { "Runs on this device." } else { "The URL where this MCP server is available." }),
                 input(
                     "mcp-preset-url",
@@ -2185,31 +2198,35 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                 look,
             ));
         }
-        body = body.child(disclosure(
+        rows.push(settings_disclosure_with(
             "mcp-preset-details",
             "Connection details",
+            None,
+            None,
+            SettingsDisclosureExtras { variant: DisclosureVariant::Inset, ..SettingsDisclosureExtras::default() },
             setup.details_open,
-            details,
+            col().w_full().children(field_rows(details, p)),
             |h: &mut H| {
                 if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
                     st.details_open = !st.details_open;
                 }
             },
+            Chrome::Default,
             p,
             t,
         ));
 
         match &preset.auth {
             McpPresetAuth::None => {
-                body = body.child(field(
+                rows.push(dialog_field(
                     "mcp-preset-before-field",
-                    "Before you connect",
+                    ("Before you connect", None),
                     Some(&format!(
                         "{} runs on this device and needs no sign-in. Start it, then test the connection.",
                         preset.name
                     )),
-                    el(),
-                    FieldLayout::Vertical,
+                    row().child(docs_link::<H>("mcp-preset-turn-on-link", "How to turn it on", &preset.docs_url, look)),
+                    FieldLayout::Split,
                     look,
                 ));
             }
@@ -2273,20 +2290,8 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                         .then(|| (key_help_url.clone(), format!("Get a key from {}", preset.name)))
                 };
                 if let Some((help_url, help_label)) = active_key_help {
-                    key_col = key_col.child(
-                        row().child(
-                            Button::new("mcp-preset-key-help", help_label)
-                                .variant(Variant::Transparent)
-                                .size(Size::Small)
-                                .tint(p.accent_text)
-                                .on_press(move |h: &mut H, _tx| {
-                                    if let Err(err) = h.open_external(&help_url) {
-                                        h.toast_error(&err, None);
-                                    }
-                                })
-                                .build(p, t),
-                        ),
-                    );
+                    key_col =
+                        key_col.child(row().child(docs_link::<H>("mcp-preset-key-help", &help_label, &help_url, look)));
                 }
                 if has_key_for_draft {
                     key_col = key_col.child(
@@ -2300,12 +2305,12 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                         ),
                     );
                 }
-                body = body.child(field(
+                rows.push(dialog_field(
                     "mcp-preset-api-key-field",
-                    active_key_label,
+                    (active_key_label, Some(access_hint(host, &preset.name, look))),
                     Some(key_desc),
                     key_col,
-                    FieldLayout::Vertical,
+                    FieldLayout::Split,
                     look,
                 ));
             }
@@ -2319,9 +2324,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                 } else {
                     "Opens your browser to sign in.".to_owned()
                 };
-                body = body.child(field(
+                rows.push(dialog_field(
                     "mcp-preset-authorize-field",
-                    "Authentication",
+                    ("Authentication", Some(access_hint(host, &preset.name, look))),
                     Some(&description),
                     sign_in_controls(
                         setup.authorizing,
@@ -2367,7 +2372,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                         },
                         look,
                     ),
-                    FieldLayout::Vertical,
+                    FieldLayout::Split,
                     look,
                 ));
             }
@@ -2376,6 +2381,11 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
 
     let credential_ready =
         mcp_preset_credential_ready(&preset.auth, has_key_for_draft, &setup.api_key.text, setup.authorized);
+    // A failed test adds the checks that usually fix it, next to Test.
+    let trouble = setup
+        .mac_app_test_failed
+        .then(|| preset.mac_app.as_ref().map(|app| format!("Still not connecting? {}", app.troubleshooting)))
+        .flatten();
     let mut test_row = row().gap(8.0).items_center().child(
         Button::new("mcp-preset-test", if setup.testing.is_some() { "Connecting…" } else { "Test connection" })
             .variant(Variant::Filled)
@@ -2393,9 +2403,17 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
             .build(p, t),
     );
     if credential_ready && preset.auth != McpPresetAuth::None {
-        test_row = test_row.child(badge("Credentials saved", BadgeColor::Gray, true, p, t));
+        test_row = test_row.child(badge("Credentials saved", BadgeColor::Gray, false, p, t));
     }
-    body = body.child(field("mcp-preset-test-field", "Test", None, test_row, FieldLayout::Trailing, look));
+    rows.push(dialog_field(
+        "mcp-preset-test-field",
+        ("Test", None),
+        trouble.as_deref(),
+        test_row,
+        FieldLayout::Split,
+        look,
+    ));
+    body = body.child(dialog_fields("mcp-preset-fields", rows, look));
     if let Some(err) = &setup.connection_error {
         body = body.child(el().role("alert").child(text(err).font(t.small).color(p.status(Tone::Red).ink).wrap()));
     }
@@ -2405,21 +2423,20 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         preset.self_hosted.as_ref().and_then(|sh| sh.cloud_docs_url.as_deref()).or(Some(preset.docs_url.as_str()))
     };
     if let Some(docs_url) = active_docs_url.filter(|u| !u.is_empty()) {
-        let docs_url = docs_url.to_owned();
-        body = body.child(
-            row().child(
-                Button::new("mcp-preset-docs-link", format!("Learn more in the {} docs", preset.name))
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .tint(p.text3)
-                    .on_press(move |h: &mut H, _tx| {
-                        if let Err(err) = h.open_external(&docs_url) {
-                            h.toast_error(&err, None);
-                        }
-                    })
-                    .build(p, t),
-            ),
-        );
+        let small = |copy: &str| text(copy.to_owned()).font(t.small).color(p.text3);
+        let name = format!("{} docs", preset.name);
+        let mut line = row().w_full().flex_wrap().child(small("Learn more in the\u{a0}")).child(docs_link::<H>(
+            "mcp-preset-docs-link",
+            &name,
+            docs_url,
+            look,
+        ));
+        if is_mac_app && preset.id == "imcp" {
+            line = line
+                .child(small(", or install it with Homebrew:\u{a0}"))
+                .child(text("brew install --cask mattt/tap/iMCP").font(t.small.mono()).color(p.text3));
+        }
+        body = body.child(line.child(small(".")));
     }
 
     let footer = dialog_footer(
@@ -2444,7 +2461,17 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         t,
     );
 
-    dialog(
+    dialog_with_icon(
+        // `size-7 rounded-control bg-control`.
+        Some(
+            row()
+                .size(28.0, 28.0)
+                .items_center()
+                .justify_center()
+                .radius(RADII.control)
+                .fill(p.control)
+                .child(mcp_preset_icon(&preset.id, &preset.name, 14.0, look)),
+        ),
         DialogFrame {
             key: MCP_PRESET_DIALOG_KEY,
             title: &title,
@@ -2579,17 +2606,15 @@ pub(super) fn close_preset_setup(host: &mut dyn SettingsHost) {
 fn remove_dialog<H: SettingsHost + 'static>(host: &H, removing: &McpRemoveState, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let name = if removing.server.name.is_empty() { "Untitled connector" } else { &removing.server.name };
-    let mut body = col()
-        .w_full()
-        .gap(8.0)
-        .child(text(format!("“{name}” will be disconnected and removed.")).font(t.small).color(p.text2).wrap());
+    let description = format!("“{name}” will be disconnected and removed.");
+    let mut more = Vec::new();
     if let Some(note) =
         dependents_note_text(&removing.dependents, "They will stop running with it until you choose another connector.")
     {
-        body = body.child(el().role("note").child(text(note).font(t.small).color(p.text2).wrap()));
+        more.push(el().role("note").child(text(note).font(t.small).color(p.text2).wrap()));
     }
     if let Some(err) = &removing.error {
-        body = body.child(
+        more.push(
             el().role("alert")
                 .child(text(format!("Couldn’t remove it: {err}")).font(t.small).color(p.status(Tone::Red).ink).wrap()),
         );
@@ -2638,12 +2663,12 @@ fn remove_dialog<H: SettingsHost + 'static>(host: &H, removing: &McpRemoveState,
         AlertFrame {
             key: MCP_REMOVE_DIALOG_KEY,
             title: "Remove this connector?",
-            description: None,
+            description: Some(&description),
             layer: DialogLayer::Modal,
             viewport: (host.viewport_width(), host.settings_viewport_height()),
         },
         &removing.dialog,
-        Some(body),
+        (!more.is_empty()).then(|| col().w_full().gap(8.0).children(more)),
         footer,
         |h: &mut H, _tx: &mut Tx| {
             drop(close_remove_dialog(h));
@@ -2657,15 +2682,9 @@ fn remove_dialog<H: SettingsHost + 'static>(host: &H, removing: &McpRemoveState,
 fn disable_dialog<H: SettingsHost + 'static>(host: &H, disabling: &McpDisableState, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let name = if disabling.server.name.is_empty() { "Untitled connector" } else { &disabling.server.name };
-    let mut body = col().w_full().gap(8.0).child(
-        text(format!("The assistant stops using “{name}” until you turn it on again."))
-            .font(t.small)
-            .color(p.text2)
-            .wrap(),
-    );
-    if let Some(note) = dependents_note_text(&disabling.dependents, "They cannot use it while it is off.") {
-        body = body.child(el().role("note").child(text(note).font(t.small).color(p.text2).wrap()));
-    }
+    let description = format!("The assistant stops using “{name}” until you turn it on again.");
+    let note = dependents_note_text(&disabling.dependents, "They cannot use it while it is off.")
+        .map(|note| el().role("note").child(text(note).font(t.small).color(p.text2).wrap()));
     let footer = dialog_footer(
         DialogActions {
             key: MCP_DISABLE_DIALOG_KEY,
@@ -2690,12 +2709,12 @@ fn disable_dialog<H: SettingsHost + 'static>(host: &H, disabling: &McpDisableSta
         AlertFrame {
             key: MCP_DISABLE_DIALOG_KEY,
             title: "Turn off this connector?",
-            description: None,
+            description: Some(&description),
             layer: DialogLayer::Modal,
             viewport: (host.viewport_width(), host.settings_viewport_height()),
         },
         &disabling.dialog,
-        Some(body),
+        note,
         footer,
         |h: &mut H, _tx: &mut Tx| {
             drop(close_disable_dialog(h));

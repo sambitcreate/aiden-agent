@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use aiden_theme::generated::RADII;
-use aiden_ui::components::field::{SelectSize, select_trigger};
+use aiden_ui::components::field::{SelectSize, select_trigger_with_mark};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field};
 use aiden_ui::pal::Tone;
@@ -37,7 +37,6 @@ text_field!(prompt_access, prompt_focus, prompt, "prompt");
 text_field!(script_access, script_focus, script, "script");
 text_field!(cron_access, cron_focus, custom_cron, "cron");
 text_field!(minutes_access, minutes_focus, minutes, "minutes");
-text_field!(time_access, time_focus, time, "time");
 text_field!(url_access, url_focus, watch_url, "url");
 text_field!(sender_access, sender_focus, sender, "sender");
 text_field!(subject_access, subject_focus, subject, "subject");
@@ -62,11 +61,33 @@ pub(super) struct Opt {
     pub value: String,
     pub label: String,
     pub icon: Option<&'static rune::Icon>,
+    /// The provider whose mark the trigger shows before the chosen words, as (id, label).
+    pub provider: Option<(String, String)>,
     pub disabled: bool,
 }
 
+/// `ProviderIcon className="size-4 text-secondary"`: the provider's logo, else its initial.
+fn provider_mark(id: &str, label: &str, look: &ScheduledLook) -> El {
+    const SIZE: f32 = 16.0;
+    let ink = aiden_ui::Pal { text: look.p.text2, ..look.p };
+    aiden_provider_prefs::pi_provider_display::resolve_provider_icon_slug(id, None)
+        .and_then(|slug| aiden_ui::components::marks::provider_icon(slug, SIZE, &ink))
+        .unwrap_or_else(|| {
+            let initial: String =
+                label.trim().chars().next().map_or_else(|| "?".to_owned(), |c| c.to_uppercase().collect());
+            row()
+                .size(SIZE, SIZE)
+                .items_center()
+                .justify_center()
+                .radius(SIZE * 0.28)
+                .fill(look.p.control)
+                .child(text(initial).font(rune::TextStyle::new(SIZE * 0.62, 600.0)).color(look.p.text2))
+        })
+        .key(format!("provider-icon-{id}"))
+}
+
 pub(super) fn opt(value: impl Into<String>, label: impl Into<String>) -> Opt {
-    Opt { value: value.into(), label: label.into(), icon: None, disabled: false }
+    Opt { value: value.into(), label: label.into(), icon: None, provider: None, disabled: false }
 }
 
 /// Where the form's menus are drawn: over the dialog, as the scrolling form would cut them off.
@@ -84,11 +105,12 @@ pub(super) fn select_control<H: ScheduledViewHost>(
 ) -> El {
     let (p, t) = (&look.p, &look.t);
     let open = ed.open_select == Some(sel);
-    let current = options.iter().find(|o| o.value == value).map_or(placeholder, |o| o.label.as_str());
-    let trigger = select_trigger::<H>(
-        sel.key(),
-        sel.aria_label(),
-        current,
+    let chosen = options.iter().find(|o| o.value == value);
+    let current = chosen.map_or(placeholder, |o| o.label.as_str());
+    let mark = chosen.and_then(|o| o.provider.as_ref()).map(|(id, label)| provider_mark(id, label, look));
+    let trigger = select_trigger_with_mark::<H>(
+        mark,
+        (sel.key(), sel.aria_label(), current),
         open,
         (SelectSize::Default, disabled),
         move |h| h.scheduled_editor_action(EditorAction::ToggleSelect(sel)),

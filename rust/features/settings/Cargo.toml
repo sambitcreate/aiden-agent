@@ -29,6 +29,7 @@ aiden-web.workspace = true
 aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-updater.workspace = true
 aiden-settings-core.workspace = true
+aiden-provider-prefs.workspace = true
 aiden-computer-use.workspace = true
 aiden-peer.workspace = true
 aiden-bot-computers.workspace = true

@@ -260,28 +260,26 @@ impl App {
     }
 }
 
+/// The id of the `Chats` group's `No workspace` home, which is made when there is none.
+pub(crate) fn no_workspace_home_or_new(s: &mut App) -> Result<String, String> {
+    if let Some(home) = no_workspace_home(&s.workspaces) {
+        return Ok(home.id.clone());
+    }
+    let id = id_of(&create_no_workspace(s)?)?;
+    s.reload_workspaces();
+    Ok(id)
+}
+
 /// Switches the active draft to the `Chats` group's `No workspace` home (without persisting
 /// `lastWorkspaceId`, matching TS `chooseNoWorkspace`).
 pub fn choose_no_workspace(s: &mut App) {
-    let target = match no_workspace_home(&s.workspaces) {
-        Some(home) => home.id.clone(),
-        None => match create_no_workspace(s) {
-            Ok(saved) => {
-                let Ok(id) = id_of(&saved) else {
-                    s.toast_error_now("No workspace is unavailable.", None);
-                    return;
-                };
-                s.reload_workspaces();
-                id
-            }
-            Err(err) => {
-                s.toast_error_now("No workspace could not be created.", Some(&err));
-                return;
-            }
-        },
-    };
-    set_active_draft_workspace(s, &target);
-    s.sync();
+    match no_workspace_home_or_new(s) {
+        Ok(target) => {
+            set_active_draft_workspace(s, &target);
+            s.sync();
+        }
+        Err(err) => s.toast_error_now("No workspace could not be created.", Some(&err)),
+    }
 }
 
 fn ensure_dedicated_draft_no_workspace(s: &mut App, current_id: &str) -> Result<(String, bool), String> {
