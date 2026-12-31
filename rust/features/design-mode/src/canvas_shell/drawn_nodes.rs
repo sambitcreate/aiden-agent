@@ -250,10 +250,6 @@ fn box_node<S: HasDesignCanvasShell>(
             wrapper = wrapper.child(el().w_full().child(words).on_layout(move |s: &mut S, [_, _, _, h]: [f32; 4]| {
                 s.shell_mut().fit_text_height(&id, f64::from(h));
             }));
-            if node.selected {
-                let [r, w] = [4.0, 1.5];
-                wrapper = wrapper.child(outline(sw, sh, r, w, pal.accent));
-            }
         }
         DesignFrameKind::Shape => {
             let oval = frame.shape == Some(DesignShapeKind::Oval);
@@ -279,9 +275,6 @@ fn box_node<S: HasDesignCanvasShell>(
                 shape
             });
             wrapper = wrapper.child(picture.absolute(0.0, 0.0).w_full().h_full().inert().a11y_hidden());
-            if node.selected {
-                wrapper = wrapper.child(outline(sw, sh, if oval { 4.0 } else { radius }, 1.5, pal.accent));
-            }
             let font = canvas_font(ty.regular, 14.0, 1.3, zoom);
             let label = if editing {
                 let label = format!("{} label", shape_name(frame));
@@ -304,9 +297,6 @@ fn box_node<S: HasDesignCanvasShell>(
             if let Some(guide) = frame.guide.filter(|_| state.presentation.is_none()) {
                 wrapper = wrapper.child(guide_overlay(guide, scale, pal));
             }
-            if node.selected {
-                wrapper = wrapper.child(outline(sw, sh, radius, 1.5, pal.accent));
-            }
             wrapper = wrapper.child(item_title::<S>(state, frame, node.selected, pal, ty).absolute(0.0, -24.0));
         }
         _ => {
@@ -325,15 +315,6 @@ fn box_node<S: HasDesignCanvasShell>(
 
 fn tint(color: Color, radius: f32) -> El {
     el().absolute(0.0, 0.0).w_full().h_full().radius(radius).fill(color).inert().a11y_hidden()
-}
-
-fn outline(w: f32, h: f32, radius: f32, width: f32, color: Color) -> El {
-    el().absolute(-width, -width)
-        .size(w + 2.0 * width, h + 2.0 * width)
-        .radius(radius + width)
-        .border(width, color)
-        .inert()
-        .a11y_hidden()
 }
 
 fn round_rect_path(at: f32, w: f32, h: f32, radius: f32) -> String {

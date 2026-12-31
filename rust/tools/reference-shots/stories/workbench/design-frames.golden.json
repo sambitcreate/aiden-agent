@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: frames of an app that does not run, and comments waiting to be sent.",
+  "story": "design-frames",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

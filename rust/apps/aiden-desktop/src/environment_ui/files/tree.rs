@@ -305,8 +305,9 @@ fn file_row(s: &App, index: usize) -> El {
         .child(icon(glyph, 14.0).color(p.text3).a11y_hidden())
         .child(
             text(name.clone())
-                .font(t.small)
+                .font(t.button)
                 .color(if selected { p.text } else { p.text2 })
+                .group_color(p.text)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
@@ -314,7 +315,7 @@ fn file_row(s: &App, index: usize) -> El {
     if selected {
         out = out.current(rune::Current::True).fill(p.list_selection);
     } else {
-        out = out.hover_fill(p.list_hover).press_fill(p.list_selection);
+        out = out.hover_group_pointer().hover_fill(p.list_hover).press_fill(p.list_selection);
     }
     if directory {
         out = out.expanded(expanded);

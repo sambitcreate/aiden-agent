@@ -42,6 +42,7 @@ struct FakeHost {
     calls: Vec<Call>,
     opened: Vec<String>,
     changed: usize,
+    stopping: Option<String>,
 }
 
 impl FakeHost {
@@ -54,6 +55,7 @@ impl FakeHost {
             calls: Vec::new(),
             opened: Vec::new(),
             changed: 0,
+            stopping: None,
         }
     }
 
@@ -106,6 +108,10 @@ impl FollowThroughChipsHost for FakeHost {
     fn stop_background_job(&mut self, job_id: &str, _tx: &mut Tx) {
         self.calls.push(Call::StopJob { job_id: job_id.to_owned() });
         self.changed += 1;
+    }
+
+    fn background_job_stopping(&self, job_id: &str) -> bool {
+        self.stopping.as_deref() == Some(job_id)
     }
 
     fn stop_following_pull_request(&mut self, follow: &PullRequestFollowView, _tx: &mut Tx) {
@@ -523,4 +529,19 @@ fn a_check_back_whose_cancel_fails_comes_back() {
     });
     h.settle();
     assert!(chip_named(&h), "the check-back comes back");
+}
+
+/// Rust-only: a program gets seconds to end after Stop, and the row says so meanwhile. main's Stop
+/// stays pressable and says nothing.
+#[test]
+fn a_job_that_was_asked_to_stop_is_shown_as_stopping() {
+    let mut h = mount(with(|s| s.jobs = vec![job("job_00000000")]));
+    click(&mut h, "1 background job running");
+    h.update(|s, _| s.stopping = Some("job_00000000".to_owned()));
+    h.settle();
+    let dialog = dialog(&h, JOBS_POPOVER, "Background jobs");
+    assert!(buttons_in(&h, dialog, "Stop").is_empty());
+    assert_eq!(buttons_in(&h, dialog, "Stopping…").len(), 1);
+    click_in(&mut h, dialog, "Stopping…", 0);
+    assert_eq!(h.state().calls, []);
 }

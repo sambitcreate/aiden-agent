@@ -395,6 +395,20 @@ pub fn select_trigger<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    select_trigger_with_mark(None, (key, label, value), open, (size, disabled), toggle, p, t)
+}
+
+/// [`select_trigger`] whose value shows a mark before its words, as a provider's or a model's
+/// choice does (`inline-flex min-w-0 items-center gap-2`).
+pub fn select_trigger_with_mark<S: 'static>(
+    mark: Option<El>,
+    (key, label, value): (&str, &str, &str),
+    open: bool,
+    (size, disabled): (SelectSize, bool),
+    toggle: impl Fn(&mut S) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
     // `px-3`/`px-2` inside the 1 px border, as [`FIELD_PX`].
     let (min_h, py, px) = match size {
         SelectSize::Default => (32.0, 4.0, FIELD_PX),
@@ -419,6 +433,7 @@ pub fn select_trigger<S: 'static>(
         .fill(p.input)
         .focus_fill(p.control)
         .focus_default(p)
+        .children(mark.map(El::a11y_hidden))
         .child(text(value.to_owned()).font(t.regular).color(p.text).truncate().grow(1.0).min_w(0.0))
         .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3));
     if disabled { trigger.opacity(DISABLED_OPACITY).disabled(true) } else { trigger.on_press(toggle).press_on_return() }

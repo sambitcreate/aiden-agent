@@ -301,7 +301,7 @@ fn a_slow_on_device_model_load_shows_loading_model_while_transcription_waits() {
 
     // The result clears the notice.
     worker.finish_load();
-    app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+    app.wait_until("the transcript pasted", |a| matches!(stage(a), DictationPillStage::Done { .. }));
     assert_eq!(pasted.lock().unwrap().as_slice(), ["hello"]);
     assert!(!shows(&pill(&app), "Loading model…"));
 }
@@ -315,7 +315,7 @@ fn a_cloud_transcription_reports_its_recording_length_so_main_can_size_its_watch
     route_openai_to(&mut app, &base_url);
     patch_settings(&mut app, json!({ "voiceProvider": "openai" }));
     record_and_stop(&mut app);
-    app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+    app.wait_until("the transcript pasted", |a| matches!(stage(a), DictationPillStage::Done { .. }));
     assert_eq!(pasted.lock().unwrap().as_slice(), ["hello"]);
     app.wait_until("the dictation is counted", |a| reported(a, "voice_used").len() == 1);
     let counted = reported(&app, "voice_used").remove(0);
@@ -374,7 +374,7 @@ fn on_device_dictation_records_with_the_presss_provider_and_sends_raw_samples_wi
     // The answer for this press is used as is; asking again would now refuse.
     patch_settings(&mut app, json!({ "voiceProvider": "openai" }));
     press(&mut app);
-    app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+    app.wait_until("the transcript pasted", |a| matches!(stage(a), DictationPillStage::Done { .. }));
     assert_eq!(pasted.lock().unwrap().as_slice(), ["hello"]);
 
     let frames = worker.frames("transcribe");
@@ -443,7 +443,7 @@ fn a_failed_dictation_hands_its_recording_to_history_and_retry_re_transcribes_th
     let retried = app.state().dictation.coordinator.current_operation_id().map(str::to_owned);
     assert!(retried.is_some() && retried != given_up, "Retry is a new operation");
 
-    app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+    app.wait_until("the transcript pasted", |a| matches!(stage(a), DictationPillStage::Done { .. }));
     assert_eq!(pasted.lock().unwrap().as_slice(), ["second time lucky"]);
     let heard = worker.heard();
     assert_eq!(heard.len(), 2);
@@ -551,7 +551,7 @@ mod live {
         assert!(pasted.lock().unwrap().is_empty(), "live words are only shown");
 
         press(&mut app);
-        app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+        app.wait_until("the transcript pasted", |a| matches!(stage(a), DictationPillStage::Done { .. }));
         app.wait_until("the pill hides", |a| !a.state().dictation.pill_visible());
         // One paste at the end, with the final decode's text rather than the preview's.
         assert_eq!(pasted.lock().unwrap().as_slice(), ["Hello there, friend."]);
@@ -569,7 +569,7 @@ mod live {
         speak(&mut app);
         app.wait_until("the live words", |a| live_words(a).is_some());
         press(&mut app);
-        app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+        app.wait_until("the transcript pasted", |a| matches!(stage(a), DictationPillStage::Done { .. }));
         assert_eq!(pasted.lock().unwrap().as_slice(), ["Streamed to the end."]);
 
         // The stream went on to the end: its last pass holds the whole recording and begins with

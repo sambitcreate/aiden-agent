@@ -1,0 +1,22 @@
+{
+  "comment": "Looked at by eye beside the Rust app: asking for cards puts a chip in the message.",
+  "story": "design-components-chip",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "button[aria-label='Add']"
+    },
+    {
+      "click": "[role=menuitem]:has-text('Component cards')"
+    },
+    {
+      "click": "button:has-text('Ask Aiden to create cards')"
+    }
+  ]
+}

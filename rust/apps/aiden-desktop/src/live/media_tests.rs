@@ -14,7 +14,7 @@ fn synthetic() -> (Arc<LiveMicrophone>, Feeder) {
         let (stream, feeder) = rune::AudioInputStream::open_synthetic(config)
             .map_err(|error| AssistantLiveError::Message(error.to_string()))?;
         *locked(&slot) = Some(feeder);
-        Ok(stream)
+        Ok(LiveInput::Stream(stream))
     }));
     (microphone, feeder)
 }
@@ -34,7 +34,7 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 
 #[test]
 fn captured_speech_reaches_live_unchanged_and_in_order() {
-    let mut packets = Packets::new().unwrap();
+    let mut packets = Packets::new(MIC_RATE).unwrap();
     let spoken: Vec<f32> = (1..=1_280).map(device_sample).collect();
     let mut heard: Vec<u8> = Vec::new();
     // The device's buffers do not line up with the packets.
@@ -51,7 +51,7 @@ fn captured_speech_reaches_live_unchanged_and_in_order() {
 #[test]
 fn a_packet_is_stamped_when_it_was_spoken_not_when_it_arrived() {
     let tenth = [0.1; MIC_RATE as usize / 10];
-    let mut packets = Packets::new().unwrap();
+    let mut packets = Packets::new(MIC_RATE).unwrap();
     // The capture began at 2.0 s; its first 100 ms land together at 2.1 s.
     let first = packets.push(&tenth, 2.1);
     assert!((first[0].1 - 2.02).abs() < 0.002, "{}", first[0].1);
@@ -115,6 +115,7 @@ fn silent() -> Playback {
     Playback(PlaybackContext::new(
         Arc::new(|spec, _| rune::AudioOutput::open_silent(spec).map_err(|error| error.to_string())),
         "default".to_owned(),
+        Arc::default(),
     ))
 }
 
@@ -160,7 +161,11 @@ fn stopping_a_reply_silences_it_and_never_reports_it_ended() {
 
 #[test]
 fn an_output_that_cannot_open_fails_the_start() {
-    let playback = Playback(PlaybackContext::new(Arc::new(|_, _| Err("no speakers".to_owned())), "default".to_owned()));
+    let playback = Playback(PlaybackContext::new(
+        Arc::new(|_, _| Err("no speakers".to_owned())),
+        "default".to_owned(),
+        Arc::default(),
+    ));
     assert_eq!(
         live_runtime().expect("live runtime").block_on(playback.set_sink_id("default".to_owned())),
         Err("no speakers".to_owned())

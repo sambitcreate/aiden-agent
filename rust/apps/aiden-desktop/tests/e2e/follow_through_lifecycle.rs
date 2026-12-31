@@ -227,9 +227,8 @@ fn revoking_folder_access_ends_a_restored_pull_request_follow_across_relaunch() 
         app.state().follow_through_for(&chat_id).pull_requests.first().map(|p| p.state.as_str()),
         Some("following")
     );
-    app.h.update(|s, _| {
-        s.update_workspace_permission(E2E_WORKSPACE_ID, "none").expect("revoke folder access");
-    });
+    app.h.update(|s, _| s.set_workspace_permission(E2E_WORKSPACE_ID, "none"));
+    app.wait_until("folder access to be revoked", |a| a.state().workspace_permission_for(E2E_WORKSPACE_ID) == "none");
     assert_eq!(
         app.state().follow_through_for(&chat_id).pull_requests.first().and_then(|p| p.ended_reason.as_deref()),
         Some("access-changed")

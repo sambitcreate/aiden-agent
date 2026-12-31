@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: design mode with a canvas.",
+  "story": "design",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

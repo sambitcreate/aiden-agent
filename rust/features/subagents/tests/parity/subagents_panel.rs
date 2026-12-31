@@ -203,34 +203,7 @@ impl SubagentDetailHost for Panel {
 
 fn render(s: &Panel, _cx: &mut Cx<Panel>) -> El {
     let (p, t) = (Pal::fallback(Scheme::Light), Type::at(14.0, 13.0));
-    let props = SubagentsPanelProps {
-        runs: &s.runs,
-        selected_run_id: s.selected.as_deref(),
-        compact_detail: s.compact,
-        tree_expansion: &s.tree_expansion,
-        lane_expansion: &s.lane_expansion,
-        stop_pending: &s.stop_pending,
-        context_usage: Arc::clone(&s.context_usage),
-        now_ms: s.now_ms,
-        reduced_motion: true,
-        detail: None,
-        can_resume: s.can_resume,
-        resuming_workflow_ids: &s.resuming,
-        compact: s.narrow,
-        selected_run_snapshot: s.selected_run_snapshot.as_ref(),
-        handoff_snapshots: &s.handoffs,
-        detail_loading: s.detail_loading,
-        detail_error: s.detail_error.as_deref(),
-        effect_activity: &[],
-        stop_errors: &s.stop_errors,
-        can_stop: s.can_stop,
-        can_retry_detail: s.can_retry_detail,
-        transcript_refresh_failed: false,
-        can_retry_transcript: false,
-        markdown: None,
-        helper_chat: None,
-    };
-    let panel = col().w(s.width).h(900.0).child(panel_view::<Panel>(s, props, &p, &t));
+    let panel = col().w(s.width).h(900.0).child(panel_view::<Panel>(s, props_of(s), &p, &t));
     if !s.outside {
         return panel;
     }
@@ -2939,3 +2912,5 @@ fn an_inherited_model_names_what_it_was_inherited_from_the_main_chat_at_the_top_
     let requested = v2_run(json!({ "modelId": "m", "modelSelection": "requested" }));
     assert_eq!(selection(requested), Some("Chosen by the agent"));
 }
+
+mod long_rows;

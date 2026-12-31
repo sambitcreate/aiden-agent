@@ -172,7 +172,15 @@ impl SettingsHost for App {
         memory_workspace_switches(self)
     }
     fn set_workspace_memory_enabled(&mut self, workspace_id: &str, enabled: bool) -> Result<(), String> {
-        set_workspace_memory_enabled(self, workspace_id, enabled)
+        // `workspacesApi.update(workspace.id, { memoryEnabled })`.
+        self.change_workspace(workspace_id, aiden_json::json!({ "memoryEnabled": enabled }), |s, saved| {
+            if let Err(error) = saved {
+                const FAILED: &str = "Couldn't update workspace memory.";
+                eprintln!("aiden: {FAILED} {error}");
+                s.toast_error_now(FAILED, None);
+            }
+        });
+        Ok(())
     }
     fn delete_memory_fact(&mut self, workspace_id: &str, fact_id: &str) -> Result<bool, String> {
         let facts = workspace_memory_facts(self);
@@ -490,199 +498,31 @@ impl SettingsHost for App {
     fn remote_access_snapshot(
         &self,
     ) -> Option<Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String>> {
-        let rt = self.services.background.as_ref().map(|b| &b.runtime);
-        Some(Ok(self.services.remote.snapshot(rt)))
+        Some(Ok(self.services.remote.snapshot()))
+    }
+    fn remote_access_loading(&self) -> bool {
+        self.services.remote.loading()
     }
     fn remote_refresh(&mut self) {
-        if let Some(rt) = self.services.background.as_ref().map(|b| &b.runtime) {
-            self.services.remote.refresh(rt);
-        }
+        crate::remote_access::away::refresh(self);
     }
-    fn remote_begin_pairing(
-        &mut self,
-        transport: aiden_feature_settings::remote_access::RemotePairingTransport,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteBeginPairingResult, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.begin_pairing(rt, transport)
-    }
-    fn remote_setup_pairing(
-        &mut self,
-        transport: aiden_feature_settings::remote_access::RemotePairingTransport,
-        review: &aiden_feature_settings::remote_access::RemoteSetupReview,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteBeginPairingResult, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.setup_pairing(rt, transport, review)
-    }
-    fn remote_close_pairing(&mut self, session_id: &str) -> Result<bool, String> {
-        let Some(rt) = self.services.background.as_ref().map(|b| &b.runtime) else {
-            return Ok(false);
-        };
-        self.services.remote.close_pairing(rt, session_id)
-    }
-    fn remote_set_enabled(
-        &mut self,
-        enabled: bool,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.set_enabled(rt, enabled)
-    }
-    fn remote_set_display_name(
-        &mut self,
-        name: &str,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.set_display_name(rt, name)
-    }
-    fn remote_set_connection_mode(
-        &mut self,
-        mode: aiden_feature_settings::remote_access::RemoteConnectionMode,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.set_connection_mode(rt, mode)
-    }
-    fn remote_revoke_device(
-        &mut self,
-        device_id: &str,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.revoke_device(rt, device_id)
-    }
-    fn remote_move_to_available_port(
-        &mut self,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.move_to_available_port(rt)
-    }
-    fn remote_set_accept_pairing_requests(
-        &mut self,
-        accept: bool,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        self.services.remote.set_accept_pairing_requests(accept)?;
-        let rt = self.services.background.as_ref().map(|b| &b.runtime);
-        Ok(self.services.remote.snapshot(rt))
-    }
-    fn remote_connect_tailscale(
-        &mut self,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.connect_tailscale(rt)
-    }
-    fn remote_disconnect_tailscale(
-        &mut self,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.disconnect_tailscale(rt)
-    }
-    fn remote_review_tailscale_takeover(
-        &mut self,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteTakeoverReview, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.review_tailscale_takeover(rt)
-    }
-    fn remote_take_over_tailscale(
-        &mut self,
-        token: &str,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.take_over_tailscale(rt, token)
-    }
-    fn remote_reconcile_tailscale(
-        &mut self,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.reconcile_tailscale(rt)
+    fn remote_start(&mut self, work: aiden_feature_settings::remote_access::RemoteWork) -> Result<(), String> {
+        crate::remote_access::away::start(self, work)
     }
     fn remote_pairing_requests(&self) -> Vec<aiden_feature_settings::remote_access::RemotePairingRequestPrompt> {
         self.services.remote.pairing_request_prompts()
     }
-    fn remote_remove_approved_root(
-        &mut self,
-        root_id: &str,
-    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
-        let rt = self
-            .services
-            .background
-            .as_ref()
-            .map(|b| &b.runtime)
-            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
-        self.services.remote.remove_approved_root(rt, root_id)
-    }
-    /// `remote:addApprovedRoot`: choose the folder in the native picker, then approve it.
-    fn remote_add_approved_root_dialog(&mut self, tx: &mut Tx) -> bool {
+    /// `remote:addApprovedRoot`: choose the folder in the native picker, then approve it
+    /// (canonical path, filesystem identity, overlap and home rules).
+    fn remote_choose_approved_root(&mut self, tx: &mut Tx) {
+        use aiden_feature_settings::remote_access::{RemoteWork, work};
         tx.open_folder(
             rune::FileDialogOptions { title: "Approve a folder".to_owned(), ..rune::FileDialogOptions::default() },
             |s: &mut App, result, _tx: &mut Tx| {
                 let Ok(Some(folder)) = result else { return };
-                s.approve_remote_root(&folder);
+                work::start(s, RemoteWork::AddRoot(folder));
             },
         );
-        true
-    }
-    fn remote_respond_pairing_request(&mut self, request_id: &str, allow: bool) -> Result<(), String> {
-        if let Some(rt) = self.services.background.as_ref().map(|b| &b.runtime) {
-            let _ = self.services.remote.respond_pairing_request(rt, request_id, allow)?;
-        }
-        Ok(())
     }
     fn configured_skills(&self) -> Vec<aiden_feature_settings::ConfiguredSkillView> {
         self.services
@@ -1346,21 +1186,24 @@ impl SettingsHost for App {
         self.services.computer_use.status_snapshot()
     }
 
-    fn computer_use_set_enabled(
+    fn computer_use_start(
         &mut self,
-        enabled: bool,
-    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        let status = self.services.computer_use.set_enabled(enabled)?;
-        self.reload_settings();
-        Ok(status)
-    }
-
-    fn computer_use_refresh_status(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        self.services.computer_use.refresh_status()
-    }
-
-    fn computer_use_request_permissions(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
-        self.services.computer_use.request_permissions()
+        work: aiden_feature_settings::computer_use::ComputerUseWork,
+    ) -> Result<(), String> {
+        use aiden_feature_settings::computer_use::{ComputerUseWork, finish};
+        let service = std::sync::Arc::clone(&self.services.computer_use);
+        let ask = move || match work {
+            ComputerUseWork::SetEnabled(enabled) => service.set_enabled(enabled),
+            ComputerUseWork::Refresh(_) => service.refresh_status(),
+            ComputerUseWork::RequestPermissions(_) => service.request_permissions(),
+        };
+        self.run_apart(ask, move |app, answer| {
+            if matches!(work, ComputerUseWork::SetEnabled(_)) {
+                app.reload_settings();
+            }
+            finish(app, work, answer);
+            app.sync();
+        })
     }
 
     fn computer_use_reset_chat_grants(&mut self) -> Result<usize, String> {
@@ -1700,23 +1543,6 @@ impl App {
         self.sync();
         Ok(())
     }
-
-    /// `remote:addApprovedRoot` after the picker answered: approve the folder in the Remote
-    /// inventory (canonical path, filesystem identity, overlap and home rules), then refresh the
-    /// Settings page. A refusal is the message the person sees.
-    pub(crate) fn approve_remote_root(&mut self, folder: &std::path::Path) -> bool {
-        let Some(runtime) = self.services.background.as_ref().map(|b| &b.runtime) else {
-            self.toast_error_now("Remote Access is unavailable.", None);
-            return false;
-        };
-        match self.services.remote.add_approved_root(runtime, folder, &self.paths.home) {
-            Ok(_) => true,
-            Err(error) => {
-                self.toast_error_now(&error, None);
-                false
-            }
-        }
-    }
 }
 
 /// Mirrors a Settings sidebar preference into the chat split so both routes agree without a
@@ -1878,23 +1704,15 @@ fn memory_workspace_switches(app: &App) -> Vec<aiden_feature_settings::MemoryWor
         .into_iter()
         .flatten()
         .filter_map(|workspace| {
+            let id = workspace.get("id")?.as_str()?.to_owned();
             Some(aiden_feature_settings::MemoryWorkspaceSwitchView {
-                id: workspace.get("id")?.as_str()?.to_owned(),
+                saving: app.workspace_is_changing(&id),
+                id,
                 name: workspace.get("name").and_then(aiden_json::Value::as_str).unwrap_or("Workspace").to_owned(),
                 memory_enabled: workspace.get("memoryEnabled").and_then(aiden_json::Value::as_bool) != Some(false),
             })
         })
         .collect()
-}
-
-/// `workspacesApi.update(workspace.id, { memoryEnabled })`.
-fn set_workspace_memory_enabled(app: &mut App, workspace_id: &str, enabled: bool) -> Result<(), String> {
-    const FAILED: &str = "Couldn't update workspace memory.";
-    app.update_workspace(workspace_id, &aiden_json::json!({ "memoryEnabled": enabled })).map_err(|error| {
-        eprintln!("aiden: {FAILED} {error}");
-        FAILED.to_owned()
-    })?;
-    Ok(())
 }
 
 fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, String> {

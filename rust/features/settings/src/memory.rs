@@ -206,7 +206,7 @@ fn workspaces_group<H: SettingsHost + 'static>(host: &H, globally_enabled: bool,
                 let checked = workspace.memory_enabled;
                 let label = format!("Use memory in {}", workspace.name);
                 let key = format!("settings-memory-workspace-{}", workspace.id);
-                let switch = if globally_enabled {
+                let switch = if globally_enabled && !workspace.saving {
                     controls::switch(
                         &key,
                         &label,

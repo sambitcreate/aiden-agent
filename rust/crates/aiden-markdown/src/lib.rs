@@ -7,8 +7,7 @@
 //! - [`images`]: image consent splitting;
 //! - [`chat`]: the chat document builder the transcript renders.
 //!
-//! Math: [`math::MathTypesetter`] typesets `$…$` and `$$…$$` through [`ChatMarkdown::math`]; a
-//! document without one shows formulas as typed.
+//! Math: [`math`] keeps `$` the only start of a formula; Rune's kit typesets it.
 
 #![forbid(unsafe_code)]
 

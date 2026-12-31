@@ -11,6 +11,7 @@ pub mod panel;
 pub mod recording;
 pub mod residency;
 pub mod settings;
+mod start_page;
 
 pub use host::{
     BrowserHost, BrowserPanelCommand, BrowserPanelVariant, BrowserUiState, browser_hold_notice,

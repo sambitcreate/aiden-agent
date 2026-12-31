@@ -2,6 +2,7 @@
 
 use aiden_composer_core::keys::ShortcutTarget;
 use aiden_feature_approvals::{ApprovalReply, ApprovalsHost, ApprovalsState, Decision, LiveVoiceApprovalMode};
+use aiden_feature_settings::computer_use::{self, ComputerUseAsker, ComputerUseWork};
 use aiden_generation_core::contracts::GenerationOwnerKind;
 use aiden_live::live_chat_approvals::LiveApprovalVoiceHint;
 use aiden_remote_proto::dto::{ApprovalDecision as RemoteApprovalDecision, ApprovalScope as RemoteApprovalScope};
@@ -96,11 +97,20 @@ impl ApprovalsHost for App {
             aiden_feature_approvals::ComputerUseHostKind::Local
         }
     }
+    fn computer_use_checking(&self) -> bool {
+        self.settings_ui.computer_use.refresh.refreshing
+    }
     fn computer_use_check_again(&mut self) {
-        drop(self.services.computer_use.refresh_status());
+        computer_use::start(self, ComputerUseWork::Refresh(ComputerUseAsker::Card));
+    }
+    fn computer_use_requesting_permissions(&self) -> bool {
+        self.settings_ui.computer_use.requesting
+    }
+    fn computer_use_permission_request_error(&self) -> Option<&str> {
+        self.settings_ui.computer_use.request_error.as_deref()
     }
     fn computer_use_request_permissions(&mut self) {
-        drop(self.services.computer_use.request_permissions());
+        computer_use::start(self, ComputerUseWork::RequestPermissions(ComputerUseAsker::Card));
     }
     fn approval_disabled_reason(&self) -> Option<&str> {
         if crate::peers::active_peer_route(self).is_some()

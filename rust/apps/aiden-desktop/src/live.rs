@@ -18,9 +18,10 @@ mod cues;
 mod media;
 pub mod transcription;
 pub mod user_input;
+mod voice_unit;
 
 pub(crate) use audio_devices::system_audio_devices;
-pub use audio_devices::{LiveAudioDevice, LiveAudioHost};
+pub use audio_devices::{LiveAudioDevice, LiveAudioDevices, LiveAudioHost, OpenVoice};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,8 +154,16 @@ impl DesktopLiveOwner {
         locked(&self.events).clone()
     }
 
-    fn set_event_sink(&self, sink: Option<Arc<dyn Fn(Value) + Send + Sync>>) {
-        *locked(&self.sink) = sink;
+    fn set_event_sink(&self, sink: Arc<dyn Fn(Value) + Send + Sync>) {
+        *locked(&self.sink) = Some(sink);
+    }
+
+    /// Takes `sink` away, unless another one listens already.
+    fn clear_event_sink(&self, sink: &Arc<dyn Fn(Value) + Send + Sync>) {
+        let mut current = locked(&self.sink);
+        if current.as_ref().is_some_and(|current| Arc::ptr_eq(current, sink)) {
+            *current = None;
+        }
     }
 }
 
@@ -992,14 +1001,15 @@ impl AssistantLiveApi for ServiceApi {
 
     fn subscribe(&self, handler: Arc<dyn Fn(AssistantLiveEvent) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
         let wake = self.wake.clone();
-        self.owner.set_event_sink(Some(Arc::new(move |value: Value| {
+        let sink: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |value: Value| {
             if let Some(event) = AssistantLiveEvent::from_value(&value) {
                 handler(event);
                 wake.wake();
             }
-        })));
+        });
+        self.owner.set_event_sink(Arc::clone(&sink));
         let owner = Arc::clone(&self.owner);
-        Box::new(move || owner.set_event_sink(None))
+        Box::new(move || owner.clear_event_sink(&sink))
     }
 
     fn authorize_computer_use(&self) -> Option<BoxFuture<Result<Option<String>, String>>> {
@@ -1518,7 +1528,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         && app.composer.attachments.is_empty()
         && app.composer.mentions.is_empty()
         && app.composer.grabbed_elements.is_empty()
-        && app.composer.chips.is_empty();
+        && app.composer.chips.is_empty()
+        && !aiden_feature_composer::ComposerHost::has_host_design_chips(app)
+        && aiden_feature_composer::ComposerHost::design_comment_tray(app).is_none();
     let running = app.open_chat_busy();
     let dictating = app.dictation.composer_recording() || app.composer_dictation.is_textbox_readonly();
     let enabled = app.live.enabled_ui;

@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: a Styles frame with every section of a DESIGN.md.",
+  "story": "design-styles",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x2000"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

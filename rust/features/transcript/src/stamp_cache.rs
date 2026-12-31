@@ -12,8 +12,7 @@
 //!   `reduced_motion`, `window_hidden`, `image_actions_offered`, `body_replacement_slot`
 //!   (covered hover cards), `fork_summary_slot` / `fork_summary_fingerprint`,
 //!   `attachment_image` (decode state), `svg_drawer` (only for an open code preview),
-//!   `transcript_image*` (only for a Markdown image), `math_typesetter` (its loaded state and
-//!   version; a loaded engine typesets a source the same way every time),
+//!   `transcript_image*` (only for a Markdown image),
 //!   `browser_recording_view` and `html_*` (only for recordings and HTML visuals), and `now_ms`
 //!   (only while Read Aloud is busy, and in handlers).
 //! - **Snapshot:** the message itself, `chat_id`, `can_fork`, `can_fork_with_summary` (with
@@ -21,6 +20,7 @@
 //!   `work_details`, `retain_latest_work_details` (with the row's place against the latest
 //!   exchange), `lead_chat_label`, `read_aloud`, `failure_actions`, and the streaming visual
 //!   ids and subagent runs (only for messages with visuals or subagents).
+//! - **Formulas** still being typeset when the row was built ([`aiden_markdown::math::version`]).
 //! - **View state:** `copied`, `hover`, `unfolded`, `code_previews`, `grabbed_chip_open`,
 //!   `grabbed_chip_details_open`, `open_quote`, `expanded_image`, `image_context_menu`,
 //!   `fork_context_menu` (this row's anchor), `selected_quote` (whether it is this row's), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
@@ -246,8 +246,6 @@ pub(crate) struct TimelineRowCtx {
     summary_first_user: Option<Option<usize>>,
     /// The host fingerprints its fork-summary cards (it is in `shared`).
     fork_summary_fingerprinted: bool,
-    /// The math engine's state could not be read (it is borrowed): rows build.
-    math_unknown: bool,
 }
 
 impl TimelineRowCtx {
@@ -272,9 +270,6 @@ impl TimelineRowCtx {
         snap.retain_latest_work_details.hash(&mut h);
         snap.lead_chat_label.hash(&mut h);
         snap.subagents_enabled.hash(&mut h);
-        // Formulas show as typed until the engine loads, then typeset: its version moves then.
-        let math = host.math_typesetter().map(|m| m.try_borrow().map(|t| (t.is_loaded(), t.version())).ok());
-        math.hash(&mut h);
         hash_shared_ui(ui, &mut h);
         Self {
             shared: h.finish(),
@@ -282,7 +277,6 @@ impl TimelineRowCtx {
                 .can_fork_with_summary
                 .then(|| snap.messages.iter().position(|m| m.role == ChatRole::User)),
             fork_summary_fingerprinted: fork_summary_fp.is_some(),
-            math_unknown: matches!(math, Some(None)),
         }
     }
 
@@ -305,8 +299,7 @@ pub(crate) fn settled_row_stamp(
     let ui = host.transcript_ui();
     let message = snap.messages.get(index)?;
     let prefix = format!("{key}-");
-    let static_row = !ctx.math_unknown
-        && message.provider_failure.is_none()
+    let static_row = message.provider_failure.is_none()
         && !["uiVisuals", "visuals", "htmlArtifacts", "subagents", "appPanels", "appProposals"]
             .iter()
             .any(|k| message.extra.contains_key(*k))
@@ -322,6 +315,8 @@ pub(crate) fn settled_row_stamp(
     let mut h = DefaultHasher::new();
     ctx.shared.hash(&mut h);
     key.hash(&mut h);
+    // Formulas show their source until they are typeset off this thread.
+    aiden_markdown::math::version(key).hash(&mut h);
     if !hash_message(host, message, &mut h) {
         return None;
     }

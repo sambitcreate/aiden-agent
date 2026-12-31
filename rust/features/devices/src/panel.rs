@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use aiden_devices::client::{DeviceEventFeedUpdate, DeviceTab, DeviceTarget, fitted_screen_size};
+use aiden_devices::client::{DeviceEventFeedUpdate, fitted_screen_size};
 use aiden_devices::device_3d::frame_blocker_label;
 use aiden_devices::shared::devices::{
     DEVICE_SETUP_NOTICE, DeviceActionKind, DeviceAppearance, DeviceHostInfo, DeviceHostKind, DeviceHostStatus,
@@ -14,13 +14,14 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem};
+use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, Icon, Key, Tx, col, el, icon, row, text};
+use rune::{Align, El, Icon, Key, Tx, col, el, icon, row, text};
 
 use crate::controls::{sr_only, tx_switch};
 use crate::features::{
     DeviceTools, alert_note, device_ax_label, device_keys_ready, device_record_control, device_screenshot_control,
-    note, rail_menu_button, status_note,
+    note, rail_menu_button,
 };
 use crate::host::{
     DevicesCommand, DevicesHost, DevicesUiState, RailMenu, ViewerMode, ViewerStreamStatus, read_device_settings,
@@ -38,7 +39,10 @@ pub const DEVICES_PANEL_KEY: &str = "devices-panel";
 pub const DEVICES_SCREEN_KEY: &str = "devices-viewer-screen";
 
 /// The gap kept around the screen inside its stage.
-const STAGE_PADDING: f32 = 8.0;
+const STAGE_PADDING: f32 = 14.0;
+const SCREEN_RADIUS: f32 = 18.0;
+/// `34ch` of an empty state's text.
+const EMPTY_LINE: f32 = 272.0;
 
 /// Viewer status label (`deviceStatusLabel`).
 pub fn device_status_label(status: ViewerStreamStatus, input_connected: bool) -> &'static str {
@@ -95,9 +99,26 @@ impl Kit {
     }
 
     /// An explanation: in a narrow panel only assistive technology reads it.
-    fn explain(&self, copy: &str) -> El {
-        let line = note(copy, &self.p, &self.t);
+    fn explain(&self, line: El) -> El {
         if self.compact { sr_only(line) } else { line }
+    }
+
+    /// A line under an [`Kit::empty`] title: centered, at most `34ch` wide.
+    fn line(&self, copy: &str) -> El {
+        text(copy.to_owned()).font(self.line_font()).color(self.p.text2).max_w(EMPTY_LINE).wrap().align(Align::Center)
+    }
+
+    fn line_font(&self) -> rune::TextStyle {
+        let size = self.t.regular.size - 1.0;
+        rune::TextStyle { size, ..self.t.regular }.lh(size * 1.5)
+    }
+
+    fn status_line(&self, key: &str, copy: &str) -> El {
+        self.line(copy).key(key.to_owned()).role("status").label(copy.to_owned())
+    }
+
+    fn error_line(&self, key: &str, error: &str) -> El {
+        alert_note(key, error, &self.p, &self.t).max_w(EMPTY_LINE).align(Align::Center)
     }
 
     /// `Empty`: a centered icon and title with what to do about it.
@@ -111,16 +132,15 @@ impl Kit {
             .min_h(0.0)
             .items_center()
             .justify_center()
-            .px(16.0)
-            .py(16.0)
-            .gap(8.0)
-            .child(icon(glyph, 20.0).color(self.p.text2))
+            .padding(30.0)
+            .gap(9.0)
+            .child(icon(glyph, 26.0).color(self.p.text3).mb(4.0))
             .child(text(title.to_owned()).font(self.t.strong).color(self.p.text))
     }
 
     fn with_error(&self, parent: El, error: Option<&str>) -> El {
         match error {
-            Some(error) => parent.child(alert_note("devices-error", error, &self.p, &self.t)),
+            Some(error) => parent.child(self.error_line("devices-error", error)),
             None => parent,
         }
     }
@@ -157,10 +177,10 @@ pub fn devices_panel<H: DevicesHost>(host: &H) -> El {
             let blocked = state.host_status == DeviceHostStatus::Disabled || kit.pending;
             let view = kit
                 .empty("devices-consent", &lucide::SMARTPHONE, "Simulators")
-                .child(kit.explain(
+                .child(kit.explain(kit.line(
                     "Watch and control iOS Simulators from Xcode and Android Emulators from Android Studio here, and let Aiden drive them while you watch.",
-                ))
-                .child(kit.explain(detail.unwrap_or(DEVICE_SETUP_NOTICE)));
+                )))
+                .child(kit.explain(kit.line(detail.unwrap_or(DEVICE_SETUP_NOTICE))));
             kit.with_error(view, error).child(
                 kit.button::<H>("devices-enable-consent", "Set up simulator streaming")
                     .disabled(blocked)
@@ -174,12 +194,9 @@ pub fn devices_panel<H: DevicesHost>(host: &H) -> El {
             } else {
                 "Starting simulator helpers…"
             };
-            let view = kit.empty(DEVICES_PANEL_KEY, &lucide::SMARTPHONE, title).child(status_note(
-                "devices-install-detail",
-                detail.unwrap_or("This usually takes a few seconds."),
-                &kit.p,
-                &kit.t,
-            ));
+            let view = kit.empty(DEVICES_PANEL_KEY, &lucide::SMARTPHONE, title).child(
+                kit.status_line("devices-install-detail", detail.unwrap_or("This usually takes a few seconds.")),
+            );
             match device_host_diagnostics(host) {
                 Some(diagnostics) => view.child(diagnostics),
                 None => view,
@@ -188,7 +205,7 @@ pub fn devices_panel<H: DevicesHost>(host: &H) -> El {
         DeviceHostStatus::Stopped => {
             let view = kit
                 .empty(DEVICES_PANEL_KEY, &lucide::SMARTPHONE, "Simulators")
-                .child(kit.explain("The simulator helpers are installed but not running."));
+                .child(kit.explain(kit.line("The simulator helpers are installed but not running.")));
             kit.with_error(view, error).child(
                 kit.button::<H>("devices-start-helper", "Start")
                     .disabled(kit.pending)
@@ -203,11 +220,9 @@ pub fn devices_panel<H: DevicesHost>(host: &H) -> El {
                 "Simulator helpers stopped"
             };
             let reason = state.unavailable_reason.as_deref().or(detail);
-            let view = kit.empty(DEVICES_PANEL_KEY, &lucide::TRIANGLE_ALERT, title).child(note(
-                reason.unwrap_or("Something went wrong starting the simulator helpers."),
-                &kit.p,
-                &kit.t,
-            ));
+            let view = kit
+                .empty(DEVICES_PANEL_KEY, &lucide::TRIANGLE_ALERT, title)
+                .child(kit.line(reason.unwrap_or("Something went wrong starting the simulator helpers.")));
             let view = kit.with_error(view, error).child(
                 kit.button::<H>("devices-try-again", "Try again")
                     .disabled(kit.pending)
@@ -225,16 +240,12 @@ pub fn devices_panel<H: DevicesHost>(host: &H) -> El {
 /// Before the first service state arrives, or after reading it failed.
 fn render_unread<H: DevicesHost>(ui: &DevicesUiState, kit: &Kit) -> El {
     let Some(error) = &ui.load_error else {
-        let copy = "Checking simulator setup…";
-        return kit.empty(DEVICES_PANEL_KEY, &lucide::SMARTPHONE, "Simulators").child(status_note(
-            "devices-checking",
-            copy,
-            &kit.p,
-            &kit.t,
-        ));
+        return kit
+            .empty(DEVICES_PANEL_KEY, &lucide::SMARTPHONE, "Simulators")
+            .child(kit.status_line("devices-checking", "Checking simulator setup…"));
     };
     kit.empty(DEVICES_PANEL_KEY, &lucide::TRIANGLE_ALERT, "Couldn’t check simulator setup")
-        .child(alert_note("devices-load-error", error.clone(), &kit.p, &kit.t))
+        .child(kit.error_line("devices-load-error", error))
         .child(
             kit.button::<H>("devices-retry-load", "Try again")
                 .on_press(command(DevicesCommand::Refresh))
@@ -245,10 +256,7 @@ fn render_unread<H: DevicesHost>(ui: &DevicesUiState, kit: &Kit) -> El {
 fn render_ready<H: DevicesHost>(host: &H, state: &DeviceServiceState, error: Option<&str>, kit: &Kit) -> El {
     let ui = host.devices_ui();
     let shown = shown_session(Some(state), ui);
-    let mut panel = col().key(DEVICES_PANEL_KEY).w_full().h_full().min_h(0.0).px(12.0).py(12.0).gap(8.0);
-    if let Some(strip) = tab_strip::<H>(state, ui, shown.as_ref(), kit) {
-        panel = panel.child(strip);
-    }
+    let mut panel = col().key(DEVICES_PANEL_KEY).w_full().h_full().min_h(0.0);
     let device = shown
         .and_then(|key| state.devices.iter().find(|d| d.host_id == key.0 && d.id == key.1).map(|device| (key, device)));
     if let Some((key, device)) = device {
@@ -257,7 +265,11 @@ fn render_ready<H: DevicesHost>(host: &H, state: &DeviceServiceState, error: Opt
         }
         return render_viewer(host, panel, &key, device, kit);
     }
-    panel = kit.with_error(panel, error).child(consent_row::<H>(
+    if let Some(error) = error {
+        let note = alert_note("devices-error", error, &kit.p, &kit.t);
+        panel = panel.child(col().w_full().px(12.0).pt(12.0).child(note));
+    }
+    panel = panel.child(consent_row::<H>(
         "devices-agent-access",
         "Let Aiden use simulators",
         "In chats, Aiden can open a simulator or emulator on this Mac and tap, type, and install apps with agent-device while you watch. Turning this on installs agent-device from npm.",
@@ -290,82 +302,22 @@ fn consent_row<H: DevicesHost>(
         .description(description.to_owned());
     row()
         .key(format!("{key}-row"))
-        .w_full()
-        .gap(12.0)
+        .mx(10.0)
+        .mt(10.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(10.0)
         .items_center()
+        .radius(RADII.control)
+        .fill(kit.p.control)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
                 .child(text(label.to_owned()).font(kit.t.small_strong).color(kit.p.text))
-                .child(kit.explain(description)),
+                .child(kit.explain(note(description, &kit.p, &kit.t))),
         )
         .child(control)
-}
-
-/// This chat's device tabs, shown once there is more than one thing to switch between.
-fn tab_strip<H: DevicesHost>(
-    state: &DeviceServiceState,
-    ui: &DevicesUiState,
-    shown: Option<&(String, String)>,
-    kit: &Kit,
-) -> Option<El> {
-    let chat_id = ui.active_chat_id.as_deref()?;
-    let tabs = ui.workspace.tabs(chat_id);
-    let sessions: Vec<DeviceTarget> = state
-        .sessions
-        .iter()
-        .filter(|session| session.chat_id == chat_id)
-        .map(|session| (session.host_id.clone(), session.device_id.clone()))
-        .collect();
-    let visible: Vec<DeviceTab> = tabs.visible(&sessions, |host_id, device_id| {
-        state.devices.iter().find(|d| d.host_id == host_id && d.id == device_id).map(|d| d.name.clone())
-    });
-    let entries = visible.len() + usize::from(tabs.picker);
-    if entries < 2 {
-        return None;
-    }
-    let mut strip = row().key("devices-tab-strip").role("tablist").label("Open devices").w_full().flex_wrap().gap(4.0);
-    for tab in visible {
-        let target = (tab.host_id.clone(), tab.device_id.clone());
-        let selected = shown == Some(&target);
-        strip = strip.child(strip_tab::<H>(
-            format!("device-tab-{}-{}", tab.host_id, tab.device_id),
-            &tab.title,
-            selected,
-            Some((tab.key, target)),
-            kit,
-        ));
-    }
-    if tabs.picker {
-        strip = strip.child(strip_tab::<H>("device-tab-picker".to_owned(), "Device", shown.is_none(), None, kit));
-    }
-    Some(strip)
-}
-
-fn strip_tab<H: DevicesHost>(
-    key: String,
-    title: &str,
-    selected: bool,
-    target: Option<(String, (String, String))>,
-    kit: &Kit,
-) -> El {
-    kit.button::<H>(key, title)
-        .variant(if selected { Variant::Muted } else { Variant::Transparent })
-        .on_press(move |h, _tx| {
-            let ui = h.devices_ui_mut();
-            let Some(chat_id) = ui.active_chat_id.clone() else { return };
-            let tab = target.as_ref().map(|(tab, _)| tab.as_str());
-            ui.selected_session = target.as_ref().map(|(_, device)| device.clone());
-            ui.workspace.update_tabs(&chat_id, |tabs| match tab {
-                Some(tab) => tabs.select(tab),
-                None => tabs.open_picker(),
-            });
-        })
-        .build(&kit.p, &kit.t)
-        .role("tab")
-        .focus_selected(selected)
 }
 
 fn floating_placeholder<H: DevicesHost>(key: &(String, String), device: &DeviceSummary, kit: &Kit) -> El {
@@ -373,7 +325,7 @@ fn floating_placeholder<H: DevicesHost>(key: &(String, String), device: &DeviceS
     kit.empty(
         "devices-floating-placeholder",
         &lucide::PICTURE_IN_PICTURE_2,
-        &format!("{} is floating over the chat.", device.name),
+        &format!("{} is floating over the chat", device.name),
     )
     .child(
         kit.button::<H>("devices-dock-btn", "Dock in this tab")
@@ -401,22 +353,29 @@ fn device_list<H: DevicesHost>(state: &DeviceServiceState, has_chat: bool, kit: 
         .grow(1.0)
         .min_h(0.0)
         .scroll(rune::ScrollSpec::default())
-        .gap(12.0)
+        .px(10.0)
+        .pt(8.0)
+        .pb(14.0)
         .child(
             row()
                 .w_full()
                 .items_center()
                 .justify_between()
+                .gap(8.0)
+                .px(4.0)
+                .pt(2.0)
+                .pb(6.0)
                 .child(text(title).font(t.small_strong).color(p.text2))
                 .child(refresh.build(p, t)),
         );
     if !has_chat {
-        list = list.child(note("Open a chat to attach a simulator to it.", p, t));
+        list = list.child(list_note("Open a chat to attach a simulator to it.", kit));
     }
     // A lone Mac keeps the flat list; paired Macs and SSH hosts add one group per host.
     if state.hosts.iter().any(|h| h.kind != DeviceHostKind::Local) {
-        for info in &state.hosts {
-            list = list.child(host_group::<H>(info, state, has_chat, kit));
+        for (i, info) in state.hosts.iter().enumerate() {
+            let group = host_group::<H>(info, state, has_chat, kit);
+            list = list.child(if i == 0 { group } else { group.mt(10.0) });
         }
     } else if let Some(local) = state.hosts.iter().find(|h| h.id == LOCAL_DEVICE_HOST_ID) {
         for section in platform_sections::<H>(local, &state.devices.iter().collect::<Vec<_>>(), has_chat, kit) {
@@ -424,6 +383,11 @@ fn device_list<H: DevicesHost>(state: &DeviceServiceState, has_chat: bool, kit: 
         }
     }
     list
+}
+
+/// `.devices-list-note`.
+fn list_note(copy: impl Into<String>, kit: &Kit) -> El {
+    row().w_full().px(5.0).pt(4.0).pb(8.0).child(note(copy, &kit.p, &kit.t).min_w(0.0))
 }
 
 /// Why a host lists no devices right now, or `None` when it is ready.
@@ -475,7 +439,10 @@ fn host_group<H: DevicesHost>(info: &DeviceHostInfo, state: &DeviceServiceState,
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(icon(&lucide::MONITOR, 16.0).color(p.text2))
+        .min_h(28.0)
+        .px(5.0)
+        .py(2.0)
+        .child(icon(&lucide::MONITOR, 14.0).color(p.text3))
         .child(text(info.name.clone()).font(t.small_strong).color(p.text).grow(1.0).min_w(0.0).truncate());
     if let Some((key, label, action)) = host_action(info) {
         header = header.child(
@@ -487,15 +454,10 @@ fn host_group<H: DevicesHost>(info: &DeviceHostInfo, state: &DeviceServiceState,
                 .build(p, t),
         );
     }
-    let mut group = col()
-        .key(format!("devices-host-{}", info.id))
-        .role("region")
-        .label(info.name.clone())
-        .w_full()
-        .gap(6.0)
-        .child(header);
+    let mut group =
+        col().key(format!("devices-host-{}", info.id)).role("region").label(info.name.clone()).w_full().child(header);
     if let Some(copy) = host_note(info) {
-        return group.child(note(copy, p, t));
+        return group.child(list_note(copy, kit));
     }
     let devices: Vec<&DeviceSummary> = state.devices.iter().filter(|d| d.host_id == info.id).collect();
     for section in platform_sections::<H>(info, &devices, has_chat, kit) {
@@ -527,7 +489,7 @@ fn platform_sections<H: DevicesHost>(
     if platforms.is_empty() {
         let copy =
             if local { IOS_EMPTY.to_owned() } else { format!("No simulators or emulators found on {}.", info.name) };
-        return vec![note(copy, p, t)];
+        return vec![list_note(copy, kit)];
     }
     let section = |availability: DevicePlatformAvailability| {
         let (slug, title, name, empty) = match availability.platform {
@@ -544,9 +506,8 @@ fn platform_sections<H: DevicesHost>(
             .role("region")
             .label(title)
             .w_full()
-            .gap(4.0)
-            .child(text(title).font(t.small_strong).color(p.text2));
-        let mut rows = col().role("list").w_full().gap(4.0);
+            .child(row().px(5.0).pt(6.0).pb(2.0).child(text(title).font(t.small_strong).color(p.text2)));
+        let mut rows = col().role("list").w_full();
         let mut listed = false;
         for device in devices.iter().filter(|device| device.platform == availability.platform) {
             listed = true;
@@ -555,15 +516,16 @@ fn platform_sections<H: DevicesHost>(
         if listed {
             section = section.child(rows);
         } else if availability.available {
-            section = section.child(note(empty, p, t));
+            section = section.child(list_note(empty, kit));
         } else {
             let place = if local { "this Mac" } else { info.name.as_str() };
             let reason = availability.reason.unwrap_or_else(|| format!("{name} devices are unavailable on {place}."));
-            section = section.child(note(reason, p, t));
+            section = section.child(list_note(reason, kit));
         }
         section
     };
-    platforms.into_iter().map(section).collect()
+    let spaced = |(i, section): (usize, El)| if i == 0 { section } else { section.mt(6.0) };
+    platforms.into_iter().map(section).enumerate().map(spaced).collect()
 }
 
 fn device_row<H: DevicesHost>(device: &DeviceSummary, has_chat: bool, kit: &Kit) -> El {
@@ -577,9 +539,12 @@ fn device_row<H: DevicesHost>(device: &DeviceSummary, has_chat: bool, kit: &Kit)
         .role("listitem")
         .label(device.name.clone())
         .w_full()
-        .gap(8.0)
+        .gap(9.0)
+        .px(5.0)
+        .py(8.0)
         .items_center()
-        .child(icon(glyph, 16.0).color(p.text2))
+        .child(rule(p).pin(Some(0.0), None, Some(0.0), Some(0.0)))
+        .child(icon(glyph, 18.0).color(p.text3))
         .child(
             col()
                 .grow(1.0)
@@ -596,6 +561,11 @@ fn device_row<H: DevicesHost>(device: &DeviceSummary, has_chat: bool, kit: &Kit)
         )
 }
 
+/// The one-point line between a panel's parts.
+pub(crate) fn rule(p: &Pal) -> El {
+    el().w_full().h(1.0).fill(p.separator)
+}
+
 fn render_viewer<H: DevicesHost>(host: &H, panel: El, key: &(String, String), device: &DeviceSummary, kit: &Kit) -> El {
     let (p, t) = (&kit.p, &kit.t);
     let ui = host.devices_ui();
@@ -609,30 +579,33 @@ fn render_viewer<H: DevicesHost>(host: &H, panel: El, key: &(String, String), de
     };
     let status = device_status_label(ui.stream_status, ui.input_connected);
     let version = text(device.version.clone()).font(t.small).color(p.text2).truncate();
-    let header = row()
-        .key("devices-viewer-header")
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(text(device.name.clone()).font(t.small_strong).color(p.text).truncate())
-                .child(if kit.compact { sr_only(version) } else { version }),
-        )
-        .child(text(status).key("device-viewer-status").role("status").label(status).font(t.small).color(p.text2));
+    let header =
+        row()
+            .key("devices-viewer-header")
+            .w_full()
+            .gap(10.0)
+            .px(12.0)
+            .py(8.0)
+            .items_center()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(text(device.name.clone()).font(t.small_strong).color(p.text).truncate())
+                    .child(if kit.compact { sr_only(version) } else { version }),
+            )
+            .child(text(status).key("device-viewer-status").role("status").label(status).font(t.small).color(
+                if ui.stream_status == ViewerStreamStatus::Offline { p.status(Tone::Red).ink } else { p.text2 },
+            ));
     let mut stage = col()
         .key("devices-viewer-stage")
         .w_full()
         .grow(1.0)
         .min_h(200.0)
         .min_w(0.0)
-        .radius(RADII.control)
         .fill(p.well)
         .items_center()
         .justify_center()
-        .gap(8.0)
         .on_layout(|h: &mut H, rect: [f32; 4]| h.devices_ui_mut().stage_rect = Some(rect))
         .child(viewer_screen(host, device, &tools));
     if host.device_tools_connected() {
@@ -642,7 +615,7 @@ fn render_viewer<H: DevicesHost>(host: &H, panel: El, key: &(String, String), de
             device_duo_controls(host, &tools)
         };
         if let Some(fold) = fold {
-            stage = stage.child(fold);
+            stage = stage.child(fold_column(fold));
         }
     }
     let panel = panel
@@ -650,12 +623,15 @@ fn render_viewer<H: DevicesHost>(host: &H, panel: El, key: &(String, String), de
         .role("region")
         .label(device.name.clone())
         .child(header)
+        .child(rule(p))
         .child(stage)
+        .child(rule(p))
         .child(viewer_rail(host, &tools));
     if !ui.tools_drawer_open || !host.device_tools_connected() {
         return panel;
     }
-    panel.child(device_tools_drawer(host, &tools).on_key(|h: &mut H, ev, tx| {
+    let drawer = device_tools_drawer(host, &tools).h_frac(0.55);
+    panel.child(rule(p)).child(drawer.on_key(|h: &mut H, ev, tx| {
         if ev.key != Key::Escape {
             return false;
         }
@@ -663,6 +639,11 @@ fn render_viewer<H: DevicesHost>(host: &H, panel: El, key: &(String, String), de
         tx.focus("viewer-tools-toggle", true);
         true
     }))
+}
+
+/// `.device-duo-controls`: over the stage's right edge, halfway down.
+fn fold_column(fold: El) -> El {
+    el().pin(None, Some(0.0), Some(10.0), Some(0.0)).items_center().child(fold)
 }
 
 /// The screen's shape before its first frame reports one.
@@ -723,7 +704,7 @@ fn viewer_screen<H: DevicesHost>(host: &H, device: &DeviceSummary, tools: &Devic
     let space = (f64::from(stage.0 - 2.0 * STAGE_PADDING), f64::from(stage.1 - 2.0 * STAGE_PADDING));
     let (width, height) = fitted_screen_size(source.0 / source.1.max(1.0), space);
     let size = (width.max(1.0) as f32, height.max(1.0) as f32);
-    let screen = col()
+    let mut screen = col()
         .key(DEVICES_SCREEN_KEY)
         // ARIA's `application`: Rune has no such role, and drops the description of a role it does not know.
         .role("group")
@@ -731,18 +712,18 @@ fn viewer_screen<H: DevicesHost>(host: &H, device: &DeviceSummary, tools: &Devic
         .role_description(format!("{} screen", tools.noun()))
         .w(size.0)
         .h(size.1)
-        .radius(RADII.control)
+        .radius(SCREEN_RADIUS)
+        .fill(p.control)
         .on_layout(|h: &mut H, rect: [f32; 4]| h.devices_ui_mut().screen_rect = Some(rect));
+    for shadow in p.elevation.popover {
+        screen = screen.box_shadow(aiden_ui::pal::to_shadow(shadow));
+    }
     let mut screen = touch_surface::<H>(screen, tools.device, size, tools.local());
     if let Some(frame) = &ui.frame {
         let label = format!("{} screen", device.name);
         screen = screen
-            .child(el().key("devices-viewer-frame").role("img").label(label).w_full().h_full().pixels(frame.pixels()));
-    } else if ui.stream_status == ViewerStreamStatus::Offline {
-        screen = screen
-            .items_center()
-            .justify_center()
-            .child(text(format!("The {} stream stopped.", tools.noun())).font(t.small).color(p.text2));
+            .child(el().key("devices-viewer-frame").role("img").label(label).w_full().h_full().pixels(frame.pixels()))
+            .clip_rounded(SCREEN_RADIUS);
     }
     if ui.ax_overlay_enabled {
         for node in host.device_ax_nodes() {
@@ -752,7 +733,9 @@ fn viewer_screen<H: DevicesHost>(host: &H, device: &DeviceSummary, tools: &Devic
                     .absolute(frame.x as f32 * size.0, frame.y as f32 * size.1)
                     .w((frame.width as f32 * size.0).max(1.0))
                     .h((frame.height as f32 * size.1).max(1.0))
-                    .border(1.0, p.accent),
+                    .radius(3.0)
+                    .fill(p.accent.alpha(0.09))
+                    .border(1.0, p.accent.alpha(0.65)),
             );
         }
         if let Some((hover, frame)) = ui.ax_hover.as_ref().zip(ui.ax_hover_frame) {
@@ -762,7 +745,32 @@ fn viewer_screen<H: DevicesHost>(host: &H, device: &DeviceSummary, tools: &Devic
     for dot in touch_dots(ui, size, p) {
         screen = screen.child(dot);
     }
+    if ui.stream_status == ViewerStreamStatus::Offline {
+        let stopped = format!("The {} stream stopped.", tools.noun());
+        screen = screen.child(stopped_overlay::<H>("device-stream-reconnect", stopped, tools.reduced, p, t));
+    }
     screen
+}
+
+/// `.device-viewer-overlay`: over a screen whose stream stopped, with the way back.
+pub(crate) fn stopped_overlay<H: DevicesHost>(key: &str, words: String, reduced: bool, p: &Pal, t: &Type) -> El {
+    col()
+        .key(format!("{key}-overlay"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .items_center()
+        .justify_center()
+        .gap(10.0)
+        .padding(18.0)
+        .fill(p.popover)
+        .child(text(words).font(t.small).color(p.text2).wrap().align(Align::Center))
+        .child(
+            Button::<H>::new(key, "Reconnect")
+                .variant(Variant::Muted)
+                .size(Size::Small)
+                .reduced(reduced)
+                .on_press(|h, tx| h.on_stream_reconnect(tx))
+                .build(p, t),
+        )
 }
 
 fn viewer_action<H: DevicesHost>(device: &(String, String), action: &str) -> impl Fn(&mut H, &mut Tx) + 'static {
@@ -782,6 +790,8 @@ fn viewer_rail<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>) -> El {
         .w_full()
         .flex_wrap()
         .items_center()
+        .px(8.0)
+        .py(6.0)
         .gap(2.0);
     let buttons: &[(&str, &str, &str, &'static Icon)] = if android {
         &[

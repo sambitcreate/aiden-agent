@@ -25,6 +25,7 @@ use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{Choice, checkbox, progress, radio_dot, segmented, slider, switch, tabs};
 use aiden_ui::components::data::{Column, data_table, disclosure, stat};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::text::{BadgeColor, badge_icon, kbd, separator};
 use aiden_ui::pal::{Tone, to_color};
 use aiden_ui::space::{S0_5, S1, S1_5, S2, S2_5, S3, S4};
@@ -650,68 +651,33 @@ pub fn html_visual_view<H: TranscriptHost + 'static>(
 
     card = card.child(caption(format!("{key}-caption"), &item.title, vec![expand, trailing_action], theme));
     if menu_open && let Some(controls) = design_controls {
-        let media_export = item.media_id.clone();
-        let title_export = item.title.clone();
-        let media_canvas = item.media_id.clone();
+        let media_id = item.media_id.clone();
+        let title = item.title.clone();
         let view_size = snap.design_canvas_view_size;
-        let canvas_busy = ui.visual_canvas_busy.contains(&item.media_id);
-        let mut send_to_canvas_item = row()
-            .key(format!("html-artifact-{}-menu-canvas", item.media_id))
-            .role("menuitem")
-            .label("Send to canvas")
-            .disabled(canvas_busy)
-            .focusable(!canvas_busy)
-            .min_h(28.0)
-            .items_center()
-            .px(S2)
-            .py(S1)
-            .radius(RADII.control)
-            .fill(aiden_ui::pal::CLEAR)
-            .hover_fill(if canvas_busy { aiden_ui::pal::CLEAR } else { p.list_hover })
-            .child(text("Send to canvas").font(t.small).color(p.text));
-        if canvas_busy {
-            send_to_canvas_item = send_to_canvas_item.opacity(DISABLED_OPACITY);
-        } else {
-            send_to_canvas_item = send_to_canvas_item.on_press(move |h: &mut H, tx: &mut Tx| {
-                if h.transcript_ui().visual_canvas_busy.contains(&media_canvas) {
+        let mut send = MenuItem::new("canvas", "Send to canvas").icon(&lucide::PENCIL_RULER);
+        send.disabled = ui.visual_canvas_busy.contains(&item.media_id);
+        let entries = [
+            MenuEntry::item(MenuItem::new("export", "Export\u{2026}").icon(&lucide::DOWNLOAD)),
+            MenuEntry::Separator,
+            MenuEntry::item(send),
+        ];
+        card = card.child(visual_actions_menu::<H>(
+            &format!("html-artifact-{}-menu", item.media_id),
+            format!("html-artifact-actions-{}", item.media_id),
+            &item.title,
+            &entries,
+            ui.visual_menu_highlighted,
+            theme,
+            move |h, picked, tx| {
+                if picked == "export" {
+                    h.export_html_visual(&media_id, &title, tx);
                     return;
                 }
-                h.transcript_ui_mut().visual_menu_open = None;
-                h.transcript_ui_mut().visual_canvas_busy.insert(media_canvas.clone());
-                let result = h.place_design_artifact(&controls.chat_id, &media_canvas, view_size, tx);
-                settle_place_design_artifact(h, &controls.chat_id, &media_canvas, controls.on, result, tx);
-            });
-        }
-        card = card.child(
-            col()
-                .key(format!("html-artifact-{}-menu", item.media_id))
-                .role("menu")
-                .label(format!("Actions for {}", item.title))
-                .padding(S1)
-                .gap(S0_5)
-                .radius(RADII.card)
-                .fill(p.popover)
-                .child(
-                    row()
-                        .key(format!("html-artifact-{}-menu-export", item.media_id))
-                        .role("menuitem")
-                        .label("Export\u{2026}")
-                        .focusable(true)
-                        .min_h(28.0)
-                        .items_center()
-                        .px(S2)
-                        .py(S1)
-                        .radius(RADII.control)
-                        .fill(aiden_ui::pal::CLEAR)
-                        .hover_fill(p.list_hover)
-                        .on_press(move |h: &mut H, tx: &mut Tx| {
-                            h.transcript_ui_mut().visual_menu_open = None;
-                            h.export_html_visual(&media_export, &title_export, tx);
-                        })
-                        .child(text("Export\u{2026}").font(t.small).color(p.text)),
-                )
-                .child(send_to_canvas_item),
-        );
+                h.transcript_ui_mut().visual_canvas_busy.insert(media_id.clone());
+                let result = h.place_design_artifact(&controls.chat_id, &media_id, view_size, tx);
+                settle_place_design_artifact(h, &controls.chat_id, &media_id, controls.on, result, tx);
+            },
+        ));
     }
     if let Some(status) = ui.visual_canvas_status.get(&item.media_id) {
         let (msg, color, role, live) = match status {
@@ -730,6 +696,40 @@ pub fn html_visual_view<H: TranscriptHost + 'static>(
         );
     }
     card
+}
+
+/// `VisualCaptionActions`' menu under its "Actions for …" button (`DropdownMenuContent align="end"
+/// className="w-56"`).
+#[allow(clippy::too_many_arguments, reason = "one menu for both kinds of visual")]
+fn visual_actions_menu<H: TranscriptHost + 'static>(
+    key: &str,
+    trigger: String,
+    title: &str,
+    entries: &[MenuEntry],
+    highlighted: Option<usize>,
+    theme: &MarkdownTheme,
+    choose: impl Fn(&mut H, &str, &mut Tx) + 'static,
+) -> El {
+    fn close<H: TranscriptHost>(h: &mut H) {
+        let ui = h.transcript_ui_mut();
+        ui.visual_menu_open = None;
+        ui.visual_menu_highlighted = None;
+    }
+    let returns_to = trigger.clone();
+    let handlers = MenuHandlers {
+        select: Rc::new(move |h: &mut H, picked: &str, tx: &mut Tx| {
+            close(h);
+            tx.focus(&returns_to, false);
+            choose(h, picked, tx);
+        }),
+        highlight: Rc::new(|h: &mut H, row| h.transcript_ui_mut().visual_menu_highlighted = row),
+        dismiss: Box::new(|h: &mut H, _tx: &mut Tx| close(h)),
+    };
+    let motion = aiden_ui::Motion::new(theme.reduced_motion);
+    menu(key, &trigger, entries, highlighted, handlers, &motion, &theme.pal, &theme.ty)
+        .label(format!("Actions for {title}"))
+        .w(224.0)
+        .anchored(trigger, rune::Side::Bottom, rune::Align::End, 6.0)
 }
 
 /// `section.showPopover()` for an expanded HTML visual: the same frame in the top layer
@@ -1134,8 +1134,6 @@ struct RenderCtx<'a> {
     attachments: &'a [Attachment],
     /// Decodes an attachment's picture (the host's attachment image loader).
     images: &'a dyn Fn(&Attachment) -> AttachmentImage,
-    /// The chat's math engine, for `<Math>` and formulas in `<Markdown>`.
-    math: Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>>,
     /// The hovered chart marks (`TranscriptUi::chart_hover`).
     chart_hover: Option<&'a crate::ui::ChartHover>,
 }
@@ -1344,35 +1342,22 @@ impl RenderCtx<'_> {
                     .level(aria)
                     .label(s)
             }
-            "Markdown" => crate::visual_markdown::view::<H>(
-                &key,
-                &text_content(node.c.as_deref()),
-                self.draft,
-                false,
-                self.math.clone(),
-                self.theme,
-            ),
+            "Markdown" => {
+                crate::visual_markdown::view::<H>(&key, &text_content(node.c.as_deref()), self.draft, false, self.theme)
+            }
             "Math" => {
                 let tex = text_content(node.c.as_deref()).trim().to_owned();
                 if tex.is_empty() {
                     return None;
                 }
                 if read(node, "display", scope) == Some(serde_json::Value::Bool(true)) {
-                    crate::visual_markdown::view::<H>(
-                        &key,
-                        &format!("$$\n{tex}\n$$"),
-                        self.draft,
-                        false,
-                        self.math.clone(),
-                        self.theme,
-                    )
+                    crate::visual_markdown::view::<H>(&key, &format!("$$\n{tex}\n$$"), self.draft, false, self.theme)
                 } else {
                     crate::visual_markdown::view::<H>(
                         &key,
-                        &format!("${tex}$"),
+                        &format!("${}$", tex.replace('\n', " ")),
                         self.draft,
                         true,
-                        self.math.clone(),
                         self.theme,
                     )
                 }
@@ -1383,14 +1368,7 @@ impl RenderCtx<'_> {
                 let code = text_content(node.c.as_deref());
                 let lang = read_str(node, "lang", scope);
                 match code_fence_source(&code, &lang) {
-                    Some(source) => crate::visual_markdown::view::<H>(
-                        &key,
-                        &source,
-                        self.draft,
-                        false,
-                        self.math.clone(),
-                        self.theme,
-                    ),
+                    Some(source) => crate::visual_markdown::view::<H>(&key, &source, self.draft, false, self.theme),
                     None => el()
                         .key(key)
                         .w_full()
@@ -2186,12 +2164,10 @@ impl RenderCtx<'_> {
     }
 }
 
-/// What a visual draws from beyond its tree: the message's attachments and how to decode them,
-/// and the chat's math engine.
+/// What a visual draws from beyond its tree: the message's attachments and how to decode them.
 struct VisualMedia<'a> {
     attachments: &'a [Attachment],
     images: &'a dyn Fn(&Attachment) -> AttachmentImage,
-    math: Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>>,
 }
 
 /// The visual's body (`flex min-w-0 flex-col gap-3`, inert at opacity .8 while drafting).
@@ -2203,7 +2179,7 @@ fn native_body<H: TranscriptHost + 'static>(
     theme: &MarkdownTheme,
     media: VisualMedia<'_>,
 ) -> El {
-    let VisualMedia { attachments, images, math } = media;
+    let VisualMedia { attachments, images } = media;
     let scope = build_scope(visual, ui.visual_states.get(&visual.id));
     let ctx = RenderCtx {
         visual_id: &visual.id,
@@ -2215,7 +2191,6 @@ fn native_body<H: TranscriptHost + 'static>(
         budget: Cell::new((AIDEN_UI_LIMITS.nodes * 2, AIDEN_UI_LIMITS.each_iterations * 4)),
         attachments,
         images,
-        math,
         chart_hover: ui.chart_hover.as_ref(),
     };
     let body = col()
@@ -2273,14 +2248,8 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
         section = section.child(visuals_polish::decorate_native_visual_body(lines, &visual.id, find_query, p));
     } else {
         let images = |a: &Attachment| host.attachment_image(a);
-        let body = native_body::<H>(
-            ui,
-            message_id,
-            visual,
-            is_draft,
-            theme,
-            VisualMedia { attachments, images: &images, math: host.math_typesetter() },
-        );
+        let body =
+            native_body::<H>(ui, message_id, visual, is_draft, theme, VisualMedia { attachments, images: &images });
         section = section.child(visuals_polish::decorate_native_visual_body(body, &visual.id, find_query, p));
     }
 
@@ -2369,59 +2338,30 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
                 let vid_keep = visual.id.clone();
                 let chat_id = snap.keep_visual_chat_id.clone().unwrap_or_default();
                 let mid = message_id.unwrap_or_default().to_owned();
-                section = section.child(
-                    col()
-                        .key(format!("aiden-ui-{}-menu", visual.id))
-                        .role("menu")
-                        .label(format!("Actions for {}", visual.title))
-                        .padding(S1)
-                        .gap(S0_5)
-                        .radius(RADII.card)
-                        .fill(p.popover)
-                        .child(
-                            row()
-                                .key(format!("aiden-ui-{}-menu-copy", visual.id))
-                                .role("menuitem")
-                                .label("Copy as text")
-                                .focusable(true)
-                                .min_h(28.0)
-                                .items_center()
-                                .px(S2)
-                                .py(S1)
-                                .radius(RADII.control)
-                                .fill(aiden_ui::pal::CLEAR)
-                                .hover_fill(p.list_hover)
-                                .on_press(move |h: &mut H, tx: &mut Tx| {
-                                    h.transcript_ui_mut().visual_menu_open = None;
-                                    h.copy_visual_text(&copy_text, tx);
-                                })
-                                .child(text("Copy as text").font(t.small).color(p.text)),
-                        )
-                        .child(
-                            row()
-                                .key(format!("aiden-ui-{}-menu-keep", visual.id))
-                                .role("menuitem")
-                                .label("Keep in Artifacts")
-                                .focusable(true)
-                                .min_h(28.0)
-                                .items_center()
-                                .px(S2)
-                                .py(S1)
-                                .radius(RADII.control)
-                                .fill(aiden_ui::pal::CLEAR)
-                                .hover_fill(p.list_hover)
-                                .on_press(move |h: &mut H, tx: &mut Tx| {
-                                    h.transcript_ui_mut().visual_menu_open = None;
-                                    let res = h.keep_ui_visual(&chat_id, &mid, &vid_keep, tx);
-                                    let feedback = match res {
-                                        Ok(()) => Ok("Kept in Artifacts.".to_owned()),
-                                        Err(raw) => Err(strip_ipc_error_prefix(&raw).to_owned()),
-                                    };
-                                    h.transcript_ui_mut().visual_keep_status.insert(vid_keep.clone(), feedback);
-                                })
-                                .child(text("Keep in Artifacts").font(t.small).color(p.text)),
-                        ),
-                );
+                let entries = [
+                    MenuEntry::item(MenuItem::new("copy", "Copy as text").icon(&lucide::COPY)),
+                    MenuEntry::Separator,
+                    MenuEntry::item(MenuItem::new("keep", "Keep in Artifacts").icon(&lucide::LAYOUT_DASHBOARD)),
+                ];
+                section = section.child(visual_actions_menu::<H>(
+                    &format!("aiden-ui-{}-menu", visual.id),
+                    format!("aiden-ui-{}-actions", visual.id),
+                    &visual.title,
+                    &entries,
+                    ui.visual_menu_highlighted,
+                    theme,
+                    move |h, picked, tx| {
+                        if picked == "copy" {
+                            h.copy_visual_text(&copy_text, tx);
+                            return;
+                        }
+                        let feedback = match h.keep_ui_visual(&chat_id, &mid, &vid_keep, tx) {
+                            Ok(()) => Ok("Kept in Artifacts.".to_owned()),
+                            Err(raw) => Err(strip_ipc_error_prefix(&raw).to_owned()),
+                        };
+                        h.transcript_ui_mut().visual_keep_status.insert(vid_keep.clone(), feedback);
+                    },
+                ));
             }
             if let Some(status) = ui.visual_keep_status.get(&visual.id) {
                 let (msg, color) = match status {
@@ -2469,7 +2409,7 @@ pub fn artifact_page_visual_body<H: TranscriptHost + 'static>(
         visual,
         false,
         theme,
-        VisualMedia { attachments: &[], images: &images, math: host.math_typesetter() },
+        VisualMedia { attachments: &[], images: &images },
     )
 }
 
@@ -2549,7 +2489,6 @@ fn snapshot_view(s: &SnapshotHost, _cx: &mut rune::Cx<SnapshotHost>) -> El {
                         .find(|(id, _)| *id == a.id)
                         .map_or(AttachmentImage::Failed, |(_, image)| AttachmentImage::Ready(image.clone()))
                 },
-                math: None,
             },
         )),
     )

@@ -2,6 +2,8 @@
 //! `bot-chat-remote-*` of `rust/tools/reference-shots`, which read the same answers. With `AIDEN_SNAP_DIR` set, every state is drawn light and dark for a person to
 //! compare.
 
+mod formulas;
+
 use std::path::Path;
 
 use super::*;

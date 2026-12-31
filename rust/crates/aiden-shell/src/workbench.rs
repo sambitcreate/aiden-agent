@@ -217,6 +217,16 @@ fn select<S>(s: &mut S, on_select: &SelectHandler<S>, tablist: &str, (id, keys):
     on_select(s, id, tx);
 }
 
+/// Shows the selected tab when it, or the number of tabs, changes: however it was opened, and when
+/// the strip first shows (the layout effect on `[selectedId, tabs.length]`).
+fn keep_in_view(tablist: &str, wrap_key: &str, count: usize) -> El {
+    let (list, tab) = (tablist.to_owned(), wrap_key.to_owned());
+    // The key names what it follows, so a change is a new element that mounts.
+    el().key(format!("{wrap_key}-in-view-{count}"))
+        .a11y_hidden()
+        .on_mount_any(move |tx: &mut Tx| tx.scroll_into_view_in(list.clone(), tab.clone()))
+}
+
 /// `WorkbenchTabStrip`.
 pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &WorkbenchLook<'_, S>) -> El {
     let WorkbenchStrip { tabs, prefix, keys, busy, on_select, on_close_tab, on_rename, .. } = strip;
@@ -258,15 +268,15 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             .focus_selected(tab.selected)
             .focusable(!busy)
             .items_center()
-            .gap(6.0)
-            .h(28.0)
-            .px(8.0)
+            .gap(Size::Small.metrics().2)
+            .h(Size::Small.metrics().0)
+            .px(Size::Small.metrics().1)
             .button_shape()
             .focus_inset(p);
         if let Some(glyph) = tab.icon {
-            button = button.child(icon(glyph, 16.0).color(p.text2).a11y_hidden());
+            button = button.child(icon(glyph, Size::Small.metrics().3).color(p.text).a11y_hidden());
         }
-        button = button.child(text(tab.label.clone()).font(t.small).color(p.text).max_w(128.0).truncate());
+        button = button.child(text(tab.label.clone()).font(t.button).color(p.text).max_w(128.0).truncate());
         if busy {
             button = button.disabled(true).opacity(DISABLED_OPACITY);
         } else {
@@ -306,10 +316,12 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             (None, Some(wrap)) => wrap(button),
             (None, None) => button,
         };
+        let in_view = tab.selected.then(|| keep_in_view(&keys.tablist, &wrap_key, order.len()));
         let mut wrapper = row().key(wrap_key).items_center().radius(RADII.control).child(shown);
         if tab.selected {
             wrapper = wrapper.fill(p.list_selection);
         }
+        wrapper = wrapper.children(in_view);
         if closable {
             let removed = Rc::clone(&on_close_tab);
             wrapper = wrapper.child(
@@ -317,6 +329,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .icon(&lucide::X)
+                    .icon_size(12.0)
                     .icon_only()
                     .reduced(m.reduced)
                     .disabled(busy)
@@ -330,7 +343,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
 
     let bar = |key: &str, label: &str, glyph| {
         Button::<S>::new(key.to_owned(), label.to_owned())
-            .variant(Variant::Bar)
+            .variant(Variant::Transparent)
             .size(Size::Small)
             .icon(glyph)
             .icon_only()

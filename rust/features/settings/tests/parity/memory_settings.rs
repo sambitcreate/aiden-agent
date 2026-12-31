@@ -15,7 +15,7 @@ const GLOBAL: &str = "settings-memory-global";
 const WORKSPACE: &str = "settings-memory-workspace-w1";
 
 fn workspace() -> MemoryWorkspaceSwitchView {
-    MemoryWorkspaceSwitchView { id: "w1".to_owned(), name: "Notes".to_owned(), memory_enabled: true }
+    MemoryWorkspaceSwitchView { id: "w1".to_owned(), name: "Notes".to_owned(), memory_enabled: true, saving: false }
 }
 
 fn host(memory_enabled: bool) -> FakeSettingsHost {
@@ -135,4 +135,15 @@ fn model_budget_controls_expose_exact_model_suggestions_token_limits_and_reset()
     assert!(h.by_role("button", "Reset model").is_some());
     assert!(h.state().settings_saves.is_empty(), "Rendering must not save settings");
     assert!(h.state().compaction_budget_saves.is_empty(), "Rendering must not save settings");
+}
+
+/// `disabled={!globallyEnabled || workspaceSaving.has(workspace.id)}` (memory-settings.tsx:92).
+#[test]
+fn a_workspaces_switch_is_locked_while_its_change_is_saved() {
+    let mut host = host(true);
+    host.memory_switches[0].saving = true;
+    let mut h = mount_memory(host);
+    assert!(disabled(&h, WORKSPACE) && !disabled(&h, GLOBAL));
+    h.click(WORKSPACE);
+    assert!(h.state().workspace_memory_updates.is_empty());
 }

@@ -358,30 +358,6 @@ impl App {
         }
     }
 
-    /// Changes a workspace's folder access through `workspaceApplicationService.update`: replies,
-    /// checks, background jobs, terminals and pages there stop first, and once the change is saved
-    /// its chats' pull request follows end and their active goals pause.
-    pub fn update_workspace_permission(&mut self, workspace_id: &str, permission: &str) -> Result<(), String> {
-        let changes = self.workspace_permission_for(workspace_id) != permission;
-        if changes {
-            self.close_workspace_panes(workspace_id);
-        }
-        self.update_workspace(workspace_id, &aiden_json::json!({ "permission": permission }))?;
-        if changes {
-            let now = self.now();
-            for follow in self.goals.pr_follows.iter_mut().filter(|follow| follow.state == "following") {
-                let chat = self.services.chats.get_meta(&follow.chat_id).ok().flatten();
-                if chat.as_ref().and_then(|chat| chat.get("workspaceId")).and_then(Value::as_str) == Some(workspace_id)
-                {
-                    follow.state = "ended".to_owned();
-                    follow.ended_reason = Some("access-changed".to_owned());
-                    follow.ended_at = Some(now);
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Moves an empty chat to `dest_workspace_id`, refusing while a check/goal is active or a
     /// crash-retained check process group has not exited yet (`chats:moveEmptyToWorkspace`).
     pub fn move_empty_chat_to_workspace(&mut self, chat_id: &str, dest_workspace_id: &str) -> Result<Object, String> {

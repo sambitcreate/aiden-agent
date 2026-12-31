@@ -65,8 +65,10 @@ pub trait FollowThroughChipsHost: Sized {
     fn background_job_output(&self, job_id: &str) -> JobOutputView;
     /// The Output section of `job_id` was unfolded: read it now.
     fn read_background_job_output(&mut self, job_id: &str, tx: &mut Tx);
-    /// `chats:followThroughStopJob`.
+    /// `chats:followThroughStopJob`. The host answers later: the program gets seconds to end.
     fn stop_background_job(&mut self, job_id: &str, tx: &mut Tx);
+    /// `job_id` was asked to stop and still runs.
+    fn background_job_stopping(&self, job_id: &str) -> bool;
     /// `chats:followThroughStopFollow`.
     fn stop_following_pull_request(&mut self, follow: &PullRequestFollowView, tx: &mut Tx);
     /// `chats:followThroughNudgePullRequests` for this chat (opening the list).
@@ -314,10 +316,15 @@ fn job_row<H: FollowThroughChipsHost + 'static>(
     line = if ports.is_empty() { line.items_center() } else { line.items_start() };
     if running {
         let stop_id = job.id.clone();
+        let stopping = host.background_job_stopping(&job.id);
         line = line.child(
-            small_button::<H>(format!("follow-through-job-stop-{}", job.id), "Stop")
-                .on_press(move |s: &mut H, tx| s.stop_background_job(&stop_id, tx))
-                .build(p, t),
+            small_button::<H>(
+                format!("follow-through-job-stop-{}", job.id),
+                if stopping { "Stopping…" } else { "Stop" },
+            )
+            .disabled(stopping)
+            .on_press(move |s: &mut H, tx| s.stop_background_job(&stop_id, tx))
+            .build(p, t),
         );
     }
     let mut item = col().role("listitem").child(line);
