@@ -6,8 +6,8 @@
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
-use aiden_ui::components::field::{Focus, field_error, input_submitting};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, field_with};
+use aiden_ui::components::field::{Focus, input_submitting};
+use aiden_ui::components::settings::{Chrome, FieldError, FieldLayout, field, field_set, field_with, field_with_error};
 use aiden_ui::components::text::{Ink, Step, badge, styled};
 use rune::{El, TextEdit, Tx, col, el, icon, row};
 
@@ -268,15 +268,10 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
                 );
             }
 
-            let mut account_col = col().w_full().gap(6.0).child(form_row);
-            if !draft_valid {
-                account_col = account_col.child(field_error(
-                    WEB_PAGE_ACCOUNT_INPUT_KEY,
-                    "An account ID is 32 letters and digits (0–9, a–f).",
-                    p,
-                    t,
-                ));
-            }
+            let wrong = (!draft_valid).then_some(FieldError {
+                control: WEB_PAGE_ACCOUNT_INPUT_KEY,
+                message: "An account ID is 32 letters and digits (0–9, a–f).",
+            });
 
             let help_url = model.key_help_url;
             let account_desc = format!(
@@ -294,12 +289,13 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
                 .child(icon(&lucide::EXTERNAL_LINK, 14.0).color(p.text2))
                 .on_press(move |s: &mut H| s.web_search_open_url(help_url));
 
-            rows.push(field_with(
+            rows.push(field_with_error(
                 "web-pages-account-row",
                 model.account_id_label,
                 Some(help_link),
                 Some(&account_desc),
-                account_col,
+                wrong,
+                form_row,
                 FieldLayout::Vertical,
                 Chrome::Settings,
                 p,

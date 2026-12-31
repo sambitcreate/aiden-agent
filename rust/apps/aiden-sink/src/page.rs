@@ -164,7 +164,7 @@ pub const COVERS: &[(&str, &[&str])] = &[
     ),
     ("popover", &["overlay::popover"]),
     ("dropdown-menu", &["overlay::menu", "overlay::menu_trigger"]),
-    ("dialog", &["overlay::dialog", "overlay::alert_dialog", "overlay::dialog_footer"]),
+    ("dialog", &["overlay::dialog", "overlay::dialog_submitting", "overlay::alert_dialog", "overlay::dialog_footer"]),
     ("toasts", &["toast_view::toaster"]),
     ("sidebar-rows", &["shell::sidebar_list_group", "shell::sidebar_list_item", "shell::SplitView"]),
     ("datatable-disclosure", &["data::data_table", "data::disclosure"]),
