@@ -2207,7 +2207,8 @@ impl BotChatPaneState {
         if self.nothing_to_send() {
             return Err("Empty message.".to_owned());
         }
-        let text = self.draft.clone();
+        // Without the space around it (composer.tsx:3343).
+        let text = self.draft.trim().to_owned();
         let identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
         let request_id = self.send_request_id(&text, &identity);
         self.sending_identity

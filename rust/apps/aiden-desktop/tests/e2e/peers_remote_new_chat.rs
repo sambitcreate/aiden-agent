@@ -488,8 +488,14 @@ fn a_paired_macs_bot_chats_from_here_and_is_still_connected_after_a_restart() {
     wait_both(&mut mac_a, &mut mac_b, "Mac B's Planner is listed on Mac A", |a, _| a.h.by_key(&row).is_some());
     mac_a.click_key(&row);
     wait_both(&mut mac_a, &mut mac_b, "Planner's chat opens", |a, _| a.h.by_key("rb-composer").is_some());
+    // This computer's keys count in the box, whatever Mac B's are.
+    crate::app_commands::composer_keys::swap(&mut mac_a);
     mac_a.fill("rb-composer", "Plan the trip from the laptop");
-    mac_a.click_key("rb-send");
+    mac_a.press("Enter");
+    mac_a.pump();
+    let draft = |app: &AppHarness| app.state().bots_ui.remote_bot.as_ref().map(|bot| bot.edits.composer.text.clone());
+    assert_eq!(draft(&mac_a).as_deref(), Some("Plan the trip from the laptop\n"));
+    mac_a.press("mod+Enter");
     wait_both(&mut mac_a, &mut mac_b, "Planner answers on Mac A", |a, _| a.has_text(E2E_ASSISTANT_RESPONSE));
     assert!(mac_a.has_text("Plan the trip from the laptop"), "the message shows in the chat");
 

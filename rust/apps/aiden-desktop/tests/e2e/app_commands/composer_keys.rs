@@ -7,7 +7,8 @@ use aiden_keymap::overrides::KeybindingMutation;
 
 use super::{bind, started};
 
-fn swap(app: &mut AppHarness) {
+/// ⌘↩ sends, ↩ breaks the line.
+pub(crate) fn swap(app: &mut AppHarness) {
     // The other busy action gives up ⌘↩ first, then Send gives up ↩.
     bind(app, CommandId::ComposerSubmitAlternate, "Command+Shift+Return");
     bind(app, CommandId::ComposerSubmit, "Command+Return");
