@@ -66,7 +66,7 @@ fn desktop_pairs_with_second_loopback_host_and_opens_remote_routes() {
         diagnostics: None,
     }));
     let _ = host_b.set_enabled(&host_rt, true).expect("enable host B");
-    let snap_b = host_b.snapshot(Some(&host_rt));
+    let snap_b = host_b.snapshot();
     assert!(snap_b.status.running, "host B listener must be running");
     let endpoint_b = format!("https://127.0.0.1:{}/api/aiden/v1", snap_b.status.lan_port);
     let pairing = host_b.begin_pairing(&host_rt, RemotePairingTransport::Lan).expect("begin pairing on host B");
@@ -115,7 +115,7 @@ fn desktop_pairs_with_second_loopback_host_and_opens_remote_routes() {
         &aiden_profile::singleton::RealHost,
     ));
     host_b.refresh(&host_rt);
-    let names: Vec<String> = host_b.snapshot(Some(&host_rt)).devices.into_iter().map(|device| device.name).collect();
+    let names: Vec<String> = host_b.snapshot().devices.into_iter().map(|device| device.name).collect();
     assert!(names.contains(&expected_name), "Mac B records this computer as {expected_name:?}, got {names:?}");
     assert!(!names.iter().any(|name| name == "This Mac"), "never a fixed \"This Mac\"");
 
@@ -196,7 +196,7 @@ fn lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_mat
     let _ = host_b.set_enabled(&host_rt, true).expect("enable host B");
     // Mac B opens its own pairing window (Connect a device), which admits connection requests.
     let _ = host_b.begin_pairing(&host_rt, RemotePairingTransport::Lan).expect("open pairing on host B");
-    let snap_b = host_b.snapshot(Some(&host_rt));
+    let snap_b = host_b.snapshot();
     assert!(snap_b.status.running, "host B listener must be running");
 
     // Mac B's record, announced on loopback only and under this process's own service type.

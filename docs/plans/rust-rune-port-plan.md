@@ -922,8 +922,8 @@ Each must also appear in the relevant ledger `excludedCases` or spec:
 - Pi journals are not written (D11).
 - Providers whose API is not ported are hidden in the chooser (D10).
 - Schedules due while only the Rust app runs do not run; Electron catches up on next launch.
-- Math rendering falls back to the TS error-fallback presentation if no Rust TeX layout passes
-  `markdown-math` goldens (v0.2 ships an inline Unicode typesetter instead; see 8.4).
+- Formulas are typeset by rune-kit's `math` feature (RaTeX with KaTeX's fonts, off the window's
+  thread, nothing fetched), not by KaTeX itself; the intended differences are in 8.4.
 - Linux always uses the system title bar in v0.1 (D23); Aiden-drawn Linux controls landed in v0.2.
 - The Providers Advanced summary ("Custom endpoints, chat titles, and model catalogs") keeps its
   verbatim copy while the chat titles row is hidden (D27).
@@ -979,8 +979,16 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   (`R-C-remote-desktop-api`, `R-B-remote2`)
 - **Terminal:** own VT, and shells in Aiden's own `aiden-pty` helper instead of libghostty-vt and
   `opencode-pty` (`script(1)` when the helper cannot run; neither is yet run on Linux); the unfocused cursor is solid (TS hollow). (`R-B-terminal`, `R-C-terminal2`)
-- **Transcript:** display math renders inline through a small Unicode typesetter, not KaTeX;
-  desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
+- **Transcript:** desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
+- **Formulas, intended differences** (`IMPL-V75-MATH`)**:** `$5 and $6` stays text, and TeX beside its
+  `$$` over several lines is a display formula (Electron makes a formula of the first and breaks the
+  rest of the reply at the second). A `$$` block that is still arriving shows its source until it is
+  closed. A `$$…$$` line of its own is a centred display formula. A formula that can't be typeset shows
+  its source without KaTeX's red. One picture holds about a million pixels, so a long derivation is
+  drawn less sharply than a short one, and one over about 1,000 points high (some 16 lines of
+  fractions) or 4,000 wide shows its source. Beside a letter or a digit only plain TeX is a formula:
+  `H$_2$O` and `$\sim$5` are, `2$x$` and `$x$2` stay as typed. Still open: a `$…$` that goes over a
+  line break is not typeset, and an inline formula wider than the reply does not scroll.
 - **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`). The shortcut
   editor has a recording state, but recording does not pause global shortcuts (they are behind the
   dev gate in v0.2). (`R-C-polish`, `R-B-views`,
@@ -1659,7 +1667,7 @@ global shortcuts portal v0.3).
 ## 12. Open questions (defaults chosen; the owner may override)
 
 1. Rust CI wiring (tests.md Q2): default is to add it in v0.2 after owner approval.
-2. Math rendering engine (RaTeX-like crate vs fallback): default fallback for v0.1 (8.3).
+2. Math rendering engine: settled, rune-kit's RaTeX (8.3, 8.4).
 3. Should the Rust app add a `runtime: "rust"` analytics super property? Default no (registry
    change needs owner approval).
 4. Software update row: default "Open releases" as in an unpackaged Electron build.

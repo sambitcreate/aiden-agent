@@ -51,7 +51,7 @@ fn call(s: &App, turn: AppToolsTurn, tool: &str, arguments: Value) -> Result<Str
 }
 
 /// Runs the window's queued work until `done`, as its own loop would.
-pub(super) fn run_until(s: &mut App, done: impl Fn(&App) -> bool) {
+pub(crate) fn run_until(s: &mut App, done: impl Fn(&App) -> bool) {
     while !done(s) {
         let event = s.services.events.recv_timeout(Duration::from_secs(20)).expect("the window's next task");
         if let UiEvent::App(AppEvent::WindowTask(task)) = event {
@@ -235,17 +235,17 @@ fn an_unsaved_file_keeps_its_workspace_and_its_chat() {
         commit::Approved { kind, payload, secrets: Secrets::default(), remote: false }
     };
     let why = "Save or discard the unsaved edits to notes.md first, then remove this workspace.";
-    let refused = commit::apply(&mut s, &change(ProposalKind::WorkspaceRemove)).expect_err("refused");
-    assert_eq!(refused, why);
-    let answer = Arc::new(Mutex::new(None));
-    let (slot, worker, removal) =
-        (Arc::clone(&answer), Arc::clone(&host), change(ProposalKind::WorkspaceWorktreeRemove));
-    std::thread::spawn(move || {
-        let result = commit::apply_here(&worker, &removal).expect("a worktree's removal runs on the worker");
-        worker.window.post(move |_| *slot.lock().unwrap() = Some(result.map(drop)));
-    });
-    run_until(&mut s, |_| answer.lock().unwrap().is_some());
-    assert_eq!(answer.lock().unwrap().take().unwrap().expect_err("refused"), why);
+    for kind in [ProposalKind::WorkspaceRemove, ProposalKind::WorkspaceWorktreeRemove] {
+        let answer = Arc::new(Mutex::new(None));
+        let (slot, worker, removal) = (Arc::clone(&answer), Arc::clone(&host), change(kind));
+        std::thread::spawn(move || {
+            let asked: aiden_app_proposals::IsCurrent = Arc::new(|| true);
+            let result = commit::apply_here(&worker, &removal, &asked).expect("a removal runs on the worker");
+            worker.window.post(move |_| *slot.lock().unwrap() = Some(result.map(drop)));
+        });
+        run_until(&mut s, |_| answer.lock().unwrap().is_some());
+        assert_eq!(answer.lock().unwrap().take().unwrap().expect_err("refused"), why);
+    }
     assert!(s.services.stores.get_workspace("project").unwrap().is_some());
 
     // The chat a tool wants to show waits as well.

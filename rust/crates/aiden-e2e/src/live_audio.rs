@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use aiden_desktop::live::{LiveAudioDevice, LiveAudioHost};
+use aiden_desktop::live::{LiveAudioDevice, LiveAudioDevices, LiveAudioHost, OpenVoice};
 
 type Changed = Arc<dyn Fn() + Send + Sync>;
 
@@ -17,6 +17,9 @@ pub struct FakeLiveAudio {
     unopenable: Mutex<Option<rune::AudioInputError>>,
     recorded: Mutex<Vec<(Option<String>, rune::AudioInputFeeder)>>,
     played: Mutex<Vec<Option<String>>>,
+    system: Mutex<LiveAudioDevices>,
+    voices: Mutex<Option<Vec<rune::FakeVoice>>>,
+    voice_failure: Mutex<Option<String>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -69,6 +72,26 @@ impl FakeLiveAudio {
         locked(&self.played).clone()
     }
 
+    /// Makes `input` and `output` the system's microphone and speaker.
+    pub fn use_by_default(&self, input: &str, output: &str) {
+        *locked(&self.system) = LiveAudioDevices { input: input.to_owned(), output: output.to_owned() };
+    }
+
+    /// From now on this computer has an echo-cancelled unit, as a Mac has.
+    pub fn add_voice_unit(&self) {
+        locked(&self.voices).get_or_insert_default();
+    }
+
+    /// Makes every echo-cancelled unit fail to start with `error`, or work again.
+    pub fn fail_voice_units(&self, error: Option<&str>) {
+        *locked(&self.voice_failure) = error.map(str::to_owned);
+    }
+
+    /// Every echo-cancelled unit opened, oldest first.
+    pub fn voices(&self) -> Vec<rune::FakeVoice> {
+        locked(&self.voices).clone().unwrap_or_default()
+    }
+
     fn has(&self, kind: &str, id: &str) -> bool {
         locked(&self.devices).iter().any(|device| device.kind == kind && device.device_id == id)
     }
@@ -108,5 +131,23 @@ impl LiveAudioHost for FakeLiveAudio {
         }
         locked(&self.played).push(device);
         Ok(output)
+    }
+
+    fn system_devices(&self) -> LiveAudioDevices {
+        locked(&self.system).clone()
+    }
+
+    fn open_voice(&self, spec: rune::VoiceSpec) -> Result<OpenVoice, rune::VoiceError> {
+        let mut voices = locked(&self.voices);
+        let Some(voices) = voices.as_mut() else { return Err(rune::VoiceError::Unsupported) };
+        let voice = rune::FakeVoice::new();
+        let opened = rune::Voice::open_fake(spec, &voice)?;
+        if let Some(error) = locked(&self.voice_failure).clone() {
+            voice.fail_next_start(error);
+        }
+        // A real unit hears the room as soon as it runs.
+        voice.push_mic(&[0.0; 240]);
+        voices.push(voice);
+        Ok(opened)
     }
 }

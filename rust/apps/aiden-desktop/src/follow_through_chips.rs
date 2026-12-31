@@ -7,7 +7,8 @@
 //! live services (no copy of their state) at most once a second while the window polls, and at
 //! once after the person stops, cancels or nudges something.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_core::Clock as _;
@@ -36,6 +37,8 @@ pub struct DesktopFollowThroughChips {
     pub state: Option<ChatFollowThroughV1>,
     pub ui: FollowThroughChipsState,
     outputs: HashMap<String, JobOutputView>,
+    /// Jobs asked to stop that still run, of any chat.
+    stopping: HashSet<String>,
     /// When (the app clock's monotonic time) the follow-through and the shown outputs were last read.
     last_refresh: Option<Duration>,
     last_output_read: Option<Duration>,
@@ -233,11 +236,27 @@ impl FollowThroughChipsHost for App {
 
     fn stop_background_job(&mut self, job_id: &str, _tx: &mut Tx) {
         let Some(chat_id) = self.follow_through_chips.chat_id.clone() else { return };
-        if let Err(error) = self.services.background_jobs.stop(&chat_id, job_id, JobEndReason::Person) {
-            let message = if error.is_empty() { "The job could not be stopped." } else { error.as_str() };
-            self.toast_error_now(message, None);
+        if !self.follow_through_chips.stopping.insert(job_id.to_owned()) {
+            return;
         }
-        refresh(self);
+        let (jobs, id) = (Arc::clone(&self.services.background_jobs), job_id.to_owned());
+        let stopped = job_id.to_owned();
+        let landed = move |app: &mut App, answer: Result<(), String>| {
+            app.follow_through_chips.stopping.remove(&stopped);
+            if let Err(error) = answer {
+                app.toast_error_now(if error.is_empty() { "The job could not be stopped." } else { &error }, None);
+            }
+            refresh(app);
+        };
+        let asked = self.run_apart(move || jobs.stop(&chat_id, &id, JobEndReason::Person).map(drop), landed);
+        if let Err(error) = asked {
+            self.follow_through_chips.stopping.remove(job_id);
+            self.toast_error_now(&error, None);
+        }
+    }
+
+    fn background_job_stopping(&self, job_id: &str) -> bool {
+        self.follow_through_chips.stopping.contains(job_id)
     }
 
     fn stop_following_pull_request(&mut self, follow: &PullRequestFollowView, _tx: &mut Tx) {

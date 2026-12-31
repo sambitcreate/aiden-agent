@@ -3,7 +3,7 @@
 //! and Workspace settings dialog (`renderer/components/environment-panel.tsx`,
 //! `renderer/lib/environment-panel-layout.ts`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -451,6 +451,8 @@ pub struct EnvironmentUi {
     pub workspace_settings_workspace_id: Option<String>,
     pub workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi,
     pub workspace_settings_dialog: DialogState,
+    /// Access and memory changes under way, by workspace.
+    pub(crate) workspaces_changing: HashMap<String, crate::workspaces::update::WorkspaceChange>,
     pub workspace_settings_access_open: bool,
     /// The workspace approvals mode chooser is open (`WorkspaceApprovalFields`' `Select`).
     pub workspace_settings_approvals_open: bool,
@@ -508,6 +510,7 @@ impl Default for EnvironmentUi {
             workspace_settings_workspace_id: None,
             workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi::default(),
             workspace_settings_dialog: DialogState::default(),
+            workspaces_changing: HashMap::new(),
             workspace_settings_access_open: false,
             workspace_settings_approvals_open: false,
             hide_environment_toggle: false,
@@ -948,6 +951,10 @@ impl App {
     /// Returns the workspace permission (`"full"`, `"ask"`, `"none"`) for `workspace_id`; one with
     /// no saved permission is `"ask"` (`config-store-core.ts` `normalizeWorkspace`).
     pub fn workspace_permission_for(&self, workspace_id: &str) -> String {
+        // The whole window takes a new access at once, when the change has landed.
+        if let Some(change) = self.environment_ui.workspaces_changing.get(workspace_id) {
+            return change.permission_before.clone();
+        }
         self.services
             .stores
             .local
@@ -963,14 +970,6 @@ impl App {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| "ask".to_owned())
-    }
-
-    /// Changes a workspace's folder access. What runs there stops first, and its scheduled tasks
-    /// come back unless it lost access (`workspaceApplicationService.update`).
-    pub fn set_workspace_permission(&mut self, workspace_id: &str, permission: &str) {
-        if let Err(error) = self.update_workspace_permission(workspace_id, permission) {
-            self.toast_error_now("Couldn't change access.", Some(&error));
-        }
     }
 
     /// `useGitWorktrees(workspaceId, open && showBranchList && !createMode)`: the branches checked
@@ -2615,6 +2614,9 @@ impl aiden_feature_settings::workspace_settings::WorkspaceMemoryHost for App {
         let Some(ws_id) = self.workspace_settings_target_id() else {
             return true;
         };
+        if let Some(chosen) = self.chosen_for_workspace(&ws_id, "memoryEnabled") {
+            return chosen.as_bool() != Some(false);
+        }
         self.services
             .stores
             .get_workspace(&ws_id)
@@ -2624,8 +2626,15 @@ impl aiden_feature_settings::workspace_settings::WorkspaceMemoryHost for App {
             != Some(false)
     }
     fn set_workspace_memory_enabled(&mut self, enabled: bool) {
-        let failure = "Couldn't change memory for this workspace.";
-        self.save_workspace_field("memoryEnabled", Some(Value::Bool(enabled)), failure);
+        let Some(ws_id) = self.workspace_settings_target_id() else { return };
+        self.change_workspace(&ws_id, aiden_json::json!({ "memoryEnabled": enabled }), |s, saved| {
+            if let Err(error) = saved {
+                s.toast_error_now("Couldn't change memory for this workspace.", Some(&error));
+            }
+        });
+    }
+    fn workspace_changing(&self) -> bool {
+        self.workspace_settings_target_id().is_some_and(|id| self.workspace_is_changing(&id))
     }
     fn open_memory_settings(&mut self, _tx: &mut Tx) {
         use aiden_feature_settings::workspace_settings::WorkspaceSettingsTab;
@@ -2653,7 +2662,8 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
     }
     fn ws_permission(&self) -> String {
         let Some(ws_id) = self.workspace_settings_target_id() else { return "ask".to_owned() };
-        self.workspace_permission_for(&ws_id)
+        let chosen = self.chosen_for_workspace(&ws_id, "permission").and_then(Value::as_str).map(str::to_owned);
+        chosen.unwrap_or_else(|| self.workspace_permission_for(&ws_id))
     }
     fn ws_set_name(&mut self, name: String) {
         let trimmed = name.trim().to_owned();
@@ -2671,9 +2681,6 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
     fn ws_set_permission(&mut self, permission: &str) {
         let Some(ws_id) = self.workspace_settings_target_id() else { return };
         self.set_workspace_permission(&ws_id, permission);
-        if let Some(skills) = &self.services.skills {
-            skills.invalidate(Some(&ws_id));
-        }
     }
     fn ws_skills_enabled_globally(&self) -> bool {
         let doc = self.services.stores.settings.load().ok();

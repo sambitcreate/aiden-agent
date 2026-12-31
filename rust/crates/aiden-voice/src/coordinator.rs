@@ -196,11 +196,9 @@ pub trait DictationCoordinatorDeps {
     fn destroy_pill(&mut self);
     /// Broadcast a state payload to the pill.
     fn broadcast(&mut self, payload: DictationStatePayload);
-    /// Deliver the finished transcript.
-    ///
-    /// # Errors
-    /// Propagates delivery failures.
-    fn paste(&mut self, text: &str) -> Result<PasteDeliveryResult, String>;
+    /// Deliver the finished transcript. `None`: it takes its time elsewhere, and the host calls
+    /// [`DictationCoordinator::pasted`] with the answer.
+    fn paste(&mut self, operation_id: &str, text: &str) -> Option<Result<PasteDeliveryResult, String>>;
     /// Schedule a timer; returns its handle.
     fn set_timer(&mut self, kind: CoordinatorTimerKind, delay_ms: u64) -> TimerId;
     /// Cancel a previously scheduled timer.
@@ -303,6 +301,24 @@ struct PendingErrorAck {
     message: String,
 }
 
+/// A transcript on its way into the focused app.
+struct Delivery {
+    operation_id: String,
+    /// Transcript arrival, for the timing.
+    result_at: u64,
+    transcript: String,
+    raw_transcript: String,
+    capture: Option<ParsedDictationCapture>,
+}
+
+/// What came in while a transcript was on its way (`enqueue`): it runs once that has landed.
+enum Waiting {
+    Press(u64),
+    Release(Option<String>, u64),
+    Stop,
+    Cancel,
+}
+
 /// Serialized global dictation coordinator state machine.
 pub struct DictationCoordinator<D> {
     deps: D,
@@ -321,7 +337,8 @@ pub struct DictationCoordinator<D> {
     hold_key_code: Option<u8>,
     hold_watch_active: bool,
     pending_release: bool,
-    queued_press: bool,
+    delivery: Option<Delivery>,
+    waiting: Vec<Waiting>,
     operation_sequence: u64,
     operation_id: Option<String>,
     replay_on_ready: Option<DictationStatePayload>,
@@ -354,7 +371,8 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
             hold_key_code: None,
             hold_watch_active: false,
             pending_release: false,
-            queued_press: false,
+            delivery: None,
+            waiting: Vec::new(),
             operation_sequence: 0,
             operation_id: None,
             replay_on_ready: None,
@@ -601,7 +619,7 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
             return;
         }
         if self.stage == DictationStage::Delivering {
-            self.queued_press = true;
+            self.waiting.push(Waiting::Press(pressed_at));
             return;
         }
         self.clear_hide_timer();
@@ -702,6 +720,10 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
         if self.disposed {
             return;
         }
+        if self.stage == DictationStage::Delivering {
+            self.waiting.push(Waiting::Release(expected_operation_id.map(str::to_owned), released_at));
+            return;
+        }
         if let Some(expected) = expected_operation_id
             && self.operation_id.as_deref() != Some(expected)
         {
@@ -733,6 +755,10 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
     /// Silence detector or explicit stop while recording.
     pub fn stop_recording(&mut self) {
         if self.disposed {
+            return;
+        }
+        if self.stage == DictationStage::Delivering {
+            self.waiting.push(Waiting::Stop);
             return;
         }
         self.clear_release_timer();
@@ -854,7 +880,6 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
             self.stage = DictationStage::Idle;
             self.operation_id = None;
             self.broadcast_error(Some(operation_id.to_owned()), "No speech detected.");
-            self.flush_queued_press();
             return;
         }
         let raw_transcript = transcript.clone();
@@ -884,7 +909,25 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
             }
         }
 
-        match self.deps.paste(&transcript) {
+        let answer = self.deps.paste(operation_id, &transcript);
+        let operation_id = operation_id.to_owned();
+        self.delivery = Some(Delivery { operation_id, result_at, transcript, raw_transcript, capture });
+        if let Some(answer) = answer {
+            self.land(answer);
+        }
+    }
+
+    /// The answer to a [`DictationCoordinatorDeps::paste`] that took its time.
+    pub fn pasted(&mut self, operation_id: &str, answer: Result<PasteDeliveryResult, String>) {
+        if !self.disposed && self.delivery.as_ref().is_some_and(|delivery| delivery.operation_id == operation_id) {
+            self.land(answer);
+        }
+    }
+
+    fn land(&mut self, answer: Result<PasteDeliveryResult, String>) {
+        let Some(delivery) = self.delivery.take() else { return };
+        let Delivery { operation_id, result_at, transcript, raw_transcript, capture } = delivery;
+        match answer {
             Ok(paste_result) => {
                 let outcome = paste_result.outcome;
                 let reason = paste_result.reason;
@@ -897,7 +940,7 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
                 }
                 let now = self.deps.now();
                 self.deps.on_timing(DictationTiming {
-                    operation_id: operation_id.to_owned(),
+                    operation_id: operation_id.clone(),
                     start_ms: self.recording_at.saturating_sub(self.pressed_at),
                     speech_ms: self.stopped_at.saturating_sub(self.recording_at),
                     transcribe_ms: result_at.saturating_sub(self.stopped_at),
@@ -905,7 +948,7 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
                     outcome,
                 });
                 let state_str = if outcome == PasteOutcome::Pasted { "pasted" } else { "copied" };
-                let mut payload = DictationStatePayload::simple(state_str, Some(operation_id.to_owned()));
+                let mut payload = DictationStatePayload::simple(state_str, Some(operation_id.clone()));
                 payload.reason = reason;
                 payload.message = paste_result.message;
                 self.deps.broadcast(payload);
@@ -934,7 +977,7 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
                 self.operation_id = None;
                 self.deps.log_error("Dictation delivery failed.", &err);
                 let msg = if err.trim().is_empty() { "Dictation failed." } else { err.trim() };
-                self.broadcast_error(Some(operation_id.to_owned()), msg);
+                self.broadcast_error(Some(operation_id.clone()), msg);
                 let _ = self.save_history(
                     DictationHistoryStatus::Failed,
                     "",
@@ -945,13 +988,13 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
                 );
             }
         }
-        self.flush_queued_press();
-    }
-
-    fn flush_queued_press(&mut self) {
-        if self.queued_press && self.stage == DictationStage::Idle {
-            self.queued_press = false;
-            self.press();
+        for waiting in std::mem::take(&mut self.waiting) {
+            match waiting {
+                Waiting::Press(at) => self.press_at(at),
+                Waiting::Release(operation_id, at) => self.release_at(operation_id.as_deref(), at),
+                Waiting::Stop => self.stop_recording(),
+                Waiting::Cancel => self.cancel(),
+            }
         }
     }
 
@@ -972,7 +1015,11 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
 
     /// Report a failure from the pill.
     pub fn error(&mut self, value: &str, operation_id: &str, capture: Option<ParsedDictationCapture>) {
-        if self.disposed || self.stage == DictationStage::Idle || self.operation_id.as_deref() != Some(operation_id) {
+        // The answer of a transcript on its way ends its operation.
+        if self.disposed
+            || matches!(self.stage, DictationStage::Idle | DictationStage::Delivering)
+            || self.operation_id.as_deref() != Some(operation_id)
+        {
             return;
         }
         self.clear_watchdog_timer();
@@ -1053,6 +1100,10 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
     /// Cancel an active dictation or dismiss a retryable error pill.
     pub fn cancel(&mut self) {
         if self.disposed {
+            return;
+        }
+        if self.stage == DictationStage::Delivering {
+            self.waiting.push(Waiting::Cancel);
             return;
         }
         if self.stage == DictationStage::Idle {

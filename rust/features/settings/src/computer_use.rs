@@ -17,6 +17,9 @@ use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
 use rune::{El, LiveRegion, Tx, col, icon, row, text};
 
+mod work;
+pub use work::{ComputerUseAsker, ComputerUseWork, finish, start};
+
 use crate::Look;
 use crate::host::SettingsHost;
 use crate::save_banner::{SaveOptions, save_banner, save_patch};
@@ -50,6 +53,8 @@ pub struct ComputerUseSettingsUi {
     pub saving: bool,
     /// Whether a permission request call is in flight.
     pub requesting: bool,
+    /// Why the chat's card could not ask for the permissions.
+    pub request_error: Option<String>,
     /// Whether a reset-grants call is in flight.
     pub resetting: bool,
     /// Whether removing the Form Fill model is in flight.
@@ -67,79 +72,6 @@ fn open_enable_dialog(host: &mut dyn SettingsHost) {
 fn close_enable_dialog(host: &mut dyn SettingsHost, _tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.computer_use.enable_dialog.close(&mut ui.layers);
-}
-
-fn toggle_computer_use(host: &mut dyn SettingsHost, enabled: bool) {
-    if host.settings_ui().computer_use.saving {
-        return;
-    }
-    host.settings_ui_mut().computer_use.saving = true;
-    host.settings_ui_mut().computer_use.enable_error = None;
-    let result = host.computer_use_set_enabled(enabled);
-    host.settings_ui_mut().computer_use.saving = false;
-    match result {
-        Ok(next) => {
-            let ui = host.settings_ui_mut();
-            ui.computer_use.refresh =
-                reduce_computer_use_refresh_state(&ui.computer_use.refresh, ComputerUseRefreshEvent::Succeeded);
-            ui.computer_use.enable_dialog.close(&mut ui.layers);
-            if enabled && !matches!(next.state, ComputerUseState::Ready | ComputerUseState::PermissionRequired) {
-                host.toast_error(&next.detail, None);
-            }
-        }
-        Err(err) => {
-            let message = if err.trim().is_empty() { "Couldn't update Computer Use.".to_owned() } else { err };
-            host.settings_ui_mut().computer_use.enable_error = Some(message.clone());
-            host.toast_error(&message, None);
-        }
-    }
-}
-
-fn refresh_computer_use(host: &mut dyn SettingsHost) {
-    if host.settings_ui().computer_use.refresh.refreshing {
-        return;
-    }
-    {
-        let cu = &mut host.settings_ui_mut().computer_use;
-        cu.refresh = reduce_computer_use_refresh_state(&cu.refresh, ComputerUseRefreshEvent::Start);
-    }
-    match host.computer_use_refresh_status() {
-        Ok(_) => {
-            let cu = &mut host.settings_ui_mut().computer_use;
-            cu.refresh = reduce_computer_use_refresh_state(&cu.refresh, ComputerUseRefreshEvent::Succeeded);
-        }
-        Err(err) => {
-            let message = if err.trim().is_empty() { "Couldn't check Computer Use.".to_owned() } else { err };
-            let cu = &mut host.settings_ui_mut().computer_use;
-            cu.refresh = reduce_computer_use_refresh_state(
-                &cu.refresh,
-                ComputerUseRefreshEvent::Failed { error: message.clone() },
-            );
-            host.toast_error(&message, None);
-        }
-    }
-}
-
-fn request_mac_permissions(host: &mut dyn SettingsHost) {
-    if host.settings_ui().computer_use.requesting {
-        return;
-    }
-    host.settings_ui_mut().computer_use.requesting = true;
-    let result = host.computer_use_request_permissions();
-    host.settings_ui_mut().computer_use.requesting = false;
-    match result {
-        Ok(next) => {
-            let cu = &mut host.settings_ui_mut().computer_use;
-            cu.refresh = reduce_computer_use_refresh_state(&cu.refresh, ComputerUseRefreshEvent::Succeeded);
-            if !next.ready {
-                host.toast(&next.detail, None);
-            }
-        }
-        Err(err) => {
-            let message = if err.trim().is_empty() { "Couldn't request access.".to_owned() } else { err };
-            host.toast_error(&message, None);
-        }
-    }
 }
 
 fn set_always_allow(host: &mut dyn SettingsHost, next: bool) {
@@ -281,7 +213,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         enabled,
         move |s: &mut H| {
             if enabled {
-                toggle_computer_use(s, false);
+                start(s, ComputerUseWork::SetEnabled(false));
             } else {
                 open_enable_dialog(s);
             }
@@ -339,7 +271,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .icon(&lucide::REFRESH_CW)
                 .icon_only()
                 .disabled(refreshing || cu_ui.requesting || cu_ui.saving)
-                .on_press(|s: &mut H, _| refresh_computer_use(s))
+                .on_press(|s: &mut H, _| start(s, ComputerUseWork::Refresh(ComputerUseAsker::Page)))
                 .build(p, t)
                 .help("Check again"),
         );
@@ -367,7 +299,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     .size(Size::Small)
                     .icon(req_icon)
                     .disabled(cu_ui.requesting)
-                    .on_press(|s: &mut H, _| request_mac_permissions(s))
+                    .on_press(|s: &mut H, _| start(s, ComputerUseWork::RequestPermissions(ComputerUseAsker::Page)))
                     .build(p, t),
             ),
         );
@@ -516,7 +448,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
             confirm_disabled: cu_ui.saving,
             confirm_destructive: false,
             on_cancel: Box::new(|host: &mut H, tx: &mut Tx| close_enable_dialog(host, tx)),
-            on_confirm: Box::new(|s: &mut H, _| toggle_computer_use(s, true)),
+            on_confirm: Box::new(|s: &mut H, _| start(s, ComputerUseWork::SetEnabled(true))),
         },
         &state,
         p,

@@ -373,7 +373,10 @@ fn dictation_refreshes_an_expired_openai_account_and_refuses_an_unreadable_one()
         app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
     };
     speak(&mut app);
-    app.wait_until("the words", |_| *pasted.lock().unwrap() == ["spoken words"]);
+    app.wait_until("the words", |a| {
+        *pasted.lock().unwrap() == ["spoken words"]
+            && matches!(a.state().dictation_pill.stage, aiden_feature_voice::pill::DictationPillStage::Done { .. })
+    });
     let uploads = to(&hosted, "/v1/audio/transcriptions");
     assert_eq!(uploads.len(), 1);
     assert_eq!(uploads[0].header("authorization"), Some("Bearer account-new"));

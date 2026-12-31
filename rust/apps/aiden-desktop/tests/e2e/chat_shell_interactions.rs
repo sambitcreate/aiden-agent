@@ -106,6 +106,7 @@ fn menu_row_icon_colors(app: &AppHarness, row_key: &str) -> Vec<rune::Color> {
         .collect()
 }
 
+mod formulas;
 mod held_modifier;
 mod selection_quote;
 use held_modifier::send_primary_modifier_hold;

@@ -90,7 +90,7 @@ impl DesktopRemoteHost {
     /// The running listener's address (`listenerBase`): Tailscale first, which reaches this computer
     /// from anywhere, then the local network. None while Aiden On The Go is off.
     pub fn listener_base(&self) -> Option<String> {
-        let status = self.snapshot(None).status;
+        let status = self.snapshot().status;
         let base = status.running.then(|| status.tailscale_endpoint.or(status.lan_endpoint))??;
         Some(base.trim_end_matches('/').to_owned())
     }
