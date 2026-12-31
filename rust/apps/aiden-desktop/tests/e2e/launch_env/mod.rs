@@ -14,7 +14,7 @@ use aiden_json::{Object, Value};
 const NOT_FROM_THE_LAUNCH: &[(&str, &[&str])] = &[
     // Read from the process by the code that needs them.
     ("aiden-github captures its own", &["GH_CONFIG_DIR", "GH_HOST"]),
-    ("the browser import and the engine capture their own", &["APPDATA", "CHROME_CONFIG_HOME", "AIDEN_BROWSER_ENGINE"]),
+    ("the browser import and the engine capture their own", &["CHROME_CONFIG_HOME", "AIDEN_BROWSER_ENGINE"]),
     ("Linux dictation takes the whole environment", &["YDOTOOL_SOCKET"]),
     (
         "Bot computers capture their own, and build Lume's",
@@ -23,7 +23,6 @@ const NOT_FROM_THE_LAUNCH: &[(&str, &[&str])] = &[
     (
         "design mode takes the whole environment",
         &[
-            "USERPROFILE",
             "AIDEN_E2E_DESIGN_APP_GRACE_MS",
             "AIDEN_E2E_DESIGN_APP_NODE_MODULES",
             "AIDEN_E2E_DESIGN_BOARD_NODE_MODULES",
