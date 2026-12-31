@@ -281,3 +281,40 @@ done"#,
     assert_eq!(named, [of("profile-work"), of("default"), of("default")]);
     engine.shutdown();
 }
+
+/// The engine's own app inside another one, as `xtask package macos` lays it out and
+/// `find_bundled_sidecar` finds it. Chromium once took the outer app for its own and ended at once,
+/// so a packaged Aiden had no browser, while every other test starts the engine where it was built.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_engine_opens_pages_from_inside_a_packaged_app() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let (kind, target) = (entry.file_type().unwrap(), to.join(entry.file_name()));
+            if kind.is_symlink() {
+                std::os::unix::fs::symlink(std::fs::read_link(entry.path()).unwrap(), target).unwrap();
+            } else if kind.is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let built = crate::generative_ui_containment::bundled_browser_engine();
+    let dir = tempfile::tempdir().unwrap();
+    let contents = dir.path().join("Aiden Agent.app/Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+    copy(built.ancestors().nth(3).unwrap(), &contents.join("Frameworks/Aiden Browser Engine.app"));
+
+    let engine = SidecarBrowserEngine::with_binary(
+        contents.join("MacOS/../Frameworks/Aiden Browser Engine.app/Contents/MacOS/aiden-browser-engine"),
+    )
+    .ephemeral();
+    let page = "data:text/html,<title>In the app</title>";
+    engine
+        .create_page(aiden_browser::engine::UserAction::explicit(), "packaged", "tab", "default", Some(page))
+        .unwrap();
+    let answer = engine.interact("tab", "evaluate", json!({ "expression": "6 * 7" })).unwrap();
+    assert_eq!(answer["value"], 42);
+}

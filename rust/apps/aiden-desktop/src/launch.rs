@@ -4,6 +4,7 @@
 pub(crate) mod electron_data;
 pub mod env_names;
 pub mod run;
+pub mod trial;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -219,26 +220,30 @@ pub fn test_profile(dir: &Path) -> AppPaths {
     AppPaths { user_data: dir.join("userData"), config_dir: dir.join("aiden"), home: dir.join("home") }
 }
 
-/// Electron's `app.isPackaged`, the value `configureRuntimeProfile` hands `resolveRuntimeProfile`,
-/// from the same `aiden-profile` check the Dock badge narrows (`isPackagedRuntime`): a release
-/// build, and on macOS one inside a `.app` bundle. A release binary run outside a macOS `.app`
-/// therefore gets the development profile (and no badge), never the production profile.
-fn is_packaged_build(platform: Platform) -> bool {
-    let exe = std::env::current_exe().ok();
-    aiden_profile::is_packaged_build_for(platform, exe.as_deref(), cfg!(debug_assertions))
-}
-
 /// Resolves the real profile from the environment.
 pub fn resolve_paths(env: &EnvSnapshot, platform: Platform) -> Result<AppPaths, String> {
+    resolve_paths_of(env, platform, std::env::current_exe().ok().as_deref(), cfg!(debug_assertions))
+}
+
+fn resolve_paths_of(
+    env: &EnvSnapshot,
+    platform: Platform,
+    executable: Option<&Path>,
+    debug_assertions: bool,
+) -> Result<AppPaths, String> {
     let home = aiden_profile::home_dir(env).ok_or("HOME is not set.")?;
     let app_data = aiden_profile::electron_app_data(platform, env, &home);
+    let own_user_data = trial::user_data(&app_data, executable).map(|dir| dir.to_string_lossy().into_owned());
     let profile = aiden_profile::resolve_runtime_profile(&RuntimeProfileInput {
         app_data_path: &app_data,
-        explicit_user_data_path: None,
+        explicit_user_data_path: own_user_data.as_deref(),
         home_path: &home,
-        // Electron's `app.isPackaged`, shared with the Dock badge: a release build, and on macOS
-        // one inside a `.app` bundle (`aiden-profile`'s `runtime_mode`).
-        is_packaged: is_packaged_build(platform),
+        // Electron's `app.isPackaged`, the value `configureRuntimeProfile` hands
+        // `resolveRuntimeProfile`, from the same `aiden-profile` check the Dock badge narrows
+        // (`isPackagedRuntime`): a release build, and on macOS one inside a `.app` bundle. A release
+        // binary run outside a macOS `.app` therefore gets the development profile (and no badge),
+        // never the production profile.
+        is_packaged: aiden_profile::is_packaged_build_for(platform, executable, debug_assertions),
         environment: env,
     })
     .map_err(|e| e.to_string())?;

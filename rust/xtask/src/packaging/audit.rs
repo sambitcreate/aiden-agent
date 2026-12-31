@@ -122,7 +122,7 @@ pub fn audit_macos_binary_otool(
         && actual > max_bytes
     {
         return Err(format!(
-            "macOS binary {} __eh_frame size {} bytes exceeds budget {} bytes",
+            "macOS binary {} __eh_frame size {} bytes exceeds budget {} bytes; build it with rust/tools/rustc-release-wrapper.sh",
             binary_path.display(),
             actual,
             max_bytes
