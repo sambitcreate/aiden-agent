@@ -739,7 +739,7 @@ export function unwrapChatWindowReadResponse(raw: unknown, id: string): Chat | n
     : null;
 }
 
-export function unwrapChatReadResponse(raw: unknown, id: string) {
+function unwrapChatReadResponse(raw: unknown, id: string) {
   const response = parseChatReadResponse(raw as ChatReadResponse, id);
   if (!response) throw new Error("The chat read response was invalid.");
   if (response.reconciliation) {
