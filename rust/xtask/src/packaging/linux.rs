@@ -11,7 +11,7 @@ use walkdir::WalkDir;
 
 use crate::model_snapshot::validate_models_dev_snapshot;
 
-use super::helpers::{bundle_linux_helpers, copy_speech_libraries, verify_elf_arch};
+use super::helpers::{bundle_linux_helpers, copy_shared_resources, copy_speech_libraries, verify_elf_arch};
 use super::{
     AIDEN_APP_NAME, AIDEN_BUNDLE_ID, AIDEN_PACKAGE_NAME, CommandRunner, app_update_yml_contents,
     audit_staged_tree_with_options, copy_dir_tree, copy_regular_file, is_stable_release_version, set_unix_mode,
@@ -261,6 +261,7 @@ fn copy_linux_resources(
     }
     copy_regular_file(&vad, &resources_dst.join("speech").join("silero_vad.onnx"), 0o644)?;
 
+    copy_shared_resources(&config.repo_root, resources_dst)?;
     copy_speech_libraries(
         &config.speech_packages_dir,
         resources_dst,

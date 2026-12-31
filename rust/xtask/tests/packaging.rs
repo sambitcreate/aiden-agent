@@ -233,6 +233,21 @@ fn seed_common_repo(root: &Path, workspace_version: &str) {
     std::fs::write(res.join("bot-computers/lume-artifact.json"), b"{}").unwrap();
     std::fs::write(res.join("bot-computers/LICENSE.lume.md"), b"MIT").unwrap();
 
+    let driver = b"\x7fELF pinned Linux driver";
+    let driver_file = root.join("build/computer-use/cua-driver-linux-arm64/cua-driver");
+    std::fs::create_dir_all(driver_file.parent().unwrap()).unwrap();
+    std::fs::write(&driver_file, driver).unwrap();
+    std::fs::write(
+        res.join("computer-use/cua-driver-linux-arm64-artifact.json"),
+        serde_json::json!({ "binarySha256": sha256_file_hex(&driver_file).unwrap() }).to_string(),
+    )
+    .unwrap();
+    let viewer = root.join("build/renderer/visual-viewer");
+    std::fs::create_dir_all(&viewer).unwrap();
+    std::fs::write(viewer.join("viewer.js"), b"/*viewer*/").unwrap();
+    std::fs::write(viewer.join("viewer.css"), b"/*viewer*/").unwrap();
+    std::fs::write(root.join("THIRD_PARTY_NOTICES.md"), b"notices").unwrap();
+
     std::fs::create_dir_all(root.join("scripts")).unwrap();
     std::fs::write(root.join("scripts/aiden-package-install.sh"), b"#!/bin/sh\nset -eu\n").unwrap();
 
@@ -242,6 +257,7 @@ fn seed_common_repo(root: &Path, workspace_version: &str) {
         format!("[workspace]\n\n[workspace.package]\nversion = \"{workspace_version}\"\n"),
     )
     .unwrap();
+    std::fs::write(root.join("rust/THIRD_PARTY_NOTICES.md"), b"Rust notices").unwrap();
     std::fs::write(
         root.join("rust/.cargo/config.toml"),
         "[env]\nMACOSX_DEPLOYMENT_TARGET = { value = \"13.0\", force = false }\nLIBSQLITE3_FLAGS = { value = \"-USQLITE_ENABLE_RTREE -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1\", force = false }\n",
@@ -349,6 +365,9 @@ fn macos_signed_packaging_enforces_post_staple_zip_broker_signing_entitlements_a
         enable_auto_updates: true,
         distribution: true,
         speech_packages_dir: repo.join("node_modules"),
+        browser_engine: None,
+        allow_missing_vendor_apps: false,
+        trial: false,
         require_browser_engine: false,
         verify_binary_format: true,
         verify_binary_version: true,
@@ -376,6 +395,17 @@ fn macos_signed_packaging_enforces_post_staple_zip_broker_signing_entitlements_a
     assert!(result.app_bundle.join("Contents/Resources/sherpa-onnx-darwin-arm64/libsherpa-onnx-c-api.dylib").is_file());
     assert!(result.app_bundle.join("Contents/Resources/sherpa-onnx-darwin-arm64/libonnxruntime.dylib").is_file());
     assert!(!result.app_bundle.join("Contents/Resources/generative-ui/README.md").exists());
+    for resource in [
+        "visual-viewer/viewer.js",
+        "visual-viewer/viewer.css",
+        "bot-computers/cua-driver-linux-arm64/cua-driver",
+        "bot-computers/cua-driver-linux-arm64-artifact.json",
+        "THIRD_PARTY_NOTICES.md",
+        "THIRD_PARTY_NOTICES.rust.md",
+    ] {
+        assert!(result.app_bundle.join("Contents/Resources").join(resource).is_file(), "missing {resource}");
+    }
+    assert!(result.missing_vendor_apps.is_empty());
     assert!(!out_dir.join(".notarize-submission.zip").exists(), "temp submission ZIP must be cleaned up");
 
     // Exact allowlisted helpers present; test/fixture/stamp decoys absent.
@@ -492,6 +522,9 @@ fn macos_distribution_refuses_unsigned_non_dev_id_missing_notary_bad_vendor_pins
         enable_auto_updates: true,
         distribution: true,
         speech_packages_dir: repo.join("node_modules"),
+        browser_engine: None,
+        allow_missing_vendor_apps: false,
+        trial: false,
         require_browser_engine: false,
         verify_binary_format: true,
         verify_binary_version: true,
@@ -657,6 +690,9 @@ fn linux_packaging_builds_all_formats_speech_libs_and_fails_closed_on_missing_rp
 
     let deb_stage = out.staged_dirs.iter().find(|(f, _)| *f == LinuxPackageFormat::Deb).unwrap().1.clone();
     let opt = deb_stage.join("opt").join(AIDEN_APP_NAME);
+    for resource in ["visual-viewer/viewer.js", "visual-viewer/viewer.css", "THIRD_PARTY_NOTICES.md"] {
+        assert!(opt.join("resources").join(resource).is_file(), "missing {resource}");
+    }
     assert!(opt.join(AIDEN_PACKAGE_NAME).is_file());
     let appimage_stage = out.staged_dirs.iter().find(|(f, _)| *f == LinuxPackageFormat::AppImage).unwrap().1.clone();
     let rpm_stage = out.staged_dirs.iter().find(|(f, _)| *f == LinuxPackageFormat::Rpm).unwrap().1.clone();
@@ -764,6 +800,9 @@ fn packaging_refuses_missing_helpers_speech_libs_required_resources_and_escaping
         enable_auto_updates: false,
         distribution: false,
         speech_packages_dir: repo.join("node_modules"),
+        browser_engine: None,
+        allow_missing_vendor_apps: false,
+        trial: false,
         require_browser_engine: false,
         verify_binary_format: true,
         verify_binary_version: true,
@@ -804,6 +843,86 @@ fn packaging_refuses_missing_helpers_speech_libs_required_resources_and_escaping
     std::fs::remove_file(repo.join("node_modules/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib")).unwrap();
     let err = package_macos_release(&dev_cfg, &runner).unwrap_err();
     assert!(err.contains("libtranscribe.dylib"));
+}
+
+/// Vendored parts come from the network, so a copy to try can be made without them; it must not take
+/// the place of the installed app in macOS either.
+#[test]
+fn a_trial_copy_is_an_app_of_its_own_and_may_lack_vendored_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    seed_common_repo(&repo, "1.0.0");
+    seed_macos_speech_packages(&repo);
+    let pins = seed_macos_helpers(&repo);
+    std::fs::remove_dir_all(repo.join("build/computer-use")).unwrap();
+    std::fs::remove_dir_all(repo.join("build/bot-computers")).unwrap();
+    let bin = tmp.path().join("aiden-desktop");
+    std::fs::write(&bin, macho_arm64_bytes()).unwrap();
+    let engine = tmp.path().join("built elsewhere.app");
+    std::fs::create_dir_all(engine.join("Contents/MacOS")).unwrap();
+    std::fs::write(engine.join("Contents/MacOS/aiden-browser-engine"), macho_arm64_bytes()).unwrap();
+    let runner = FakePackagingRunner::new();
+    let trial = MacPackageConfig {
+        version: "1.0.0".into(),
+        arch: "arm64".into(),
+        binary_path: bin,
+        repo_root: repo.clone(),
+        output_dir: tmp.path().join("try"),
+        enable_auto_updates: false,
+        distribution: false,
+        speech_packages_dir: repo.join("node_modules"),
+        browser_engine: Some(engine),
+        allow_missing_vendor_apps: true,
+        trial: true,
+        require_browser_engine: true,
+        verify_binary_format: true,
+        verify_binary_version: true,
+        host_platform: "macos".into(),
+        vendor_pins: pins,
+        signing_identity: Some("-".into()),
+        notarization_env: None,
+        create_archives: false,
+    };
+    let out = package_macos_release(&trial, &runner).unwrap();
+    assert_eq!(out.app_bundle, tmp.path().join("try/Aiden Agent Trial.app"));
+    assert_eq!(out.missing_vendor_apps, ["CuaDriver.app", "lume.app", "cua-driver-linux-arm64"]);
+    assert!(out.app_bundle.join("Contents/Resources/trial-copy").is_file());
+    assert!(
+        out.app_bundle
+            .join("Contents/Frameworks/Aiden Browser Engine.app/Contents/MacOS/aiden-browser-engine")
+            .is_file()
+    );
+    let plist = std::fs::read_to_string(out.app_bundle.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("<string>com.sambitcreate.aiden-agent.trial</string>"), "{plist}");
+    assert!(!plist.contains("CFBundleURLTypes") && !plist.contains("<string>Aiden Agent</string>"), "{plist}");
+    // Nothing is asked of Apple's time server for an ad-hoc signature.
+    for call in runner.calls.lock().unwrap().iter().filter(|call| call.args.iter().any(|arg| arg == "--sign")) {
+        assert!(call.args.iter().any(|arg| arg == "--timestamp=none"), "{:?}", call.args);
+    }
+
+    let whole = MacPackageConfig { allow_missing_vendor_apps: false, ..trial.clone() };
+    let err = package_macos_release(&whole, &runner).unwrap_err();
+    assert!(err.contains("cua-driver"), "{err}");
+    for release in [
+        MacPackageConfig { distribution: true, allow_missing_vendor_apps: false, ..trial.clone() },
+        MacPackageConfig { enable_auto_updates: true, trial: false, ..trial.clone() },
+    ] {
+        let err = package_macos_release(&release, &runner).unwrap_err();
+        assert!(err.contains("--trial and --allow-missing-vendor-apps"), "{err}");
+    }
+
+    // A library of the build Mac alone stops the package.
+    let library = b"/opt/homebrew/lib/libssl.3.dylib\0\0\0\0\0\0\0\0";
+    let size = u32::try_from(24 + library.len()).unwrap();
+    let mut linked = macho_arm64_bytes();
+    linked[16..24].copy_from_slice(&[1u32.to_le_bytes(), size.to_le_bytes()].concat());
+    for word in [0xc, size, 24, 0, 0, 0] {
+        linked.extend(word.to_le_bytes());
+    }
+    linked.extend(library);
+    std::fs::write(repo.join("node_modules/sherpa-onnx-darwin-arm64/libonnxruntime.dylib"), linked).unwrap();
+    let err = package_macos_release(&trial, &runner).unwrap_err();
+    assert!(err.contains("libonnxruntime.dylib loads /opt/homebrew/lib/libssl.3.dylib"), "{err}");
 }
 
 fn seed_macos_browser_engine(root: &Path) {
@@ -852,6 +971,9 @@ fn macos_signed_packaging_signs_nested_browser_engine_inside_out_with_hardened_r
         enable_auto_updates: true,
         distribution: true,
         speech_packages_dir: repo.join("node_modules"),
+        browser_engine: None,
+        allow_missing_vendor_apps: false,
+        trial: false,
         require_browser_engine: true,
         verify_binary_format: true,
         verify_binary_version: true,
@@ -1094,6 +1216,9 @@ fn w4_4_package_macos_release_enforces_unwind_check_otool_and_cargo_config_gates
         enable_auto_updates: false,
         distribution: false,
         speech_packages_dir: repo.join("node_modules"),
+        browser_engine: None,
+        allow_missing_vendor_apps: false,
+        trial: false,
         require_browser_engine: false,
         verify_binary_format: true,
         verify_binary_version: false,
