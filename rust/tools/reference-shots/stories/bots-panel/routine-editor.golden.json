@@ -1,0 +1,20 @@
+{
+  "story": "routine-editor",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots/bot-planner/chat",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "body"
+  },
+  "localStorage": {
+    "aiden-agent.bot-panel.tab": "routines"
+  },
+  "steps": [
+    {
+      "click": "role=button[name=/^Weekly meal prep/]"
+    }
+  ]
+}

@@ -39,7 +39,9 @@ use fakes::{Computers, IMAGE_BYTES, World, electron_state};
 const BOT_ID: &str = "bot-planner";
 
 fn mac_app() -> AppHarness {
-    let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
+    let mut app = AppHarness::launch(
+        Options { dark: crate::bot_side_panel::look::dark(), ..Options::default() }.with_platform(Platform::MacOs),
+    );
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
     app

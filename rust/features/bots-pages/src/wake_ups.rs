@@ -1,14 +1,11 @@
-//! Bot wake-ups: in-chat wake-up receipt line, Routines tab wake-up rows, and
-//! Advanced tab daily check-ins switch (`renderer/main/bots/bot-wake-ups.test.tsx`).
-
-use std::collections::HashSet;
+//! Bot wake-ups: in-chat wake-up receipt line and the Settings page's
+//! daily check-ins switch (`renderer/main/bots/bot-wake-ups.test.tsx`).
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::settings::{Chrome, FieldLayout, field};
-use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, row, text};
+use rune::{El, row, text};
 use serde::{Deserialize, Serialize};
 
 /// A wake-up the Bot set for itself (`BotRoutine` with `wakeUp`). The person can only cancel it.
@@ -87,67 +84,21 @@ pub fn bot_chat_wake_up_row<S: 'static>(
     r
 }
 
-/// The wake-ups under the Bot's routines (`BotWakeUpRow`): name, when and note, with Cancel, and
-/// "Fix with Aiden" on one that failed. One being cancelled is gone at once. `fixing` holds the ones
-/// whose fix request is being sent.
-#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
-pub fn bot_wake_ups_list<S: 'static>(
-    wake_ups: &[BotWakeUpRoutine],
-    now_ms: i64,
-    cancelling: &HashSet<String>,
-    fixing: &HashSet<String>,
-    on_cancel: crate::ActionCallback<S, String>,
-    on_fix: crate::ActionCallback<S, String>,
-    p: &Pal,
-    t: &Type,
-) -> Option<El> {
-    let mut shown = wake_ups.iter().filter(|wake_up| !cancelling.contains(&wake_up.id)).peekable();
-    shown.peek()?;
-    let mut list = col().key("bot-wake-ups-list").role("list").label("Wake-ups").gap(6.0);
-    for wake_up in shown {
-        let title = wake_up
-            .next_run_at
-            .map_or_else(|| wake_up.name.clone(), |at| format!("{} {}", wake_up.name, bot_wake_up_when(at, now_ms)));
-        let mut words = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .child(text(title).font(t.regular).color(p.text).truncate().min_w(0.0))
-            .child(text(wake_up.prompt.clone()).font(t.small).color(p.text2).truncate().min_w(0.0));
-        if let Some(error) = wake_up.last_error.as_ref().filter(|error| !error.is_empty()) {
-            words = words.child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).truncate().min_w(0.0));
-        }
-        let fix = wake_up.has_error().then(|| {
-            let busy = fixing.contains(&wake_up.id);
-            crate::routines::fix_button(&wake_up.id, &wake_up.name, busy, on_fix.clone(), p, t)
-        });
-        let cancel = wake_up.can_cancel().then(|| {
-            let (id, on_cancel) = (wake_up.id.clone(), on_cancel.clone());
-            Button::new(format!("wakeup-cancel-{}", wake_up.id), "Cancel")
-                .size(Size::Small)
-                .on_press(move |s: &mut S, tx| {
-                    // The row goes with the press, so focus moves to the list's own button.
-                    tx.focus("bot-routines-add", true);
-                    on_cancel(s, id.clone());
-                })
-                .build(p, t)
-        });
-        let row = row().key(format!("wakeup-row-{}", wake_up.id)).role("listitem").items_center().gap(8.0);
-        list = list.child(row.child(words).children(fix).children(cancel));
-    }
-    Some(list)
-}
-
 /// Renders the Advanced tab's "Daily check-ins on unfinished work" switch (saves immediately).
 pub fn bot_self_wake_ups_switch<S: 'static>(
+    bot_name: &str,
     enabled: bool,
     on_toggle: crate::ActionCallback<S, bool>,
     p: &Pal,
     t: &Type,
 ) -> El {
+    let about = format!(
+        "{bot_name} can set one-time check-ins in this chat, up to a day ahead. Off cancels any still waiting."
+    );
     field(
         "bot-self-wakeups-row",
         "Daily check-ins on unfinished work",
-        None,
+        Some(&about),
         switch(
             "bot-self-wakeups-switch",
             "Daily check-ins on unfinished work",

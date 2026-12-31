@@ -3,11 +3,16 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::ActionCallback;
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
+use aiden_feature_bots_pages::panel_overview::BotOverviewRoutines;
 use aiden_feature_bots_pages::routines::{
-    BotRoutineSchedule, BotRoutinesAction, BotScheduledRoutine, DAILY_CHECKIN_NAME, RoutineEditorDraft,
-    RoutineEditorEdits, bot_routines_view_with_edits,
+    BotRoutineSchedule, BotRoutinesAction, BotRoutinesHandlers, BotRoutinesProps, BotScheduledRoutine,
+    DAILY_CHECKIN_NAME, RoutineEditorDraft, RoutineEditorEdits, RoutineEditorProps, bot_routine_editor_dialog,
+    bot_routines_view,
 };
-use rune::{Cx, El};
+use aiden_feature_bots_pages::wake_ups::BotWakeUpRoutine;
+use rune::{Cx, El, col};
 
 use super::{all_text, has_role_name, kit, mount_with, states};
 
@@ -33,10 +38,10 @@ fn sample_routine(id: &str, name: &str, schedule: BotRoutineSchedule, label: &st
 
 struct State {
     routines: Option<Vec<BotScheduledRoutine>>,
-    more_below: bool,
-    load_error: bool,
+    wake_ups: Vec<BotWakeUpRoutine>,
     editor: Option<RoutineEditorDraft>,
     edits: RoutineEditorEdits,
+    select: PanelSelect,
     created: Vec<(String, String, BotRoutineSchedule)>,
     updated: Vec<(String, i64, Option<bool>, Option<String>)>,
     deleted: Vec<(String, i64)>,
@@ -46,18 +51,8 @@ struct State {
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
-    let (p, t, _) = kit();
-    bot_routines_view_with_edits(
-        "Planner",
-        s.routines.as_deref(),
-        s.more_below,
-        s.load_error,
-        &HashSet::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        s.editor.as_ref(),
-        &s.edits,
-        |st: &mut State| &mut st.edits,
+    let (p, t, m) = kit();
+    let act: ActionCallback<State, BotRoutinesAction> =
         Rc::new(|st: &mut State, action: BotRoutinesAction| match action {
             BotRoutinesAction::OpenAdd => st.editor = Some(RoutineEditorDraft::blank("UTC", "2026-10-30")),
             BotRoutinesAction::OpenDailyCheckIn => {
@@ -130,15 +125,45 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             BotRoutinesAction::RetryLoad => {
                 if let Some(list) = st.retry_routines.take() {
                     st.routines = Some(list);
-                    st.load_error = false;
                 }
             }
-        }),
-        Rc::new(|_, _| {}),
-        Rc::new(|_, _| {}),
-        &p,
-        &t,
-    )
+        });
+    let list = list(s.routines.as_deref(), &s.wake_ups, &HashSet::new(), act.clone());
+    let editor = s.editor.as_ref().map(|draft| {
+        let props = RoutineEditorProps {
+            bot_name: "Planner",
+            draft,
+            edits: (&s.edits, |st: &mut State| &mut st.edits),
+            select: (&s.select, |st: &mut State| &mut st.select),
+            busy: false,
+            opener: None,
+            viewport: (900.0, 900.0),
+            on_action: act,
+            on_change: Rc::new(|_, _| {}),
+        };
+        bot_routine_editor_dialog(&props, PanelLook { m: &m, p: &p, t: &t })
+    });
+    col().child(list).children(editor)
+}
+
+fn list<S: 'static>(
+    routines: Option<&[BotScheduledRoutine]>,
+    wake_ups: &[BotWakeUpRoutine],
+    fixing: &HashSet<String>,
+    on_action: ActionCallback<S, BotRoutinesAction>,
+) -> El {
+    let (p, t, _) = kit();
+    let (running, toggling) = (HashMap::new(), HashMap::new());
+    let routines = routines.map_or(BotOverviewRoutines::Failed, |routines| BotOverviewRoutines::Ready {
+        routines,
+        wake_ups,
+        toggling: &toggling,
+    });
+    let props =
+        BotRoutinesProps { bot_name: "Planner", routines, fixing, running: &running, now: 0, to_local: &|ms| ms };
+    let handlers =
+        BotRoutinesHandlers { on_action, on_model: Rc::new(|_, _| {}), on_cancel_wake_up: Rc::new(|_, _| {}) };
+    bot_routines_view(&props, &handlers, &p, &t)
 }
 
 fn default_weekly() -> BotScheduledRoutine {
@@ -153,10 +178,10 @@ fn default_weekly() -> BotScheduledRoutine {
 fn make_state(routines: Option<Vec<BotScheduledRoutine>>) -> State {
     State {
         routines,
-        more_below: false,
-        load_error: false,
+        wake_ups: Vec::new(),
         editor: None,
         edits: RoutineEditorEdits::default(),
+        select: PanelSelect::default(),
         created: Vec::new(),
         updated: Vec::new(),
         deleted: Vec::new(),
@@ -361,7 +386,6 @@ fn the_daily_check_in_suggestion_is_offered_only_while_a_bot_has_no_routines() {
 #[test]
 fn routines_that_fail_to_load_say_so_instead_of_claiming_there_are_none() {
     let mut st = make_state(None);
-    st.load_error = true;
     st.retry_routines = Some(vec![default_weekly()]);
     let mut h = mount_with(st, view);
     let txt = all_text(&h);
@@ -482,44 +506,38 @@ struct Failed {
     routine: Vec<BotScheduledRoutine>,
     fixing: HashSet<String>,
     asked: Vec<String>,
-    edits: RoutineEditorEdits,
 }
 
 fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
-    let (p, t, _) = kit();
-    let act = Rc::new(|st: &mut Failed, action: BotRoutinesAction| {
+    let act: ActionCallback<Failed, BotRoutinesAction> = Rc::new(|st: &mut Failed, action: BotRoutinesAction| {
         if let BotRoutinesAction::FixWithAiden(id) = action {
             st.fixing.insert(id.clone());
             st.asked.push(id);
         }
     });
-    let routines = Some(s.routine.as_slice());
-    bot_routines_view_with_edits(
-        "Planner",
-        routines,
-        false,
-        false,
-        &s.fixing,
-        &HashMap::new(),
-        &HashMap::new(),
-        None,
-        &s.edits,
-        |st: &mut Failed| &mut st.edits,
-        act,
-        Rc::new(|_, _| {}),
-        Rc::new(|_, _| {}),
-        &p,
-        &t,
-    )
+    list(Some(&s.routine), &[], &s.fixing, act)
 }
 
 /// rust-only: main lists wake-ups with the routines, so a Bot that has only a wake-up is past its first suggestion
 #[test]
 fn a_bot_with_only_a_wake_up_is_not_offered_a_first_routine() {
-    let mut h = mount_with(State { more_below: true, ..make_state(Some(vec![])) }, view);
+    let wake_up = BotWakeUpRoutine {
+        id: "wake-1".to_owned(),
+        bot_id: "bot-1".to_owned(),
+        name: "Wake-up".to_owned(),
+        prompt: "Ask about the flight.".to_owned(),
+        enabled: true,
+        next_run_at: Some(1_000),
+        pending_fire_count: 0,
+        last_result: None,
+        last_error: None,
+        updated_at: 1,
+        order: 0,
+    };
+    let mut h = mount_with(State { wake_ups: vec![wake_up], ..make_state(Some(vec![])) }, view);
     assert!(!all_text(&h).contains("Try a daily check-in"));
     assert!(has_role_name(&h, "button", "Add routine"));
-    h.update(|s, _| s.more_below = false);
+    h.update(|s, _| s.wake_ups.clear());
     h.settle();
     assert!(all_text(&h).contains("Try a daily check-in"));
 }

@@ -1,0 +1,23 @@
+{
+  "story": "template-detail",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "body"
+  },
+  "channels": {
+    "bots:list": []
+  },
+  "steps": [
+    {
+      "click": "role=button[name=\"Templates\"]"
+    },
+    {
+      "click": "role=button[name=/^Meal Planner:/]"
+    }
+  ]
+}

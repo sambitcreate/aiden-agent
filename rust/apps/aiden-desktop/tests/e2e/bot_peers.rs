@@ -21,14 +21,15 @@ use aiden_bots::types::BotCreateInput;
 use aiden_core::Platform;
 use aiden_desktop::bots::pending_changes::{Attempt, ChangeOutcome, ChangeSlot};
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_bots_pages::panel_fields::PanelLook;
 use aiden_feature_bots_pages::peers::{
-    BotPeerAttempt, BotPeerAttemptKind, BotPeerDialogAction, BotPeerExchangeDetail, BotPeerJournal, BotPeerMutation,
-    BotPeerRef, BotPeerStopMutation, BotPeerStopReceipt, bot_peer_exchange_dialog,
+    BotPeerAttempt, BotPeerAttemptKind, BotPeerDialogAction, BotPeerExchangeDetail, BotPeerExchangeProps,
+    BotPeerJournal, BotPeerMutation, BotPeerRef, BotPeerStopMutation, BotPeerStopReceipt, bot_peer_exchange_dialogs,
 };
 use aiden_json::Value as AidenValue;
 use aiden_remote_server::bots::RemoteBotPeersHost;
 use aiden_rune_test::Harness;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 use rune::{Cx, El};
 use serde_json::Value;
 
@@ -51,6 +52,8 @@ struct ExchangeHost {
     seq: u64,
     palette: Pal,
     typography: Type,
+    motion: Motion,
+    viewport: (f32, f32),
 }
 
 impl ExchangeHost {
@@ -118,17 +121,19 @@ impl ExchangeHost {
 
 fn render_exchange(host: &ExchangeHost, _: &mut Cx<ExchangeHost>) -> El {
     let saved_stops = host.saved_stops();
-    bot_peer_exchange_dialog(
-        Some(&host.exchange),
-        &saved_stops,
-        host.confirm_stop,
-        false,
-        host.ex_error.as_deref(),
-        host.ex_message.as_deref(),
-        Rc::new(ExchangeHost::handle_exchange),
-        &host.palette,
-        &host.typography,
-    )
+    let props = BotPeerExchangeProps {
+        exchange: Some(&host.exchange),
+        saved_stops: &saved_stops,
+        confirm_stop: host.confirm_stop,
+        busy: false,
+        error: host.ex_error.as_deref(),
+        message: host.ex_message.as_deref(),
+        evidence: None,
+        viewport: host.viewport,
+        on_action: Rc::new(ExchangeHost::handle_exchange),
+    };
+    let look = PanelLook { m: &host.motion, p: &host.palette, t: &host.typography };
+    rune::el().children(bot_peer_exchange_dialogs(&props, look))
 }
 
 fn fixture() -> Value {
@@ -332,7 +337,8 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
     // 2) The app saved the original Approve request before sending it, and its reply was lost.
     //    The change stays saved, so closing and reopening the Peers tab offers it again.
     //    (The page first catches up with the later edit, so no older read is still on its way.)
-    app.click_button("Back to Planner");
+    // main shows Bot messaging in a dialog of its own (`bot-peers.tsx:247`).
+    app.click_key("bot-peer-close");
     app.wait_until("Peers dialog closes", |a| a.h.by_key("bot-peer-manager-dialog").is_none());
     app.h.update(|_, tx| tx.scroll_into_view("ba-peers".to_owned()));
     app.click_key("ba-peers");
@@ -354,7 +360,8 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
         .expect("the change is saved before it is sent");
     saved.settle(&sent, ChangeOutcome::Unknown).expect("a lost reply keeps it");
 
-    app.click_button("Back to Planner");
+    // main shows Bot messaging in a dialog of its own (`bot-peers.tsx:247`).
+    app.click_key("bot-peer-close");
     app.wait_until("Peers dialog closes", |a| a.h.by_key("bot-peer-manager-dialog").is_none());
     app.h.update(|_, tx| tx.scroll_into_view("ba-peers".to_owned()));
     app.click_key("ba-peers");
@@ -447,7 +454,7 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
     assert!(app.has_text("Planner and Researcher can message each other."));
     assert!(app.has_text("Plans multi-step trips."));
 
-    // Shipped `bot_peer_exchange_dialog` + `BotPeerJournal` stop/retry & phone-width checks over
+    // Shipped `bot_peer_exchange_dialogs` + `BotPeerJournal` stop/retry & phone-width checks over
     // the canonical `protocol/aiden-remote/v1/fixtures/bot-peers.json` fixture.
     let raw = fixture();
     let waiting = &raw["waiting"];
@@ -463,6 +470,7 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
         recipient: peer_ref(&waiting["recipient"]),
         request_text: raw["detail"]["request"]["text"].as_str().unwrap_or_default().to_owned(),
         result: None,
+        blocked_reason: None,
         can_stop: true,
         last_stop: None,
     };
@@ -480,6 +488,8 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
         seq: 0,
         palette: Pal::new(&applied),
         typography: Type::of(&applied),
+        motion: Motion::new(false),
+        viewport: (1280.0, 900.0),
     };
     let mut h = Harness::mount(host, render_exchange, (1280.0, 900.0), false);
     h.settle();
@@ -519,6 +529,7 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
     // its visible action reachable and focusable.
     for width in [1280.0_f32, 600.0_f32, 390.0_f32] {
         h.set_viewport((width, 900.0), 1.0);
+        h.update(|host, _| host.viewport = (width, 900.0));
         h.settle();
         let dialog = h.by_key("bot-peer-exchange-dialog").expect("exchange dialog root");
         assert!(dialog.info.rect[2] <= width + 1.0, "exchange dialog overflows width {width}: {:?}", dialog.info.rect);

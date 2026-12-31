@@ -871,23 +871,23 @@ fn connector_watches_require_explicit_source_discovery_and_keep_the_editor_usabl
     assert!(app.has_text("No connected-app watches"));
     assert_eq!(mounted.connections(), 0, "opening the tab stays offline");
 
-    app.click_key("cw-open-add");
-    app.fill("cw-name", "Work invoices");
-    app.fill("cw-prompt", "Summarize important invoice changes.");
+    click_down(&mut app, "cw-open-add");
+    fill_down(&mut app, "cw-name", "Work invoices");
+    fill_down(&mut app, "cw-prompt", "Summarize important invoice changes.");
     assert!(app.has_text_containing("The first successful Mail check records a baseline without waking the Bot."));
     assert!(app.is_disabled("button", "Add watch"), "a watch needs a source first");
     assert_eq!(mounted.connections(), 0, "filling the form stays offline");
 
-    app.click_key("cw-discover");
+    click_down(&mut app, "cw-discover");
     let source = "iMCP Mail · work@example.test · Inbox";
-    app.wait_until("the mailbox is offered", |a| a.role("option", source).is_some());
+    app.wait_until("the mailbox is found", |a| !a.state().bots_ui.connector_watches.discovered.is_empty());
+    choose_source(&mut app, source);
     let connected = mounted.connections();
     assert!(connected > 0, "Find sources is the one step that connects");
-    app.click_role("option", source);
     assert!(!app.is_disabled("button", "Add watch"), "choosing the source enables Add watch");
 
     // The preview shows real messages, saves nothing and never wakes the Bot.
-    app.click_key("cw-test");
+    click_down(&mut app, "cw-test");
     app.wait_until("the preview lists the mail", |a| {
         a.has_text_containing("Invoice update") && a.has_text_containing("Meeting notes")
     });
@@ -923,13 +923,15 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
     open_watches(&mut app, BOT_CALENDAR);
     assert!(app.has_text("No connected-app watches"));
 
-    app.click_key("cw-open-add");
-    app.click_key("cw-template-calendar_upcoming");
-    app.fill("cw-name", "Team agenda");
-    app.fill("cw-prompt", "Prepare an agenda for upcoming team events.");
-    app.fill("cw-lookahead", "120");
-    app.fill("cw-timezone", "America/New_York");
-    app.click_key("cw-interval-15");
+    click_down(&mut app, "cw-open-add");
+    click_down(&mut app, "cw-template");
+    app.click_key("cw-template-list-calendar_upcoming");
+    fill_down(&mut app, "cw-name", "Team agenda");
+    fill_down(&mut app, "cw-prompt", "Prepare an agenda for upcoming team events.");
+    fill_down(&mut app, "cw-lookahead", "120");
+    fill_down(&mut app, "cw-timezone", "America/New_York");
+    click_down(&mut app, "cw-interval");
+    app.click_key("cw-interval-list-15");
     assert!(app.role("textbox", "Sender filter").is_none(), "calendar drafts have no mail filters");
     assert!(
         app.has_text_containing("The first Calendar check can report events already in the upcoming window"),
@@ -937,11 +939,10 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
     );
     assert!(app.is_disabled("button", "Add watch"), "discovery is still required");
 
-    app.click_key("cw-discover");
+    click_down(&mut app, "cw-discover");
     app.wait_until("sources are found", |a| !a.state().bots_ui.connector_watches.discovered.is_empty());
     let found = app.state().bots_ui.connector_watches.discovered.clone();
     let mail = found.iter().find(|choice| choice.template_id == "mail_messages").expect("a mail source");
-    assert!(app.role("option", &mail.display_label()).is_none(), "a Calendar watch is never offered a mailbox");
     let handlers = Arc::clone(&app.state().services.bots.handlers);
     let wrong_source = invoke_watch(
         mounted.rt.handle(),
@@ -960,14 +961,17 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
     assert!(wrong_source.is_err(), "the service refuses a mailbox for a Calendar watch");
     let calendar = found.iter().find(|choice| choice.template_id == "calendar_upcoming").expect("a calendar");
     assert_eq!(calendar.resource_label, "Team events");
+    click_down(&mut app, "cw-source");
+    app.wait_until("the sources are offered", |a| a.role("option", &calendar.display_label()).is_some());
+    assert!(app.role("option", &mail.display_label()).is_none(), "a Calendar watch is never offered a mailbox");
     app.click_role("option", &calendar.display_label());
 
-    app.click_key("cw-test");
+    click_down(&mut app, "cw-test");
     app.wait_until("the preview lists the event", |a| a.has_text_containing("Team planning · 10:00"));
     assert_eq!(saved_watches(&app, &mounted, BOT_CALENDAR), json!([]));
     assert_eq!(mounted.sessions.admissions(), 0);
 
-    app.click_key("cw-submit");
+    click_down(&mut app, "cw-submit");
     app.wait_until("the watch is saved", |a| a.button("Edit watch Team agenda").is_some());
     assert!(app.role("textbox", "Watch name").is_none(), "the editor closes");
     let created = saved_watches(&app, &mounted, BOT_CALENDAR)[0].clone();
@@ -980,10 +984,10 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
 
     // Editing tests the saved watch by its identity, then keeps its source.
     app.click_button("Edit watch Team agenda");
-    app.click_key("cw-test");
+    click_down(&mut app, "cw-test");
     app.wait_until("the saved watch is tested", |a| a.has_text_containing("Team planning · 10:00"));
-    app.fill("cw-lookahead", "180");
-    app.fill("cw-timezone", "Europe/London");
+    fill_down(&mut app, "cw-lookahead", "180");
+    fill_down(&mut app, "cw-timezone", "Europe/London");
     app.click_button("Save watch");
     app.wait_until("the edit is saved", |a| a.button("Save watch").is_none());
     let edited = saved_watches(&app, &mounted, BOT_CALENDAR)[0].clone();
@@ -1055,16 +1059,36 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
     assert_no_keychain_head(&app);
 }
 
+/// Clicks a field of the watch's form, which is longer than the panel.
+fn click_down(app: &mut AppHarness, key: &'static str) {
+    app.wait_until(key, |a| a.h.by_key(key).is_some());
+    app.h.update(|_, tx| tx.scroll_into_view(key));
+    app.h.settle();
+    app.click_key(key);
+}
+
+fn fill_down(app: &mut AppHarness, key: &'static str, text: &str) {
+    click_down(app, key);
+    app.fill(key, text);
+}
+
+/// Chooses `source` from the list of sources (`Select`, `bot-connector-watches.tsx`).
+fn choose_source(app: &mut AppHarness, source: &str) {
+    click_down(app, "cw-source");
+    app.wait_until("the sources are offered", |a| a.role("option", source).is_some());
+    app.click_role("option", source);
+}
+
 /// Saves a Mail watch through the open Watches tab.
 fn add_mail_watch(app: &mut AppHarness) {
-    app.click_key("cw-open-add");
-    app.fill("cw-name", "Work invoices");
-    app.fill("cw-prompt", "Summarize important invoice changes.");
-    app.click_key("cw-discover");
+    click_down(app, "cw-open-add");
+    fill_down(app, "cw-name", "Work invoices");
+    fill_down(app, "cw-prompt", "Summarize important invoice changes.");
+    click_down(app, "cw-discover");
     let source = "iMCP Mail · work@example.test · Inbox";
-    app.wait_until("the mailbox is offered", |a| a.role("option", source).is_some());
-    app.click_role("option", source);
-    app.click_key("cw-submit");
+    app.wait_until("the mailbox is found", |a| !a.state().bots_ui.connector_watches.discovered.is_empty());
+    choose_source(app, source);
+    click_down(app, "cw-submit");
     app.wait_until("the watch is saved", |a| a.button("Edit watch Work invoices").is_some());
 }
 
@@ -1076,9 +1100,9 @@ fn pausing_a_bot_cancels_a_running_connector_check() {
     create_full_access_bot(&mut app, BOT_MAIL, "Inbox Helper");
     let mounted = mount_real_connector_host(&app, false, "work@example.test");
     open_watches(&mut app, BOT_MAIL);
-    app.click_key("cw-open-add");
+    click_down(&mut app, "cw-open-add");
     mounted.held.on.store(true, Ordering::SeqCst);
-    app.click_key("cw-discover");
+    click_down(&mut app, "cw-discover");
     let waiting = |held: &HeldChecks| held.waiting.load(Ordering::SeqCst);
     app.wait_until("the app is asked", |_| waiting(&mounted.held) == 1);
     app.state().services.bots.pause_bot_async(BOT_MAIL);

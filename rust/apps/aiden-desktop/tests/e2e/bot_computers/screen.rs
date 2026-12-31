@@ -204,6 +204,42 @@ fn the_screen_floats_over_the_chat_stops_while_hidden_and_reconnects() {
     service.shutdown();
 }
 
+/// main `bot-computer-tab.tsx:397-516`: what a computer without a picture says stands in the middle
+/// of the panel.
+#[test]
+fn a_computer_that_is_off_says_so_in_the_middle_of_the_panel() {
+    let mut app = mac_app();
+    create_planner(&app);
+    let (_computers, _screens) = with_computer(&mut app, &[BOT_ID]);
+    open_chat(&mut app);
+    app.h.update(|s, _| {
+        s.bots_ui.panel_open = true;
+        s.bots_ui.panel_tab = "computer".to_owned();
+    });
+    app.wait_until("Start", |a| a.button("Start").is_some());
+    crate::bot_side_panel::look::snap(&mut app, "computer-tab");
+    let middle = |a: &AppHarness, key: &str| {
+        let [x, y, w, h] = a.h.by_key(key).unwrap_or_else(|| panic!("nothing is keyed {key}")).info.rect;
+        (x + w / 2.0, y + h / 2.0)
+    };
+    let body = middle(&app, "bot-panel-body");
+    assert!((middle(&app, "bot-computer-start").0 - body.0).abs() < 2.0, "in the middle of the panel");
+    let why = |text: &Option<String>| text.as_ref().is_some_and(|text| text.starts_with("It starts when Planner"));
+    let words = app.h.elements().into_iter().find(|it| why(&it.text)).expect("why").rect;
+    assert!((words[0] + words[2] / 2.0 - body.0).abs() < 2.0 && words[2] < 230.0, "wrapped: {words:?}");
+
+    app.h.update(|s, _| s.bots_ui.computer_tab.starting = true);
+    crate::bot_side_panel::look::snap(&mut app, "computer-starting");
+    let says = middle(&app, "bot-computer-banner");
+    assert!((says.0 - body.0).abs() < 2.0 && (says.1 - body.1).abs() < 40.0, "{says:?} in {body:?}");
+
+    app.h.update(|s, _| s.bots_ui.computer_tab.starting = false);
+    app.click_button("Start");
+    app.wait_until("the picture", |a| a.h.by_key(FRAME).is_some());
+    crate::bot_side_panel::look::snap(&mut app, "computer-live");
+    app.state().services.bot_computers.shutdown();
+}
+
 /// main `bot-computer-tab.tsx:143-168`: a sign-in the person took from a phone shows the computer here,
 /// once, and leaves the keyboard where it was.
 #[test]

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_browser::engine::{BrowserEngine, UserAction};
-use aiden_browser::guest_page::PdfPage;
+use aiden_browser::guest_page::{PdfPage, clicked_pdf_links};
 use aiden_testkit::pdf::{PdfWriter, pdf};
 use serde_json::{Value, json};
 
@@ -241,4 +241,30 @@ fn a_pdf_that_tries_to_get_out_reaches_nothing_and_stays_where_it_is() {
     settle();
     click(LINKS[0]);
     page.poll("the link", || json!(asked()), |asked| asked.as_array().is_some_and(|all| all.contains(&json!("/link"))));
+}
+
+/// The engine still follows no link; it only says which web or mail link was clicked.
+#[test]
+fn a_clicked_web_link_is_told_and_nothing_else_is() {
+    let page = Page::unopened();
+    open(&page, "hostile.pdf", hostile("https://example.org"));
+    in_viewer(&page, PAGE_NUMBER);
+    let here = address(&page);
+    let links = || clicked_pdf_links(&page.engine, TAB).expect("ask the viewer");
+    settle();
+    assert_eq!(links(), Vec::<String>::new(), "what the PDF does by itself is no click");
+    for y in LINKS {
+        for kind in ["move", "down", "up"] {
+            page.engine.send_mouse(TAB, kind, 600.0, y, "primary", 0, 1).expect("click");
+        }
+        settle();
+        let told = links();
+        if y == LINKS[0] {
+            assert_eq!(told, ["https://example.org/link"]);
+        } else {
+            assert_eq!(told, Vec::<String>::new(), "the link at {y}");
+        }
+        assert_eq!(links(), Vec::<String>::new(), "each click is told once");
+    }
+    assert_eq!(address(&page), here);
 }

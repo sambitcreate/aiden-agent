@@ -15,7 +15,10 @@ use std::rc::Rc;
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::text::{BadgeColor, Step, badge};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, MenuTone, menu};
+use aiden_ui::components::shell::{SCROLLBAR_GUTTER, sidebar_list_item};
+use aiden_ui::components::skeleton::pulsing;
+use aiden_ui::components::text::{BadgeColor, Step, badge, empty_state};
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{Pal, Type};
@@ -32,7 +35,6 @@ pub use aiden_shared::search_fold::{fold_for_search, matches_search};
 
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, bot_avatar};
-use crate::shared_cards::popup_menu;
 use crate::sidebar_hint::shortcut_hint;
 use crate::sidebar_preferences::{
     BotSidebarPreferences, BotSidebarPreferencesStore, SidebarPreferencesStorage, is_bot_unread,
@@ -419,6 +421,19 @@ impl BotMenuAction {
             Self::OpenBubble => "openBubble",
             Self::BringBack => "bringBack",
             Self::Delete => "delete",
+        }
+    }
+
+    const fn icon(self, pinned: bool) -> &'static rune::Icon {
+        match self {
+            Self::Pin if pinned => &lucide::PIN_OFF,
+            Self::Pin => &lucide::PIN,
+            Self::Pause => &lucide::PAUSE,
+            Self::Unpause => &lucide::PLAY,
+            Self::Bubble => &lucide::MESSAGE_CIRCLE,
+            Self::OpenBubble => &lucide::MESSAGE_CIRCLE_MORE,
+            Self::BringBack => &lucide::APP_WINDOW,
+            Self::Delete => &lucide::TRASH_2,
         }
     }
 }
@@ -1008,6 +1023,8 @@ pub enum BotSidebarEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenRowMenu {
     pub bot_id: String,
+    /// The item the keys or the pointer are on.
+    pub highlighted: Option<usize>,
     /// The trigger key focus returns to when the menu closes.
     pub trigger: String,
 }
@@ -1095,6 +1112,8 @@ pub struct BotSidebarState {
     pub menu: Option<OpenRowMenu>,
     pub delete: Option<DeleteState>,
     pub create_open: bool,
+    /// The Create menu's item the keys or the pointer are on.
+    pub create_highlighted: Option<usize>,
     pub create_dialog: Option<String>,
     pub shortcuts_shown: bool,
     pub preferred_row: Option<String>,
@@ -1183,6 +1202,7 @@ impl BotSidebarState {
             menu: None,
             delete: None,
             create_open: false,
+            create_highlighted: None,
             create_dialog: None,
             shortcuts_shown: false,
             preferred_row: None,
@@ -1659,8 +1679,16 @@ impl BotSidebarState {
 
     /// Opens one row's menu. `trigger` is where focus returns when it closes.
     pub fn open_row_menu(&mut self, bot_id: &str) {
-        let trigger = row_key(bot_id);
-        self.menu = Some(OpenRowMenu { bot_id: bot_id.to_owned(), trigger });
+        self.open_menu_at(bot_id, row_key(bot_id));
+    }
+
+    /// Opens a row's menu under its ••• button.
+    fn open_more_menu(&mut self, bot_id: &str) {
+        self.open_menu_at(bot_id, more_key(bot_id));
+    }
+
+    fn open_menu_at(&mut self, bot_id: &str, trigger: String) {
+        self.menu = Some(OpenRowMenu { bot_id: bot_id.to_owned(), highlighted: None, trigger });
         self.delete = None;
         self.create_open = false;
     }
@@ -2267,8 +2295,25 @@ impl<S: 'static> BotSidebarMount<S> {
         }
     }
 
-    fn dismiss(self, f: impl Fn(&mut BotSidebarState) + 'static) -> impl Fn(&mut S) + 'static {
-        move |s| f((self.state)(s))
+    /// A menu's handlers. `highlighted` is where the menu keeps the row the keys are on.
+    fn menu(
+        self,
+        select: impl Fn(&mut BotSidebarState, &str) + 'static,
+        highlighted: fn(&mut BotSidebarState) -> Option<&mut Option<usize>>,
+        close: fn(&mut BotSidebarState),
+    ) -> MenuHandlers<S> {
+        MenuHandlers {
+            select: Rc::new(move |s: &mut S, id: &str, tx: &mut Tx| {
+                select((self.state)(s), id);
+                (self.settle)(s, tx);
+            }),
+            highlight: Rc::new(move |s: &mut S, row| {
+                if let Some(highlighted) = highlighted((self.state)(s)) {
+                    *highlighted = row;
+                }
+            }),
+            dismiss: Box::new(move |s: &mut S, _tx| close((self.state)(s))),
+        }
     }
 }
 
@@ -2366,24 +2411,28 @@ fn local_row<S: 'static>(
         face,
     };
     let name_style = rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.regular };
-    let mut button = rune::row()
+    let name_style = if pinned { t.strong } else { name_style };
+    let mut button = if pinned { col() } else { rune::row() }
         .key(row_key(&bot_id))
         .data(marker)
         .role("button")
         .label(label)
-        .grow(1.0)
+        .w_full()
         .min_w(0.0)
-        .min_h(if pinned { 54.0 } else { 36.0 })
         .items_center()
-        .gap(8.0)
-        .px(8.0)
-        .py(4.0)
+        .gap(10.0)
+        .pl(8.0)
+        .pr(36.0)
+        .py(6.0)
         .radius(RADII.control)
         .fill(aiden_ui::pal::CLEAR)
         .no_focus_ring()
         .focusable(true)
         .press_on_return()
         .tab_index(if tab_stop { 0 } else { -1 });
+    if pinned {
+        button = button.gap(8.0).px(12.0).py(12.0).radius(RADII.card);
+    }
     if let Some(description) = &description {
         button = button.description(description.clone());
     }
@@ -2413,13 +2462,10 @@ fn local_row<S: 'static>(
         if pinned { BotAvatarSize::Large } else { BotAvatarSize::Medium },
         p,
     );
-    let mut avatar_wrap = el().key(format!("face-wrap-{bot_id}")).shrink().child(avatar);
+    let mut avatar_wrap = el().key(format!("face-wrap-{bot_id}")).child(avatar);
     if pinned {
         avatar_wrap = avatar_wrap.child(
-            el().key("pin-mark")
-                .a11y_hidden()
-                .size(16.0, 16.0)
-                .circle()
+            p.apply_shadows(el().key("pin-mark").a11y_hidden().size(18.0, 18.0).circle(), p.elevation.control)
                 .fill(p.popover)
                 .items_center()
                 .justify_center()
@@ -2429,7 +2475,8 @@ fn local_row<S: 'static>(
     }
     button = button.child(avatar_wrap);
 
-    let mut content = col().min_w(0.0).grow(1.0).gap(2.0);
+    let mut content = col().min_w(0.0).gap(2.0);
+    content = if pinned { content.max_w_full() } else { content.grow(1.0) };
     let mut name_row = rune::row().key(format!("row-name-row-{bot_id}")).items_center().gap(6.0).min_w(0.0);
     name_row = name_row.child(
         text(row.bot.name.clone())
@@ -2488,116 +2535,84 @@ fn local_row<S: 'static>(
         .icon_only()
         .expanded(menu_open)
         .on_press(m.act(move |s: &mut BotSidebarState, tx| {
-            s.open_row_menu(&menu_bot_id);
+            s.open_more_menu(&menu_bot_id);
             tx.focus(MENU_KEY, false);
         }))
         .build(p, t)
         .has_popup(HasPopup::Menu)
         .press_on_return();
     more = more.tab_index(if tab_stop { 0 } else { -1 });
+    let place = if pinned { PINNED_KEY.to_owned() } else { format!("row-item-{bot_id}") };
+    // Shown while the pointer or the keys are on the row, and out of the way of the held-⌘ number.
+    more = match (menu_open, hint.is_some()) {
+        (true, _) => more.opacity(1.0),
+        (false, true) => more.opacity(0.0),
+        (false, false) => more.group_opacity(0.0, 1.0).group_focus_within(place.clone()),
+    };
+    let more = rune::row().pin(None, Some(if pinned { 6.0 } else { 0.0 }), Some(6.0), None).child(more);
+    let more = if pinned { more } else { more.items_center().pin(None, Some(0.0), Some(6.0), Some(0.0)) };
 
-    let row_fill = row_button_style(p, selected);
     let row_hover = if selected { p.list_selection } else { p.list_hover };
-    if pinned {
-        rune::row()
-            .key(PINNED_KEY)
-            .role("region")
-            .label("Pinned Bot")
-            .w_full()
-            .items_center()
-            .gap(2.0)
-            .pr(4.0)
-            .mb(8.0)
-            .radius(RADII.control)
-            .fill(row_fill)
-            .hover_fill(row_hover)
-            .child(button)
-            .child(more)
-            .children(hint)
-    } else {
-        rune::row()
-            .key(format!("row-item-{bot_id}"))
-            .role("listitem")
-            .w_full()
-            .items_center()
-            .gap(2.0)
-            .pr(4.0)
-            .radius(RADII.control)
-            .fill(row_fill)
-            .hover_fill(row_hover)
-            .child(button)
-            .child(more)
-            .children(hint)
-    }
+    let row = col()
+        .w_full()
+        .min_w(0.0)
+        .radius(if pinned { RADII.card } else { RADII.control })
+        .fill(row_button_style(p, selected))
+        .hover_fill(row_hover)
+        .hover_group()
+        .child(button)
+        .child(more)
+        .children(hint);
+    let row = row.key(place);
+    if pinned { row.role("region").label("Pinned Bot").mb(8.0) } else { row.role("listitem") }
 }
 
-fn menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
-    let menu = s.menu.as_ref()?;
-    let items = s.menu_items_for(&menu.bot_id);
-    let mut root = popup_menu(
-        col().key(MENU_KEY).role("menu").focusable(true).gap(2.0),
-        &menu.trigger,
-        Side::Bottom,
-        Align::Start,
-        p,
-        m.dismiss(BotSidebarState::close_menu),
-    );
-    let bid = menu.bot_id.clone();
-    for item in items {
-        let action = item.action;
-        let item_key = format!("bot-menu-item-{}", action.id());
-        let label = item.label.clone();
-        let bid = bid.clone();
-        let entry = el()
-            .key(item_key)
-            .role("menuitem")
-            .label(label.clone())
-            .focusable(true)
-            .press_on_return()
-            .w_full()
-            .min_h(28.0)
-            .items_center()
-            .px(8.0)
-            .py(2.0)
-            .radius(RADII.control)
-            .hover_fill(p.list_hover)
-            .fill(aiden_ui::pal::CLEAR)
-            .on_press(m.act(move |s: &mut BotSidebarState, _tx| s.perform_row_action(&bid, action)))
-            .child(text(label).font(t.regular).color(if action == BotMenuAction::Delete {
-                p.status(Tone::Red).ink
-            } else {
-                p.text
-            }));
-        root = root.child(entry);
+fn menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look) -> Option<El> {
+    let open = s.menu.as_ref()?;
+    let bot_id = open.bot_id.clone();
+    let mut entries = Vec::new();
+    let mut actions = Vec::new();
+    for item in s.menu_items_for(&open.bot_id) {
+        let mut row = MenuItem::new(&format!("item-{}", item.action.id()), &item.label);
+        row = row.icon(item.action.icon(s.is_pinned(&open.bot_id)));
+        if item.action == BotMenuAction::Delete {
+            entries.push(MenuEntry::Separator);
+            row = row.tone(MenuTone::StatusRed);
+        }
+        actions.push((row.id.clone(), item.action));
+        entries.push(MenuEntry::Item(row));
     }
-    Some(root)
+    let handlers = m.menu(
+        move |s, id| {
+            if let Some((_, action)) = actions.iter().find(|(entry, _)| entry == id) {
+                s.perform_row_action(&bot_id, *action);
+            }
+        },
+        |s| s.menu.as_mut().map(|menu| &mut menu.highlighted),
+        BotSidebarState::close_menu,
+    );
+    let shown = menu(MENU_KEY, &open.trigger, &entries, open.highlighted, handlers, &look.m, &look.p, &look.t);
+    let align = if open.trigger == more_key(&open.bot_id) { Align::End } else { Align::Start };
+    Some(shown.focusable(true).anchored(open.trigger.clone(), Side::Bottom, align, 6.0))
 }
 
-fn create_menu_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
-    let mut root = popup_menu(
-        col().key("bots-create-menu").role("menu").gap(2.0),
-        CREATE_BUTTON_KEY,
-        Side::Bottom,
-        Align::End,
-        p,
-        m.dismiss(|s| s.create_open = false),
+fn create_menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look) -> El {
+    let entries = [
+        MenuEntry::Item(MenuItem::new("New bot", "New bot").icon(&lucide::BOT)),
+        MenuEntry::Item(MenuItem::new("Templates", "Templates").icon(&lucide::LAYOUT_TEMPLATE)),
+    ];
+    let handlers = m.menu(
+        |s, id| {
+            s.create_dialog = Some(id.to_owned());
+            s.create_open = false;
+        },
+        |s| Some(&mut s.create_highlighted),
+        |s| s.create_open = false,
     );
-    for label in ["New bot", "Templates"] {
-        root = root.child(
-            el().key(format!("bots-create-{label}"))
-                .role("menuitem")
-                .label(label)
-                .focusable(true)
-                .px(8.0)
-                .py(4.0)
-                .on_press(m.act(move |s: &mut BotSidebarState, _tx| {
-                    s.create_dialog = Some(label.to_owned());
-                    s.create_open = false;
-                }))
-                .child(text(label).font(t.regular).color(p.text)),
-        );
-    }
-    root
+    let key = "bots-create-menu";
+    menu(key, CREATE_BUTTON_KEY, &entries, s.create_highlighted, handlers, &look.m, &look.p, &look.t)
+        .focusable(true)
+        .anchored(CREATE_BUTTON_KEY.to_owned(), Side::Bottom, Align::End, 6.0)
 }
 
 fn delete_dialog_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
@@ -2642,35 +2657,30 @@ fn delete_dialog_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p:
 }
 
 fn retry_item<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
-    Button::<S>::new(RETRY_KEY, "Try again")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::ROTATE_CCW)
+    sidebar_list_item(RETRY_KEY, "Try again", Some(&lucide::ROTATE_CCW), None, false, false, |_: &mut S| {}, p, t)
         .on_press(m.act(|s: &mut BotSidebarState, _tx| s.retry_bots()))
-        .build(p, t)
 }
 
+/// `RowsSkeleton`: three rows as tall as the ones to come.
 fn loading_skeleton(p: &Pal) -> El {
-    let mut root = col().key("bots-loading").role("status").label("Loading Bots").gap(4.0).padding(8.0);
-    for i in 0..3 {
-        root = root.child(
-            row()
-                .key(format!("bots-loading-row-{i}"))
-                .items_center()
-                .gap(8.0)
-                .child(el().size(36.0, 36.0).radius(RADII.card).fill(p.control))
-                .child(el().grow(1.0).h(10.0).radius(5.0).fill(p.control)),
-        );
-    }
-    root.child(text("Loading Bots…").font(Look::fallback(false).t.small).color(p.text3).a11y_hidden())
+    let bar = |w: f32, h: f32| pulsing(el().w(w).max_w_full().h(h).radius(RADII.pill).fill(p.control));
+    let rows = (0..3).map(|index| {
+        row()
+            .key(format!("bots-loading-row-{index}"))
+            .items_center()
+            .gap(10.0)
+            .px(8.0)
+            .py(6.0)
+            .child(pulsing(el().size(36.0, 36.0).radius(RADII.card).fill(p.control)))
+            .child(col().min_w(0.0).grow(1.0).gap(6.0).child(bar(96.0, 12.0)).child(bar(144.0, 10.0)))
+    });
+    col().key("bots-loading").role("status").label("Loading Bots").w_full().gap(2.0).children(rows)
 }
 
 fn load_error_view<S: 'static>(raw: Option<&str>, m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
     let err = aiden_shared::bots::secret_service_errors::bots_load_error(raw);
-    let base = col().key("bots-load-alert").role("alert").w_full().gap(4.0).padding(8.0);
-    let root = base
-        .child(text("Your Bots couldn’t be loaded").font(t.strong).color(p.text))
-        .child(text(err.detail).font(t.small).color(p.text2).wrap());
+    let words = empty_state("Your Bots couldn’t be loaded", Some(err.detail.to_string()), None, true, p, t);
+    let root = col().key("bots-load-alert").role("alert").w_full().gap(4.0).child(words.role("none"));
     if err.retry { root.child(retry_item(m, p, t)) } else { root }
 }
 
@@ -2680,32 +2690,19 @@ fn refresh_error_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> E
         .role("alert")
         .w_full()
         .gap(2.0)
-        .padding(4.0)
-        .child(text("Your Bots couldn’t be updated.").font(t.small).color(p.text2).px(8.0))
+        .mb(8.0)
+        .child(el().px(10.0).child(text("Your Bots couldn’t be updated.").font(t.small).color(p.text2).wrap()))
         .child(retry_item(m, p, t))
 }
 
 fn empty_bots_view(p: &Pal, t: &Type) -> El {
-    col()
-        .key("bots-empty")
-        .w_full()
-        .items_center()
-        .py(20.0)
-        .gap(2.0)
-        .child(text("No Bots yet").font(t.strong).color(p.text))
-        .child(text("A Bot is a helper with its own name, look, and instructions.").font(t.small).color(p.text2).wrap())
+    let about = "A Bot is a helper with its own name, look, and instructions.";
+    empty_state("No Bots yet", Some(about.to_owned()), None, true, p, t).key("bots-empty").w_full()
 }
 
 fn no_matches_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
-    col()
-        .key("bots-no-matches")
-        .role("status")
-        .w_full()
-        .items_center()
-        .py(20.0)
-        .gap(2.0)
-        .child(text("No matching Bots").font(t.strong).color(p.text))
-        .child(text(format!("Nothing matches “{}”.", s.query().trim())).font(t.small).color(p.text2).wrap())
+    let about = format!("Nothing matches “{}”.", s.query().trim());
+    empty_state("No matching Bots", Some(about), None, true, p, t).key("bots-no-matches").w_full()
 }
 
 fn remote_row<S: 'static>(
@@ -2761,11 +2758,10 @@ fn remote_row<S: 'static>(
         .role("button")
         .label(label)
         .w_full()
-        .min_h(36.0)
         .items_center()
-        .gap(8.0)
+        .gap(10.0)
         .px(8.0)
-        .py(4.0)
+        .py(6.0)
         .button_shape()
         .fill(row_button_style(p, current))
         .hover_fill(if current { p.list_selection } else { p.list_hover })
@@ -2869,7 +2865,7 @@ fn remote_section<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pa
     if groups.is_empty() {
         return None;
     }
-    let mut root = col().key("remote-bots").w_full().gap(12.0).mt(8.0);
+    let mut root = col().key("remote-bots").w_full().gap(20.0).mt(20.0);
     for group in &groups {
         let host = &group.host;
         let title = format!("On {}", host.host.label);
@@ -2958,13 +2954,16 @@ fn toolbar_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal,
         .expanded(s.create_open)
         .on_press(m.act(|s: &mut BotSidebarState, _tx| {
             s.create_open = !s.create_open;
+            s.create_highlighted = None;
         }))
         .build(p, t);
     row()
         .key("bots-toolbar")
         .w_full()
         .items_center()
-        .gap(2.0)
+        .gap(4.0)
+        .pl(10.0)
+        .pr(10.0 + SCROLLBAR_GUTTER)
         .child(back)
         .child(el().grow(1.0))
         .child(search)
@@ -3000,8 +2999,9 @@ fn search_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         }));
     let mut field = row()
         .key("bots-search-field")
-        .w_full()
+        .mx(10.0)
         .items_center()
+        .border(1.0, p.border_field)
         .h(32.0)
         .px(10.0)
         .radius(RADII.control)
@@ -3073,10 +3073,11 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         .role("button")
         .label(label)
         .w_full()
-        .min_h(28.0)
+        .min_h(36.0)
         .items_center()
-        .gap(6.0)
-        .px(4.0)
+        .gap(10.0)
+        .px(10.0)
+        .py(6.0)
         .button_shape()
         .fill(aiden_ui::pal::CLEAR)
         .hover_fill(p.list_hover)
@@ -3087,7 +3088,6 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
             el().key("profile-face")
                 .a11y_hidden()
                 .size(24.0, 24.0)
-                .shrink()
                 .circle()
                 .fill(p.control)
                 .items_center()
@@ -3098,7 +3098,6 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
     let connect = Button::<S>::new(CONNECT_APPS_KEY, "Connect apps")
         .variant(Variant::Transparent)
         .size(Size::Small)
-        .padding(6.0)
         .icon(&lucide::PLUG)
         .on_press(m.act(|s: &mut BotSidebarState, _tx| s.open_connect_apps()))
         .build(p, t);
@@ -3107,7 +3106,8 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         .w_full()
         .items_center()
         .gap(2.0)
-        .pt(4.0)
+        .px(8.0)
+        .pb(8.0)
         .child(el().grow(1.0).min_w(0.0).child(profile))
         .child(connect)
 }
@@ -3131,8 +3131,9 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .gap(2.0)
-        .px(4.0);
+        .pl(10.0)
+        .pr(10.0 + SCROLLBAR_GUTTER)
+        .pb(12.0);
     if s.is_refresh_failed() {
         nav = nav.child(refresh_error_view(m, p, t));
     }
@@ -3154,8 +3155,7 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .gap(6.0)
-        .padding(8.0)
+        .gap(8.0)
         .on_key_preview(m.key(|s: &mut BotSidebarState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape
                 && let Some(trigger) = s.menu.as_ref().map(|menu| menu.trigger.clone())
@@ -3181,9 +3181,9 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
     }
     root = root.child(nav).child(footer_view(m, s, p, t));
     if s.create_open {
-        root = root.child(create_menu_view(m, p, t));
+        root = root.child(create_menu_view(m, s, look));
     }
-    if let Some(menu) = menu_view(m, s, p, t) {
+    if let Some(menu) = menu_view(m, s, look) {
         root = root.child(menu);
     }
     if let Some(dialog) = delete_dialog_view(m, s, p, t) {
