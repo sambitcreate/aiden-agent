@@ -294,17 +294,22 @@ export function registerHandlers(
               store: workspaceArtifactStore,
               workspaceExists: async (id) => Boolean(await configStore.getWorkspace(id)),
               notify: notifyWorkspaceArtifactsChanged,
-              chatVisual: async (chatId, messageId, visualId) => {
-                const chat = await chatStore.get(chatId);
-                if (!chat) return null;
-                const message = chat.messages.find(
-                  (entry) => entry.id === messageId && entry.role === "assistant",
-                );
-                return {
-                  chat,
-                  visual: message?.uiVisuals?.find((visual) => visual.id === visualId),
-                };
-              },
+              chatVisual: async (chatId, messageId, visualId) =>
+                chatStore.readWithImageReferencesReadOnly(chatId, (chat) => {
+                  if (!chat) return null;
+                  const message = chat.messages.find(
+                    (entry) => entry.id === messageId && entry.role === "assistant",
+                  );
+                  const visual = message?.uiVisuals?.find((entry) => entry.id === visualId);
+                  return {
+                    chat: {
+                      workspaceId: chat.workspaceId,
+                      botId: chat.botId,
+                      owner: chat.owner,
+                    },
+                    visual: visual ? structuredClone(visual) : undefined,
+                  };
+                }),
               files: workspaceArtifactFiles,
               owner: (event) => {
                 const owner = rendererDocumentOwner(

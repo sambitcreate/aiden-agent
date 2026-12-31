@@ -216,3 +216,78 @@ test("a skill attachment prepared before disabling is checked again before promp
     /initialization\.skillPrompt[\s\S]*getSettings\(\)\)\.skillsEnabled === false[\s\S]*contentOverrides\.set\(currentUser\.id, initialization\.skillPrompt\)/u,
   );
 });
+
+test("SkillEditor shows confirmDisabledReason and keeps the modal open with an inline alert when save fails", async () => {
+  let rejectSave!: (error: Error) => void;
+  mount({ skills: [] });
+  installBotTestIpc({
+    "settings:get": () => ({ skillsEnabled: true }),
+    "skills:list": () => [],
+    "workspaces:list": () => [WORKSPACE],
+    "skills:catalog": () => [],
+    "skills:save": () =>
+      new Promise<void>((_, reject) => {
+        rejectSave = reject;
+      }),
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "New skill" }));
+  const dialog = await screen.findByRole("dialog", { name: "New skill" });
+  const save = screen.getByRole("button", { name: "Save" });
+  assert.equal(save.hasAttribute("disabled"), true);
+  const nameReason = screen.getByText("Enter a skill name to save.");
+  assert.ok((save.getAttribute("aria-describedby") ?? "").includes(nameReason.id));
+
+  fireEvent.change(screen.getByPlaceholderText("Code Reviewer"), {
+    target: { value: "Lint Helper" },
+  });
+  const instructionsReason = screen.getByText("Enter instructions to save.");
+  assert.ok((save.getAttribute("aria-describedby") ?? "").includes(instructionsReason.id));
+
+  fireEvent.change(screen.getByPlaceholderText("When reviewing code: 1) check for…"), {
+    target: { value: "Run eslint before committing." },
+  });
+  assert.equal(save.hasAttribute("disabled"), false);
+
+  fireEvent.click(save);
+  assert.equal(dialog.getAttribute("aria-busy"), "true");
+  rejectSave(new Error("Write failed"));
+
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Write failed/u);
+  assert.ok(screen.getByRole("dialog", { name: "New skill" }));
+});
+
+test("Delete skill AlertDialog stays open while deleting and shows an inline alert on failure", async () => {
+  let rejectRemove!: (error: Error) => void;
+  const existing: Skill = {
+    id: "skill-1",
+    name: "Code Reviewer",
+    description: "Reviews code",
+    instructions: "Check for bugs",
+    enabled: true,
+  };
+  mount({ skills: [existing] });
+  installBotTestIpc({
+    "settings:get": () => ({ skillsEnabled: true }),
+    "skills:list": () => [existing],
+    "workspaces:list": () => [WORKSPACE],
+    "skills:catalog": () => [],
+    "skills:remove": () =>
+      new Promise<void>((_, reject) => {
+        rejectRemove = reject;
+      }),
+  });
+
+  await screen.findByText("Code Reviewer");
+  fireEvent.click(screen.getByRole("button", { name: "Delete Code Reviewer" }));
+  const confirm = await screen.findByRole("alertdialog", { name: "Delete this skill?" });
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  assert.equal(confirm.getAttribute("aria-busy"), "true");
+
+  rejectRemove(new Error("File busy"));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /File busy/u);
+  assert.ok(screen.getByRole("alertdialog", { name: "Delete this skill?" }));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
+});

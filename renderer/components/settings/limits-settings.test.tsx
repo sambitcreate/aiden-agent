@@ -302,6 +302,7 @@ test("a failed limit save puts back the limit without undoing an engine saved me
 
 test("a model budget saves through its own call, without touching other settings", async () => {
   const { calls, saves } = await mount();
+  fireEvent.click(await screen.findByRole("button", { name: /^Model compaction budgets\b/u }));
   fireEvent.change(await screen.findByLabelText("Model for compaction budget"), {
     target: { value: "local/fast" },
   });

@@ -239,8 +239,16 @@ export function BuiltinProviderEditor({
       }
       confirmHidden={!needsValue}
       confirmDisabled={responding || !value.trim()}
+      confirmDisabledReason={
+        !responding && !value.trim()
+          ? chosenMethod === "api_key" && prompt?.type === "secret"
+            ? "Enter an API key to save."
+            : "Enter a value to continue."
+          : undefined
+      }
       busy={responding}
-      onConfirm={() => void respond(value)}
+      submitOnEnter
+      onConfirm={() => respond(value)}
     >
       <div className="grid gap-4">
         {harness ? (
@@ -284,12 +292,6 @@ export function BuiltinProviderEditor({
               value={value}
               onChange={(event) => setValue(event.target.value)}
               placeholder={prompt.placeholder}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && value.trim() && !responding) {
-                  event.preventDefault();
-                  void respond(value);
-                }
-              }}
             />
           </Field>
         ) : interactiveMethods.length > 0 ? (

@@ -16,6 +16,12 @@ import type { BusySendPreference } from "../shared/appearance";
 import { ActivityFeed } from "./activity-feed";
 import type { GenerationTimeline } from "../shared/generation-timeline";
 import { createTestQueryClient } from "../lib/test-harness";
+import {
+  applyKeybindingMutation,
+  detectedKeyboardPlatform,
+  effectiveBindings,
+  type KeybindingOverridesV1,
+} from "../shared/keybindings";
 
 let queryClient: QueryClient;
 let sent: string[];
@@ -306,5 +312,151 @@ test("automatic folds ignore headers covered by the toolbar but restore visible 
     restores,
     1,
     "a header visibly pinned below the toolbar still preserves the reader's place",
+  );
+});
+
+function swappedComposerOverrides(): KeybindingOverridesV1 {
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.newline",
+    binding: "Return",
+  });
+  return overrides;
+}
+
+function primaryModifierKey() {
+  return detectedKeyboardPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+}
+
+test("swapped composer shortcuts make Enter insert a newline and Cmd/Ctrl+Enter send", async () => {
+  const overrides = swappedComposerOverrides();
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => ({ overrides, effective: effectiveBindings(overrides), global: [] }),
+  });
+  preference("steer");
+  render(<Harness />);
+  await flush();
+
+  const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(textbox, { target: { value: "Line 1" } });
+  textbox.setSelectionRange(6, 6);
+  fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+  await flush();
+  assert.deepEqual(sent, [], "bare Enter must not send when bound to newline");
+  assert.equal(textbox.value, "Line 1\n");
+
+  // IME composition (Chromium keyCode 229) must neither send nor insert a newline.
+  fireEvent.keyDown(textbox, { key: "Enter", code: "Enter", keyCode: 229 });
+  fireEvent.keyDown(textbox, {
+    key: "Enter",
+    code: "Enter",
+    ...primaryModifierKey(),
+    keyCode: 229,
+  });
+  await flush();
+  assert.deepEqual(sent, []);
+  assert.equal(textbox.value, "Line 1\n");
+
+  // Primary submit sends in default busy mode (steer).
+  fireEvent.keyDown(textbox, { key: "Enter", code: "Enter", ...primaryModifierKey() });
+  await flush();
+  assert.deepEqual(sent, ["steer"]);
+
+  // Alternate busy send uses the opposite action (queue).
+  fireEvent.change(textbox, { target: { value: "Queue this" } });
+  fireEvent.keyDown(textbox, {
+    key: "Enter",
+    code: "Enter",
+    ...primaryModifierKey(),
+    shiftKey: true,
+  });
+  await flush();
+  assert.deepEqual(sent, ["steer", "queue"]);
+});
+
+test("non-Enter newline binding inserts a newline programmatically at the caret", async () => {
+  const overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.newline",
+    binding: "Alt+J",
+  });
+  let shortcutsLoaded = false;
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => {
+      shortcutsLoaded = true;
+      return { overrides, effective: effectiveBindings(overrides), global: [] };
+    },
+  });
+  render(<Harness generating={false} />);
+  await flush();
+  await flush();
+  assert.equal(shortcutsLoaded, true);
+
+  const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(textbox, { target: { value: "hello world" } });
+  textbox.setSelectionRange(5, 5);
+  fireEvent.keyDown(textbox, { key: "j", code: "KeyJ", altKey: true });
+  await flush();
+  assert.equal(textbox.value, "hello\n world");
+  assert.deepEqual(sent, []);
+});
+
+test("Enter still accepts active slash palette items when Enter is rebound to composer.newline", async () => {
+  const overrides = swappedComposerOverrides();
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => ({ overrides, effective: effectiveBindings(overrides), global: [] }),
+    "skills:list": () => [],
+  });
+  let settingsOpened = 0;
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <CommandSystemProvider>
+          <Composer
+            ready
+            chatId="popover-precedence"
+            hasMessages
+            isGenerating={false}
+            onStop={() => undefined}
+            onOpenSettings={() => {
+              settingsOpened += 1;
+            }}
+            onSend={async () => {
+              sent.push("send");
+            }}
+          />
+        </CommandSystemProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await flush();
+  await flush();
+
+  const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.focus(textbox);
+  fireEvent.change(textbox, { target: { value: "/settings", selectionStart: 9, selectionEnd: 9 } });
+  textbox.setSelectionRange(9, 9);
+  fireEvent.select(textbox);
+  await flush();
+  fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+  await flush();
+  assert.equal(settingsOpened, 1, "slash command should execute on Enter");
+  assert.deepEqual(sent, [], "Enter in slash palette must not send");
+  assert.equal(
+    textbox.value.includes("\n"),
+    false,
+    "Enter in slash palette must not insert a newline",
   );
 });

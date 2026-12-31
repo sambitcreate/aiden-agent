@@ -2,10 +2,12 @@ import { handleRadioNavigation } from "./radio-navigation";
 import { InboxDockBadgeSetting, SidebarViewPicker } from "./sidebar-view-picker";
 import { LinksSettings } from "./links-settings";
 import { QuickChatSettings } from "./quick-chat-settings";
+import { SettingsAnchorContext } from "./settings-page";
 import { SettingsSaveBanner } from "./settings-save-banner";
 import * as React from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import {
+  Badge,
   Field,
   FieldSet,
   Select,
@@ -22,8 +24,15 @@ import { isInlineVisualsMode, type InlineVisualsMode } from "../../shared/appear
 import type { LinuxTitleBarPreference, WindowChrome } from "../../shared/window-chrome";
 import { settingsApi } from "../../lib/ipc";
 import { errorMessage } from "../../lib/ipc-error";
-import { useSettingsSave } from "../../lib/use-settings-save";
+import {
+  combineSettingsSaveControllers,
+  useSettingsSave,
+  useSettingsSaveQueue,
+} from "../../lib/use-settings-save";
+import { useShortcuts } from "../../lib/queries";
 import { useBots } from "../../lib/queries-bots";
+import { resolveComposerShortcutBindings } from "../../lib/composer-shortcuts";
+import { prettyAccelerator } from "../../shared/keybindings";
 import { showsBotToolActivity } from "../../shared/bots";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { useWindowChrome } from "../../lib/window-chrome";
@@ -34,6 +43,7 @@ import {
   applyAppearanceConfig,
   beginAppearanceIntent,
   createNativeAppearanceRevisionTracker,
+  prefersReducedMotion,
   readCachedAppearance,
   readAppearanceIntentRevision,
   readAppliedAppearanceScheme,
@@ -62,6 +72,7 @@ import {
   type ThemePresetId,
   type ThemeVariantConfig,
 } from "../../shared/appearance";
+import { glideIntoView } from "../../lib/scroll-into-view";
 import type { NativeThemeInfo } from "../../preload";
 
 const INLINE_VISUALS_LABELS: Record<InlineVisualsMode, string> = {
@@ -152,7 +163,11 @@ function ThemeModePicker({
   disabled?: boolean;
   onChange: (mode: AppearanceMode) => void;
 }) {
-  const options: Array<{ value: AppearanceMode; label: string; icon: React.ReactNode }> = [
+  const options: Array<{
+    value: AppearanceMode;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
     { value: "system", label: "System", icon: <Monitor /> },
     { value: "light", label: "Light", icon: <Sun /> },
     { value: "dark", label: "Dark", icon: <Moon /> },
@@ -189,7 +204,10 @@ function ChatWidthPicker({
   value: ChatWidthPreference;
   onChange: (width: ChatWidthPreference) => void;
 }) {
-  const options = CHAT_WIDTH_OPTIONS.map((option) => ({ value: option.id, label: option.label }));
+  const options = CHAT_WIDTH_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+  }));
   return (
     <div
       className="appearance-width-picker"
@@ -340,6 +358,14 @@ function systemTitleBarDescription(
 }
 
 export function AppearanceSettings() {
+  const shortcuts = useShortcuts();
+  const composerBindings = resolveComposerShortcutBindings(shortcuts.data?.effective);
+  const submitShortcutLabel = composerBindings.submit
+    ? prettyAccelerator(composerBindings.submit)
+    : null;
+  const alternateBusyShortcutLabel = composerBindings.submitAlternate
+    ? prettyAccelerator(composerBindings.submitAlternate)
+    : null;
   const capabilities = useAppCapabilities();
   const windowChrome = useWindowChrome();
   const [config, setConfig] = React.useState<AppearanceConfig>(
@@ -358,7 +384,10 @@ export function AppearanceSettings() {
     readAppliedAppearanceScheme,
     () => "light" as const,
   );
-  const requestedModeRef = React.useRef<{ mode: AppearanceMode; revision: number } | null>(null);
+  const requestedModeRef = React.useRef<{
+    mode: AppearanceMode;
+    revision: number;
+  } | null>(null);
   const configRef = React.useRef(config);
   const nativeInfoRef = React.useRef<NativeThemeInfo | null>(null);
   const pendingSaveRef = React.useRef<{
@@ -457,6 +486,14 @@ export function AppearanceSettings() {
   );
 
   const mountedRef = React.useRef(true);
+  const anchor = React.useContext(SettingsAnchorContext);
+  const experimentsScrollRequest = anchor?.section === "experiments" ? anchor.request : null;
+  const chatBubblesRowRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (experimentsScrollRequest === null || !chatBubblesRowRef.current) return;
+    return glideIntoView(chatBubblesRowRef.current, { animate: !prefersReducedMotion() });
+  }, [experimentsScrollRequest]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -633,14 +670,19 @@ export function AppearanceSettings() {
     ? (THEME_PRESETS.find((preset) => preset.id === selectedPreset)?.label ?? "Custom")
     : "Custom";
 
+  const linksSave = useSettingsSaveQueue();
+  const pageSave = React.useMemo(
+    () => combineSettingsSaveControllers([appearanceSave, linksSave]),
+    [appearanceSave, linksSave],
+  );
+
   return (
     <div className="appearance-page" aria-busy={!hydrated} inert={!hydrated ? true : undefined}>
       <SettingsSaveBanner
-        error={appearanceSave.error}
-        title="Appearance changes are not saved."
-        onRetry={appearanceSave.canRetry ? appearanceSave.retry : undefined}
-        onDismiss={appearanceSave.dismiss}
-        retrying={appearanceSave.saving}
+        save={pageSave}
+        title={
+          appearanceSave.error && !linksSave.error ? "Appearance changes are not saved." : undefined
+        }
       />
 
       <section className="appearance-theme-section" aria-labelledby="appearance-theme-title">
@@ -669,15 +711,21 @@ export function AppearanceSettings() {
           labels={WORK_DETAILS_LABELS}
           onChange={(workDetails) => update((current) => ({ ...current, workDetails }))}
         />
-        <LinksSettings embedded />
+        <LinksSettings embedded saveQueue={linksSave} />
         <ChatPreferenceField
           label="Send behavior while busy"
           hint={
             <InfoHint topic="send behavior while busy">
-              Cmd/Ctrl+Enter uses the other action. Steer accepts text only.
+              {alternateBusyShortcutLabel
+                ? `${alternateBusyShortcutLabel} uses the other action. Steer accepts text only.`
+                : "Steer accepts text only."}
             </InfoHint>
           }
-          description="Enter and the Send button use this default while a response runs."
+          description={
+            submitShortcutLabel
+              ? `${submitShortcutLabel} and the Send button use this default while a response runs.`
+              : "The Send button uses this default while a response runs."
+          }
           value={config.busySendBehavior}
           labels={BUSY_SEND_LABELS}
           onChange={(busySendBehavior) => update((current) => ({ ...current, busySendBehavior }))}
@@ -704,6 +752,35 @@ export function AppearanceSettings() {
               ))}
             </SelectContent>
           </Select>
+        </Field>
+        <Field
+          label={
+            <span className="inline-flex items-center gap-2">
+              <span>Chat bubbles</span>
+              <Badge size="compact">Experimental</Badge>
+            </span>
+          }
+          hint={
+            <InfoHint topic="Chat bubbles">
+              Includes a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized
+              outcome pills.
+            </InfoHint>
+          }
+          description="Show one prompt and reply per magnetic card instead of the classic chat stream."
+        >
+          <div ref={chatBubblesRowRef}>
+            <Switch
+              checked={config.chatViewStyle === "cards"}
+              disabled={!hydrated}
+              onCheckedChange={(checked) =>
+                update((current) => ({
+                  ...current,
+                  chatViewStyle: checked ? "cards" : "classic",
+                }))
+              }
+              aria-label="Chat bubbles"
+            />
+          </div>
         </Field>
       </FieldSet>
       <SettingsDisclosure
@@ -743,7 +820,10 @@ export function AppearanceSettings() {
           <Switch
             checked={config.showComposerContextUsage}
             onCheckedChange={(checked) =>
-              update((current) => ({ ...current, showComposerContextUsage: checked }))
+              update((current) => ({
+                ...current,
+                showComposerContextUsage: checked,
+              }))
             }
             aria-label="Show context usage in composer"
           />
@@ -766,7 +846,10 @@ export function AppearanceSettings() {
             <Switch
               checked={usesSystemTitleBar(config.linuxTitleBar, windowChrome)}
               onCheckedChange={(checked) =>
-                update((current) => ({ ...current, linuxTitleBar: checked ? "system" : "aiden" }))
+                update((current) => ({
+                  ...current,
+                  linuxTitleBar: checked ? "system" : "aiden",
+                }))
               }
               aria-label="Use system title bar"
             />

@@ -18,8 +18,11 @@ import {
   capturePreTurnCheckpoint,
   listChatTurnCheckpoints,
   pruneDeletedChatCheckpoints,
+  queryTurnCheckpointDiff,
   rollbackChatTurnCheckpoint,
 } from "./git-turn-checkpoints.js";
+import { createChatImageStore } from "./chat-image-store.js";
+import { createChatStore } from "./chat-store-core.js";
 import type { Workspace } from "../../renderer/shared/ipc-workspace-git-contracts.js";
 import type { Chat } from "./types.js";
 
@@ -427,4 +430,120 @@ test("listChatTurnCheckpoints omits pruned refs and enforces workspace binding",
     "ws-other",
   );
   assert.deepEqual(wrongWorkspace.checkpoints, []);
+});
+
+test("turn checkpoint list, diff, and rollback work on image-bearing chats without hydrating stored images from disk", async (t) => {
+  const repo = await initTempRepo();
+  const chatsDir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-turn-ckpt-store-"));
+  t.after(async () => {
+    await repo.cleanup();
+    await fs.rm(chatsDir, { recursive: true, force: true });
+  });
+
+  const baseImages = createChatImageStore(async () => chatsDir);
+  let imageReads = 0;
+  const countingImages: typeof baseImages = {
+    ...baseImages,
+    async read(sha256, size) {
+      imageReads += 1;
+      return baseImages.read(sha256, size);
+    },
+  };
+  const store = createChatStore(async () => chatsDir, undefined, { images: countingImages });
+  const chat = await store.create({ title: "Image Heavy Checkpoint Chat", workspaceId: "ws-img" });
+
+  // Persist multiple distinct PNG screenshots so chatStore.get() would hydrate them from disk.
+  for (let i = 0; i < 4; i += 1) {
+    const raw = Buffer.alloc(1024, i + 1);
+    raw.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    await store.appendMessage(chat.id, {
+      role: "user",
+      content: `Screenshot ${i}`,
+      attachments: [
+        {
+          id: `img-${i}`,
+          name: `shot-${i}.png`,
+          kind: "image",
+          mimeType: "image/png",
+          size: raw.byteLength,
+          data: raw.toString("base64"),
+        },
+      ],
+    });
+  }
+
+  const pre = await capturePreTurnCheckpoint(repo.dir, chat.id, "turn-img-1");
+  await fs.writeFile(
+    path.join(repo.dir, "README.md"),
+    "# Demo\nupdated with screenshots\n",
+    "utf8",
+  );
+  const summary = await capturePostTurnCheckpointAndPrune(repo.dir, chat.id, "turn-img-1", pre);
+  assert.ok(summary);
+  await store.appendMessage(chat.id, {
+    role: "assistant",
+    content: "Updated README",
+    turnCheckpoint: summary,
+  });
+
+  // Control: chatStore.get() hydrates every stored image from disk.
+  imageReads = 0;
+  const hydrated = await store.get(chat.id);
+  assert.ok(hydrated);
+  assert.equal(imageReads, 4);
+
+  // Hot-path checkpoint operations must succeed identically with zero image reads.
+  imageReads = 0;
+  const listed = await listChatTurnCheckpoints(repo.dir, chat.id, store, "ws-img");
+  assert.equal(listed.isRepo, true);
+  assert.equal(listed.checkpoints.length, 1);
+  assert.equal(listed.checkpoints[0]?.checkpoint.turnId, "turn-img-1");
+  assert.equal(imageReads, 0, "listChatTurnCheckpoints must not hydrate stored images");
+
+  const diff = await queryTurnCheckpointDiff(
+    repo.dir,
+    { chatId: chat.id, turnId: "turn-img-1" },
+    store,
+    undefined,
+    "ws-img",
+  );
+  assert.match(diff.patch, /updated with screenshots/u);
+  assert.equal(imageReads, 0, "queryTurnCheckpointDiff must not hydrate stored images");
+
+  const head = await git(repo.dir, ["rev-parse", "HEAD"]);
+  const workspace: Workspace = {
+    id: "ws-img",
+    name: "Image Workspace",
+    folderPath: repo.dir,
+    permission: "full",
+    createdAt: 1,
+    updatedAt: 1,
+    managedWorktree: {
+      repositoryPath: repo.dir,
+      worktreePath: repo.dir,
+      branch: "main",
+      createdFromHead: head,
+    },
+  };
+  const rolledBack = await rollbackChatTurnCheckpoint(
+    repo.dir,
+    workspace,
+    { chatId: chat.id, turnId: "turn-img-1" },
+    {
+      chatStore: store,
+      safety: {
+        isChatBusy: () => false,
+        listWorkspaces: async () => [workspace],
+        listChats: async () => [],
+        readChat: async () => null,
+        listActiveSubagentRuns: async () => [],
+      },
+    },
+  );
+  assert.equal(rolledBack.ok, true);
+  assert.equal(imageReads, 0, "rollbackChatTurnCheckpoint must not hydrate stored images");
+  assert.equal(
+    await fs.readFile(path.join(repo.dir, "README.md"), "utf8"),
+    "# Demo\ninitial line\n",
+  );
 });

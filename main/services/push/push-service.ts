@@ -53,7 +53,7 @@ export interface PushService {
     lookup: {
       instanceId: string;
       /**
-       * Optional isolation gate (backed by `hostFeedChats()` in production) that
+       * Optional isolation gate (backed by `hostFeedChat()` in production) that
        * filters out Bot chats and chats in hidden/non-Remote workspaces.
        */
       chatAllowed?(chatId: string): Promise<boolean> | boolean;
@@ -98,6 +98,15 @@ export function createPushService(deps: {
       if (!device.capabilities.includes(grant)) return false;
     }
     return device.push.preferences[event.preference] === true;
+  }
+
+  function liveActivityDeviceEligible(device: RegisteredPushDevice): boolean {
+    return (
+      device.push.platform === "ios" &&
+      device.capabilities.includes("push:alerts") &&
+      device.capabilities.includes("chat:read") &&
+      device.capabilities.includes("runs:observe")
+    );
   }
 
   function decodePreviewKey(base64Key: string): Buffer | null {
@@ -240,16 +249,6 @@ export function createPushService(deps: {
             liveActivities.delete(runId);
             return;
           }
-          const previousBeforeAwait = lastRunSummaries.get(runId);
-          if (previousBeforeAwait && snapshot.lastSequence <= previousBeforeAwait.lastSequence) {
-            return;
-          }
-          if (lookup.chatAllowed) {
-            const allowed = await Promise.resolve(lookup.chatAllowed(snapshot.chatId)).catch(
-              () => false,
-            );
-            if (!allowed || disposed) return;
-          }
           const previous = lastRunSummaries.get(runId);
           if (previous && snapshot.lastSequence <= previous.lastSequence) {
             return;
@@ -257,32 +256,71 @@ export function createPushService(deps: {
           lastRunSummaries.set(runId, snapshot);
 
           const liveUpdate = liveActivityPushFor(snapshot, previous, now());
+          const liveTokens = liveUpdate ? liveActivities.get(runId) : undefined;
+          const hasLiveActivityTargets = Boolean(liveTokens && liveTokens.size > 0);
           const baseEvents = eventsForRunChange(snapshot, previous, {
             instanceId: lookup.instanceId,
             chatTitle: () => "Aiden",
             prompt: (id) => promptSnapshots.get(id),
           });
-          if (!liveUpdate && baseEvents.length === 0) return;
+          if (!hasLiveActivityTargets && baseEvents.length === 0) return;
+
+          // Check registered push devices before querying chatAllowed/chatTitle so
+          // hosts with zero eligible push devices never scan chat metadata.
+          let devices: RegisteredPushDevice[];
+          try {
+            devices = await deps.registry.listPushDevices();
+          } catch {
+            deps.onLog?.("push_list_devices_failed");
+            if (liveUpdate?.event === "end") liveActivities.delete(runId);
+            return;
+          }
+          if (disposed) return;
+          if (devices.length === 0) {
+            if (liveUpdate?.event === "end") liveActivities.delete(runId);
+            return;
+          }
+
+          const devicesById = new Map(devices.map((device) => [device.deviceId, device]));
+          const hasEligibleLiveDevice =
+            hasLiveActivityTargets &&
+            [...liveTokens!.keys()].some((deviceId) => {
+              const device = devicesById.get(deviceId);
+              return device !== undefined && liveActivityDeviceEligible(device);
+            });
+          const hasEligibleAlertDevice = baseEvents.some(
+            (event) =>
+              !dedupeKeys.has(event.dedupeKey) &&
+              devices.some((device) => deviceEligible(device, event)),
+          );
+          if (!hasEligibleLiveDevice && !hasEligibleAlertDevice) {
+            if (liveUpdate?.event === "end") liveActivities.delete(runId);
+            return;
+          }
+
+          if (lookup.chatAllowed) {
+            const allowed = await Promise.resolve(lookup.chatAllowed(snapshot.chatId)).catch(
+              () => false,
+            );
+            if (!allowed || disposed) {
+              if (liveUpdate?.event === "end") liveActivities.delete(runId);
+              return;
+            }
+          }
 
           const suppressedTerminalDevices = new Set<string>();
 
           if (liveUpdate) {
             const tokens = liveActivities.get(runId);
             if (tokens && tokens.size > 0) {
-              const devices = await Promise.resolve(deps.registry.listPushDevices()).catch(
-                () => [],
-              );
-              const byId = new Map(devices.map((device) => [device.deviceId, device]));
+              const currentDevices = lookup.chatAllowed
+                ? await Promise.resolve(deps.registry.listPushDevices()).catch(() => [])
+                : devices;
+              const byId = new Map(currentDevices.map((device) => [device.deviceId, device]));
               await Promise.all(
                 [...tokens.entries()].map(async ([deviceId, token]) => {
                   const device = byId.get(deviceId);
-                  if (
-                    !device ||
-                    device.push.platform !== "ios" ||
-                    !device.capabilities.includes("push:alerts") ||
-                    !device.capabilities.includes("chat:read") ||
-                    !device.capabilities.includes("runs:observe")
-                  ) {
+                  if (!device || !liveActivityDeviceEligible(device)) {
                     return;
                   }
                   const alertAllowed =

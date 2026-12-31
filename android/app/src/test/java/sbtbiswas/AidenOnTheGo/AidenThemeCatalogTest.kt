@@ -104,8 +104,8 @@ class AidenThemeCatalogTest {
 
     @Test
     fun testSharedPresetPalettesMatchElectronFixture() {
-        // Android keeps its own Aiden palette (see testAndroidVisualFoundationContract);
-        // every other preset must match the shared desktop/iOS fixture exactly.
+        // Aiden's accent is the iOS neutral ink (see AidenAppearanceParityTest); the shared
+        // fixture carries the desktop blue accent, so only the other nine presets compare here.
         val fixtureFile = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "protocol/aiden-appearance-v1.json") }
             .first { it.isFile }
@@ -185,10 +185,12 @@ class AidenThemeCatalogTest {
         val light = AidenThemeCatalog.palette(AidenThemePresetID.AIDEN, false)
         val dark = AidenThemeCatalog.palette(AidenThemePresetID.AIDEN, true)
 
-        assertEquals("#FBFBFA", light.canvasHex)
-        assertEquals("#181817", light.foregroundHex)
-        assertEquals("#111110", dark.canvasHex)
-        assertEquals("#F5F5F3", dark.foregroundHex)
+        assertEquals("#F6F7F9", light.canvasHex)
+        assertEquals("#3D3F41", light.foregroundHex)
+        assertEquals("#1F2228", light.accentHex)
+        assertEquals("#181B21", dark.canvasHex)
+        assertEquals("#D1D4DA", dark.foregroundHex)
+        assertEquals("#E4E7EC", dark.accentHex)
 
         assertTrue(AidenUi.MinimumTouchTarget >= 48.dp)
         assertEquals(20.dp, AidenUi.ScreenGutter)

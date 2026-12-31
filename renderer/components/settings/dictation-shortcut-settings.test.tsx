@@ -70,12 +70,11 @@ async function mount(
 const behavior = () => screen.queryByRole("combobox", { name: "Dictation shortcut behavior" });
 
 async function openCaptureOptions() {
-  const summary = await screen.findByText(/^Silence stop (?:on|off) · Sounds (?:on|off)$/u);
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  fireEvent.click(summary);
-  assert.equal(details.open, true);
-  return details;
+  await screen.findByText(/^Silence stop (?:on|off) · Sounds (?:on|off)$/u);
+  const trigger = screen.getByRole("button", { name: /^Capture options/u });
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  return trigger;
 }
 
 test("a desktop with one behavior states it as a plain row with nothing to choose", async () => {
@@ -300,18 +299,19 @@ test("choosing Super+V saves super-v and describes Omarchy universal paste", asy
 
 test("Capture options folds Stop after silence and Play sounds behind a live summary while cleanup stays visible", async () => {
   await mount({}, { dictationCleanup: true });
-  const summary = await screen.findByText("Silence stop off · Sounds off");
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.open, false);
+  await screen.findByText("Silence stop off · Sounds off");
+  const trigger = screen.getByRole("button", { name: /^Capture options/u });
+  const disclosure = trigger.closest("[data-state]") as HTMLElement | null;
+  assert.ok(disclosure);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
   const cleanupSwitch = screen.getByRole("switch", { name: "Clean up transcript" });
-  assert.equal(details.contains(cleanupSwitch), false);
+  assert.equal(disclosure.contains(cleanupSwitch), false);
   screen.getByText(/Sends the transcript to your chat model first/u);
 
-  fireEvent.click(summary);
-  assert.equal(details.open, true);
-  assert.equal(details.contains(cleanupSwitch), false);
+  fireEvent.click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(disclosure.contains(cleanupSwitch), false);
   fireEvent.click(screen.getByRole("switch", { name: "Stop after silence" }));
   await screen.findByText("Silence stop on · Sounds off");
   fireEvent.click(screen.getByRole("switch", { name: "Play sounds" }));

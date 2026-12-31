@@ -36,6 +36,14 @@ export interface FakeOAuthServerOptions {
   rejectRegistration?: (
     metadata: Record<string, unknown>,
   ) => { status: number; body: unknown } | undefined;
+  /** Path suffix for the advertised authorization server URL (e.g. `"/organizations/v2.0"`). */
+  authorizationServerPath?: string;
+  /** Override `issuer` in authorization server metadata (receives `base`). */
+  metadataIssuer?: (base: string) => string;
+  /** Override `iss` returned on `/authorize` callbacks (receives `base`). */
+  callbackIssuer?: (base: string) => string;
+  /** Advertise `authorization_response_iss_parameter_supported: true` in metadata. */
+  issuerParameterSupported?: boolean;
 }
 
 export interface FakeTokenRequest {
@@ -123,7 +131,7 @@ export async function startFakeOAuthServer(options: FakeOAuthServerOptions = {})
 
   const prm = () => ({
     resource: `${base}/mcp`,
-    authorization_servers: [base],
+    authorization_servers: [`${base}${options.authorizationServerPath ?? ""}`],
     ...(options.scopesSupported ? { scopes_supported: options.scopesSupported } : {}),
   });
 
@@ -289,7 +297,7 @@ export async function startFakeOAuthServer(options: FakeOAuthServerOptions = {})
       if (url.pathname === "/moved/oauth-protected-resource") return json(res, 200, prm());
       if (url.pathname.startsWith("/.well-known/oauth-authorization-server")) {
         return json(res, 200, {
-          issuer: base,
+          issuer: options.metadataIssuer ? options.metadataIssuer(base) : base,
           authorization_endpoint: `${base}/authorize`,
           token_endpoint: `${base}/token`,
           ...(options.registration === false ? {} : { registration_endpoint: `${base}/register` }),
@@ -297,6 +305,9 @@ export async function startFakeOAuthServer(options: FakeOAuthServerOptions = {})
           grant_types_supported: ["authorization_code", "refresh_token"],
           code_challenge_methods_supported: ["S256"],
           token_endpoint_auth_methods_supported: options.authMethods ?? ["none"],
+          ...(options.issuerParameterSupported
+            ? { authorization_response_iss_parameter_supported: true }
+            : {}),
           ...(options.cimdClientId ? { client_id_metadata_document_supported: true } : {}),
         });
       }
@@ -339,6 +350,9 @@ export async function startFakeOAuthServer(options: FakeOAuthServerOptions = {})
         }
         const callback = new URL(redirectUri);
         callback.searchParams.set("state", url.searchParams.get("state") ?? "");
+        if (options.callbackIssuer) {
+          callback.searchParams.set("iss", options.callbackIssuer(base));
+        }
         if (options.denyAuthorization) {
           callback.searchParams.set("error", options.denyAuthorization.error);
           if (options.denyAuthorization.description)

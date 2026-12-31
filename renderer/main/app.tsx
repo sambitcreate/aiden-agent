@@ -8,9 +8,13 @@ import { Toaster, toast } from "../components/ui-toast";
 import { seedInitialOnboardingNeeded } from "../components/onboarding-gate";
 import { initLogging } from "../lib/ui-utils";
 import { installRendererDiagnostics, reportRendererDiagnostic } from "../lib/dev-log";
-import { markChatRecentlyPromoted, subscribeCodexProviderState } from "../lib/queries";
+import {
+  hydrateBootstrapInitialChat,
+  queryKeys,
+  subscribeCodexProviderState,
+} from "../lib/queries";
 import { migrateGoogleProviderPreferences } from "../lib/google-provider-migration";
-import { appApi, providersApi, unwrapChatReadResponse, type AppInfo } from "../lib/ipc";
+import { appApi, providersApi, type AppInfo } from "../lib/ipc";
 import { shouldShowOnboarding } from "../lib/onboarding-state";
 import { startProviderCatalogRevalidation } from "../lib/provider-catalog-revalidation";
 import { appendReconciliationRequired } from "../lib/append-reconciliation";
@@ -22,7 +26,6 @@ const DesignAppProblemToasts = React.lazy(() =>
   import("../design/design-app-consent").then((m) => ({ default: m.DesignAppProblemToasts })),
 );
 import type { Provider } from "../lib/types";
-import { queryKeys } from "../lib/queries";
 import {
   AppCapabilitiesProvider,
   DISABLED_APP_CAPABILITIES,
@@ -146,29 +149,23 @@ export async function startApp(startup: StartupReads): Promise<void> {
         nativeTheme: bootstrap.nativeTheme,
       });
 
-      if (
-        !bootstrap.onboardingNeeded &&
-        !appendReconciliationRequired() &&
-        bootstrap.initialChat?.chat
-      ) {
-        const initialChat = unwrapChatReadResponse(
-          bootstrap.initialChat,
-          bootstrap.initialChat.chat.id,
-        );
-        if (initialChat) {
-          queryClient.setQueryData(queryKeys.chat(initialChat.id), initialChat);
-          markChatRecentlyPromoted(initialChat.id);
-          if (router.history.location.pathname === "/") {
-            // Replace history + preload before RouterProvider mounts; calling
-            // router.navigate() pre-mount deadlocks waiting on Transitioner's
-            // history subscription.
-            const target = router.buildLocation({
-              to: "/chat/$chatId",
-              params: { chatId: initialChat.id },
-            });
-            router.history.replace(target.href);
-            await router.load().catch(() => undefined);
-          }
+      if (!bootstrap.onboardingNeeded && !appendReconciliationRequired() && bootstrap.initialChat) {
+        let initialChat = null;
+        try {
+          initialChat = hydrateBootstrapInitialChat(queryClient, bootstrap.initialChat);
+        } catch {
+          // Malformed initialChat payload degrades cleanly to on-demand `chats:getWindow`.
+        }
+        if (initialChat && router.history.location.pathname === "/") {
+          // Replace history + preload before RouterProvider mounts; calling
+          // router.navigate() pre-mount deadlocks waiting on Transitioner's
+          // history subscription.
+          const target = router.buildLocation({
+            to: "/chat/$chatId",
+            params: { chatId: initialChat.id },
+          });
+          router.history.replace(target.href);
+          await router.load().catch(() => undefined);
         }
       }
     } catch {

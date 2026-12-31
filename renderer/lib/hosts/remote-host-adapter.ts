@@ -67,7 +67,8 @@ export type PeerHostTransport = Pick<
 export { hostControlRefusal, remoteHostCapabilities } from "./remote-host-capabilities";
 import { hostControlRefusal, remoteHostCapabilities } from "./remote-host-capabilities";
 
-export const DEFAULT_WINDOW_LIMIT = 50;
+export { DEFAULT_WINDOW_LIMIT } from "../chat-window";
+import { DEFAULT_WINDOW_LIMIT } from "../chat-window";
 
 const OUTCOME_UNKNOWN_MESSAGE =
   "The connection to that computer changed before it answered. It may or may not have applied this change.";

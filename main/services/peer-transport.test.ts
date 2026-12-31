@@ -16,6 +16,8 @@ import {
   parsePeerErrorEnvelope,
   peerStatusError,
   peerConnectionFailure,
+  peerTlsOptions,
+  validatePeerTrust,
 } from "./peer-transport.js";
 import { PeerGetEtagCache } from "./peer-get-etag-cache.js";
 import {
@@ -1436,4 +1438,362 @@ test("truncated error, JSON, and SSE responses settle immediately with transport
   assert.ok(sseError instanceof PeerTransportError);
   assert.equal(sseError.code, "unavailable");
   assert.deepEqual(frames, ["data: partial"]);
+});
+
+/** Reference byte-by-byte oracle matching the original PeerEventFrames state machine. */
+function runReferenceByteByByteSse(chunks: readonly Buffer[]): {
+  frames: string[];
+  boundaries: number;
+  error?: string;
+} {
+  const MAX_FRAME = 1_048_576;
+  const buffer = Buffer.allocUnsafe(MAX_FRAME + 4);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let length = 0;
+  let previousLf = false;
+  let betweenCr = false;
+  let total = 0;
+  let frameCount = 0;
+  const frames: string[] = [];
+  let boundaries = 0;
+  try {
+    for (const chunk of chunks) {
+      for (const byte of chunk) {
+        if (++total > 16 * MAX_FRAME) throw new Error("Stream byte budget exceeded.");
+        if (length >= buffer.length) throw new Error("Frame too large.");
+        buffer[length++] = byte;
+        if (byte === 10 && previousLf) {
+          if (++frameCount > 16_384) throw new Error("Stream frame budget exceeded.");
+          const raw = buffer.subarray(0, length);
+          const frame = decoder.decode(raw).replace(/\r?\n\r?\n$/u, "");
+          if (Buffer.byteLength(frame) > MAX_FRAME) throw new Error("Frame too large.");
+          length = 0;
+          previousLf = false;
+          betweenCr = false;
+          boundaries += 1;
+          const lines = frame.split(/\r?\n/u);
+          if (frame && !lines.every((line) => line.startsWith(":"))) {
+            frames.push(frame);
+            if (lines.some((line) => line.startsWith("id:"))) {
+              total = 0;
+              frameCount = 0;
+            }
+          }
+        } else if (byte === 10) {
+          previousLf = true;
+          betweenCr = false;
+        } else if (byte === 13 && previousLf && !betweenCr) {
+          betweenCr = true;
+        } else {
+          previousLf = false;
+          betweenCr = false;
+        }
+      }
+    }
+    if (length) throw new Error("Incomplete SSE frame.");
+    return { frames, boundaries };
+  } catch (error) {
+    return {
+      frames,
+      boundaries,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function runPeerEventFrames(chunks: readonly Buffer[]): {
+  frames: string[];
+  boundaries: number;
+  error?: string;
+} {
+  const parser = new PeerEventFrames();
+  const frames: string[] = [];
+  let boundaries = 0;
+  try {
+    for (const chunk of chunks) {
+      parser.push(
+        chunk,
+        (frame) => frames.push(frame),
+        () => {
+          boundaries += 1;
+        },
+      );
+    }
+    parser.end();
+    return { frames, boundaries };
+  } catch (error) {
+    return {
+      frames,
+      boundaries,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+test("PeerEventFrames matches reference byte-by-byte parser across all delimiter shapes and chunk splits", () => {
+  const corpus = Buffer.concat([
+    Buffer.from("\n\n", "utf8"), // empty LF frame
+    Buffer.from("\r\n\r\n", "utf8"), // empty CRLF frame
+    Buffer.from(": keepalive\n\n", "utf8"), // comment-only LF
+    Buffer.from(": c1\r\n: c2\r\n\r\n", "utf8"), // multi-line comment CRLF
+    Buffer.from(":id: fake-comment\n\n", "utf8"), // comment starting with :id:
+    Buffer.from("id: e1:1\nevent: delta\ndata: hello\n\n", "utf8"), // standard LF
+    Buffer.from("id: e1:2\r\nevent: delta\r\ndata: world ☃🚀\r\n\r\n", "utf8"), // CRLF + multibyte UTF-8
+    Buffer.from("data: mixed-lf-crlf\n\r\n", "utf8"), // \n\r\n boundary
+    Buffer.from("data: mixed-crlf-lf\r\n\n", "utf8"), // \r\n\n boundary
+    Buffer.from("data: double-cr-in-body\n\r\r\ndata: still-same-frame\n\n", "utf8"), // \n\r\r\n is NOT a boundary
+    Buffer.from("data: trailing-cr\r\r\n\r\n", "utf8"), // extra CR before \r\n\r\n
+    Buffer.from(": leading-comment\ndata: after-comment\nid: e1:3\n\n", "utf8"), // id on last line
+    Buffer.from(": bare-cr\r: still-comment\n\n", "utf8"), // bare CR inside comment line
+    Buffer.from([0xef, 0xbb, 0xbf]), // UTF-8 BOM before a frame
+    Buffer.from("data: after-bom\r\n\r\n", "utf8"),
+    Buffer.from([0xef, 0xbb, 0xbf, 0x0a, 0x0a]), // BOM-only empty frame
+  ]);
+
+  // Fixed chunk sizes including 1, 2, 3, 7, 13, 64, 1024, and full buffer.
+  for (const size of [1, 2, 3, 7, 13, 64, 1024, corpus.length]) {
+    const chunks: Buffer[] = [];
+    for (let i = 0; i < corpus.length; i += size) {
+      chunks.push(corpus.subarray(i, Math.min(corpus.length, i + size)));
+    }
+    assert.deepEqual(
+      runPeerEventFrames(chunks),
+      runReferenceByteByByteSse(chunks),
+      `fixed chunk size ${size}`,
+    );
+  }
+
+  // Deterministic seeded pseudo-random splits (including empty chunks and 1-byte boundaries).
+  let seed = 0x5eed1234;
+  const nextInt = (max: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % max;
+  };
+  for (let trial = 0; trial < 40; trial += 1) {
+    const chunks: Buffer[] = [];
+    let offset = 0;
+    while (offset < corpus.length) {
+      const step = nextInt(17); // 0..16 bytes (includes 0-byte chunks)
+      chunks.push(corpus.subarray(offset, Math.min(corpus.length, offset + step)));
+      offset += step;
+    }
+    assert.deepEqual(
+      runPeerEventFrames(chunks),
+      runReferenceByteByByteSse(chunks),
+      `random split trial ${trial}`,
+    );
+  }
+
+  // Truncated / malformed streams must match reference errors and prior delivered frames.
+  const truncatedCases: Buffer[][] = [
+    [Buffer.from("data: complete\n\ndata: cut-off")],
+    [Buffer.from("data: complete\n\n\n")],
+    [Buffer.from("data: complete\n\n\n\r")],
+    [Buffer.from("data: ok\n\n"), Buffer.from([0xff, 0xfe, 0x0a, 0x0a])],
+  ];
+  for (const chunks of truncatedCases) {
+    assert.deepEqual(runPeerEventFrames(chunks), runReferenceByteByByteSse(chunks));
+  }
+});
+
+test("PeerEventFrames enforces exact frame/byte/frame-count budgets and survives 8+ MiB bursts", () => {
+  const MAX_FRAME = 1_048_576;
+
+  // Exact MAX_FRAME_BYTES frame with 4-byte CRLF boundary succeeds.
+  {
+    const parser = new PeerEventFrames();
+    const body = "d".repeat(MAX_FRAME);
+    const received: string[] = [];
+    parser.push(
+      Buffer.from(`${body}\r\n\r\n`, "utf8"),
+      (frame) => received.push(frame),
+      () => {},
+    );
+    parser.end();
+    assert.equal(received.length, 1);
+    assert.equal(received[0]!.length, MAX_FRAME);
+  }
+
+  // MAX_FRAME_BYTES + 1 with 2-byte LF boundary fits in buffer (MAX_FRAME + 3 <= MAX_FRAME + 4)
+  // but must be rejected after stripping the boundary.
+  {
+    const parser = new PeerEventFrames();
+    assert.throws(
+      () =>
+        parser.push(
+          Buffer.from(`${"d".repeat(MAX_FRAME + 1)}\n\n`, "utf8"),
+          () => {},
+          () => {},
+        ),
+      /Frame too large\./u,
+    );
+  }
+
+  // BOM-prefixed frame whose decoded UTF-8 byte length is <= MAX_FRAME_BYTES succeeds.
+  {
+    const parser = new PeerEventFrames();
+    const payload = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from("d".repeat(MAX_FRAME - 1), "utf8"),
+      Buffer.from("\n\n", "utf8"),
+    ]);
+    const received: string[] = [];
+    parser.push(
+      payload,
+      (frame) => received.push(frame),
+      () => {},
+    );
+    parser.end();
+    assert.equal(received.length, 1);
+    assert.equal(received[0]!.length, MAX_FRAME - 1);
+  }
+
+  // Oversized frame attack without any newline rejects before allocating/overflowing.
+  {
+    const parser = new PeerEventFrames();
+    assert.throws(
+      () =>
+        parser.push(
+          Buffer.alloc(MAX_FRAME + 64, 0x61),
+          () => {},
+          () => {},
+        ),
+      /Frame too large\./u,
+    );
+  }
+
+  // Error precedence: when total byte budget is exhausted before frame buffer limit, report byte budget.
+  {
+    const parser = new PeerEventFrames();
+    const chunk = Buffer.from(`data: ${"x".repeat(MAX_FRAME - 10)}\n\n`, "utf8");
+    for (let i = 0; i < 16; i += 1) {
+      parser.push(
+        chunk,
+        () => {},
+        () => {},
+      );
+    }
+    assert.throws(
+      () =>
+        parser.push(
+          Buffer.alloc(MAX_FRAME + 64, 0x62),
+          () => {},
+          () => {},
+        ),
+      /Stream byte budget exceeded\./u,
+    );
+  }
+
+  // Bad condition: 8+ MiB SSE snapshot burst (4,200 frames in 16 KiB chunks) with rolling id reset.
+  {
+    const frames: string[] = [];
+    const text = "x".repeat(2000);
+    for (let i = 0; i < 4200; i += 1) {
+      frames.push(`id: ep1:${i + 1}\nevent: delta\ndata: {"i":${i},"text":"${text}"}\n\n`);
+    }
+    const burst = Buffer.from(frames.join(""), "utf8");
+    assert.ok(burst.length > 8 * 1024 * 1024, "burst exceeds 8 MiB");
+    const parser = new PeerEventFrames();
+    let delivered = 0;
+    let boundaries = 0;
+    let lastFrame = "";
+    for (let offset = 0; offset < burst.length; offset += 16 * 1024) {
+      parser.push(
+        burst.subarray(offset, Math.min(burst.length, offset + 16 * 1024)),
+        (frame) => {
+          delivered += 1;
+          lastFrame = frame;
+        },
+        () => {
+          boundaries += 1;
+        },
+      );
+    }
+    parser.end();
+    assert.equal(delivered, 4200);
+    assert.equal(boundaries, 4200);
+    assert.ok(lastFrame.startsWith("id: ep1:4200\n"));
+  }
+});
+
+test("PeerTransport precomputes private CA TLS options once and keeps pinning checks identical", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-tls-cache-"));
+  const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+  const server = https.createServer(
+    { key: identity.privateKey, cert: identity.certificateChain },
+    (_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end('{"ok":true}');
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const caDerBase64 = new X509Certificate(identity.caCertificate).raw.toString("base64");
+  const leafDerBase64 = new X509Certificate(identity.certificateChain).raw.toString("base64");
+  const trust = {
+    endpoint: `https://127.0.0.1:${address.port}/api/aiden/v1`,
+    serverSpkiSha256: identity.serverSpkiSha256,
+    caCertificateDerBase64: caDerBase64,
+  };
+
+  // Non-CA leaf certificates are still rejected by validatePeerTrust even if peerTlsOptions was called.
+  const leafOptions = peerTlsOptions({ ...trust, caCertificateDerBase64: leafDerBase64 });
+  assert.ok(leafOptions.ca?.includes("BEGIN CERTIFICATE"));
+  assert.throws(
+    () => validatePeerTrust({ ...trust, caCertificateDerBase64: leafDerBase64 }),
+    /must be a CA/u,
+  );
+
+  // Repeated peerTlsOptions calls return identical CA PEM and validate SPKI pins.
+  const tlsA = peerTlsOptions(trust);
+  const tlsB = peerTlsOptions(trust);
+  assert.equal(tlsA.ca, tlsB.ca);
+
+  const observedTls: Array<{ ca: unknown; checkServerIdentity: unknown }> = [];
+  const originalRequest = https.request;
+  t.mock.method(https, "request", ((...args: unknown[]) => {
+    const opts = args[1] as { ca?: unknown; checkServerIdentity?: unknown } | undefined;
+    observedTls.push({
+      ca: opts?.ca,
+      checkServerIdentity: opts?.checkServerIdentity,
+    });
+    return (originalRequest as (...params: unknown[]) => ReturnType<typeof https.request>)(...args);
+  }) as typeof https.request);
+
+  const client = new PeerTransport(trust);
+  for (let i = 0; i < 5; i += 1) {
+    assert.deepEqual(await client.json({ path: "/ping" }), { ok: true });
+  }
+  assert.equal(observedTls.length, 5);
+  for (let i = 1; i < observedTls.length; i += 1) {
+    assert.equal(
+      observedTls[i]!.ca,
+      observedTls[0]!.ca,
+      "private CA PEM is precomputed once on PeerTransport",
+    );
+    assert.equal(
+      observedTls[i]!.checkServerIdentity,
+      observedTls[0]!.checkServerIdentity,
+      "checkServerIdentity callback is precomputed once on PeerTransport",
+    );
+  }
+
+  // Wrong SPKI pin is still rejected with TLS identity_changed.
+  await assert.rejects(
+    new PeerTransport({
+      ...trust,
+      serverSpkiSha256: `sha256/${Buffer.alloc(32).toString("base64")}`,
+    }).json({ path: "/ping" }),
+    (error: unknown) =>
+      error instanceof PeerTransportError &&
+      error.code === "identity_changed" &&
+      error.identitySource === "tls",
+  );
 });

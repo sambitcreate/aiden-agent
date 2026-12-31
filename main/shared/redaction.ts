@@ -26,7 +26,6 @@ const AUTHORIZATION_SCHEME_VALUE =
 const GOOGLE_OAUTH_TOKEN =
   /(?<![A-Za-z0-9])(?:ya29\.[A-Za-z0-9._-]{4,}|1\/\/[A-Za-z0-9._-]{20,})/gu;
 
-const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/giu;
 const URL_SECRET_QUERY =
   /([?&](?:access_token|auth|client_id|code|code_challenge|code_verifier|key|password|private_token|signature|state|token)=)[^&\s"'<>]+/giu;
 
@@ -340,11 +339,92 @@ export interface RedactTextOptions {
   includeRegisteredSecrets?: boolean;
 }
 
+function isUrlSchemeLetter(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 0x017f || code === 0x212a
+  );
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    isUrlSchemeLetter(code) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 /* + */ ||
+    code === 45 /* - */ ||
+    code === 46 /* . */
+  );
+}
+
+function isUrlUserinfoStopChar(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return (
+    code === 47 /* / */ ||
+    code === 64 /* @ */ ||
+    code === 32 /* ' ' */ ||
+    (code >= 9 && code <= 13) /* \t \n \v \f \r */ ||
+    (code >= 0x00a0 && /\s/u.test(text[index]!))
+  );
+}
+
+/**
+ * Linear-time replacement for `/([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/giu`.
+ *
+ * Avoids O(N^2) regex backtracking when scanning long runs of scheme-valid
+ * characters (base64, hex hashes, minified JS/JSON) that do not contain `://`.
+ */
+function redactUrlUserinfo(text: string, placeholder: string): string {
+  if (!text.includes("://") || !text.includes("@")) return text;
+  let output = "";
+  let lastEmit = 0;
+  let searchFrom = 0;
+
+  while (searchFrom < text.length) {
+    const sep = text.indexOf("://", searchFrom);
+    if (sep === -1) break;
+
+    // Confirm an `[a-z]` (case-folded under `/iu`) precedes `://` within a
+    // contiguous `[a-z0-9+.-]*` run starting at or after `lastEmit`.
+    let hasSchemeLetter = false;
+    for (let pos = sep - 1; pos >= lastEmit; pos -= 1) {
+      const code = text.charCodeAt(pos);
+      if (!isUrlSchemeChar(code)) break;
+      if (isUrlSchemeLetter(code)) {
+        hasSchemeLetter = true;
+        break;
+      }
+    }
+
+    if (hasSchemeLetter) {
+      const userinfoStart = sep + 3;
+      let cursor = userinfoStart;
+      while (cursor < text.length && !isUrlUserinfoStopChar(text, cursor)) {
+        cursor += 1;
+      }
+      if (cursor > userinfoStart && cursor < text.length && text.charCodeAt(cursor) === 64) {
+        output += `${text.slice(lastEmit, userinfoStart)}${placeholder}@`;
+        lastEmit = cursor + 1;
+        searchFrom = cursor + 1;
+        continue;
+      }
+    }
+
+    searchFrom = sep + 3;
+  }
+
+  return lastEmit === 0 ? text : output + text.slice(lastEmit);
+}
+
 /** Mask URL userinfo and secret-bearing query values, keeping the URL shape. */
 export function redactUrlCredentials(text: string, placeholder = "***"): string {
-  return text
-    .replace(URL_USERINFO, (_match, scheme: string) => `${scheme}${placeholder}@`)
-    .replace(URL_SECRET_QUERY, (_match, prefix: string) => `${prefix}${placeholder}`);
+  if (!text) return text;
+  let output = redactUrlUserinfo(text, placeholder);
+  if (output.includes("=") && (output.includes("?") || output.includes("&"))) {
+    output = output.replace(
+      URL_SECRET_QUERY,
+      (_match, prefix: string) => `${prefix}${placeholder}`,
+    );
+  }
+  return output;
 }
 
 /**

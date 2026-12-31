@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import test from "node:test";
 import type { BotDefinition } from "../../renderer/shared/bots.js";
 import type { BotCustomSelection } from "../../renderer/shared/bot-capabilities.js";
@@ -34,6 +37,8 @@ import {
 } from "./bot-runtime-authority.js";
 import type { BotManagedWorkspaceResolution } from "./bot-managed-workspace-core.js";
 import { modelBindingAfterAdmissionFailure, runBotHealthChecks } from "./bot-health/checks.js";
+import { createChatImageStore } from "./chat-image-store.js";
+import { createChatStore } from "./chat-store-core.js";
 import type { Chat } from "./types.js";
 
 const fp = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -481,6 +486,7 @@ function fixture(
     ...(input.noticeRequiredMessage ? { noticeRequiredMessage: input.noticeRequiredMessage } : {}),
   };
   return {
+    deps,
     resolver: createBotRuntimeAuthorityResolver(deps),
     setSnapshot(value: BotCapabilityCatalogSnapshot) {
       currentSnapshot = value;
@@ -1062,4 +1068,74 @@ test("the exact authority has no catalog, stored binding, notice, or display-lab
   ]) {
     assert.equal(serialized.includes(forbidden), false, forbidden);
   }
+});
+
+test("Bot runtime authority admission and per-effect revalidation do not hydrate stored images from disk", async (t) => {
+  const chatsDir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-auth-img-"));
+  t.after(() => fs.rm(chatsDir, { recursive: true, force: true }));
+
+  const baseImages = createChatImageStore(async () => chatsDir);
+  let imageReads = 0;
+  const countingImages: typeof baseImages = {
+    ...baseImages,
+    async read(sha256, size) {
+      imageReads += 1;
+      return baseImages.read(sha256, size);
+    },
+  };
+  const realChatStore = createChatStore(async () => chatsDir, undefined, {
+    images: countingImages,
+  });
+  await realChatStore.create({
+    id: "chat-a",
+    title: "Bot Chat With Screenshots",
+    botId: "bot-a",
+    workspaceId: workspace().workspaceId,
+    providerId: "provider-a",
+    model: "model-a",
+  });
+  for (let i = 0; i < 4; i += 1) {
+    const raw = Buffer.alloc(1024, i + 10);
+    raw.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    await realChatStore.appendMessage("chat-a", {
+      role: "user",
+      content: `Bot screenshot ${i}`,
+      attachments: [
+        {
+          id: `bot-img-${i}`,
+          name: `bot-${i}.png`,
+          kind: "image",
+          mimeType: "image/png",
+          size: raw.byteLength,
+          data: raw.toString("base64"),
+        },
+      ],
+    });
+  }
+
+  // Control: chatStore.get() hydrates every stored image from disk.
+  imageReads = 0;
+  assert.ok(await realChatStore.get("chat-a"));
+  assert.equal(imageReads, 4);
+
+  const app = fixture();
+  const resolver = createBotRuntimeAuthorityResolver({
+    ...app.deps,
+    chatStore: realChatStore,
+  });
+
+  // Admission and repeated effect revalidation must read metadata only, with zero image reads.
+  imageReads = 0;
+  const admitted = await resolver.admit({
+    audienceId: "device-a",
+    botId: "bot-a",
+    chatId: "chat-a",
+  });
+  await admitted.revalidateBeforeEffect();
+  await admitted.revalidateBeforeEffect();
+  admitted.release();
+
+  assert.equal(admitted.authority.botId, "bot-a");
+  assert.equal(admitted.authority.chatId, "chat-a");
+  assert.equal(imageReads, 0, "admit and revalidateBeforeEffect must not hydrate stored images");
 });

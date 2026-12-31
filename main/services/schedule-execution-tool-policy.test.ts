@@ -123,6 +123,7 @@ async function executionHarness(
       : {
           chatStore: {
             get: async (id: string) => extra.chats?.[id] ?? chat,
+            getMeta: async (id: string) => extra.chats?.[id] ?? chat,
             appendMessage: async (
               chatId: string,
               message: (typeof appended)[number]["message"],

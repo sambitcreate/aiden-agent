@@ -37,6 +37,7 @@ export function SelectTrigger({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...props
 }: React.ComponentPropsWithRef<typeof SelectPrimitive.Trigger> & { size?: "small" }) {
   const fieldProps = useFieldControl({
@@ -44,6 +45,7 @@ export function SelectTrigger({
     "aria-label": ariaLabel,
     "aria-labelledby": ariaLabelledBy,
     "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
   });
   return (
     <SelectPrimitive.Trigger
@@ -58,6 +60,7 @@ export function SelectTrigger({
       aria-label={ariaLabel}
       aria-labelledby={fieldProps["aria-labelledby"]}
       aria-describedby={fieldProps["aria-describedby"]}
+      aria-invalid={fieldProps["aria-invalid"]}
     >
       {children}
       <SelectPrimitive.Icon className="shrink-0">
@@ -125,6 +128,7 @@ export function Switch({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...props
 }: React.ComponentPropsWithRef<typeof SwitchPrimitive.Root>) {
   const fieldProps = useFieldControl({
@@ -132,6 +136,7 @@ export function Switch({
     "aria-label": ariaLabel,
     "aria-labelledby": ariaLabelledBy,
     "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
   });
   return (
     <SwitchPrimitive.Root
@@ -145,6 +150,7 @@ export function Switch({
       aria-label={ariaLabel}
       aria-labelledby={fieldProps["aria-labelledby"]}
       aria-describedby={fieldProps["aria-describedby"]}
+      aria-invalid={fieldProps["aria-invalid"]}
     >
       {/* check-aiden-rules: allow no-raw-color-literal the off thumb stays white in every theme, like the system switch; bg-popover vanished on the Dark track */}
       <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-pill bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />

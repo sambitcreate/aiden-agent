@@ -250,3 +250,21 @@ test("CommandOutputRedactor scales linearly on 60 KB carriage-return and single-
     `expected linear scaling on 60 KB single-line stream (8 KB: ${single8kMs.toFixed(1)} ms, 60 KB: ${single60kMs.toFixed(1)} ms)`,
   );
 });
+
+test("CommandOutputRedactor streams 512 KB dense base64 single-line output in linear time", () => {
+  const denseLine = `const url="https://alice:secret@example.com/api",bundle="${"abcdef0123456789".repeat(32_000)}";\n`;
+  const chunks: string[] = [];
+  for (let i = 0; i < denseLine.length; i += 4096) {
+    chunks.push(denseLine.slice(i, i + 4096));
+  }
+  const start = performance.now();
+  const output = runStream(chunks);
+  const elapsedMs = performance.now() - start;
+  assert.equal(output.includes("alice:secret"), false);
+  assert.ok(output.includes("https://***@example.com/api"));
+  assert.equal(output.length, denseLine.length - "alice:secret".length + "***".length);
+  assert.ok(
+    elapsedMs < 500,
+    `expected 512 KB dense single-line stream to complete rapidly (< 500 ms), took ${elapsedMs.toFixed(1)} ms`,
+  );
+});

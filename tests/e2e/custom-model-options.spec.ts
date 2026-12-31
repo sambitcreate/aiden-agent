@@ -32,17 +32,17 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   const dialog = page.getByRole("dialog", {
     name: "Configure LM Studio (local)",
   });
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
-  await dialog.locator("summary").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
+  await dialog.getByRole("button").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
   const vision = dialog.getByRole("switch", {
     name: `${E2E_MODEL_ID}: Vision`,
     exact: true,
@@ -76,11 +76,11 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   await expect(dialog).toBeHidden();
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
-  await dialog.locator("summary").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
+  await dialog.getByRole("button").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
   await expect(vision).toHaveAttribute("data-state", "unchecked");
   await expect(
     dialog.getByRole("spinbutton", {
@@ -107,7 +107,7 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   ).toHaveAttribute("data-state", "unchecked");
   await dialog.getByRole("textbox", { name: "Model ID", exact: true }).fill("manual-private-model");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
-  await dialog.locator("summary").filter({ hasText: "manual-private-model" }).click();
+  await dialog.getByRole("button").filter({ hasText: "manual-private-model" }).click();
   await dialog
     .getByRole("spinbutton", {
       name: "manual-private-model: Context length (tokens)",
@@ -118,13 +118,15 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   await expect(dialog).toBeHidden();
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
   await dialog.getByRole("button", { name: "Discover models", exact: true }).click();
   await expect(dialog.getByRole("button", { name: "Discover models", exact: true })).toBeEnabled();
-  await expect(dialog.locator("summary").filter({ hasText: "manual-private-model" })).toBeVisible();
+  await expect(
+    dialog.getByRole("button").filter({ hasText: "manual-private-model" }),
+  ).toBeVisible();
   await dialog
     .getByRole("group", { name: "Base URL", exact: true })
     .locator("input")
@@ -137,7 +139,7 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   await expect(dialog).toBeHidden();
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
@@ -153,14 +155,14 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   await expect(dialog).toBeHidden();
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
   await expect(
-    dialog.locator("summary").filter({ hasText: "manual-without-discovery" }),
+    dialog.getByRole("button").filter({ hasText: "manual-without-discovery" }),
   ).toBeVisible();
-  await dialog.locator("summary").filter({ hasText: "manual-private-model" }).click();
+  await dialog.getByRole("button").filter({ hasText: "manual-private-model" }).click();
   await expect(
     dialog.getByRole("spinbutton", {
       name: "manual-private-model: Context length (tokens)",
@@ -182,11 +184,11 @@ test("local classifier capability is off by default and survives provider save",
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   const dialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
@@ -200,7 +202,7 @@ test("local classifier capability is off by default and survives provider save",
   await expect(dialog).toBeHidden();
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
@@ -227,7 +229,7 @@ test("local classifier capability is off by default and survives provider save",
   await expect(dialog).toBeHidden();
   await configure.click();
   await dialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await dialog.getByRole("button", { name: "Model options", exact: true }).click();
@@ -247,16 +249,16 @@ test("custom GLM effort selector persists and sends every supported thinking mod
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   const dialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   const openOptions = async () => {
     await configure.click();
     await dialog
-      .locator("summary")
+      .getByRole("button")
       .filter({ hasText: /^Advanced/u })
       .click();
     await dialog.getByRole("button", { name: "Model options", exact: true }).click();
-    await dialog.locator("summary").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
+    await dialog.getByRole("button").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
   };
   await openOptions();
   const selector = dialog.getByRole("combobox", {
@@ -405,15 +407,15 @@ test("custom GLM effort selector persists and sends every supported thinking mod
   await page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true })
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true })
     .click();
   const resetDialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   await resetDialog
-    .locator("summary")
+    .getByRole("button")
     .filter({ hasText: /^Advanced/u })
     .click();
   await resetDialog.getByRole("button", { name: "Model options", exact: true }).click();
-  await resetDialog.locator("summary").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
+  await resetDialog.getByRole("button").filter({ hasText: E2E_MODEL_DISPLAY_NAME }).click();
   await resetDialog.getByRole("button", { name: "Use detected capabilities", exact: true }).click();
   await expect(
     resetDialog.getByRole("combobox", {

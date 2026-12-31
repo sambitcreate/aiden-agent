@@ -20,8 +20,13 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { ttsApi } from "../../lib/ipc-tts";
 import { useReadAloud } from "../../lib/tts-client";
+import {
+  useSettingsSaveQueue,
+  type SettingsSaveBannerController,
+} from "../../lib/use-settings-save";
 import {
   TTS_MODEL_IDS,
   TTS_LIMITS,
@@ -58,7 +63,8 @@ export function TtsSettings() {
   const [snapshot, setSnapshot] = React.useState<TtsSettingsSnapshot | null>(null);
   const [voices, setVoices] = React.useState<Array<{ providerVoiceId: string; name: string }>>([]);
   const [dedicatedKey, setDedicatedKey] = React.useState("");
-  const [saving, setSaving] = React.useState(false);
+  const saveQueue = useSettingsSaveQueue();
+  const confirmedRef = React.useRef<TtsSettingsSnapshot | null>(null);
   const [loadError, setLoadError] = React.useState(false);
   const [deliveryNote, setDeliveryNote] = React.useState("");
   const { state: previewState, controller: previewController } = useReadAloud(undefined);
@@ -68,12 +74,14 @@ export function TtsSettings() {
     try {
       const status = await ttsApi.status();
       setLoadError(false);
-      setSnapshot({
+      const next: TtsSettingsSnapshot = {
         settings: status.settings,
         settingsRevision: status.settingsRevision,
         credentialReady: status.credentialReady,
         credentialSourceLabel: status.credentialSourceLabel,
-      });
+      };
+      confirmedRef.current = next;
+      setSnapshot(next);
     } catch {
       setLoadError(true);
     }
@@ -95,61 +103,98 @@ export function TtsSettings() {
   }, []);
 
   const patch = React.useCallback(
-    async (update: Partial<TtsSettingsV1> & object) => {
-      const current = snapshot;
-      if (!current) return;
-      setSaving(true);
-      try {
-        const next = await ttsApi.updateSettings(current.settingsRevision, update);
-        setSnapshot((existing) =>
-          existing
-            ? {
-                settings: next.settings,
-                settingsRevision: next.settingsRevision,
-                credentialReady: existing.credentialReady,
-                credentialSourceLabel: existing.credentialSourceLabel,
-              }
-            : existing,
-        );
-        await refresh();
-      } catch (error) {
-        toast.info(
-          error instanceof Error ? error.message : "Could not save Text to Speech settings.",
-        );
-        void refresh();
-      } finally {
-        setSaving(false);
-      }
+    (update: Partial<TtsSettingsV1> & object) => {
+      if (!confirmedRef.current) return;
+      const keys = Object.keys(update) as Array<keyof TtsSettingsV1>;
+      void saveQueue.enqueue({
+        key: keys.length > 0 ? keys : "tts",
+        failure: "Could not save Text to Speech settings.",
+        optimistic: () => {
+          setSnapshot((existing) =>
+            existing
+              ? {
+                  ...existing,
+                  settings: { ...existing.settings, ...update },
+                }
+              : existing,
+          );
+        },
+        write: async () => {
+          const revision = confirmedRef.current?.settingsRevision ?? "";
+          const next = await ttsApi.updateSettings(revision, update);
+          if (confirmedRef.current) {
+            confirmedRef.current = {
+              ...confirmedRef.current,
+              settings: next.settings,
+              settingsRevision: next.settingsRevision,
+            };
+          }
+          return next;
+        },
+        onSuccess: async (next) => {
+          setSnapshot((existing) =>
+            existing
+              ? {
+                  ...existing,
+                  settings: {
+                    ...existing.settings,
+                    ...Object.fromEntries(keys.map((key) => [key, next.settings[key]])),
+                  },
+                  settingsRevision: next.settingsRevision,
+                }
+              : existing,
+          );
+          if (keys.includes("credentialSource")) {
+            await refresh();
+          }
+        },
+        onRollback: (currentKeys) => {
+          const confirmed = confirmedRef.current;
+          if (!confirmed) return;
+          setSnapshot((existing) => {
+            if (!existing) return existing;
+            const restored = { ...existing.settings } as Record<string, unknown>;
+            for (const key of currentKeys) {
+              restored[key] = (confirmed.settings as unknown as Record<string, unknown>)[key];
+            }
+            return {
+              ...existing,
+              settings: restored as unknown as TtsSettingsV1,
+              settingsRevision: confirmed.settingsRevision,
+            };
+          });
+        },
+      });
     },
-    [refresh, snapshot],
+    [refresh, saveQueue],
   );
 
-  const saveDedicatedKey = async () => {
+  const saveDedicatedKey = () => {
     const key = dedicatedKey.trim();
     if (!key) return;
-    setSaving(true);
-    try {
-      await ttsApi.setDedicatedCredential(key);
-      setDedicatedKey("");
-      await refresh();
-      toast.info("Dedicated Text to Speech key saved.");
-    } catch (error) {
-      toast.info(error instanceof Error ? error.message : "Could not save that API key.");
-    } finally {
-      setSaving(false);
-    }
+    // Security/credential write stays non-optimistic until main confirms.
+    void saveQueue.enqueue({
+      key: "dedicatedCredential",
+      failure: "Could not save that API key.",
+      write: () => ttsApi.setDedicatedCredential(key),
+      onSuccess: async () => {
+        setDedicatedKey("");
+        await refresh();
+        toast.info("Dedicated Text to Speech key saved.");
+      },
+    });
   };
 
-  const clearDedicatedKey = async () => {
-    setSaving(true);
-    try {
-      await ttsApi.clearDedicatedCredential();
-      await refresh();
-    } catch {
-      toast.info("Could not remove the dedicated key.");
-    } finally {
-      setSaving(false);
-    }
+  const clearDedicatedKey = () => {
+    // Security/credential removal stays non-optimistic until main confirms.
+    void saveQueue.enqueue({
+      key: "dedicatedCredential",
+      failure: "Could not remove the dedicated key.",
+      write: () => ttsApi.clearDedicatedCredential(),
+      onSuccess: async () => {
+        await refresh();
+      },
+    });
   };
 
   return (
@@ -158,16 +203,17 @@ export function TtsSettings() {
       snapshot={snapshot}
       loadError={loadError}
       voices={voices}
-      saving={saving}
+      saving={saveQueue.saving}
+      saveBanner={saveQueue}
       dedicatedKey={dedicatedKey}
       deliveryNote={deliveryNote}
       previewActive={previewActive}
       previewError={previewState.error}
       onRetry={() => void refresh()}
-      onPatch={(update) => void patch(update)}
+      onPatch={patch}
       onDedicatedKeyChange={setDedicatedKey}
-      onSaveDedicatedKey={() => void saveDedicatedKey()}
-      onClearDedicatedKey={() => void clearDedicatedKey()}
+      onSaveDedicatedKey={saveDedicatedKey}
+      onClearDedicatedKey={clearDedicatedKey}
       onPreview={() => void previewController.preview()}
       onStopPreview={() => previewController.stop()}
       onDeliveryNoteChange={setDeliveryNote}
@@ -204,6 +250,7 @@ export interface TtsSettingsViewProps {
   loadError: boolean;
   voices: ReadonlyArray<{ providerVoiceId: string; name: string }>;
   saving: boolean;
+  saveBanner?: SettingsSaveBannerController;
   dedicatedKey: string;
   deliveryNote: string;
   previewActive: boolean;
@@ -226,6 +273,7 @@ export function TtsSettingsView({
   loadError,
   voices,
   saving,
+  saveBanner,
   dedicatedKey,
   deliveryNote,
   previewActive,
@@ -279,7 +327,6 @@ export function TtsSettingsView({
     >
       <Select
         value={settings.credentialSource}
-        disabled={saving}
         onValueChange={(value) =>
           onPatch({ credentialSource: value as "saved-google" | "dedicated" })
         }
@@ -317,17 +364,12 @@ export function TtsSettingsView({
           <Button
             size="small"
             variant="muted"
-            disabled={saving || dedicatedKey.trim().length === 0}
+            disabled={dedicatedKey.trim().length === 0}
             onClick={onSaveDedicatedKey}
           >
             Save key
           </Button>
-          <Button
-            size="small"
-            variant="transparent"
-            disabled={saving}
-            onClick={onClearDedicatedKey}
-          >
+          <Button size="small" variant="transparent" onClick={onClearDedicatedKey}>
             Remove
           </Button>
         </div>
@@ -347,7 +389,6 @@ export function TtsSettingsView({
     >
       <Select
         value={settings.model}
-        disabled={saving}
         onValueChange={(value) => onPatch({ model: value as TtsModelId })}
       >
         <SelectTrigger size="small" className="w-56 max-w-full" aria-label="Speech model">
@@ -369,7 +410,6 @@ export function TtsSettingsView({
       <div className="flex flex-wrap items-center gap-2">
         <Select
           value={settings.selectedVoice?.localVoiceId ?? DEFAULT_VOICE}
-          disabled={saving}
           onValueChange={(providerVoiceId) => {
             onPatch({
               selectedVoice:
@@ -394,7 +434,7 @@ export function TtsSettingsView({
         <Button
           size="small"
           variant="muted"
-          disabled={!previewActive && (saving || !settings.enabled || !snapshot.credentialReady)}
+          disabled={!previewActive && (!settings.enabled || !snapshot.credentialReady)}
           onClick={() => {
             if (previewActive) onStopPreview();
             else onPreview();
@@ -413,7 +453,6 @@ export function TtsSettingsView({
     >
       <Select
         value={settings.delivery.preset}
-        disabled={saving}
         onValueChange={(value) =>
           onPatch({
             delivery: {
@@ -445,14 +484,18 @@ export function TtsSettingsView({
       >
         <Input
           value={deliveryNote}
-          disabled={saving}
           aria-label="Optional delivery note"
           maxLength={TTS_LIMITS.deliveryNoteMaxChars}
           placeholder="e.g. slightly slower pace"
           onChange={(event) => onDeliveryNoteChange(event.target.value)}
           onBlur={() => {
             if (deliveryNote !== settings.delivery.note) {
-              onPatch({ delivery: { preset: settings.delivery.preset, note: deliveryNote } });
+              onPatch({
+                delivery: {
+                  preset: settings.delivery.preset,
+                  note: deliveryNote,
+                },
+              });
             }
           }}
         />
@@ -464,7 +507,6 @@ export function TtsSettingsView({
         <Switch
           aria-label="Read inline code"
           checked={settings.reading.inlineCode}
-          disabled={saving}
           onCheckedChange={(checked) =>
             onPatch({ reading: { ...settings.reading, inlineCode: checked } })
           }
@@ -477,7 +519,6 @@ export function TtsSettingsView({
         <Switch
           aria-label="Read fenced code blocks"
           checked={settings.reading.fencedCode}
-          disabled={saving}
           onCheckedChange={(checked) =>
             onPatch({ reading: { ...settings.reading, fencedCode: checked } })
           }
@@ -487,7 +528,8 @@ export function TtsSettingsView({
   );
 
   return (
-    <div>
+    <div aria-busy={saving || saveBanner?.saving || undefined}>
+      <SettingsSaveBanner save={saveBanner} />
       <FieldSet title="Setup">
         <Field
           label="Read aloud"
@@ -496,7 +538,6 @@ export function TtsSettingsView({
           <Switch
             aria-label="Read aloud"
             checked={settings.enabled}
-            disabled={saving}
             onCheckedChange={(checked) => onPatch({ enabled: checked })}
           />
         </Field>
@@ -560,7 +601,7 @@ export function TtsSettingsView({
           label="Audio retention"
           description="Generated speech is kept in a bounded session cache and never enters chats or exports."
         >
-          <Button size="small" variant="muted" disabled={saving} onClick={onClearCache}>
+          <Button size="small" variant="muted" onClick={onClearCache}>
             Clear generated audio
           </Button>
         </Field>

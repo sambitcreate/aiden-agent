@@ -25,8 +25,21 @@ export {
 const DEFAULT_EXTRACTION_TIMEOUT_MS = 5_000;
 const WORKER_MAX_OLD_GEN_MB = 128;
 const MAX_EXTRACTION_CACHE_ENTRIES = 64;
+const MAX_BASE64_CACHE_ENTRIES = 16;
+const MAX_BASE64_CACHE_CHARS = 24 * 1024 * 1024;
+const MAX_BASE64_VARIANTS_PER_ENTRY = 4;
 
 const extractionCache = new Map<string, PdfTextExtractionResult>();
+
+interface Base64CacheEntry {
+  chars: number;
+  byMaxChars: Map<number, PdfTextExtractionResult>;
+}
+
+const base64ExtractionCache = new Map<string, Base64CacheEntry>();
+let base64CacheChars = 0;
+let base64CacheHits = 0;
+let base64CacheMisses = 0;
 
 function cacheKey(bytes: Uint8Array, maxChars: number): string {
   const sha = createHash("sha256").update(bytes).digest("hex");
@@ -49,6 +62,88 @@ function setCached(key: string, result: PdfTextExtractionResult): void {
     if (oldest === undefined) break;
     extractionCache.delete(oldest);
   }
+}
+
+function getCachedByBase64(
+  base64Data: string,
+  maxChars: number,
+): PdfTextExtractionResult | undefined {
+  const entry = base64ExtractionCache.get(base64Data);
+  const hit = entry?.byMaxChars.get(maxChars);
+  if (!entry || !hit) {
+    base64CacheMisses += 1;
+    return undefined;
+  }
+  base64CacheHits += 1;
+  base64ExtractionCache.delete(base64Data);
+  base64ExtractionCache.set(base64Data, entry);
+  entry.byMaxChars.delete(maxChars);
+  entry.byMaxChars.set(maxChars, hit);
+  return hit;
+}
+
+function setCachedByBase64(
+  base64Data: string,
+  maxChars: number,
+  result: PdfTextExtractionResult,
+): void {
+  const chars = base64Data.length;
+  if (chars === 0 || chars > MAX_BASE64_CACHE_CHARS) return;
+
+  let entry = base64ExtractionCache.get(base64Data);
+  if (entry) {
+    base64ExtractionCache.delete(base64Data);
+    base64ExtractionCache.set(base64Data, entry);
+  } else {
+    entry = { chars, byMaxChars: new Map() };
+    base64ExtractionCache.set(base64Data, entry);
+    base64CacheChars += chars;
+  }
+
+  entry.byMaxChars.delete(maxChars);
+  entry.byMaxChars.set(maxChars, result);
+  while (entry.byMaxChars.size > MAX_BASE64_VARIANTS_PER_ENTRY) {
+    const oldestVariant = entry.byMaxChars.keys().next().value;
+    if (oldestVariant === undefined) break;
+    entry.byMaxChars.delete(oldestVariant);
+  }
+
+  while (
+    base64ExtractionCache.size > MAX_BASE64_CACHE_ENTRIES ||
+    base64CacheChars > MAX_BASE64_CACHE_CHARS
+  ) {
+    const oldest = base64ExtractionCache.entries().next().value;
+    if (!oldest) break;
+    const [oldestKey, oldestEntry] = oldest;
+    base64ExtractionCache.delete(oldestKey);
+    base64CacheChars -= oldestEntry.chars;
+  }
+}
+
+export function getPdfBase64CacheStatsForTests(): {
+  entries: number;
+  totalChars: number;
+  maxEntries: number;
+  maxChars: number;
+  hits: number;
+  misses: number;
+} {
+  return {
+    entries: base64ExtractionCache.size,
+    totalChars: base64CacheChars,
+    maxEntries: MAX_BASE64_CACHE_ENTRIES,
+    maxChars: MAX_BASE64_CACHE_CHARS,
+    hits: base64CacheHits,
+    misses: base64CacheMisses,
+  };
+}
+
+export function resetPdfExtractionCachesForTests(): void {
+  extractionCache.clear();
+  base64ExtractionCache.clear();
+  base64CacheChars = 0;
+  base64CacheHits = 0;
+  base64CacheMisses = 0;
 }
 
 export interface IsolatedPdfExtractionOptions extends PdfTextExtractionOptions {
@@ -171,10 +266,14 @@ export async function warmPdfTextCacheFromBase64(
 ): Promise<void> {
   const unique = new Set<string>();
   for (const data of base64Payloads) {
-    if (data) unique.add(data);
+    if (data && !unique.has(data) && !getCachedByBase64(data, maxChars)) unique.add(data);
   }
+  if (unique.size === 0) return;
   await Promise.all(
-    [...unique].map((data) => extractPdfTextIsolated(Buffer.from(data, "base64"), { maxChars })),
+    [...unique].map(async (data) => {
+      const result = await extractPdfTextIsolated(Buffer.from(data, "base64"), { maxChars });
+      setCachedByBase64(data, maxChars, result);
+    }),
   );
 }
 
@@ -187,6 +286,8 @@ export function extractPdfTextFromBase64ForPrompt(
   name: string,
   maxChars = DEFAULT_MAX_PDF_TEXT_CHARS,
 ): string {
+  const fastHit = getCachedByBase64(base64Data, maxChars);
+  if (fastHit) return formatExtractedPdfForPrompt(name, fastHit);
   const bytes = Buffer.from(base64Data, "base64");
   const key = cacheKey(bytes, maxChars);
   let result = getCached(key);
@@ -194,5 +295,6 @@ export function extractPdfTextFromBase64ForPrompt(
     result = extractPdfTextBounded(bytes, { maxChars });
     setCached(key, result);
   }
+  setCachedByBase64(base64Data, maxChars, result);
   return formatExtractedPdfForPrompt(name, result);
 }

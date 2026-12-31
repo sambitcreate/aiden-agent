@@ -118,6 +118,9 @@ object AidenBotSessionWire {
     const val MAX_ENTRIES = 200
     const val MAX_TEXT_LENGTH = 100_000
     const val MAX_MESSAGE_LENGTH = 32_000
+    /** Revision 33: references one Bot message may spend. */
+    const val MAX_MESSAGE_ATTACHMENTS = 10
+    private val ATTACHMENT_ID = Regex("^att_[A-Za-z0-9_-]{43}$")
     const val MAX_LABEL_LENGTH = 120
     const val MAX_NAME_LENGTH = 120
     const val MAX_REASON_LENGTH = 280
@@ -137,6 +140,9 @@ object AidenBotSessionWire {
     fun validateProposalId(value: String, field: String) {
         if (!PROPOSAL_ID.matches(value)) throw AidenBotContractException.InvalidField(field)
     }
+
+    /** A staged attachment reference id (`att_` plus 43 URL-safe characters). */
+    fun isAttachmentId(value: String): Boolean = ATTACHMENT_ID.matches(value)
 
     /** Connection, icon and preset ids: lowercase, `^[a-z0-9][a-z0-9._-]*$`, at most 80 characters. */
     fun validatePluginId(value: String, field: String) {
@@ -1198,11 +1204,21 @@ data class AidenBotSessionStateView(
 data class AidenBotSessionSendRequest(
     val text: String,
     /** Revision 30 (`bot-activity-v1`): Steer joins the running turn, Queue runs after it. */
-    val whenBusy: AidenStreamInputMode? = null
+    val whenBusy: AidenStreamInputMode? = null,
+    /** Revision 33 (`bot-attachments-v1`): staged uploads this message spends; absent when there are none. */
+    val attachmentIds: List<String>? = null
 ) {
     init {
-        AidenBotWire.validateString(text, "text", AidenBotSessionWire.MAX_MESSAGE_LENGTH)
-        if (text.isBlank()) throw AidenBotContractException.InvalidField("text")
+        if (attachmentIds != null &&
+            (attachmentIds.isEmpty() || attachmentIds.size > AidenBotSessionWire.MAX_MESSAGE_ATTACHMENTS ||
+                attachmentIds.toSet().size != attachmentIds.size ||
+                attachmentIds.any { !AidenBotSessionWire.isAttachmentId(it) })
+        ) {
+            throw AidenBotContractException.InvalidField("attachmentIds")
+        }
+        val hasAttachments = attachmentIds != null
+        AidenBotWire.validateString(text, "text", AidenBotSessionWire.MAX_MESSAGE_LENGTH, allowEmpty = hasAttachments)
+        if (!hasAttachments && text.isBlank()) throw AidenBotContractException.InvalidField("text")
     }
 }
 

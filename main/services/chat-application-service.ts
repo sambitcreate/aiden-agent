@@ -97,6 +97,7 @@ export interface ChatApplicationDependencies {
       Pick<
         typeof chatStore,
         | "listSummaryMetadata"
+        | "getSummaryMetadata"
         | "getWithImageReferences"
         | "promoteEphemeralChat"
         | "attachChatToWorkspace"
@@ -296,6 +297,18 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         throw new Error("The transcript-free chat summary index is unavailable.");
       }
       return deps.chatStore.listSummaryMetadata();
+    },
+
+    getSummaryMetadata(chatId: string) {
+      if (deps.chatStore.getSummaryMetadata) {
+        return deps.chatStore.getSummaryMetadata(chatId);
+      }
+      if (!deps.chatStore.listSummaryMetadata) {
+        throw new Error("The transcript-free chat summary index is unavailable.");
+      }
+      return deps.chatStore
+        .listSummaryMetadata()
+        .then((entries) => entries.find((entry) => entry.id === chatId) ?? null);
     },
 
     async get(chatId: string) {

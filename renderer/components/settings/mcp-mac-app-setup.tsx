@@ -201,6 +201,17 @@ export function MacAppSetupDialog({
       busy={busy === "save" || busy === "test" || busy === "toggle"}
       confirmLabel={busy === "save" ? "Connecting…" : server ? "Save" : "Connect"}
       confirmDisabled={working || !supported || !command || !name.trim()}
+      confirmDisabledReason={
+        working
+          ? undefined
+          : !supported
+            ? `${preset.name} works only on a Mac.`
+            : !command
+              ? `Install ${preset.name} to connect.`
+              : !name.trim()
+                ? "Enter a name to connect."
+                : undefined
+      }
       onConfirm={connect}
     >
       {!supported ? (

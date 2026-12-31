@@ -336,12 +336,11 @@ test("VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved coun
   };
 
   await renderFull({});
-  const zeroSummary = await screen.findByText("0 custom words · 0 replacements");
-  const zeroDetails = zeroSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(zeroDetails);
-  assert.equal(zeroDetails.open, false);
-  fireEvent.click(zeroSummary);
-  assert.equal(zeroDetails.open, true);
+  await screen.findByText("0 custom words · 0 replacements");
+  const zeroTrigger = screen.getByRole("button", { name: /^Vocabulary/u });
+  assert.equal(zeroTrigger.getAttribute("aria-expanded"), "false");
+  fireEvent.click(zeroTrigger);
+  assert.equal(zeroTrigger.getAttribute("aria-expanded"), "true");
   screen.getByRole("button", { name: "About custom words" });
   cleanup();
 
@@ -352,10 +351,9 @@ test("VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved coun
       { from: "k8s", to: "Kubernetes" },
     ],
   });
-  const populatedSummary = await screen.findByText("1 custom word · 2 replacements");
-  const populatedDetails = populatedSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(populatedDetails);
-  assert.equal(populatedDetails.open, false);
+  await screen.findByText("1 custom word · 2 replacements");
+  const populatedTrigger = screen.getByRole("button", { name: /^Vocabulary/u });
+  assert.equal(populatedTrigger.getAttribute("aria-expanded"), "false");
 });
 
 test("opening Manage Models hides parent tabs and sibling Voice groups, focuses h1, restores focus on back, and resets on sidebar re-select", async () => {

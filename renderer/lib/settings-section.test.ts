@@ -380,14 +380,14 @@ test("every section lives on exactly one page, and every destination has a secti
   }
 });
 
-test("SETTINGS_PAGES consolidates all 33 sections into 13 pages across 4 groups", () => {
+test("SETTINGS_PAGES consolidates all 33 sections into 12 pages across 4 groups", () => {
   assert.deepEqual(SETTINGS_GROUPS, [
     "Models & AI",
     "Tools & Extensions",
     "Automation & Devices",
     "App",
   ]);
-  assert.equal(SETTINGS_PAGES.length, 13);
+  assert.equal(SETTINGS_PAGES.length, 12);
   assert.equal(SETTINGS_SECTIONS.length, 33);
   for (const group of SETTINGS_GROUPS) {
     assert.ok(
@@ -421,14 +421,18 @@ test("old deep links reach their merged page", () => {
   assert.equal(pageFor("tts").title, "Voice & Speech");
   assert.equal(pageFor("remoteAccess").title, "Connections");
   assert.equal(pageFor("links").title, "Preferences");
+  assert.equal(pageFor("experiments").title, "Preferences");
   assert.equal(pageFor("about").title, "Storage & About");
 });
 
-test("links opens Preferences as a spot on the page, not a tab", () => {
-  assert.equal(pageFor("links").id, "preferences");
-  assert.deepEqual(pageFor("links").tabs, ["appearance", "shortcut"]);
-  assert.equal(settingsTabFor(pageFor("links"), "links"), "appearance");
-  assert.equal(resolveSettingsSection("links", LINUX), "links");
+test("links and experiments open Preferences as anchors on the page, not tabs", () => {
+  for (const anchor of ["links", "experiments"] as const) {
+    assert.equal(pageFor(anchor).id, "preferences", anchor);
+    assert.deepEqual(pageFor(anchor).tabs, ["appearance", "shortcut"], anchor);
+    assert.equal(isSettingsAnchor(anchor), true, anchor);
+    assert.equal(settingsTabFor(pageFor(anchor), anchor), "appearance", anchor);
+    assert.equal(resolveSettingsSection(anchor, LINUX), anchor, anchor);
+  }
 });
 
 test("Devices & Bots consolidates Computer Use, Bots, Bot computers, Simulator, and the Bot bubbles anchor", () => {
@@ -513,7 +517,7 @@ test("the assistant names pages as people see them, and none this host hides", (
   assert.ok(
     pages.includes("Connections (Control this device, Control other devices, Apps using Aiden)"),
   );
-  assert.ok(pages.includes("Preferences (Appearance, Keyboard shortcuts, Links)"));
+  assert.ok(pages.includes("Preferences (Appearance, Keyboard shortcuts, Links, Experiments)"));
   assert.ok(pages.includes("Storage & About (Storage, About)"));
   assert.ok(pages.includes("Memory"));
   assert.ok(
@@ -612,14 +616,14 @@ test("Bots lives under Automation & Devices, collapses to Bots on Linux, and hid
   }
   assert.ok(
     searchSidebar("chat bubbles", LINUX).some(
-      (row) => row.page === "experiments" && row.target === "experiments",
+      (row) => row.page === "preferences" && row.target === "experiments",
     ),
-    "chat bubbles finds Experiments",
+    "chat bubbles finds Experiments under Preferences",
   );
-  for (const term of ["experimental", "turn cards"]) {
+  for (const term of ["experimental", "turn cards", "labs"]) {
     assert.deepEqual(
       searchSidebar(term, LINUX),
-      [{ page: "experiments", target: "experiments" }],
+      [{ page: "preferences", target: "experiments" }],
       term,
     );
   }
@@ -689,6 +693,7 @@ test("settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and 
 
   // Anchors include their page title and anchor label.
   assert.equal(settingsPathLabel("links"), "Settings → Preferences → Links");
+  assert.equal(settingsPathLabel("experiments"), "Settings → Preferences → Experiments");
   assert.equal(settingsPathLabel("botBubbles"), "Settings → Devices & Bots → Bot bubbles");
 
   // Optional trailing subpage segments append cleanly and ignore blank segments.

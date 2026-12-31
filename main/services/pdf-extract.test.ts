@@ -13,7 +13,13 @@ import {
   isPdfMagicBytes,
   DEFAULT_MAX_PDF_TEXT_CHARS,
 } from "./pdf-extract-core.js";
-import { extractPdfTextIsolated, warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
+import {
+  extractPdfTextFromBase64ForPrompt,
+  extractPdfTextIsolated,
+  getPdfBase64CacheStatsForTests,
+  resetPdfExtractionCachesForTests,
+  warmPdfTextCacheFromBase64,
+} from "./pdf-extract.js";
 import { MAX_PDF_BYTES, readPickedAttachments } from "./attachments.js";
 import {
   attachmentInlineBytes,
@@ -735,4 +741,113 @@ test("context pressure draft projection charges bounded fallback text for staged
     false,
   );
   assert.match(JSON.stringify(fallbackMsg.content), /Warmed worker text\./u);
+});
+
+test("extractPdfTextFromBase64ForPrompt and warmPdfTextCacheFromBase64 reuse a bounded collision-free base64 LRU cache", async () => {
+  resetPdfExtractionCachesForTests();
+
+  // 1) Cache hit avoids re-decoding/hashing while formatting each caller's filename cleanly.
+  const pdfBase64 = buildSyntheticPdf(["Alpha beta gamma delta epsilon."]).toString("base64");
+  const first = extractPdfTextFromBase64ForPrompt(pdfBase64, "first.pdf");
+  assert.match(first, /first\.pdf/u);
+  assert.match(first, /Alpha beta gamma delta epsilon\./u);
+  let stats = getPdfBase64CacheStatsForTests();
+  assert.equal(stats.entries, 1);
+  assert.equal(stats.totalChars, pdfBase64.length);
+  assert.equal(stats.misses, 1);
+  assert.equal(stats.hits, 0);
+
+  const second = extractPdfTextFromBase64ForPrompt(pdfBase64, "renamed.pdf");
+  assert.match(second, /renamed\.pdf/u);
+  assert.match(second, /Alpha beta gamma delta epsilon\./u);
+  stats = getPdfBase64CacheStatsForTests();
+  assert.equal(stats.hits, 1);
+  assert.equal(stats.misses, 1);
+
+  // Repeated warmPdfTextCacheFromBase64 on an already-cached payload is a pure hit.
+  await warmPdfTextCacheFromBase64([pdfBase64]);
+  stats = getPdfBase64CacheStatsForTests();
+  assert.equal(stats.hits, 2);
+  assert.equal(stats.misses, 1);
+
+  // 2) Distinct maxChars values stay isolated without double-counting cached base64 chars.
+  const longPdfBase64 = buildSyntheticPdf(["W".repeat(500)]).toString("base64");
+  const full = extractPdfTextFromBase64ForPrompt(longPdfBase64, "long.pdf", 2_000);
+  const short = extractPdfTextFromBase64ForPrompt(longPdfBase64, "long.pdf", 40);
+  assert.ok(full.length > short.length);
+  assert.match(short, /truncated/iu);
+  const shortAgain = extractPdfTextFromBase64ForPrompt(longPdfBase64, "long.pdf", 40);
+  assert.equal(shortAgain, short);
+  stats = getPdfBase64CacheStatsForTests();
+  assert.equal(stats.entries, 2);
+  assert.equal(stats.totalChars, pdfBase64.length + longPdfBase64.length);
+
+  // 3) Corrupt / non-PDF base64 payloads cache error results deterministically.
+  const corruptBase64 = Buffer.from("not-a-valid-pdf-payload", "utf8").toString("base64");
+  const corrupt1 = extractPdfTextFromBase64ForPrompt(corruptBase64, "broken.pdf");
+  const corrupt2 = extractPdfTextFromBase64ForPrompt(corruptBase64, "broken.pdf");
+  assert.equal(corrupt1, corrupt2);
+  assert.match(corrupt1, /broken\.pdf/u);
+
+  // 4) Entry-count cap enforces strict LRU eviction (touching oldest promotes it).
+  resetPdfExtractionCachesForTests();
+  const maxEntries = getPdfBase64CacheStatsForTests().maxEntries;
+  const smallPayloads: string[] = [];
+  for (let i = 0; i < maxEntries; i += 1) {
+    const b64 = buildSyntheticPdf([`Doc number ${i}`]).toString("base64");
+    smallPayloads.push(b64);
+    extractPdfTextFromBase64ForPrompt(b64, `doc_${i}.pdf`);
+  }
+  // Touch payload 0 so payload 1 becomes the LRU victim.
+  extractPdfTextFromBase64ForPrompt(smallPayloads[0]!, "doc_0.pdf");
+  const extraPayload = buildSyntheticPdf(["Doc overflow"]).toString("base64");
+  extractPdfTextFromBase64ForPrompt(extraPayload, "overflow.pdf");
+
+  stats = getPdfBase64CacheStatsForTests();
+  assert.equal(stats.entries, maxEntries);
+  const hitsBefore = stats.hits;
+  const missesBefore = stats.misses;
+  // Payload 0 must still be a hit; payload 1 must have been evicted (miss).
+  extractPdfTextFromBase64ForPrompt(smallPayloads[0]!, "doc_0.pdf");
+  assert.equal(getPdfBase64CacheStatsForTests().hits, hitsBefore + 1);
+  extractPdfTextFromBase64ForPrompt(smallPayloads[1]!, "doc_1.pdf");
+  assert.equal(getPdfBase64CacheStatsForTests().misses, missesBefore + 1);
+
+  // 5) Byte/char cap bounds total retained memory across repeated multi-MB PDFs.
+  resetPdfExtractionCachesForTests();
+  const maxCharsCap = getPdfBase64CacheStatsForTests().maxChars;
+  // Each padded PDF is ~3.5 MiB raw (~4.67M base64 chars), so 8 distinct PDFs
+  // total ~37M chars (> 24 MiB cap) and must evict older entries to stay bounded.
+  const pad = Buffer.alloc(3_500_000, 0x41);
+  for (let i = 0; i < 8; i += 1) {
+    const bigPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n% doc-${i}-`),
+      pad,
+      Buffer.from("\n%%EOF\n"),
+    ]);
+    const bigB64 = bigPdf.toString("base64");
+    extractPdfTextFromBase64ForPrompt(bigB64, `big_${i}.pdf`);
+    const current = getPdfBase64CacheStatsForTests();
+    assert.ok(
+      current.totalChars <= maxCharsCap,
+      `base64 cache chars ${current.totalChars} exceeded cap ${maxCharsCap} after doc ${i}`,
+    );
+    assert.ok(current.entries <= current.maxEntries);
+  }
+  const afterBig = getPdfBase64CacheStatsForTests();
+  assert.ok(afterBig.entries > 0 && afterBig.entries < 8);
+  assert.ok(afterBig.totalChars <= maxCharsCap);
+
+  // 6) A single payload larger than maxCharsCap must NOT evict existing entries
+  //    and still returns the exact extracted result via the SHA-256 cache.
+  const entriesBeforeOversized = afterBig.entries;
+  const charsBeforeOversized = afterBig.totalChars;
+  const oversizedBase64 = "A".repeat(maxCharsCap + 1024);
+  const oversizedOut = extractPdfTextFromBase64ForPrompt(oversizedBase64, "giant.pdf");
+  assert.match(oversizedOut, /giant\.pdf/u);
+  const afterOversized = getPdfBase64CacheStatsForTests();
+  assert.equal(afterOversized.entries, entriesBeforeOversized);
+  assert.equal(afterOversized.totalChars, charsBeforeOversized);
+
+  resetPdfExtractionCachesForTests();
 });

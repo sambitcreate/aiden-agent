@@ -68,20 +68,54 @@ interface FailedSave {
   sequence: number;
 }
 
-export interface SettingsSaveController {
+export interface SettingsSaveBannerController {
   saving: boolean;
   error: string | null;
   errorTitle: string | null;
   canRetry: boolean;
-  save: (patch: SettingsPatch, failure: string, options?: SaveSettingsOptions) => Promise<boolean>;
   retry: () => Promise<boolean>;
   dismiss: () => void;
   cancelPending: () => void;
 }
 
+export interface SettingsSaveController extends SettingsSaveBannerController {
+  save: (patch: SettingsPatch, failure: string, options?: SaveSettingsOptions) => Promise<boolean>;
+}
+
+export interface QueuedSaveTask<TResult = unknown> {
+  /** Logical key(s) for per-key failure retention, superseding, and partial rollback. */
+  key: string | readonly string[];
+  /** Authored failure line (e.g. `"Could not save Open chat links in."`). */
+  failure: string;
+  /** Show only the authored failure line when `false` (default `true` appends error detail). */
+  errorText?: boolean;
+  /**
+   * Optional optimistic update run immediately on enqueue. Omit for non-optimistic
+   * security, credential, or permission controls. May return a rollback callback.
+   */
+  optimistic?: () => (() => void) | void;
+  /** Serialized async write executed in FIFO order. */
+  write: () => Promise<TResult>;
+  /** Optional callback after `write` resolves. */
+  onSuccess?: (result: TResult) => Promise<unknown> | void;
+  /** Optional custom rollback invoked if `write` rejects and at least one key is still current. */
+  onRollback?: (currentKeys: readonly string[]) => void;
+  /** Optional callback when `write` rejects and at least one key is still current. */
+  onError?: (error: unknown, message: string) => void;
+}
+
+export interface UseSettingsSaveQueueOptions {
+  /** Optional error formatter (defaults to the authored failure plus the cause). */
+  formatError?: (error: unknown, fallback: string) => string;
+}
+
+export interface SettingsSaveQueueController extends SettingsSaveBannerController {
+  enqueue: <TResult = unknown>(task: QueuedSaveTask<TResult>) => Promise<boolean>;
+}
+
 /** Combine controllers rendered behind one page-level banner while keeping their queues independent. */
 export function combineSettingsSaveControllers(
-  controllers: readonly SettingsSaveController[],
+  controllers: readonly SettingsSaveBannerController[],
 ): SettingsSaveController {
   const failures = controllers.filter((controller) => controller.error !== null);
   const titles = failures.map((controller) => controller.errorTitle);
@@ -582,6 +616,235 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
     errorTitle,
     canRetry,
     save,
+    retry,
+    dismiss,
+    cancelPending,
+  };
+}
+
+interface FailedQueuedSave {
+  task: QueuedSaveTask<unknown>;
+  message: string;
+  title: string | null;
+  keys: string[];
+  signature: string;
+  sequence: number;
+}
+
+function normalizeQueueKeys(key: string | readonly string[]): string[] {
+  const list = typeof key === "string" ? [key] : [...key];
+  return list.length > 0 ? list : ["__default__"];
+}
+
+function queueFailureSignature(keys: readonly string[]): string {
+  return [...keys].sort().join("\u0000");
+}
+
+/**
+ * Generalized FIFO save queue and failure-tracking controller for dedicated
+ * `AppSettings` channels and domain settings APIs (`ttsApi`, `browserApi`,
+ * `aidenMcpApi`, `hooksApi`, `workspacesApi`, `webSearchApi`).
+ */
+export function useSettingsSaveQueue(
+  hookOptions: UseSettingsSaveQueueOptions = {},
+): SettingsSaveQueueController {
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [errorTitle, setErrorTitle] = React.useState<string | null>(null);
+  const [canRetry, setCanRetry] = React.useState(false);
+
+  const optionsRef = React.useRef(hookOptions);
+  React.useInsertionEffect(() => {
+    optionsRef.current = hookOptions;
+  });
+
+  const mountedRef = React.useRef(true);
+  const queueRef = React.useRef({
+    chain: Promise.resolve(),
+    pending: 0,
+    keyLatestSequence: new Map<string, number>(),
+  });
+  const sequenceRef = React.useRef(0);
+  const failedRef = React.useRef<FailedQueuedSave[]>([]);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const publishErrorState = React.useCallback(() => {
+    if (!mountedRef.current) return;
+    const failures = failedRef.current;
+    if (failures.length === 0) {
+      setError(null);
+      setErrorTitle(null);
+      setCanRetry(false);
+      return;
+    }
+    setError(failures.map((failure) => failure.message).join(" "));
+    const titles = failures.map((failure) => failure.title);
+    setErrorTitle(
+      titles.every((title): title is string => title !== null) &&
+        titles.every((title) => title === titles[0])
+        ? titles[0]!
+        : null,
+    );
+    setCanRetry(true);
+  }, []);
+
+  const recordFailure = React.useCallback(
+    (failure: FailedQueuedSave) => {
+      failedRef.current = [
+        ...failedRef.current.filter((entry) => entry.signature !== failure.signature),
+        failure,
+      ];
+      publishErrorState();
+    },
+    [publishErrorState],
+  );
+
+  const clearFailuresCoveredBy = React.useCallback(
+    (keys: readonly string[]) => {
+      if (failedRef.current.length === 0) return;
+      const remaining = failedRef.current.filter(
+        (entry) => !entry.keys.every((k) => keys.includes(k)),
+      );
+      if (remaining.length === failedRef.current.length) return;
+      failedRef.current = remaining;
+      publishErrorState();
+    },
+    [publishErrorState],
+  );
+
+  const enqueueWithSequence = React.useCallback(
+    <TResult>(task: QueuedSaveTask<TResult>, sequence: number): Promise<boolean> => {
+      const state = queueRef.current;
+      const keys = normalizeQueueKeys(task.key);
+      const signature = queueFailureSignature(keys);
+      state.pending += 1;
+      for (const k of keys) state.keyLatestSequence.set(k, sequence);
+
+      const rollbackFn = task.optimistic?.();
+      if (mountedRef.current) setSaving(true);
+
+      let settledOk = false;
+
+      const taskPromise = state.chain.then(async () => {
+        try {
+          let result: TResult;
+          try {
+            result = await task.write();
+          } catch (caught) {
+            const currentKeys = keys.filter((k) => state.keyLatestSequence.get(k) === sequence);
+            if (currentKeys.length > 0) {
+              rollbackFn?.();
+              task.onRollback?.(currentKeys);
+              const message = resolveErrorMessage(
+                caught,
+                task.failure,
+                task.errorText === false ? { errorText: false } : undefined,
+                optionsRef.current.formatError,
+              );
+              recordFailure({
+                task: task as QueuedSaveTask<unknown>,
+                message,
+                title: null,
+                keys,
+                signature,
+                sequence,
+              });
+              task.onError?.(caught, message);
+            }
+            settledOk = false;
+            return settledOk;
+          }
+
+          try {
+            await task.onSuccess?.(result);
+          } catch (caught) {
+            const currentKeys = keys.filter((k) => state.keyLatestSequence.get(k) === sequence);
+            if (currentKeys.length > 0) {
+              const detail = rawErrorDetail(caught) || "Follow-up update failed.";
+              const message = `${task.failure} Aiden saved the change, but could not finish updating: ${detail}`;
+              recordFailure({
+                task: task as QueuedSaveTask<unknown>,
+                message,
+                title: "Saved, but not fully applied",
+                keys,
+                signature,
+                sequence,
+              });
+              task.onError?.(caught, message);
+            }
+            settledOk = false;
+            return settledOk;
+          }
+
+          clearFailuresCoveredBy(keys);
+          settledOk = true;
+          return settledOk;
+        } finally {
+          state.pending -= 1;
+          if (state.pending === 0 && mountedRef.current) {
+            setSaving(false);
+          }
+        }
+      });
+
+      state.chain = taskPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+
+      return taskPromise;
+    },
+    [clearFailuresCoveredBy, recordFailure],
+  );
+
+  const enqueue = React.useCallback(
+    <TResult = unknown>(task: QueuedSaveTask<TResult>): Promise<boolean> => {
+      const sequence = ++sequenceRef.current;
+      return enqueueWithSequence(task, sequence);
+    },
+    [enqueueWithSequence],
+  );
+
+  const retry = React.useCallback(async (): Promise<boolean> => {
+    const failures = [...failedRef.current];
+    if (failures.length === 0) return false;
+    const state = queueRef.current;
+    const retryable = failures.filter((entry) =>
+      entry.keys.every((k) => state.keyLatestSequence.get(k) === entry.sequence),
+    );
+    if (retryable.length === 0) return false;
+    const results = await Promise.all(
+      retryable.map((entry) => {
+        const sequence = ++sequenceRef.current;
+        return enqueueWithSequence(entry.task, sequence);
+      }),
+    );
+    return results.every(Boolean);
+  }, [enqueueWithSequence]);
+
+  const dismiss = React.useCallback(() => {
+    failedRef.current = [];
+    if (mountedRef.current) {
+      setError(null);
+      setErrorTitle(null);
+      setCanRetry(false);
+    }
+  }, []);
+
+  const cancelPending = React.useCallback(() => {}, []);
+
+  return {
+    saving,
+    error,
+    errorTitle,
+    canRetry,
+    enqueue,
     retry,
     dismiss,
     cancelPending,
