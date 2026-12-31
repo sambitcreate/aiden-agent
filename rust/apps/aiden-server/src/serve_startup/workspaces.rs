@@ -294,8 +294,10 @@ pub(super) fn run_to_end<T: Send>(future: impl Future<Output = Result<T, String>
             .map_err(|error| error.to_string())?
             .block_on(future),
     };
-    std::thread::scope(|scope| {
-        scope.spawn(run).join().unwrap_or_else(|_| Err("The workspace change stopped unexpectedly.".to_owned()))
+    aiden_bots::blocking::blocking_here(|| {
+        std::thread::scope(|scope| {
+            scope.spawn(run).join().unwrap_or_else(|_| Err("The workspace change stopped unexpectedly.".to_owned()))
+        })
     })
 }
 

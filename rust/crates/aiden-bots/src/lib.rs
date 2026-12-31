@@ -7,6 +7,7 @@
 
 pub mod application_service;
 pub mod avatar_store;
+pub mod blocking;
 pub mod bot_chat_store;
 pub mod bot_store;
 pub mod browser;
