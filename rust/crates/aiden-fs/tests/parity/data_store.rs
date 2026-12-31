@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use aiden_fs::{DataStore, DataStoreOptions, PublicationReceipt, PublicationState, StoreError, harden_private_file};
@@ -226,6 +227,62 @@ fn a_concurrent_private_store_read_accepts_only_its_own_active_publication_link(
         .unwrap();
     assert_eq!(fs::metadata(&file).unwrap().nlink(), 1);
     assert_eq!(store.load().unwrap().get("value"), Some(&json!(2)));
+}
+
+/// Rust-only: another thread may start to publish after a reader noted which links are the store's
+/// own. That reader looks again; it must not take the new link for a foreign one and fail.
+#[test]
+fn a_read_that_a_publication_overtakes_still_answers() {
+    let dir = Scratch::new("aiden-private-publication-overtakes-");
+    let file = dir.join("config.json");
+    fs::write(&file, r#"{"value":1}"#).unwrap();
+    let (overtake, published, release) = (Gate::new(), Gate::new(), Gate::new());
+    let armed = Arc::new(AtomicBool::new(false));
+    let (hook_armed, hook_overtake, hook_published) = (armed.clone(), overtake.clone(), published.clone());
+    let (link_file, link_published, link_release) = (file.clone(), published.clone(), release.clone());
+    let access_file = file.clone();
+    let store = Arc::new(DataStore::at(
+        "config.json",
+        json!({ "value": 0 }),
+        dir.path(),
+        DataStoreOptions {
+            file_mode: Some(0o600),
+            reload_before_write: true,
+            reject_external_changes: true,
+            before_access: Some(Arc::new(move |owned| {
+                if hook_armed.swap(false, Ordering::SeqCst) {
+                    assert!(owned.is_empty(), "nothing is published yet");
+                    hook_overtake.open();
+                    hook_published.wait();
+                }
+                harden_private_file(&access_file, owned)
+            })),
+            after_protected_publish: Some(Arc::new(move || {
+                assert_eq!(fs::metadata(&link_file).unwrap().nlink(), 2);
+                link_published.open();
+                link_release.wait();
+                Ok(())
+            })),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(store.load().unwrap().get("value"), Some(&json!(1)));
+
+    let writer = std::thread::spawn({
+        let (store, overtake) = (store.clone(), overtake.clone());
+        move || {
+            overtake.wait();
+            store.mutate(|draft| {
+                draft.as_object_mut().unwrap().insert("value", 2.into());
+                Ok(())
+            })
+        }
+    });
+    armed.store(true, Ordering::SeqCst);
+    let read = store.load();
+    release.open();
+    writer.join().unwrap().unwrap();
+    assert_eq!(read.expect("the read looked again").get("value"), Some(&json!(2)));
 }
 
 /// Rust-only: `load_shared` answers what `load` does through every kind of change.

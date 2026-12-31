@@ -120,7 +120,6 @@ pub struct PortableConfigStores {
     ids: Arc<dyn IdSource>,
     before_legacy_archive: Option<Hook>,
     migrated: AtomicBool,
-    protect_portable: ProtectHook,
     archive_publications: Arc<ArchivePublications>,
 }
 
@@ -155,7 +154,7 @@ impl PortableConfigStores {
             empty_portable_config(),
             roots.portable.clone(),
             DataStoreOptions {
-                before_access: Some(protect_portable.clone()),
+                before_access: Some(protect_portable),
                 file_mode: Some(0o600),
                 max_bytes: Some(PORTABLE_CONFIG_MAX_BYTES),
                 normalize: Some(Arc::new(normalize_portable_skill_bounds)),
@@ -229,7 +228,6 @@ impl PortableConfigStores {
             ids,
             before_legacy_archive: hooks.before_legacy_archive.clone(),
             migrated: AtomicBool::new(false),
-            protect_portable,
             archive_publications,
         }
     }
@@ -251,9 +249,9 @@ impl PortableConfigStores {
 
     /// `ensureReadme`: seed `README.md` with `wx`; never overwrite or follow an existing one.
     pub fn ensure_readme(&self) -> Result<(), StoreError> {
-        // TS `protectPortable()` without arguments reuses the portable store's live owned paths,
-        // so a publication in flight both bypasses the signature cache and approves its alias.
-        (self.protect_portable)(&self.portable.owned_publication_paths())?;
+        // TS `protectPortable()` without arguments: it knows a publication in flight, which both
+        // bypasses the signature cache and approves its alias.
+        self.portable.before_access()?;
         let target = self.roots.portable.join(PORTABLE_README_FILENAME);
         let opened = OpenOptions::new().write(true).create_new(true).mode(0o666).open(&target);
         match opened {

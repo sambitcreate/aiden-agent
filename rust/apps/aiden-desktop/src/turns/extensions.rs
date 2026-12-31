@@ -378,6 +378,8 @@ pub struct DesktopExtensionsDeps {
     pub progress_events: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
     /// Shared browser service (used on explicit use and for HTML visual snapshots).
     pub browser: Arc<aiden_browser::engine::BrowserService>,
+    /// Who each chat's current turn serves; a scheduled task's turn is offered less.
+    pub turn_audiences: Arc<crate::turn_audience::TurnAudiences>,
 }
 
 /// An image a reply presented while its turn was live, and the tool that presented it.
@@ -474,6 +476,7 @@ impl aiden_genui_core::ui_draft::UiDraftHost for DesktopUiDraftHost<'_> {
 /// Desktop per-turn extensions host (mirroring `aiden-server`'s `ServerExtensions`).
 pub struct DesktopExtensions {
     ui: UiSender,
+    turn_audiences: Arc<crate::turn_audience::TurnAudiences>,
     stores: Arc<PortableConfigStores>,
     chats: Arc<ChatStore>,
     workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
@@ -698,6 +701,7 @@ impl DesktopExtensions {
             ));
             Self {
                 ui: deps.ui,
+                turn_audiences: deps.turn_audiences,
                 stores: deps.stores,
                 chats: deps.chats,
                 workspaces: deps.workspaces,
@@ -1166,7 +1170,7 @@ impl DesktopExtensions {
         let (workspace_id, folder, permission) = self.workspace_context(chat_id);
         // NOTE V7-6: nobody watches a scheduled run (`usageSource: "scheduled"`), so it is offered
         // no questions, images or visuals; the Assistant's own automations get no extension tool.
-        let scheduled = crate::schedule_runtime::turn_policy(chat_id);
+        let scheduled = self.turn_audiences.task_policy(chat_id);
         let assistant_mode = scheduled.as_ref().is_some_and(|policy| policy.mode.is_some());
         let usage_source = if scheduled.is_some() { "scheduled" } else { "chat" };
 

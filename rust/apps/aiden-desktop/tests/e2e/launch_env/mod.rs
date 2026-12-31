@@ -14,7 +14,10 @@ use aiden_json::{Object, Value};
 const NOT_FROM_THE_LAUNCH: &[(&str, &[&str])] = &[
     // Read from the process by the code that needs them.
     ("aiden-github captures its own", &["GH_CONFIG_DIR", "GH_HOST"]),
-    ("the browser import and the engine capture their own", &["CHROME_CONFIG_HOME", "AIDEN_BROWSER_ENGINE"]),
+    (
+        "the browser import and the engine capture their own",
+        &["CHROME_CONFIG_HOME", "LOCALAPPDATA", "AIDEN_BROWSER_ENGINE"],
+    ),
     ("Linux dictation takes the whole environment", &["YDOTOOL_SOCKET"]),
     (
         "Bot computers capture their own, and build Lume's",
@@ -35,6 +38,7 @@ const NOT_FROM_THE_LAUNCH: &[(&str, &[&str])] = &[
         "the Live acceptance recorder, which no app starts",
         &["AIDEN_GEMINI_LIVE_ACCEPTANCE_EVIDENCE_PATH", "AIDEN_GEMINI_LIVE_REAL_ACCEPTANCE"],
     ),
+    ("markers of test runners", &["AIDEN_TEST_MODE", "PLAYWRIGHT_TEST", "VITEST"]),
     // No variables at all.
     ("Tailscale's JSON", &["HTTPS", "OS", "TCP"]),
     ("glTF attributes", &["NORMAL", "POSITION", "TEXCOORD_0"]),
@@ -132,6 +136,54 @@ fn constants(sources: &[(PathBuf, String)]) -> BTreeMap<&str, BTreeSet<&str>> {
     found
 }
 
+/// `const NAMES: [&str; N] = ["ONE", "TWO"]` (or a slice) of all `sources`: the variables, by name.
+fn lists(sources: &[(PathBuf, String)]) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut found = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (_, text) in sources {
+        for declared in text.split("const ").skip(1) {
+            let Some((name, rest)) = declared.split_once(": ") else { continue };
+            let strings = ["[&str", "&[&str", "[&'static str", "&[&'static str"].iter().any(|t| rest.starts_with(t));
+            let Some((_, values)) = rest.split_once('=').filter(|_| strings) else { continue };
+            let values = values.trim_start().trim_start_matches('&').strip_prefix('[').and_then(|v| v.split_once("];"));
+            let Some((values, _)) = values else { continue };
+            let named = values.split('"').skip(1).step_by(2).filter(|value| is_variable_name(value));
+            found.entry(name).or_default().extend(named);
+        }
+    }
+    found
+}
+
+/// Every variable of a list that `text` looks up one by one: `for name in NAMES { env(name) }` and
+/// `NAMES.iter().any(|name| env(name))`.
+fn looked_up_in_turn<'a>(text: &'a str, lists: &BTreeMap<&str, BTreeSet<&'a str>>) -> BTreeSet<&'a str> {
+    // How far the lookup may be from the list.
+    const NEAR: usize = 300;
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = BTreeSet::new();
+    for (list, names) in lists {
+        for (at, _) in text.match_indices(list) {
+            let rest = &text[at + list.len()..];
+            if text[..at].ends_with(is_word) || rest.starts_with(is_word) || rest.starts_with(':') {
+                continue;
+            }
+            let before = text[..at].trim_end_matches(|c: char| is_word(c) || matches!(c, ':' | '&'));
+            let near: String = rest.chars().take(NEAR).collect();
+            let one = match before.strip_suffix(" in ").and_then(|line| line.rsplit_once("for ")) {
+                Some((_, one)) => one,
+                None => near.split('|').nth(1).unwrap_or_default(),
+            };
+            let one = one.trim_start_matches(['&', '*']);
+            let looks_up = |function: &str| {
+                [format!("{function}({one})"), format!("{function}(*{one})")].iter().any(|call| near.contains(call))
+            };
+            if !one.is_empty() && one.chars().all(is_word) && LOOKUPS.iter().any(|function| looks_up(function)) {
+                found.extend(names.iter().copied());
+            }
+        }
+    }
+    found
+}
+
 /// Every variable name that `text` passes to one of [`LOOKUPS`], as a literal or a constant.
 fn looked_up<'a>(text: &'a str, constants: &BTreeMap<&str, BTreeSet<&'a str>>) -> BTreeSet<&'a str> {
     let mut found = BTreeSet::new();
@@ -156,13 +208,13 @@ fn looked_up<'a>(text: &'a str, constants: &BTreeMap<&str, BTreeSet<&'a str>>) -
 #[test]
 fn every_variable_the_code_looks_up_reaches_the_shipped_app() {
     let sources = production_sources();
-    let constants = constants(&sources);
+    let (constants, lists) = (constants(&sources), lists(&sources));
     let captured = env_names::all();
     let excused: BTreeSet<&str> = NOT_FROM_THE_LAUNCH.iter().flat_map(|(_, names)| names.iter().copied()).collect();
     let mut seen = BTreeSet::new();
     let mut lost = Vec::new();
     for (path, text) in &sources {
-        for name in looked_up(text, &constants) {
+        for name in looked_up(text, &constants).union(&looked_up_in_turn(text, &lists)).copied() {
             seen.insert(name);
             if !captured.contains(name) && !excused.contains(name) && !TEST_ENV_NAMES.contains(&name) {
                 lost.push(format!("{name} in {}", path.display()));
@@ -170,7 +222,9 @@ fn every_variable_the_code_looks_up_reaches_the_shipped_app() {
         }
     }
     assert!(lost.is_empty(), "looked up, but never captured by the launch (launch::env_names):\n{}", lost.join("\n"));
-    // The search itself still finds what it is for, by literal and by constant.
+    // The search itself still finds what it is for: by literal, by constant and one by one.
+    let in_turn: BTreeSet<&str> = sources.iter().flat_map(|(_, text)| looked_up_in_turn(text, &lists)).collect();
+    assert!(in_turn.contains("SWAYSOCK"), "a list looked up one by one: {in_turn:?}");
     for name in ["DO_NOT_TRACK", "AIDEN_SUBAGENT_CHILD_WRITE_ENABLED", "HOME"] {
         assert!(seen.contains(name), "{name} is looked up");
     }

@@ -597,6 +597,19 @@ impl DesktopSubagentTools {
         )
     }
 
+    /// Whether the saved workspaces and settings can be read, which say what a helper may do. While
+    /// they cannot, nobody knows, and that is not the same as "nothing".
+    ///
+    /// # Errors
+    /// [`WORKSPACE_UNREADABLE`].
+    pub(crate) fn assert_workspaces_readable(&self) -> Result<(), String> {
+        let read = self.stores.local.load().and_then(|_| self.stores.settings.load());
+        read.map(drop).map_err(|error| {
+            eprintln!("subagents: no helper starts, the workspace could not be read: {error}");
+            WORKSPACE_UNREADABLE.to_owned()
+        })
+    }
+
     /// The saved workspace record (`configStore.getWorkspace(id)`), for admission checks.
     pub(crate) fn workspace_object(&self, workspace_id: &str) -> Option<aiden_json::Object> {
         let doc = self.stores.local.load().ok()?;
@@ -1261,29 +1274,31 @@ fn managed_worktree_info(value: &Value) -> Option<ManagedWorktreeInfo> {
     })
 }
 
+/// Why a helper does not start while the saved workspaces cannot be read. The lead is told.
+pub(crate) const WORKSPACE_UNREADABLE: &str =
+    "The chat's workspace could not be read, so the helper was not started. Try again.";
+
 /// `resolveWorkspaceRecord` over the config stores: the workspace record subagents and the chat's
-/// side-call prefix ledger both state (`subagentWorkspaceRevisionV2(workspace)`).
+/// side-call prefix ledger both state (`subagentWorkspaceRevisionV2(workspace)`). None while the
+/// saved record cannot be read.
 pub fn resolve_workspace_record_in(
     stores: &PortableConfigStores,
     workspace_id: &str,
     workspace_root: Option<&Path>,
 ) -> Option<WorkspaceRecord> {
-    let local_doc = stores.local.load().ok();
-    let settings_doc = stores.settings.load().ok();
+    // A record made up while the saved one cannot be read would state another permission and another
+    // revision, and each grant minted for the real one would be refused.
+    let local_doc = stores.local.load().ok()?;
+    let settings_doc = stores.settings.load().ok()?;
     let ws = local_doc
-        .as_ref()
-        .and_then(|d| d.get("workspaces"))
+        .get("workspaces")
         .and_then(Value::as_array)
         .and_then(|arr| arr.iter().find(|w| w.get("id").and_then(Value::as_str) == Some(workspace_id)));
     let folder = workspace_root
         .map(|p| p.to_string_lossy().into_owned())
         .or_else(|| ws.and_then(|w| w.get("folderPath").and_then(Value::as_str)).map(str::to_owned))?;
     let canonical = std::fs::canonicalize(&folder).map(|p| p.to_string_lossy().into_owned()).unwrap_or(folder);
-    let permission = crate::subagents_ui::turn_permission::permission_under(
-        ws,
-        settings_doc.as_ref().and_then(|d| d.get("settings")),
-        None,
-    );
+    let permission = crate::subagents_ui::turn_permission::permission_under(ws, settings_doc.get("settings"), None);
     let name = ws
         .and_then(|w| w.get("name").and_then(Value::as_str))
         .filter(|s| !s.is_empty())
