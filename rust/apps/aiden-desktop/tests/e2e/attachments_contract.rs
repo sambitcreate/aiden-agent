@@ -43,7 +43,7 @@ fn attachment_ipc_combines_native_selection_and_bounded_reading_in_main() {
     app.wait_until("the file dialog", |a| a.h.rt.file_dialog().is_some());
     assert!(attached(&app).is_empty());
     app.h.rt.resolve_file_dialog_files(Some(files)).expect("answer the dialog");
-    app.pump();
+    app.wait_until("the picked files", |a| !attached(a).is_empty());
 
     let names: Vec<String> = (0..MAX_ATTACHMENTS_PER_MESSAGE).map(|i| format!("note-{i}.txt")).collect();
     assert_eq!(attached(&app), names, "no more than the message has room for");
@@ -69,10 +69,16 @@ fn every_attachment_ingestion_channel_uses_process_owned_owner_bound_admission()
 
     // Released, each channel reads again, and gives its own room back.
     held.release();
-    app.h.update(move |s, _| s.attach_paths(&files));
-    assert_eq!(attached(&app), ["note-0.txt"]);
+    app.h.update(move |s, _| {
+        s.attach_paths(&files);
+        assert!(s.composer.attach_op.is_busy(), "the message waits for its file");
+        // Another one meanwhile is refused aloud.
+        s.paste_image(&icon());
+    });
+    app.wait_until("the dropped file", |a| attached(a) == ["note-0.txt"]);
+    assert!(app.has_text("Wait for the current attachments to finish loading."));
     app.h.update(|s, _| s.paste_image(&icon()));
-    assert_eq!(attached(&app), ["note-0.txt", "Pasted image.png"]);
+    app.wait_until("the pasted image", |a| attached(a) == ["note-0.txt", "Pasted image.png"]);
 
     // A picker keeps its room while its dialog is open. Leaving the chat drops what it returns.
     app.h.update(request_attach);

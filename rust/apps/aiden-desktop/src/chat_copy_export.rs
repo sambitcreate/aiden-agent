@@ -661,25 +661,39 @@ pub fn export_chat(app: &mut App, chat_id: &str, tx: &mut Tx) {
     app.composer_snap.session_command_status = Some(EXPORTING_CHAT_STATUS.to_owned());
     let chat_id = chat_id.to_owned();
     tx.save_file(options, move |s: &mut App, result, tx: &mut Tx| {
-        s.chat_copy_export.export_active = false;
-        s.composer_snap.session_command_status = None;
         match result {
-            Ok(Some(path)) => match export_chat_to_path(s, &chat_id, &path) {
-                Ok(()) => s.toast_now(ToastKind::Success, EXPORT_SUCCESS_TOAST, None),
-                Err(err) => s.toast_error_now(&err, None),
-            },
-            Ok(None) => {}
-            Err(err) => s.toast_error_now(&err.to_string(), None),
+            Ok(Some(path)) => write_export(s, chat_id, path),
+            Ok(None) => export_ended(s, None),
+            Err(err) => export_ended(s, Some(Err(err.to_string()))),
         }
         tx.return_focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     });
 }
 
+/// Writes the file beside the window: a chat with pictures is many megabytes. The export is under way until then.
+fn write_export(app: &mut App, chat_id: String, path: std::path::PathBuf) {
+    let chats = std::sync::Arc::clone(&app.services.chats);
+    let started = app
+        .write_apart(move || export_chat_to_path(&chats, &chat_id, &path), |app, wrote| export_ended(app, Some(wrote)));
+    if let Err(error) = started {
+        export_ended(app, Some(Err(error)));
+    }
+}
+
+fn export_ended(app: &mut App, wrote: Option<Result<(), String>>) {
+    app.chat_copy_export.export_active = false;
+    app.composer_snap.session_command_status = None;
+    match wrote {
+        Some(Ok(())) => app.toast_now(ToastKind::Success, EXPORT_SUCCESS_TOAST, None),
+        Some(Err(err)) => app.toast_error_now(&err, None),
+        None => {}
+    }
+    app.sync();
+}
+
 /// Writes `chat_id` as a versioned `.aiden-chat.json` export file at `path`.
-pub fn export_chat_to_path(app: &App, chat_id: &str, path: &Path) -> Result<(), String> {
-    let chat = app
-        .services
-        .chats
+fn export_chat_to_path(chats: &aiden_chats::ChatStore, chat_id: &str, path: &Path) -> Result<(), String> {
+    let chat = chats
         .get_with_all_files(chat_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "The chat is no longer available.".to_owned())?;

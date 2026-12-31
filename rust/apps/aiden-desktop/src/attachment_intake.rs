@@ -236,7 +236,7 @@ impl App {
         if room.is_empty() {
             return;
         }
-        let Some(token) = self.composer.attach_op.begin() else { return };
+        let Some(token) = self.begin_attachments() else { return };
         let pick = match AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room) {
             Ok(pick) => pick,
             Err(error) => {
@@ -252,10 +252,12 @@ impl App {
                 if !app.composer.attach_op.is_current(token) {
                     return;
                 }
-                app.composer.attach_op.finish(token);
-                let Ok(Some(paths)) = result else { return };
-                let read = pick.read(&paths);
-                app.take_read_files(read, room, "selected");
+                let Ok(Some(paths)) = result else { return app.composer.attach_op.finish(token) };
+                app.read_beside(
+                    token,
+                    move || pick.read(&paths),
+                    move |app, read| app.take_read_files(read, room, "selected"),
+                );
             },
         );
     }
@@ -267,10 +269,46 @@ impl App {
             self.toast("This message has reached its attachment limit.", None);
             return;
         }
-        let Some(token) = self.composer.attach_op.begin() else { return };
-        let read = AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room).and_then(|pick| pick.read(paths));
-        self.composer.attach_op.finish(token);
-        self.take_read_files(read, room, "dropped");
+        let Some(token) = self.begin_attachments() else { return };
+        let pick = AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room);
+        let paths = paths.to_vec();
+        self.read_beside(
+            token,
+            move || pick?.read(&paths),
+            move |app, read| app.take_read_files(read, room, "dropped"),
+        );
+    }
+
+    /// `beginAttachmentRead`: one read at a time.
+    fn begin_attachments(&mut self) -> Option<u64> {
+        let token = self.composer.attach_op.begin();
+        if token.is_none() {
+            self.toast("Wait for the current attachments to finish loading.", None);
+            self.sync();
+        }
+        token
+    }
+
+    /// Reads beside the window: ten megabytes from a slow disk take a while. The message can't be sent until
+    /// then, and a chat left meanwhile gets nothing.
+    fn read_beside<T: Send + 'static>(
+        &mut self,
+        token: u64,
+        read: impl FnOnce() -> Result<T, String> + Send + 'static,
+        take: impl FnOnce(&mut App, Result<T, String>) + Send + 'static,
+    ) {
+        let started = self.run_apart(read, move |app, read| {
+            if app.composer.attach_op.is_current(token) {
+                app.composer.attach_op.finish(token);
+                take(app, read);
+                app.sync();
+            }
+        });
+        if let Err(error) = started {
+            self.composer.attach_op.finish(token);
+            self.toast_error_now(&error, None);
+        }
+        self.sync();
     }
 
     fn take_read_files(&mut self, read: Result<(Vec<Attachment>, usize), String>, room: AttachmentRoom, what: &str) {
@@ -285,7 +323,6 @@ impl App {
             }
             Err(error) => self.toast_error_now(&error, None),
         }
-        self.sync();
     }
 
     /// `readClipboardImages`, for the one image a paste carries.
@@ -295,17 +332,16 @@ impl App {
             self.toast("Clipboard images were empty, unsupported, or beyond the attachment limit.", None);
             return;
         }
-        let Some(token) = self.composer.attach_op.begin() else { return };
-        let read = read_clipboard_image(&self.quick_chat_bridge, png_bytes, room);
-        self.composer.attach_op.finish(token);
-        match read {
+        let Some(token) = self.begin_attachments() else { return };
+        let (bridge, png) = (std::sync::Arc::clone(&self.quick_chat_bridge), png_bytes.to_vec());
+        let read = move || read_clipboard_image(&bridge, &png, room);
+        self.read_beside(token, read, move |app, read| match read {
             Ok(added) => {
-                if aiden_feature_composer::accept_attachments(self, &added, room.images) == 0 {
-                    self.toast(&skipped_copy(1, "clipboard", "image"), None);
+                if aiden_feature_composer::accept_attachments(app, &added, room.images) == 0 {
+                    app.toast(&skipped_copy(1, "clipboard", "image"), None);
                 }
             }
-            Err(error) => self.toast_error_now(&error, None),
-        }
-        self.sync();
+            Err(error) => app.toast_error_now(&error, None),
+        });
     }
 }

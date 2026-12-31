@@ -147,7 +147,9 @@ fn a_suggested_refinement_pauses_the_next_with_a_key_and_never_with_an_account()
     const ASKED: &str = "Propose a concise workflow refinement overlay";
     let suggest = |app: &mut AppHarness| {
         let mut answer = None;
-        app.h.update(|s, _| answer = Some(aiden_desktop::subagent_refinements::suggest(s, "auditor", "user")));
+        app.h.update(|s, _| {
+            answer = Some(aiden_desktop::subagent_refinements::suggest(s, "auditor", "user").and_then(|ask| ask()));
+        });
         answer.expect("an answer")
     };
     for sign_in in BOTH {
@@ -169,6 +171,36 @@ fn a_suggested_refinement_pauses_the_next_with_a_key_and_never_with_an_account()
             }
         }
     }
+}
+
+/// The sheet's button waits for the model beside the window.
+#[test]
+fn the_window_goes_on_while_a_refinement_is_suggested() {
+    const ASKED: &str = "Propose a concise workflow refinement overlay";
+    let mut app = launched(SignIn::Account, ASKED);
+    write_and_approve_agent(&app, "auditor.md", &agent_md("auditor", "scout", "", "Look for loose ends."));
+    let task = json!({ "role": "scout", "label": "Audit", "task": "Audit the notes", "agent": "auditor" });
+    ask_a_helper(&mut app, "Ask the auditor.", task);
+    patch(&mut app, "subagentModels", json!({ "defaultModel": format!("{PROVIDER}/{}", model()) }));
+    let proposal = r#"{"proposedText": "- Check the dates.", "rationale": "One run."}"#;
+    app.provider.answer_tool_free_completions(ASKED, proposal, None).expect("a proposal");
+
+    app.provider.hold_completions();
+    let before = sent(&app);
+    app.h.update(|s, _| {
+        s.settings_ui.subagents.inspecting_agent_id = Some("auditor".to_owned());
+        s.settings_ui.subagents.refinement_suggesting = Some("auditor".to_owned());
+        assert!(s.subagent_refinement_suggest("auditor", "user").is_none(), "the answer comes later");
+    });
+    app.wait_until("the model to be asked", |a| sent(a) > before);
+    app.click_button("Settings");
+    assert!(app.state().settings_ui.subagents.refinement_proposal.is_none());
+    app.provider.release_completions();
+    app.wait_until("the proposal", |a| {
+        let shown = a.state().settings_ui.subagents.refinement_proposal.as_ref();
+        shown.is_some_and(|proposal| proposal.proposed_text == "- Check the dates.")
+    });
+    assert!(app.state().settings_ui.subagents.refinement_suggesting.is_none());
 }
 
 #[test]

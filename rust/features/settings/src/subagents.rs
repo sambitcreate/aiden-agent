@@ -11,6 +11,9 @@
 
 pub(crate) mod folds;
 mod frontmatter;
+mod suggestion;
+
+pub use suggestion::refinement_suggested;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -329,6 +332,8 @@ pub struct SubagentsSettingsUi {
     pub editing_memory_input: TextEdit,
     pub confirm_clear_memory: bool,
     pub refinement_proposal: Option<SubagentRefinementProposal>,
+    /// The agent whose open sheet waits for a suggestion (`suggesting`).
+    pub refinement_suggesting: Option<String>,
     // Watchdog
     pub mid_run_interval_input: TextEdit,
     /// `false` while the interval draft follows the saved value (React's `useEffect` re-sync);
@@ -384,6 +389,7 @@ impl Default for SubagentsSettingsUi {
             editing_memory_input: TextEdit::new(""),
             confirm_clear_memory: false,
             refinement_proposal: None,
+            refinement_suggesting: None,
             mid_run_interval_input: TextEdit::new("8"),
             mid_run_interval_dirty: false,
             watchdog_error: None,
@@ -1770,6 +1776,7 @@ fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -
                     ui.editing_memory_input = TextEdit::new("");
                     ui.confirm_clear_memory = false;
                     ui.refinement_proposal = None;
+                    ui.refinement_suggesting = None;
                 })
                 .build(p, t),
         );
@@ -2370,23 +2377,8 @@ fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &SubagentAgent
             t,
         )));
     }
-    let suggest_name = agent.name.clone();
-    let suggest_scope = scope_key.clone();
-    let mut ref_actions = row().items_center().gap(8.0).child(
-        Button::new("agent-refinement-suggest", "Suggest refinement from recent runs…")
-            .variant(Variant::Filled)
-            .size(Size::Small)
-            .disabled(!refinement.enabled || refinement.recent_run_count == 0)
-            .on_press(move |h: &mut H, _tx: &mut Tx| {
-                match h.subagent_refinement_suggest(&suggest_name, &suggest_scope) {
-                    Ok(proposal) => h.settings_ui_mut().subagents.refinement_proposal = Some(proposal),
-                    Err(err) => {
-                        h.toast_error(&error_message(&err, "Could not generate a refinement suggestion."), None);
-                    }
-                }
-            })
-            .build(p, t),
-    );
+    let mut ref_actions =
+        row().items_center().gap(8.0).child(suggestion::button(host, agent, &refinement, &scope_key, look));
     if refinement.active_text.is_some() || !refinement.readable {
         let clear_name = agent.name.clone();
         let clear_scope = scope_key.clone();

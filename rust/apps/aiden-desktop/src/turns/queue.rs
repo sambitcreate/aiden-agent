@@ -12,7 +12,7 @@
 //! `deliverQueuedMessage` after `waitUntilIdle`, with the chat's own reply as the idle gate.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use aiden_chat_orchestration::{ChatRunInputAdmissionResult, RunInputRejectionReason as AdmissionRejection};
 use aiden_composer_core::attach::ImageAttachRegistry;
@@ -55,6 +55,8 @@ pub struct QueueState {
     /// Steers waiting out a run's start (`admitRunInputOnceStarted`), retried from
     /// [`tick_steer`] so the UI thread never sleeps.
     pending_steers: Vec<PendingSteer>,
+    /// How many admissions were asked for, to number them.
+    asked: u64,
     /// Decoded composer/queued-row image thumbnails keyed by attachment id.
     attachment_thumbnails: Mutex<HashMap<String, Option<rune::Image>>>,
     /// Test seam: scripted answers that stand in for main's `chat:admitRunInput` (the Electron
@@ -93,6 +95,22 @@ struct PendingSteer {
     row_id: Option<String>,
     attempt: usize,
     due_ms: i64,
+    /// The admission this one waits for, while the person's hooks look at the text.
+    asked: Option<u64>,
+    /// How that admission ended.
+    answer: Option<Receipt>,
+}
+
+type Receipt = Result<ChatRunInputAdmissionResult, aiden_chat_orchestration::RunInputAdmissionError>;
+
+/// How long a steer waits for its receipt at once. Only the person's hooks take longer.
+const RECEIPT_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// One admission that was asked for.
+enum Asked {
+    Answered(Receipt),
+    /// [`PendingSteer::answer`] gets it.
+    Later(u64),
 }
 
 impl QueueState {
@@ -144,7 +162,7 @@ pub fn begin_steer_draft(app: &mut App, chat_id: &str, text: &str) -> Option<Res
         // `steerDraftOrQueue` with no stream: the message joins the queue as the next turn.
         return Some(queue_late(app, chat_id, text));
     }
-    match admit_once(app, chat_id, text) {
+    match admit_in_turn(app, chat_id, text, None)? {
         Ok(receipt) if waits_for_start(app, chat_id, &receipt) => {
             schedule_retry(app, chat_id, text, None, 0);
             None
@@ -152,6 +170,72 @@ pub fn begin_steer_draft(app: &mut App, chat_id: &str, text: &str) -> Option<Res
         Ok(receipt) => Some(settle_draft_receipt(app, chat_id, text, receipt)),
         Err(_) => Some(Err(unknown_guidance_message().to_owned())),
     }
+}
+
+/// A new steer's receipt, or none while [`tick_steer`] waits for it: behind the ones asked for before it.
+fn admit_in_turn(app: &mut App, chat_id: &str, text: &str, row_id: Option<&str>) -> Option<Receipt> {
+    let asked = if app.queue.pending_steers.iter().any(|p| p.chat_id == chat_id && p.asked.is_some()) {
+        None
+    } else {
+        match admit_once(app, chat_id, text) {
+            Asked::Answered(receipt) => return Some(receipt),
+            Asked::Later(number) => Some(number),
+        }
+    };
+    app.queue.pending_steers.push(PendingSteer {
+        chat_id: chat_id.to_owned(),
+        text: text.to_owned(),
+        row_id: row_id.map(str::to_owned),
+        attempt: 0,
+        due_ms: app.env.clock.now_ms(),
+        asked,
+        answer: None,
+    });
+    None
+}
+
+/// Asks for one admission beside the window: a `UserPromptSubmit` hook may take minutes.
+fn admit_apart(app: &mut App, chat_id: &str, text: &str) -> Asked {
+    let request = app.run_input_request(chat_id, text, RunInputMode::Steer, false);
+    let Some((request, background)) = request.zip(app.services.background.as_ref()) else {
+        return Asked::Answered(Ok(ChatRunInputAdmissionResult::refused(
+            AdmissionRejection::RunNotActive,
+            false,
+            None,
+        )));
+    };
+    let (service, window) = (background.service.clone(), crate::app_proposals::Window::new(app.services.ui.clone()));
+    let (answer, at_once) = std::sync::mpsc::sync_channel(1);
+    // Whether the window still waits; whoever holds it decides which way the receipt goes.
+    let waits = std::sync::Arc::new(Mutex::new(true));
+    let still_waits = std::sync::Arc::clone(&waits);
+    let (number, chat) = (app.queue.asked + 1, chat_id.to_owned());
+    app.queue.asked = number;
+    background.runtime.spawn(async move {
+        let receipt = service.admit_run_input(request).await;
+        if *still_waits.lock().unwrap_or_else(PoisonError::into_inner) {
+            drop(answer.send(receipt));
+        } else {
+            window.post(move |app| {
+                if let Ok(receipt) = &receipt {
+                    app.run_input_ended(&chat, receipt);
+                }
+                if let Some(steer) = app.queue.pending_steers.iter_mut().find(|p| p.asked == Some(number)) {
+                    steer.answer = Some(receipt);
+                }
+            });
+        }
+    });
+    let receipt = at_once.recv_timeout(RECEIPT_GRACE).or_else(|_| {
+        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+        *waits = false;
+        at_once.try_recv()
+    });
+    let Ok(receipt) = receipt else { return Asked::Later(number) };
+    if let Ok(receipt) = &receipt {
+        app.run_input_ended(chat_id, receipt);
+    }
+    Asked::Answered(receipt)
 }
 
 /// `queueLate`: nothing was written, so the text joins the queue as the next turn.
@@ -187,23 +271,22 @@ fn settle_draft_receipt(
 }
 
 /// One run-input admission (`chat:admitRunInput`), through the test seam when it is scripted.
-fn admit_once(
-    app: &mut App,
-    chat_id: &str,
-    text: &str,
-) -> Result<ChatRunInputAdmissionResult, aiden_chat_orchestration::RunInputAdmissionError> {
+fn admit_once(app: &mut App, chat_id: &str, text: &str) -> Asked {
     let fault = app.queue.admission_faults.pop_front().or_else(|| app.queue.admission_fault_fallback.clone());
     match fault {
-        None => app.run_input(chat_id, text, RunInputMode::Steer),
-        Some(AdmissionFault::Refuse(reason)) => Ok(ChatRunInputAdmissionResult::refused(reason, false, None)),
+        None => admit_apart(app, chat_id, text),
+        Some(AdmissionFault::Refuse(reason)) => {
+            Asked::Answered(Ok(ChatRunInputAdmissionResult::refused(reason, false, None)))
+        }
         Some(AdmissionFault::LoseAcknowledgment) => {
-            let receipt = app.run_input(chat_id, text, RunInputMode::Steer)?;
-            if waits_for_start(app, chat_id, &receipt) {
-                // Wait out the run's start before losing the acknowledgment of the real admission.
-                app.queue.admission_faults.push_front(AdmissionFault::LoseAcknowledgment);
-                return Ok(receipt);
-            }
-            Err(aiden_chat_orchestration::RunInputAdmissionError::UnknownOutcome)
+            Asked::Answered(app.run_input(chat_id, text, RunInputMode::Steer).and_then(|receipt| {
+                if waits_for_start(app, chat_id, &receipt) {
+                    // Wait out the run's start before losing the acknowledgment of the real admission.
+                    app.queue.admission_faults.push_front(AdmissionFault::LoseAcknowledgment);
+                    return Ok(receipt);
+                }
+                Err(aiden_chat_orchestration::RunInputAdmissionError::UnknownOutcome)
+            }))
         }
     }
 }
@@ -226,6 +309,8 @@ fn schedule_retry(app: &mut App, chat_id: &str, text: &str, row_id: Option<Strin
         row_id,
         attempt,
         due_ms: app.env.clock.now_ms().saturating_add(i64::try_from(wait).unwrap_or(i64::MAX)),
+        asked: None,
+        answer: None,
     });
     app.services.wake.wake();
     wait
@@ -240,18 +325,34 @@ pub fn tick_steer(app: &mut App, tx: &mut rune::Tx) -> bool {
     }
     let pending_list = std::mem::take(&mut app.queue.pending_steers);
     let mut changed = false;
-    for pending in pending_list {
+    for mut pending in pending_list {
+        // One text at a time reaches a run, in the order they were steered.
+        let behind = |p: &PendingSteer| p.chat_id == pending.chat_id && p.asked.is_some();
+        if (pending.asked.is_some() && pending.answer.is_none())
+            || (pending.asked.is_none() && app.queue.pending_steers.iter().any(behind))
+        {
+            app.queue.pending_steers.push(pending);
+            continue;
+        }
         let stopping = app.turns.live.get(&pending.chat_id).is_some_and(|live| live.stopping);
         let live = app.turns.live.get(&pending.chat_id).is_some_and(|live| !live.stopping);
         let now = app.env.clock.now_ms();
-        if live && now < pending.due_ms {
+        if live && pending.answer.is_none() && now < pending.due_ms {
             let wait = u64::try_from(pending.due_ms - now).unwrap_or(0).max(1);
             app.queue.pending_steers.push(pending);
             tx.wake_after(std::time::Duration::from_millis(wait));
             continue;
         }
-        let result = if live {
-            admit_once(app, &pending.chat_id, &pending.text)
+        let result = if let Some(answer) = pending.answer.take() {
+            answer
+        } else if live {
+            match admit_once(app, &pending.chat_id, &pending.text) {
+                Asked::Answered(receipt) => receipt,
+                Asked::Later(number) => {
+                    app.queue.pending_steers.push(PendingSteer { asked: Some(number), ..pending });
+                    continue;
+                }
+            }
         } else if stopping {
             Ok(ChatRunInputAdmissionResult::refused(AdmissionRejection::Cancelled, false, None))
         } else {
@@ -644,7 +745,10 @@ pub fn begin_steer_queued(app: &mut App, id: &str) {
         app.toast(late_steer_queued_notice(app.queue.paused(&chat_id)), None);
         return;
     }
-    let result = admit_once(app, &chat_id, &row.text);
+    let Some(result) = admit_in_turn(app, &chat_id, &row.text, Some(&row.id)) else {
+        app.sync();
+        return;
+    };
     if let Ok(receipt) = &result
         && waits_for_start(app, &chat_id, receipt)
     {

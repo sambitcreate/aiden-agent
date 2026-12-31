@@ -16,6 +16,11 @@ use aiden_protocol::Attachment;
 
 use crate::app::App;
 
+mod apart;
+
+pub(super) use apart::NextRequest;
+pub(crate) use apart::weight;
+
 /// Bounded readings kept (A <-> B warm switch hits without re-pricing or allocating `AgentMessage`s).
 const KEPT: usize = 4;
 
@@ -60,8 +65,15 @@ struct Priced {
     pressure: ChatContextPressure,
 }
 
-/// Recent context readings, newest first. Pure function of inputs; lock is for `&App` readers.
-static PRICED: Slot<Mutex<VecDeque<Priced>>> = Slot::new_untracked_mut();
+/// Recent context readings, newest first, and those of long histories.
+#[derive(Default)]
+struct Readings {
+    kept: VecDeque<Priced>,
+    long: apart::LongHistories,
+}
+
+/// The readings kept. Pure function of inputs; lock is for `&App` readers.
+static PRICED: Slot<Mutex<Readings>> = Slot::new_untracked_mut();
 
 slot_feature!(
     /// The owner of the last context reading.
@@ -125,7 +137,7 @@ impl App {
         computed_at: f64,
     ) -> Option<ChatContextPressure> {
         let slot = self.kernel.slots.peek(&PRICED)?;
-        let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = &mut slot.lock().unwrap_or_else(PoisonError::into_inner).kept;
         let pos = kept.iter().position(|entry| {
             entry.fast_key.as_ref().is_some_and(|key| {
                 key.streaming.as_deref() == streaming
@@ -164,7 +176,7 @@ impl App {
         let Some(slot) = self.kernel.slots.peek(&PRICED) else {
             return project_chat_context_pressure(&messages, &options, computed_at);
         };
-        let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = &mut slot.lock().unwrap_or_else(PoisonError::into_inner).kept;
         if let Some(pos) =
             kept.iter().position(|last| same_options(&last.options, &options) && last.messages == messages)
             && let Some(mut hit) = kept.remove(pos)
@@ -186,7 +198,7 @@ impl App {
     /// A deleted chat's messages don't stay in memory.
     pub(super) fn forget_priced_context(&self) {
         if let Some(slot) = self.kernel.slots.peek(&PRICED) {
-            slot.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Readings::default();
         }
     }
 
@@ -195,6 +207,7 @@ impl App {
         if let Some(slot) = self.kernel.slots.peek(&PRICED) {
             slot.lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .kept
                 .retain(|entry| entry.fast_key.as_ref().is_none_or(|key| key.saved.strong_count() > 0));
         }
     }
@@ -282,7 +295,7 @@ mod tests {
         drop(saved_a);
         assert!(app.priced_context_fast(&weak_a, None, None, None, &base, 70.0).is_none());
         app.prune_dead_priced_context();
-        assert_eq!(app.kernel.slots.peek(&PRICED).unwrap().lock().unwrap().len(), 1);
+        assert_eq!(app.kernel.slots.peek(&PRICED).unwrap().lock().unwrap().kept.len(), 1);
         assert!(app.priced_context_fast(&weak_b, None, None, None, &base, 80.0).is_some());
     }
 

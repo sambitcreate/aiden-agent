@@ -212,3 +212,33 @@ fn a_package_update_card_stays_open_until_the_installers_password_prompt_is_answ
     };
     assert!(quits(&s), "and quits by itself");
 }
+
+/// A Bot's access asks its connectors what they can do, so the window is not needed until it exists.
+#[test]
+fn a_card_makes_its_bot_without_the_window() {
+    let provider = aiden_fake_provider::FakeProvider::start().unwrap();
+    let (s, _temp) = crate::turns::tests::test_app_prepared(&provider, |_| {});
+    let host = Arc::clone(&s.app_proposals_service().host);
+    let change = || commit::Approved {
+        kind: ProposalKind::BotCreate,
+        payload: json!({
+            "name": "Researcher", "instructions": "Look things up.",
+            "avatar": { "version": 1, "shape": "wisp", "color": "lilac" },
+        }),
+        secrets: Secrets::default(),
+        remote: false,
+    };
+    let make = |current: bool| {
+        let (host, change) = (Arc::clone(&host), change());
+        let asked: aiden_app_proposals::IsCurrent = Arc::new(move || current);
+        std::thread::spawn(move || commit::apply_here(&host, &change, &asked).expect("the card makes it"))
+            .join()
+            .expect("the card's work")
+    };
+    let bots = || s.services.bots.runtime.app_service.list().map(|bots| bots.len()).unwrap();
+    let before = bots();
+    make(false).expect_err("whoever approved it is gone");
+    assert_eq!(bots(), before);
+    make(true).expect("the Bot");
+    assert_eq!(bots(), before + 1);
+}

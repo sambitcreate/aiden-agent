@@ -3969,23 +3969,11 @@
     "rust": [
       "rust/crates/aiden-worktrees/tests/parity/git_query_sync.rs"
     ],
-    "reason": "Every case ported in aiden-worktrees::git_query_sync and reached by the desktop: git_queries.rs owns the window Git display cache and feeds GitQuerySync from git:changed (after every desktop Git mutation and from the repo watcher), chats:settled (turns::apply_generation done/error and remote chat settles), chat:tool results (apply_generation Tool result/error phases; one trailing refresh, 5 s throttle, woken by App::poll at its due time) and window activation (refetches only stale entries). App::poll refreshes the top bar/Environment probe whenever the active workspace was invalidated, so an invalidation really refetches. The desktop has no workspace:files-touched emitter (tool results and settles cover it).",
+    "reason": "Every case ported in aiden-worktrees::git_query_sync and reached by the desktop: git_queries.rs owns the window Git display cache and feeds GitQuerySync from git:changed (after every desktop Git mutation and from the repo watcher), chats:settled (turns::apply_generation done/error and remote chat settles), chat:tool results (apply_generation Tool result/error phases, by the tool's name: a tool that only reads asks for none; one trailing refresh, 5 s throttle, woken by App::poll at its due time) and window activation (refetches only stale entries). App::poll refreshes the top bar/Environment probe whenever the active workspace was invalidated, so an invalidation really refetches. The desktop has no workspace:files-touched emitter (tool results and settles cover it).",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "0f16d62dbeb843ee5f22aa6b4df61f8c2ea3880bb71f5fa9c6385c8f750148df"
-    },
-    "excludedCases": [
-      {
-        "title": "read-only built-in tools skip working-tree refreshes while unknown/MCP and legacy names stay conservative",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "workspace:files-touched coalesces with pendingToolRefresh so writes do not double-invalidate 750 ms apart",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/github-pause.test.ts",
