@@ -362,8 +362,40 @@ function isAsciiText(text: string): boolean {
   return true;
 }
 
+// Unicode SpecialCasing defines two locale-dependent context-sensitive lowercase
+// families beyond Greek Final_Sigma (normalized via ς -> σ), and V8's Latin-1
+// fast-path for no-arg `toLocaleLowerCase()` can also diverge from multi-byte
+// ICU folding on `I` (tr/az) and `Ì`/`Í` (lt):
+// - Turkish / Azerbaijani (`tr`, `az`): `I` in non-ASCII strings and `I` + `\u0307`
+// - Lithuanian (`lt`): `I`/`J`/`Į` followed by a combining mark above, plus `Ì`/`Í`
+const LOCALE_DIVERGES_ON_TURKIC_I =
+  "I—".toLocaleLowerCase() !== "I".toLocaleLowerCase() + "—".toLocaleLowerCase();
+const LOCALE_DIVERGES_ON_COMBINING_OR_LATIN1 =
+  "I\u0307".toLocaleLowerCase() !== "I".toLocaleLowerCase() + "\u0307".toLocaleLowerCase() ||
+  "J\u0301".toLocaleLowerCase() !== "J".toLocaleLowerCase() + "\u0301".toLocaleLowerCase() ||
+  "Ì—".toLocaleLowerCase() !== "Ì".toLocaleLowerCase() + "—".toLocaleLowerCase() ||
+  "Í—".toLocaleLowerCase() !== "Í".toLocaleLowerCase() + "—".toLocaleLowerCase();
+const LOCALE_CONTEXT_SENSITIVE_LOWERCASE_RE = /[IJĮ]\p{M}|[ÌÍ]/u;
+
+function foldSearchTextPerCodePoint(original: string): string {
+  let folded = "";
+  for (let at = 0; at < original.length; ) {
+    const ch = String.fromCodePoint(original.codePointAt(at)!);
+    const lower = ch.toLocaleLowerCase();
+    folded += lower === "ς" ? "σ" : lower;
+    at += ch.length;
+  }
+  return folded;
+}
+
 function foldSearchText(original: string): string {
   if (isAsciiText(original)) return original.toLowerCase();
+  if (
+    (LOCALE_DIVERGES_ON_TURKIC_I && original.includes("I")) ||
+    (LOCALE_DIVERGES_ON_COMBINING_OR_LATIN1 && LOCALE_CONTEXT_SENSITIVE_LOWERCASE_RE.test(original))
+  ) {
+    return foldSearchTextPerCodePoint(original);
+  }
   const lowered = original.toLocaleLowerCase();
   return lowered.includes("ς") ? lowered.replace(/ς/gu, "σ") : lowered;
 }

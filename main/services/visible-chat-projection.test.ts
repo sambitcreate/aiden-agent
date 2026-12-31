@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import {
   chatMetaForRenderer,
@@ -378,4 +379,133 @@ test("searchChatMessages handles a 6-keystroke typing burst across a large Unico
     warmBurstCpuMs < 500,
     `Expected 6 warm keystrokes over ~4.8MB transcript to use < 500ms CPU, used ${warmBurstCpuMs.toFixed(1)}ms`,
   );
+});
+
+test("searchChatMessages preserves per-codepoint folding parity under Lithuanian, Turkish, and Azerbaijani locales", () => {
+  const moduleUrl = new URL("./visible-chat-projection.js", import.meta.url).href;
+  const childScript = `
+    import assert from "node:assert/strict";
+    import { searchChatMessages } from ${JSON.stringify(moduleUrl)};
+
+    function perCodePointFold(original) {
+      let ascii = true;
+      for (let at = 0; at < original.length; at += 1) {
+        if (original.charCodeAt(at) > 0x7f) {
+          ascii = false;
+          break;
+        }
+      }
+      if (ascii) return original.toLowerCase();
+      let folded = "";
+      for (let at = 0; at < original.length; ) {
+        const ch = String.fromCodePoint(original.codePointAt(at));
+        const lower = ch.toLocaleLowerCase();
+        folded += lower === "ς" ? "σ" : lower;
+        at += ch.length;
+      }
+      return folded;
+    }
+
+    function referenceSearch(chat, query) {
+      const needle = perCodePointFold(query);
+      if (!needle.trim()) return { totalMatches: 0, truncated: false, matches: [] };
+      const matches = [];
+      for (let messageIndex = 0; messageIndex < chat.messages.length; messageIndex++) {
+        const message = chat.messages[messageIndex];
+        const contentFolded = perCodePointFold(message.content);
+        let matchIndexInMessage = 0;
+        for (
+          let at = contentFolded.indexOf(needle);
+          at >= 0;
+          at = contentFolded.indexOf(needle, at + needle.length)
+        ) {
+          matches.push({ messageId: message.id, messageIndex, matchIndexInMessage });
+          matchIndexInMessage += 1;
+        }
+      }
+      return { totalMatches: matches.length, truncated: false, matches };
+    }
+
+    const chat = {
+      id: "chat-locale-parity",
+      title: "Locale Parity",
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      messages: [
+        { id: "m-lt-j", role: "user", content: "Lithuanian J\\u0301 and I\\u0301 and I\\u0300 and I\\u0323\\u0301 and Į\\u0301 — note", createdAt: 1_000 },
+        { id: "m-lt-latin1", role: "user", content: "Precomposed Ì— and Í— with em-dash", createdAt: 2_000 },
+        { id: "m-tr-i", role: "user", content: "Turkish I — İ — ı — İstanbul — I\\u0307 — I\\u0323\\u0307", createdAt: 3_000 },
+        { id: "m-tr-ascii", role: "user", content: "Pure ASCII I and i only", createdAt: 4_000 },
+        { id: "m-el-sigma", role: "assistant", content: "Greek **ΟΔΥΣΣΕΥΣ** / Οδυσσεύς — J\\u0301 — I\\u0307", createdAt: 5_000 },
+      ],
+    };
+
+    const userOnlyChat = { ...chat, messages: chat.messages.slice(0, 4) };
+    const queries = [
+      "J\\u0301",
+      "j\\u0301",
+      "j\\u0307\\u0301",
+      "I\\u0301",
+      "i\\u0301",
+      "i\\u0307\\u0301",
+      "I\\u0300",
+      "i\\u0300",
+      "I\\u0307",
+      "i\\u0307",
+      "ı\\u0307",
+      "I\\u0323\\u0307",
+      "Į\\u0301",
+      "į\\u0301",
+      "Ì—",
+      "ì—",
+      "Í—",
+      "í—",
+      "I —",
+      "i —",
+      "ı —",
+      "İ",
+      "ı",
+      "İstanbul",
+      "istanbul",
+      "I",
+      "i",
+    ];
+
+    for (const query of queries) {
+      const expected = referenceSearch(userOnlyChat, query);
+      assert.deepEqual(
+        searchChatMessages(userOnlyChat, query),
+        expected,
+        \`cold mismatch in \${process.env.LC_ALL} for \${JSON.stringify(query)}\`,
+      );
+      assert.deepEqual(
+        searchChatMessages(userOnlyChat, query),
+        expected,
+        \`warm mismatch in \${process.env.LC_ALL} for \${JSON.stringify(query)}\`,
+      );
+    }
+
+    // Verify assistant message containing Markdown + Greek sigma + combining marks matches properly.
+    assert.equal(searchChatMessages(chat, "οδυσσευσ").totalMatches, 1);
+    assert.equal(searchChatMessages(chat, "οδυσσεύσ").totalMatches, 1);
+    assert.equal(searchChatMessages(chat, "j\\u0301").totalMatches, 2);
+    assert.equal(searchChatMessages(chat, "j\\u0307\\u0301").totalMatches, 0);
+  `;
+
+  for (const locale of ["lt_LT.UTF-8", "tr_TR.UTF-8", "az_AZ.UTF-8"]) {
+    const result = spawnSync(
+      process.execPath,
+      [...process.execArgv, "--input-type=module", "-e", childScript],
+      {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: locale },
+        timeout: 30_000,
+      },
+    );
+    assert.equal(
+      result.status,
+      0,
+      `Locale parity subprocess failed for LC_ALL=${locale}:\nstdout: ${result.stdout}\nstderr: ${result.stderr}`,
+    );
+  }
 });
