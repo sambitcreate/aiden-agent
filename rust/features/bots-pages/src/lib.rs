@@ -8,6 +8,14 @@ pub type ActionCallback<S, A> = std::rc::Rc<dyn Fn(&mut S, A)>;
 /// Shared zero-payload callback type for Bot UI views.
 pub type SimpleCallback<S> = std::rc::Rc<dyn Fn(&mut S)>;
 
+/// One thing that waits for the person, in the slot over the message box. Each has its own key, so the
+/// keyboard goes back to the message box with the card that had it and never stays on a button that
+/// now answers the next one (`NeedsYouFocusScope`).
+pub(crate) fn needs_you_card(slot: &str, item: &str, card: rune::El) -> rune::El {
+    let card = rune::col().key(format!("{slot}:{item}")).w_full().min_w(0.0).child(card);
+    rune::col().key(slot.to_owned()).w_full().min_w(0.0).child(card)
+}
+
 /// Wraps a Bot chat pane's Needs-you attention slot in a priority-ordered `BannerStack` (`#1153`).
 pub(crate) fn needs_you_banner_stack(
     key: &str,

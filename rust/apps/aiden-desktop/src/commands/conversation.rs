@@ -50,14 +50,11 @@ fn on_composer_page(s: &App) -> bool {
 fn can_attach(s: &App) -> bool {
     if on_bot_chat(s) {
         return match bot_chat(s) {
-            Some(DesktopBotsRoute::Bot { .. }) => {
-                let pane = &s.bots_ui.chat_pane;
-                !pane.question_on_show() && !pane.composer_blocked()
-            }
+            Some(DesktopBotsRoute::Bot { .. }) => !s.bots_ui.chat_pane.question_on_show(),
             Some(_) => remote_bot(s).is_some_and(|bot| {
                 // Without a queue the running reply holds the box, unless it waits for a hand-off.
                 let held = remote_running(bot) && bot.handoff().is_none() && !bot.offers_queue();
-                !bot.question_on_show() && !bot.composer_blocked() && !held
+                !bot.question_on_show() && !held
             }),
             None => false,
         };

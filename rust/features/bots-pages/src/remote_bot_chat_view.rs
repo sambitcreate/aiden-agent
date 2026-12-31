@@ -393,16 +393,19 @@ pub enum RemoteBotChatAction {
         decision: String,
     },
     AnswerHandoff {
+        wait_id: String,
         outcome: String,
     },
     TakeHandoff,
     OpenHandoffAgain,
     FinishHandoffOnHost,
     AnswerAccess {
+        wait_id: String,
         choice: String,
     },
     ToggleAccessMenu,
     AnswerPlan {
+        plan_id: String,
         decision: String,
     },
     SelectQuestionOption {
@@ -1854,8 +1857,8 @@ impl RemoteBotChatViewState {
                     self.answer_approval(&wait_id, if allow { "allow" } else { "deny" });
                 }
             }
-            RemoteBotChatAction::AnswerHandoff { outcome } => {
-                if let Some(handoff) = self.handoff().cloned()
+            RemoteBotChatAction::AnswerHandoff { wait_id, outcome } => {
+                if let Some(handoff) = self.handoff().filter(|handoff| handoff.wait_id == wait_id).cloned()
                     && let Err(problem) = self.answer_handoff(&handoff, &outcome, None)
                 {
                     self.toast("error", &problem);
@@ -1880,13 +1883,14 @@ impl RemoteBotChatViewState {
                 });
             }
             RemoteBotChatAction::ToggleAccessMenu => self.access_menu_open = !self.access_menu_open,
-            RemoteBotChatAction::AnswerAccess { choice } => {
+            RemoteBotChatAction::AnswerAccess { wait_id, choice } => {
                 self.access_menu_open = false;
-                let Some(request) = self.access_request().cloned() else { return };
+                // Another request may have taken its place since the card was drawn.
+                let request = self.access_request().filter(|request| request.wait_id == wait_id).cloned();
+                let Some(request) = request else { return };
                 if self.is_busy(RemoteBotOperation::Access) {
                     return;
                 }
-                let wait_id = request.wait_id.clone();
                 self.answering_access = Some(request);
                 self.started(RemoteBotOperation::Access);
                 self.outbox.push(RemoteBotChatEffect::AnswerAccess {
@@ -1897,9 +1901,8 @@ impl RemoteBotChatViewState {
                     body: serde_json::json!({ "choice": choice }),
                 });
             }
-            RemoteBotChatAction::AnswerPlan { decision } => {
-                let Some(plan) = self.plan().cloned() else { return };
-                let plan_id = plan.plan_id.clone();
+            RemoteBotChatAction::AnswerPlan { plan_id, decision } => {
+                let Some(plan) = self.plan().filter(|plan| plan.plan_id == plan_id).cloned() else { return };
                 if self.plan_busy(&plan_id) {
                     return;
                 }
@@ -2045,7 +2048,6 @@ impl RemoteBotChatViewState {
 
     fn toggle_voice(&mut self) {
         let (state, listening) = match self.voice_state {
-            _ if self.composer_blocked() => return,
             BotVoiceInputState::Idle => (BotVoiceInputState::Recording, true),
             BotVoiceInputState::Recording => (BotVoiceInputState::Transcribing, false),
             BotVoiceInputState::Transcribing => return,

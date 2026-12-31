@@ -10,6 +10,8 @@ mod questions;
 mod routines;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use aiden_approvals::card_model::ApprovalCardSource;
 use aiden_core::{IdSource, RandomIds};
@@ -2200,15 +2202,15 @@ impl BotChatPaneState {
         if self.composer_blocked() {
             return Err("Composer is blocked.".to_owned());
         }
+        if self.nothing_to_send() {
+            return Err("Empty message.".to_owned());
+        }
         if let Some(handoff) = self.handoff().cloned() {
             let draft = self.draft.clone();
             return self.answer_handoff_with_note(&handoff, &draft);
         }
-        if self.nothing_to_send() {
-            return Err("Empty message.".to_owned());
-        }
         let text = self.draft.clone();
-        let identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
+        let identity = self.attachments_identity();
         let request_id = self.send_request_id(&text, &identity);
         self.sending_identity
             .insert(request_id.clone(), (identity, self.attached_photos, self.attachment_names.clone()));
@@ -2222,6 +2224,17 @@ impl BotChatPaneState {
         let effect =
             BotChatEffect::Send { bot_id: self.bot_id.clone(), text, request_id: request_id.clone(), queue, photos };
         Ok((request_id, Some(effect)))
+    }
+
+    /// Tells the staged files from others by what is in them: every pasted picture has the same name.
+    fn attachments_identity(&self) -> String {
+        let mut identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
+        for file in &self.attachments {
+            let mut content = DefaultHasher::new();
+            (&file.data, &file.path).hash(&mut content);
+            let _ = write!(identity, "|{:x}", content.finish());
+        }
+        identity
     }
 
     /// Main took the send: its echo settles into its entry, or leaves with [`Self::tick`].
@@ -3543,29 +3556,22 @@ impl BotChatPaneState {
                 });
             }
             BotChatPaneAction::OpenAttachmentPicker => {
-                if !self.composer_blocked() {
-                    effects.push(BotChatEffect::PickAttachments { bot_id: self.bot_id.clone() });
-                }
+                effects.push(BotChatEffect::PickAttachments { bot_id: self.bot_id.clone() });
             }
             BotChatPaneAction::RemoveAttachment { id } => {
                 self.remove_attachment(&id);
             }
-            BotChatPaneAction::ToggleVoiceInput => {
-                if self.composer_blocked() {
-                    return effects;
+            BotChatPaneAction::ToggleVoiceInput => match self.voice_state {
+                BotVoiceInputState::Idle => {
+                    self.voice_state = BotVoiceInputState::Recording;
+                    effects.push(BotChatEffect::StartVoiceInput { bot_id: self.bot_id.clone() });
                 }
-                match self.voice_state {
-                    BotVoiceInputState::Idle => {
-                        self.voice_state = BotVoiceInputState::Recording;
-                        effects.push(BotChatEffect::StartVoiceInput { bot_id: self.bot_id.clone() });
-                    }
-                    BotVoiceInputState::Recording => {
-                        self.voice_state = BotVoiceInputState::Transcribing;
-                        effects.push(BotChatEffect::StopVoiceInput { bot_id: self.bot_id.clone() });
-                    }
-                    BotVoiceInputState::Transcribing => {}
+                BotVoiceInputState::Recording => {
+                    self.voice_state = BotVoiceInputState::Transcribing;
+                    effects.push(BotChatEffect::StopVoiceInput { bot_id: self.bot_id.clone() });
                 }
-            }
+                BotVoiceInputState::Transcribing => {}
+            },
             BotChatPaneAction::InsertVoiceTranscript { text } => {
                 self.on_voice_transcript(&text);
             }

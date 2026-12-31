@@ -5,10 +5,11 @@
 
 use super::{
     BotRoutineExecutorPorts, BotRoutineSession, BotRoutineSubmissionOutcome, BotSessionState, ExecError, ExecOutcome,
-    ScheduledRunTrigger, is_silent_bot_routine_reply, replayable,
+    ScheduledRunTrigger, is_silent_bot_routine_reply, replayable, unverified_routine_line,
 };
 use crate::health::{BotRoutineFailure, BotRoutineFailureKind};
 use crate::routine_failure::{BotRoutineFailureInput, classify_bot_routine_failure};
+use crate::routine_recovery::RoutineClaimCheck;
 
 const CUT_OFF: &str = "Aiden closed while this routine was running. It was not run again, because it may \
                        already have taken action.";
@@ -38,6 +39,8 @@ pub struct BotRoutineFiledRequest {
     pub outcome: BotRoutineSubmissionOutcome,
     /// The Bot said there was nothing to report (`routine_no_update`).
     pub no_update: bool,
+    /// Steps of the run that failed though the answer says they worked.
+    pub claims: Option<RoutineClaimCheck>,
 }
 
 /// Where [`look_up`] found a run.
@@ -83,13 +86,14 @@ fn outcome_of_filed_request(
         }
         return Ok(ExecOutcome::quiet("skipped", Some("paused_by_person")));
     }
+    let claims = filed.claims.filter(|claims| !claims.tool_names.is_empty());
     match filed.outcome {
-        BotRoutineSubmissionOutcome::Completed { text } if filed.no_update || is_silent_bot_routine_reply(&text) => {
+        BotRoutineSubmissionOutcome::Completed { text }
+            if claims.is_none() && (filed.no_update || is_silent_bot_routine_reply(&text)) =>
+        {
             Ok(ExecOutcome::quiet("silent", None))
         }
-        BotRoutineSubmissionOutcome::Completed { text } => {
-            Ok(ExecOutcome { output: text, surface: true, ..ExecOutcome::quiet("success", None) })
-        }
+        BotRoutineSubmissionOutcome::Completed { text } => Ok(answered(text, claims)),
         BotRoutineSubmissionOutcome::Failed { error, reason, detail } => Err(ExecError::Failure {
             failure: classify_bot_routine_failure(BotRoutineFailureInput {
                 reason: reason.as_deref(),
@@ -102,6 +106,26 @@ fn outcome_of_filed_request(
             Ok(ExecOutcome::quiet("skipped", Some("bot_paused")))
         }
         BotRoutineSubmissionOutcome::Interrupted { settled: false } => Err(effect_unknown(CUT_OFF)),
+    }
+}
+
+/// The run brought an answer. One that says a failed step worked still reaches the person, with one
+/// fixed line that names the step, and counts toward the failure streak.
+pub(super) fn answered(text: String, claims: Option<RoutineClaimCheck>) -> ExecOutcome {
+    let outcome = ExecOutcome { surface: true, ..ExecOutcome::quiet("success", None) };
+    let Some(claims) = claims.filter(|claims| !claims.tool_names.is_empty()) else {
+        return ExecOutcome { output: text, ..outcome };
+    };
+    ExecOutcome {
+        output: format!("{text}\n\n{}", unverified_routine_line(&claims.tool_names)),
+        failure: Some(BotRoutineFailure {
+            kind: BotRoutineFailureKind::ToolError,
+            code: "unverified_success".into(),
+            detail: None,
+            tool_name: claims.tool_names.first().cloned(),
+        }),
+        claim_check: Some(claims),
+        ..outcome
     }
 }
 

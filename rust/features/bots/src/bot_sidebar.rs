@@ -1027,6 +1027,8 @@ pub struct OpenRowMenu {
     pub highlighted: Option<usize>,
     /// The trigger key focus returns to when the menu closes.
     pub trigger: String,
+    /// The point in the window that was right-clicked; none under the trigger.
+    pub at: Option<(i32, i32)>,
 }
 
 /// The Bot being deleted, with the rows around it in screen order for focus return.
@@ -1688,7 +1690,7 @@ impl BotSidebarState {
     }
 
     fn open_menu_at(&mut self, bot_id: &str, trigger: String) {
-        self.menu = Some(OpenRowMenu { bot_id: bot_id.to_owned(), highlighted: None, trigger });
+        self.menu = Some(OpenRowMenu { bot_id: bot_id.to_owned(), highlighted: None, trigger, at: None });
         self.delete = None;
         self.create_open = false;
     }
@@ -2442,8 +2444,11 @@ fn local_row<S: 'static>(
     let bid = bot_id.clone();
     button = button.on_press(m.act(move |s: &mut BotSidebarState, _tx| s.open_bot(&bid)));
     let bid = bot_id.clone();
-    button = button.on_secondary_press(m.at(move |s: &mut BotSidebarState, _at, tx| {
+    button = button.on_secondary_press(m.at(move |s: &mut BotSidebarState, at: rune::PointerPress, tx| {
         s.open_row_menu(&bid);
+        if let Some(menu) = &mut s.menu {
+            menu.at = Some((at.x as i32, at.y as i32));
+        }
         tx.focus(MENU_KEY, false);
     }));
     let bid = bot_id.clone();
@@ -2592,6 +2597,10 @@ fn menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look
         BotSidebarState::close_menu,
     );
     let shown = menu(MENU_KEY, &open.trigger, &entries, open.highlighted, handlers, &look.m, &look.p, &look.t);
+    if let Some((x, y)) = open.at {
+        let point = [x as f32, y as f32, 0.0, 0.0];
+        return Some(shown.focusable(true).anchored_rect(point, Side::Bottom, Align::Start, 0.0));
+    }
     let align = if open.trigger == more_key(&open.bot_id) { Align::End } else { Align::Start };
     Some(shown.focusable(true).anchored(open.trigger.clone(), Side::Bottom, align, 6.0))
 }

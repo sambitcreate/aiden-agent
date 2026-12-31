@@ -1945,16 +1945,21 @@ pub(super) fn handle_bot_memory_action(app: &mut App, action: BotMemoryAction) {
         }
         BotMemoryAction::Reload => super::side_panel::read_again(app, BotPanelPart::Memory),
         BotMemoryAction::CancelForgetAll => {
-            app.bots_ui.memory_page.confirm_forget_all = false;
+            app.bots_ui.memory_page.confirm_forget_all &= app.bots_ui.memory_clearing;
         }
         BotMemoryAction::OpenForgetAll => {
             app.bots_ui.memory_page.confirm_forget_all = true;
         }
         BotMemoryAction::ConfirmForgetAll => {
-            app.bots_ui.memory_page.confirm_forget_all = false;
-            app.bots_ui.memory_clearing = true;
-            super::side_panel::memory::drop_deletes(app);
-            edit_bot_memory(app, &BotMemoryEdit::Clear);
+            if app.bots_ui.saving.is_none()
+                && let Some(bot_id) = app.bots_ui.active_bot_id.clone()
+            {
+                // The question waits for the answer (`erase` at renderer/main/bots/bot-memory-page.tsx:404).
+                app.bots_ui.memory_clearing = true;
+                super::side_panel::memory::drop_deletes(app);
+                let input = serde_json::json!({ "botId": bot_id, "edit": BotMemoryEdit::Clear });
+                save_editor(app, &bot_id, "bots:memory:edit", input, BotPanelPart::Memory);
+            }
         }
         BotMemoryAction::StageDelete { target, entry } => {
             super::side_panel::memory::stage_delete(app, target, entry.id);
@@ -2549,15 +2554,6 @@ pub(super) fn change_bot(
     }
 }
 
-fn edit_bot_memory(app: &App, edit: &BotMemoryEdit) {
-    change_bot(
-        app,
-        "bots:memory:edit",
-        BotPanelPart::Memory,
-        |bot_id| serde_json::json!({ "botId": bot_id, "edit": edit }),
-    );
-}
-
 fn mutate_open_work(app: &mut App, id: &str, change: impl FnOnce(BotOpenWorkItem, String) -> BotOpenWorkMutation) {
     if let Some(item) = app.bots_ui.open_work_page.snapshot.items.iter().find(|item| item.id == id).cloned() {
         let mutation = change(item, app.env.ids.uuid());
@@ -2690,6 +2686,7 @@ pub(super) fn land_change(
         }
         "bots:memory:edit" => {
             ui.memory_page.edit_dialog = None;
+            ui.memory_page.confirm_forget_all = false;
             ui.memory_edits.sync(None);
         }
         "bots:openWork:mutate" => {
@@ -4112,6 +4109,9 @@ pub(super) fn open_remote_bot(app: &mut App, host_id: &str, bot_id: &str) {
 
 /// Unmounts the open paired-computer Bot chat and releases its live stream subscription.
 pub(super) fn close_remote_bot(app: &mut App) {
+    if matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::RemoteBot { .. })) {
+        super::composer_sync::leave(app);
+    }
     let Some(mut active) = app.bots_ui.remote_bot.take() else {
         return;
     };
@@ -6352,7 +6352,7 @@ mod tests {
                 s,
                 "host-studio",
                 "bot-remote-1",
-                RemoteBotChatAction::AnswerHandoff { outcome: "done".to_owned() },
+                RemoteBotChatAction::AnswerHandoff { wait_id: "wait-ho-1".to_owned(), outcome: "done".to_owned() },
             );
             handle_remote_bot_action(
                 s,

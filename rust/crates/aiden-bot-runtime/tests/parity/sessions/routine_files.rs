@@ -64,12 +64,12 @@ fn bytes(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 fn answered(text: &str) -> BotRoutineFiled {
     let outcome = BotRoutineSubmissionOutcome::Completed { text: text.to_owned() };
-    BotRoutineFiled::Request(BotRoutineFiledRequest { outcome, no_update: false })
+    BotRoutineFiled::Request(BotRoutineFiledRequest { outcome, no_update: false, claims: None })
 }
 
 fn cut_off() -> BotRoutineFiled {
     let outcome = BotRoutineSubmissionOutcome::Interrupted { settled: false };
-    BotRoutineFiled::Request(BotRoutineFiledRequest { outcome, no_update: false })
+    BotRoutineFiled::Request(BotRoutineFiledRequest { outcome, no_update: false, claims: None })
 }
 
 #[tokio::test]
@@ -132,6 +132,29 @@ async fn what_a_routine_said_about_its_run_counts() {
     assert_eq!(look("routine:mail:903").await.outcome, BotRoutineSubmissionOutcome::Interrupted { settled: true });
     assert!(service.can_retry_routine_request(BOT, "routine:mail:901").await);
     assert!(!service.can_retry_routine_request(BOT, "routine:mail:902").await);
+    service.shutdown().await.unwrap();
+}
+
+/// `botTurnClaims` in `main/services/scheduled-bot-routines.ts:630`, for an answer that was found again.
+#[tokio::test]
+async fn an_answer_that_says_a_failed_step_worked_is_marked() {
+    let profile = tempfile::tempdir().unwrap();
+    let claims = |worked: bool| {
+        format!(
+            r#"UPDATE entries SET record = replace(record, 'hi there', 'All tests passed.') WHERE id = 11;
+               INSERT INTO entries VALUES(9,1,NULL,4,'{{"model":[{{"role":"toolResult","toolCallId":"call-0","toolName":"run_command","content":[{{"type":"text","text":"exit 1"}}],"isError":{},"timestamp":1}}],"kind":"pi.tool-result","id":9,"conversationId":1}}');"#,
+            !worked
+        )
+    };
+    left_by_electron(profile.path(), "mail", SESSIONS[2], "routine:mail:", &claims(false));
+    left_by_electron(profile.path(), "news", SESSIONS[2], "routine:news:", &claims(true));
+    let service = Setup::new(&Script::new(Vec::new())).open(profile.path());
+    let look = async |request: &str| match service.filed_routine_request(BOT, request).await.unwrap() {
+        BotRoutineFiled::Request(filed) => filed.claims.map(|claims| claims.tool_names),
+        other => panic!("{request}: {other:?}"),
+    };
+    assert_eq!(look("routine:mail:1").await, Some(vec!["run_command".to_owned()]));
+    assert_eq!(look("routine:news:1").await, None);
     service.shutdown().await.unwrap();
 }
 

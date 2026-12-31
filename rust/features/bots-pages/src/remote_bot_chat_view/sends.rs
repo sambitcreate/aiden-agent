@@ -44,11 +44,11 @@ impl RemoteBotChatViewState {
         if self.composer_blocked() {
             return Ok(());
         }
-        if let Some(handoff) = self.handoff().cloned() {
-            return self.answer_handoff_with_note(&handoff);
-        }
         if self.nothing_to_send() {
             return Ok(());
+        }
+        if let Some(handoff) = self.handoff().cloned() {
+            return self.answer_handoff_with_note(&handoff);
         }
         if self.attachments.iter().any(|file| file.kind != "image" && file.kind != "text") {
             return Err("Bots take photos and text files for now.".to_owned());

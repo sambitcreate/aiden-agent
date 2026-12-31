@@ -55,7 +55,7 @@ pub(crate) fn poll(app: &mut App) -> bool {
     }
     let here = open_box(app);
     if here.is_none() || here != app.bots_ui.composer_history.chat {
-        detach(app);
+        leave(app);
         return true;
     }
     let followed = follow_composer_history(&entries(app), &app.bots_ui.composer_history.state);
@@ -202,6 +202,29 @@ fn apply(app: &mut App, next: HistoryMove, keep: bool) {
 pub(super) fn show_draft(app: &mut App) {
     let ui = &mut app.bots_ui;
     ui.chat_pane.sync_edits(&mut ui.chat_edits);
+}
+
+/// Ends browsing in a chat the person left: a message that was only being looked at is nobody's draft.
+pub(super) fn leave(app: &mut App) {
+    let ui = &mut app.bots_ui;
+    if !ui.composer_history.state.open {
+        return;
+    }
+    let draft = std::mem::replace(&mut ui.composer_history.state, CLOSED_COMPOSER_HISTORY).saved_draft;
+    match ui.composer_history.chat.take() {
+        Some(DesktopBotsRoute::Bot { bot_id }) if ui.chat_pane.bot_id == bot_id => {
+            ui.chat_edits.composer.replace_text(draft.as_str());
+            ui.chat_pane.draft = draft;
+        }
+        Some(DesktopBotsRoute::RemoteBot { host_id, bot_id }) => {
+            let open = ui.remote_bot.as_mut();
+            if let Some(active) = open.filter(|open| open.state.host_id == host_id && open.state.bot_id == bot_id) {
+                active.edits.composer.replace_text(draft.as_str());
+                active.state.draft = draft;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Leaves the recalled message in the box as an ordinary draft (`detachComposerHistory`).

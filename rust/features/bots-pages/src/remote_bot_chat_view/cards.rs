@@ -5,7 +5,7 @@ use aiden_icons::lucide;
 use aiden_ui::components::bot_cards::ask_actions;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
-use rune::{El, col, row};
+use rune::{El, row};
 
 use super::view::{Cb, act, press};
 use super::{RemoteBotChatAction, RemoteBotChatHooks, RemoteBotChatViewState, RemoteBotOperation};
@@ -54,12 +54,12 @@ pub(super) fn needs_you<S: 'static>(
             _ => None,
         }
     });
+    let card = card.zip(current).map(|(card, current)| crate::needs_you_card("rb-needs-you-slot", &current, card));
     let slot = card.or_else(|| {
         let (status, _) = state.approval_status.as_ref()?;
         let line = words(status.clone(), t.small, p.text2).min_w(0.0).wrap();
         Some(row().key("rb-approval-status").role("status").w_full().justify_center().child(line))
     });
-    let slot = slot.map(|card| col().key("rb-needs-you-slot").w_full().min_w(0.0).child(card));
     out.extend(crate::needs_you_banner_stack("remote-bot-composer-banner-stack", slot, p, t));
     out
 }
@@ -89,7 +89,10 @@ fn handoff_card<S: 'static>(
     let act = |key: &str, label: &str, variant: Variant, action: RemoteBotChatAction| {
         act(key, label, variant, busy, cb, action, p, t)
     };
-    let answer = |outcome: &str| RemoteBotChatAction::AnswerHandoff { outcome: outcome.to_owned() };
+    let answer = |outcome: &str| RemoteBotChatAction::AnswerHandoff {
+        wait_id: handoff.wait_id.clone(),
+        outcome: outcome.to_owned(),
+    };
     let mut actions: Vec<El> = Vec::new();
     if elsewhere {
         let variant = if taken { Variant::Transparent } else { Variant::Accent };
@@ -187,7 +190,9 @@ fn access_card<S: 'static>(
 ) -> El {
     let busy = state.is_busy(RemoteBotOperation::Access);
     let offers = |choice: &str| request.choices.iter().any(|offered| offered == choice);
-    let answer = |choice: &str| press(cb, RemoteBotChatAction::AnswerAccess { choice: choice.to_owned() });
+    let answer = |choice: &str| {
+        press(cb, RemoteBotChatAction::AnswerAccess { wait_id: request.wait_id.clone(), choice: choice.to_owned() })
+    };
     let deny = Button::<S>::new("rb-access-deny", "Deny").disabled(busy).on_press(answer("not_now"));
     let once = offers("once")
         .then(|| Button::<S>::new("rb-access-once", "Allow once").disabled(busy).on_press(answer("once")));
@@ -245,7 +250,9 @@ fn plan_card<S: 'static>(
         None => format!("{} has a plan", state.bot_name),
     };
     let busy = state.plan_busy(&plan.plan_id);
-    let answer = |decision: &str| press(cb, RemoteBotChatAction::AnswerPlan { decision: decision.to_owned() });
+    let answer = |decision: &str| {
+        press(cb, RemoteBotChatAction::AnswerPlan { plan_id: plan.plan_id.clone(), decision: decision.to_owned() })
+    };
     let deny = Button::<S>::new("rb-plan-deny", "Deny").disabled(busy).on_press(answer("not_now"));
     let allow = Button::<S>::new("rb-plan-approve", "Allow once").disabled(busy).on_press(answer("approve"));
     let actions = ask_actions("rb-plan-actions", deny, Some(allow), None, None, p, t);
@@ -270,7 +277,7 @@ pub(super) fn active_plan<S: 'static>(
     let eyebrow = plan.expires_at.map_or("Approved".to_owned(), |at| {
         format!("Approved · ends in {} min", ((at - state.now_ms).max(0) + 59_999) / 60_000)
     });
-    let stop = RemoteBotChatAction::AnswerPlan { decision: "stop".to_owned() };
+    let stop = RemoteBotChatAction::AnswerPlan { plan_id: plan.plan_id.clone(), decision: "stop".to_owned() };
     let busy = state.plan_busy(&plan.plan_id);
     let stop = act("rb-plan-stop", "Stop plan", Variant::Filled, busy, cb, stop, p, t);
     let label = format!("{}’s approved plan", state.bot_name);
