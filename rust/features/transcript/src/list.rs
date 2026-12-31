@@ -421,7 +421,8 @@ fn reply_view<H: TranscriptHost + 'static>(
         FeedModel::new(timeline, snap.work_details, retain, choice).map(|m| {
             let lives = (m.disclosure && m.open).then(|| ui.sticky_lives_for(&key));
             let command_outputs = Some(&ui.command_outputs);
-            let slots = FeedSlots { find, sticky_top, sticky_lives: lives.as_ref(), command_outputs };
+            let files = Some((host.activity_file_actions(), &ui.file_menu));
+            let slots = FeedSlots { find, sticky_top, sticky_lives: lives.as_ref(), command_outputs, files };
             activity_feed::view_with_slots::<H>(&key, &m, paused, theme, &slots)
         })
     };
@@ -737,7 +738,7 @@ pub(crate) fn fork_offer(
 
 /// One saved message's row. `summary_first_user` is `Some(first_user_index)` when the chat offers
 /// fork-with-summary (computed once per pass, not once per row).
-fn settled_row<H: TranscriptHost + 'static>(
+pub(crate) fn settled_row<H: TranscriptHost + 'static>(
     host: &H,
     plan: &RowPlan,
     index: usize,
@@ -869,7 +870,7 @@ fn settled_row<H: TranscriptHost + 'static>(
 }
 
 /// The live reply's row, under the key its saved message will take.
-fn live_row<H: TranscriptHost + 'static>(
+pub(crate) fn live_row<H: TranscriptHost + 'static>(
     host: &H,
     plan: &RowPlan,
     key: &str,
@@ -919,131 +920,6 @@ fn row_painter<'a, H: TranscriptHost>(
 
 /// Element key for the empty-chat view inside the transcript scrollport.
 pub const EMPTY_STATE_SLOT_KEY: &str = "transcript-empty-state";
-
-/// Structural fingerprint of every rendered transcript input (`find_fingerprint` in `stamp_cache`).
-fn find_fingerprint<H: TranscriptHost + 'static>(
-    host: &H,
-    snap: &TranscriptSnapshot,
-    live_tl: Option<&GenerationTimeline>,
-    plan: &RowPlan,
-) -> (u64, bool) {
-    crate::stamp_cache::find_fingerprint(host, snap, live_tl, plan)
-}
-
-/// Re-scans rendered transcript rows for Find-in-chat matches (`findChatMatches`).
-///
-/// Each row is built with a painter, so only the text a reader can see is counted, exactly as
-/// it is painted in the frame.
-pub fn refresh_find_matches<H: TranscriptHost + 'static>(host: &mut H, reveal: bool, tx: Option<&mut rune::Tx>) {
-    refresh_find_matches_with_fp(host, reveal, tx, None);
-}
-
-fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
-    host: &mut H,
-    reveal: bool,
-    tx: Option<&mut rune::Tx>,
-    precomputed_fp: Option<u64>,
-) {
-    if !host.transcript_ui().find.open {
-        return;
-    }
-    let now = host.now_ms();
-    let snap = host.transcript().clone();
-    let live_tl = resolved_live_timeline(host).cloned();
-    let (plan, _) = crate::stamp_cache::plan_rows_cached(&snap, live_tl.as_ref(), host.transcript_ui());
-    let fp = match precomputed_fp {
-        Some(fp) => fp,
-        None => {
-            let (fp, ran_full) = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
-            if ran_full {
-                let find = &mut host.transcript_ui_mut().find;
-                find.full_fingerprint_count = find.full_fingerprint_count.saturating_add(1);
-            }
-            fp
-        }
-    };
-    let query = host.transcript_ui().find.query.text.clone();
-    if query.trim().is_empty() {
-        let find = &mut host.transcript_ui_mut().find;
-        find.last_fingerprint = Some(fp);
-        find.last_refresh_ms = if reveal { None } else { Some(now) };
-        find.scan_count = find.scan_count.saturating_add(1);
-        find.update_matches(Vec::new(), 0, reveal, tx);
-        return;
-    }
-    let theme = host.markdown_theme().searched(true);
-    let mut rows = Vec::new();
-    let mut total = 0usize;
-    let limit = aiden_transcript_core::chat_find::CHAT_FIND_MATCH_LIMIT;
-    let cards_mode = host.chat_view_style() == aiden_theme::ChatViewStyle::Cards && !plan.rows.is_empty();
-    if cards_mode {
-        let cards = crate::turn_deck::cards_for_host(host);
-        let total_cards = cards.len();
-        for card in &cards {
-            if total >= limit {
-                break;
-            }
-            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
-            crate::turn_deck::scan_card_for_find(host, &plan, card, total_cards, &theme, painter.as_ref());
-            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
-            if count > 0 {
-                rows.push(crate::chat_find_bar::RowMatches { row_key: card.id.clone(), start: total, count });
-                total += count;
-            }
-        }
-    } else if plan.rows.is_empty() {
-        if let Some(empty) = host.empty_state_slot() {
-            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
-            let _ = crate::chat_find_bar::painted(painter.as_ref(), empty);
-            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
-            if count > 0 {
-                rows.push(crate::chat_find_bar::RowMatches {
-                    row_key: EMPTY_STATE_SLOT_KEY.to_owned(),
-                    start: total,
-                    count,
-                });
-                total += count;
-            }
-        }
-    } else {
-        let summary_first_user =
-            snap.can_fork_with_summary.then(|| snap.messages.iter().position(|m| m.role == ChatRole::User));
-        for slot in &plan.rows {
-            if total >= limit {
-                break;
-            }
-            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
-            let _ = match slot {
-                RowSlot::Message { index, key } => {
-                    settled_row(host, &plan, *index, key, &theme, painter.as_ref(), summary_first_user)
-                }
-                RowSlot::Live { key } => live_row(host, &plan, key, live_tl.as_ref(), &theme, painter.as_ref()),
-            };
-            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
-            if count > 0 {
-                rows.push(crate::chat_find_bar::RowMatches { row_key: slot.key().to_owned(), start: total, count });
-                total += count;
-            }
-        }
-    }
-    // `MessageList`'s tail sits inside the same `[data-scroll-content]` React walks.
-    // In Cards mode, tail slots are already scanned inside the latest card above.
-    if !cards_mode {
-        for slot in TailSlot::ALL {
-            if total >= limit {
-                break;
-            }
-            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
-            let _ = tail_slot(host, &plan, live_tl.as_ref(), &theme, slot, painter.as_ref());
-            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
-            if count > 0 {
-                rows.push(crate::chat_find_bar::RowMatches { row_key: slot.key().to_owned(), start: total, count });
-                total += count;
-            }
-        }
-    }
-    crate::chat_find_bar::apply_find_matches(host, rows, total, reveal, fp, now, tx);
-}
 
 /// The slots after the rows, in `MessageList`'s order: the interrupted-reply callout, the agent
 /// activity line, and the generation failure. React renders them
@@ -1788,7 +1664,8 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
     // The bar's `MutationObserver`: rescan only when the transcript or query changed, at most
     // once per `REFRESH_DELAY_MS`; an idle open bar schedules no wakeup and runs no scan.
     if host.transcript_ui().find.open {
-        let (fp, ran_full) = find_fingerprint(host, host.transcript(), resolved_live_timeline(host), &plan);
+        let (fp, ran_full) =
+            crate::stamp_cache::find_fingerprint(host, host.transcript(), resolved_live_timeline(host), &plan);
         if ran_full {
             let find = &mut host.transcript_ui_mut().find;
             find.full_fingerprint_count = find.full_fingerprint_count.saturating_add(1);
@@ -1801,7 +1678,7 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
                     next = Some(next.map_or(due, |n| n.min(due)));
                 }
                 _ => {
-                    refresh_find_matches_with_fp(host, false, None, Some(fp));
+                    crate::find_scan::refresh_find_matches_with_fp(host, false, None, Some(fp));
                 }
             }
         }

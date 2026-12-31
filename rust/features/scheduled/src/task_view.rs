@@ -23,6 +23,7 @@ use aiden_ui::components::overlay::{
 };
 use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
+use aiden_ui::focus::FocusExt as _;
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
@@ -794,6 +795,8 @@ fn suggestions<H: ScheduledViewHost>(host: &H, look: &ScheduledLook) -> El {
                 .button_shape()
                 .hover_fill(p.list_hover)
                 .focus_fill(p.list_selection)
+                // The card clips to its corners, so the ring stays inside the row.
+                .focus_inset(p)
                 .child(
                     el().size(36.0, 36.0)
                         .radius(RADII.control)

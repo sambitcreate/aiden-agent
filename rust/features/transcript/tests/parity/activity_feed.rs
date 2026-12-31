@@ -1,5 +1,8 @@
 //! port-of: renderer/components/activity-feed.test.tsx
 
+mod command_output;
+mod files;
+
 use aiden_feature_transcript::TranscriptHost;
 use aiden_feature_transcript::activity_feed::{self, FeedHeader, FeedModel};
 use aiden_feature_transcript::fakes::FakeHost;

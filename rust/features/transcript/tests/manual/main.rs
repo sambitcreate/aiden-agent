@@ -630,3 +630,41 @@ fn resize_storm_500_msgs() {
         }
     }
 }
+
+/// Find in chat over 2,000 messages: what a new query costs, and what each streamed word costs
+/// afterwards (`Find stays fast`, main #1269). The host gives a revision, as the app does.
+#[test]
+fn find_in_2000_messages_while_a_reply_streams() {
+    let clock = SystemClock::new();
+    let mut host = FakeHost::new("perf-find", fixture_messages(2_000));
+    host.find_revision = Some(1);
+    aiden_feature_transcript::sync(&mut host);
+    host.ui.find.open = true;
+    let mut reply = String::new();
+    // One match in every message: 1,000 of them end the scan half way. A name used once walks it all.
+    for query in ["Fixture message", "Fixture message 2000-7.", "streamed"] {
+        host.ui.find.query.text = query.to_owned();
+        let start = clock.monotonic();
+        aiden_feature_transcript::find_scan::refresh_find_matches(&mut host, true, None);
+        let first_ms = ms_since(&clock, start);
+        let mut words = Vec::new();
+        for i in 0..20 {
+            reply.push_str(&format!("streamed word {i} "));
+            host.snapshot.streaming_text = Some(reply.clone());
+            host.find_revision = host.find_revision.map(|rev| rev + 1);
+            host.now += 200.0;
+            let scans = host.ui.find.scan_count;
+            let start = clock.monotonic();
+            aiden_feature_transcript::sync(&mut host);
+            words.push(ms_since(&clock, start));
+            assert_eq!(host.ui.find.scan_count, scans + 1, "each streamed word is searched");
+        }
+        eprintln!(
+            "[perf:transcript-find] query={query:?} profile={} total={} first={first_ms:.2}ms word_median={:.2}ms word_max={:.2}ms",
+            build_profile(),
+            host.ui.find.total,
+            percentile(&mut words, 1, 2),
+            percentile(&mut words, 100, 100),
+        );
+    }
+}
