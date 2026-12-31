@@ -1258,6 +1258,10 @@ export function createBotEventRoutineStore(options: {
           }
         }
       }
+      // The seeded index is authoritative for misses between refreshes so unknown
+      // probes never scan disk: in-process writes update the index immediately,
+      // while tokens written externally to event-routines.json become visible on
+      // the next periodic refresh (5 minutes) or app restart.
       if (!matched) return undefined;
       const botId = matched.botId;
       const revBefore = botTokenRevision.get(botId) ?? 0;
