@@ -1267,7 +1267,9 @@ pub mod providers_and_config {
     pub fn migrate_cli_azure_config(agent_dir: &Path, project_dir: Option<&Path>) -> Result<(), String> {
         let models_path = agent_dir.join("models.json");
         let auth_path = agent_dir.join("auth.json");
-        if models_path.exists() {
+        // Only a file that names it is parsed (`hasLegacyAzureConfig`): one with comments, which the
+        // models are read from all the same, must not keep every command from starting.
+        if fs::read(&models_path).is_ok_and(|text| text.windows(22).any(|part| part == b"azure-openai-responses")) {
             let mut models = read_json_value(&models_path, json!({}))?;
             let has_legacy = models
                 .get("providers")
@@ -2903,6 +2905,9 @@ pub mod daemon_hooks_remote {
 /// chat fencing & durable migration, durable Bot runtime, Bot-to-Bot messaging, and isolated
 /// subagents.
 pub mod bots_and_subagents {
+    mod spending;
+    pub use spending::CliBotSpending;
+
     use super::state::atomic_json;
     use super::*;
     use aiden_bots::avatar_store::{
@@ -2912,12 +2917,6 @@ pub mod bots_and_subagents {
         create_file_bot_avatar_store,
     };
     use aiden_bots::types::BotAvatarAppearance;
-    use aiden_limits::dispatch_ledger::parse_durable_spending_document;
-    use aiden_limits::spending::{SpendingLimitsSettings, parse_spending_limits_settings};
-    use aiden_limits::spending_core::{SpendingLedger, SpendingOwner, spending_block_message, spending_month};
-    use aiden_limits::spending_service::{response_cost_usd, spend_counts};
-    use aiden_limits::zone::FixedOffset;
-    use std::sync::PoisonError;
 
     // --- Real Pure-Rust PNG Decoder, 512x512 Resampler & Canonical PNG Encoder --------------------
 
@@ -3525,113 +3524,5 @@ pub mod bots_and_subagents {
         pub fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
             self.store.delete_bot(bot_id).map_err(|e| e.to_string())
         }
-    }
-
-    // --- Bot Spending (`createCliBotSpending`, packages/cli/src/bot-spending.ts) -------------------
-
-    /// What the Bots of this server spent, in the `spending.json` that Electron's `aiden serve` uses too. That
-    /// one reads version 1 only, so no journal of requests is kept here. A file that can't be read refuses
-    /// every request and is never replaced.
-    #[derive(Clone)]
-    pub struct CliBotSpending {
-        agent_dir: PathBuf,
-        /// Held from reading the file to writing it.
-        writing: Arc<Mutex<()>>,
-    }
-
-    impl CliBotSpending {
-        /// Opens Bot spending backed by `<agentDir>/spending.json` and `<agentDir>/aiden.json`.
-        pub fn new(agent_dir: &Path) -> Self {
-            Self { agent_dir: agent_dir.to_path_buf(), writing: Arc::default() }
-        }
-
-        fn limits(&self) -> Result<SpendingLimitsSettings, String> {
-            let file = self.agent_dir.join("aiden.json");
-            if !file.exists() {
-                return Ok(SpendingLimitsSettings::default());
-            }
-            let raw = fs::read_to_string(&file).map_err(|error| format!("Cannot read {}: {error}", file.display()))?;
-            let settings = aiden_json::parse(&raw).map_err(|error| error.to_string())?;
-            let Some(limits) = settings.get("spendingLimits") else { return Ok(SpendingLimitsSettings::default()) };
-            parse_spending_limits_settings(limits).ok_or_else(|| "Bot spending settings are unreadable.".to_owned())
-        }
-
-        /// The saved spending. Earlier versions of this server wrote version 2; that is read as version 1.
-        fn ledger(&self, limits: &SpendingLimitsSettings, now: f64) -> Result<SpendingLedger, String> {
-            let file = self.spending_file();
-            let saved = if file.exists() {
-                let raw =
-                    fs::read_to_string(&file).map_err(|error| format!("Cannot read {}: {error}", file.display()))?;
-                Some(aiden_json::parse(&raw).map_err(|error| format!("Cannot read {}: {error}", file.display()))?)
-            } else {
-                None
-            };
-            let document = parse_durable_spending_document(saved.as_ref()).map_err(|error| error.message)?;
-            let zone = Arc::new(FixedOffset(0));
-            let period = spending_month(zone.as_ref(), now, limits.month_start_day).key;
-            Ok(SpendingLedger::new(document.into_version_1(&period), zone))
-        }
-
-        fn save(&self, ledger: &SpendingLedger) -> Result<(), String> {
-            atomic_json(&self.spending_file(), &aj_to_sj(&ledger.document().to_value()))
-        }
-
-        /// Whether `bot_id` or its routine run has reached a limit, and what to say then.
-        ///
-        /// # Errors
-        /// Returns an error if what was spent, or the limits, can't be read.
-        pub fn refusal(
-            &self,
-            bot_id: &str,
-            bot_name: Option<&str>,
-            run_id: Option<&str>,
-        ) -> Result<Option<String>, String> {
-            let (limits, now) = (self.limits()?, now_ms() as f64);
-            let block = self.ledger(&limits, now)?.block(&spender(bot_id, run_id), &limits, now);
-            Ok(block.map(|block| spending_block_message(&block, bot_name)))
-        }
-
-        /// Counts what one answer cost, unless it came from a model on this computer or through an account's
-        /// sign-in. It counts too when the limit was reached while it was on its way.
-        ///
-        /// # Errors
-        /// Returns an error if `spending.json` can't be read or written.
-        pub fn record_request(
-            &self,
-            bot_id: &str,
-            run_id: Option<&str>,
-            cost_usd: f64,
-            local: bool,
-            auth_type: Option<&str>,
-        ) -> Result<(), String> {
-            let cost = response_cost_usd(Some(cost_usd));
-            if cost <= 0.0 || !spend_counts(local, || Ok(auth_type.map(ToOwned::to_owned))) {
-                return Ok(());
-            }
-            let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            let (limits, now) = (self.limits()?, now_ms() as f64);
-            let mut ledger = self.ledger(&limits, now)?;
-            ledger.record(&spender(bot_id, run_id), cost, &limits, now, None);
-            self.save(&ledger)
-        }
-
-        /// Forgets what a deleted Bot spent.
-        ///
-        /// # Errors
-        /// Returns an error if `spending.json` can't be read or written.
-        pub fn forget_bot(&self, bot_id: &str) -> Result<(), String> {
-            let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut ledger = self.ledger(&self.limits().unwrap_or_default(), now_ms() as f64)?;
-            if ledger.forget_bot(bot_id) { self.save(&ledger) } else { Ok(()) }
-        }
-
-        /// Returns the `spending.json` path.
-        pub fn spending_file(&self) -> PathBuf {
-            self.agent_dir.join("spending.json")
-        }
-    }
-
-    fn spender(bot_id: &str, run_id: Option<&str>) -> SpendingOwner {
-        run_id.map_or_else(|| SpendingOwner::bot(bot_id), |run| SpendingOwner::bot_run(bot_id, run))
     }
 }

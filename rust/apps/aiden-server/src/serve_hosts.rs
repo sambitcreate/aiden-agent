@@ -3536,12 +3536,9 @@ fn default_cli_background_child_runner(
                             let parsed = parse_contact_supervisor_params(&args)?;
                             let blocking_kind = match parsed.kind {
                                 SubagentEscalationKind::ProgressUpdate => {
-                                    let count = esc_reg.record_progress_update(&run_id)?;
-                                    return Ok(aiden_agent_core::AgentToolResult {
-                                        content: vec![Content::text(format!("Progress update recorded ({count})."))],
-                                        details: Some(json!({ "status": "recorded" })),
-                                        ..aiden_agent_core::AgentToolResult::default()
-                                    });
+                                    // Past its limit a note is only not kept: the helper goes on.
+                                    let kept = esc_reg.record_progress_update(&run_id).is_ok();
+                                    return Ok(progress_noted(kept));
                                 }
                                 SubagentEscalationKind::NeedDecision => SubagentEscalationBlockingKind::NeedDecision,
                                 SubagentEscalationKind::InterviewRequest => {
@@ -3647,6 +3644,20 @@ fn default_cli_background_child_runner(
             Ok(run_out.result)
         })
     })
+}
+
+/// The answer to a helper's `progress_update` (`createContactSupervisorTool`).
+fn progress_noted(kept: bool) -> aiden_agent_core::AgentToolResult {
+    let answer = if kept {
+        json!({ "status": "acknowledged", "acknowledged": true })
+    } else {
+        json!({ "status": "acknowledged", "acknowledged": true, "throttled": true })
+    };
+    aiden_agent_core::AgentToolResult {
+        content: vec![Content::text(aiden_json::to_string(&answer))],
+        details: Some(answer),
+        ..aiden_agent_core::AgentToolResult::default()
+    }
 }
 
 /// Real default CLI acceptance reviewer (`packages/cli/src/background-subagents.ts:367-417`):
@@ -3771,4 +3782,21 @@ fn default_cli_acceptance_reviewer(
             out.result
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// rust-only: main acknowledges the 33rd progress note as throttled instead of refusing it.
+    #[test]
+    fn a_progress_note_past_the_limit_is_acknowledged_not_refused() {
+        let registry = SubagentEscalationRegistryV2::new(None, None);
+        let answers: Vec<String> = (0..33)
+            .map(|_| progress_noted(registry.record_progress_update("run-1").is_ok()))
+            .map(|answer| aiden_json::to_string(&answer.details.unwrap()))
+            .collect();
+        assert_eq!(answers[31], r#"{"status":"acknowledged","acknowledged":true}"#);
+        assert_eq!(answers[32], r#"{"status":"acknowledged","acknowledged":true,"throttled":true}"#);
+    }
 }

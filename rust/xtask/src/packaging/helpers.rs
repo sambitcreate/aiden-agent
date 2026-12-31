@@ -288,6 +288,12 @@ pub fn bundle_macos_helpers(
             "missing browser engine sidecar: {} (build with `cargo xtask build-browser-engine --release`)",
             browser_src.display()
         ));
+    } else {
+        eprintln!(
+            "warning: this app has no browser: no browser engine at {} (build it with \
+             `cargo xtask build-browser-engine --release`)",
+            browser_src.display()
+        );
     }
 
     Ok(bundled)

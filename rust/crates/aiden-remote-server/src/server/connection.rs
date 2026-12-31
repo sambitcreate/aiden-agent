@@ -28,8 +28,9 @@ enum Head {
     /// A request head began to arrive then. A new connection counts as one, so that a silent
     /// peer does not hold a place for the whole idle time.
     Arriving(Instant),
-    /// A request is being answered; its body has limits of its own.
-    Answering,
+    /// This many requests are being answered, with limits of their own for their bodies. More than one
+    /// when the rest of a refused upload is still taken as the next request begins.
+    Answering(usize),
 }
 
 /// Watches one connection's request heads and its uploads.
@@ -72,8 +73,21 @@ impl ConnectionWatch {
     /// A request head is complete. The connection is idle again once the request's body and its
     /// answer are both dropped.
     pub(super) fn answering(self: &Arc<Self>) -> Arc<Answering> {
-        self.set(Head::Answering);
+        let mut head = self.head.lock().unwrap_or_else(PoisonError::into_inner);
+        *head = Head::Answering(if let Head::Answering(open) = *head { open + 1 } else { 1 });
+        drop(head);
+        self.changed.notify_one();
         Arc::new(Answering(Arc::clone(self)))
+    }
+
+    fn answered(&self) {
+        let mut head = self.head.lock().unwrap_or_else(PoisonError::into_inner);
+        *head = match *head {
+            Head::Answering(open) if open > 1 => Head::Answering(open - 1),
+            _ => Head::Idle,
+        };
+        drop(head);
+        self.changed.notify_one();
     }
 
     /// Ends when the connection must be closed: a head took longer than `limit`, or an upload stalled.
@@ -83,7 +97,7 @@ impl ConnectionWatch {
             let overdue = async {
                 match head {
                     Head::Arriving(since) => tokio::time::sleep_until(since + limit).await,
-                    Head::Idle | Head::Answering => std::future::pending().await,
+                    Head::Idle | Head::Answering(_) => std::future::pending().await,
                 }
             };
             tokio::select! {
@@ -110,7 +124,7 @@ impl Answering {
 
 impl Drop for Answering {
     fn drop(&mut self) {
-        self.0.set(Head::Idle);
+        self.0.answered();
     }
 }
 
@@ -270,5 +284,26 @@ impl Drop for IncomingBody {
             let _drained = tokio::time::timeout(limit, async { while let Some(Ok(_)) = body.frame().await {} }).await;
             drop(answering);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rest of a refused upload can end just after the next request began: that one is then still
+    /// being answered, and its long upload must not be cut as a slow head.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_not_cut_because_the_one_before_it_ended_late() {
+        let watch = ConnectionWatch::new();
+        let refused = watch.answering();
+        let upload = watch.answering();
+        drop(refused);
+        watch.bytes_arrived();
+        let limit = Duration::from_secs(30);
+        assert!(tokio::time::timeout(limit * 2, watch.expired(limit)).await.is_err(), "the upload goes on");
+        drop(upload);
+        watch.bytes_arrived();
+        assert!(tokio::time::timeout(limit * 2, watch.expired(limit)).await.is_ok(), "a slow head is cut");
     }
 }

@@ -44,6 +44,16 @@ const PORT_RETRY: Duration = Duration::from_millis(10);
 /// The pause after a failed `accept()` before the loop tries again.
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
+/// The first keepalive probe goes out after this much silence (`SOCKET_KEEPALIVE_MS`).
+const SOCKET_KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// Lets the system notice a phone that went to sleep or changed networks: that one never says so, and
+/// its place among the connections would stay taken.
+fn keep_alive(socket: &tokio::net::TcpStream) -> rustix::io::Result<()> {
+    rustix::net::sockopt::set_tcp_keepidle(socket, SOCKET_KEEPALIVE)?;
+    rustix::net::sockopt::set_socket_keepalive(socket, true)
+}
+
 type ResponseBody = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Where the listener binds.
@@ -497,6 +507,8 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
                 drop(socket);
                 continue;
             };
+            // Best effort: without it a dead connection is noticed later.
+            let _set = keep_alive(&socket);
             let acceptor = TlsAcceptor::from(tls.current());
             let router = Arc::clone(&router);
             let (stop, force) = (accept_stop.clone(), accept_force.clone());
@@ -553,5 +565,20 @@ impl RemoteRuntime {
     /// Whether the runtime was started.
     pub fn is_started(&self) -> bool {
         self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_accepted_connection_is_probed_after_thirty_silent_seconds() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _phone = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        keep_alive(&socket).unwrap();
+        assert!(rustix::net::sockopt::socket_keepalive(&socket).unwrap());
+        assert_eq!(rustix::net::sockopt::tcp_keepidle(&socket).unwrap(), SOCKET_KEEPALIVE);
     }
 }

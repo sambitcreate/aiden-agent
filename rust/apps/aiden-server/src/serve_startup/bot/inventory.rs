@@ -21,6 +21,7 @@ use aiden_subagents::feature_flag::subagents_enabled;
 use super::super::*;
 use super::authority::InventoryFiles;
 use super::connections::{AwayConnections, listed_in_time};
+use crate::daemon_turns::commented_json::read_plain_json;
 use crate::serve_parity::mcp_and_oauth::{mcp_credential_signature, report_mcp_unavailable};
 
 /// How long one reading of the inventory serves a turn's checks (`runtimeReuse`, `bots.ts:392`).
@@ -303,7 +304,8 @@ fn provider_credential_signature(agent_dir: &Path, key: &[u8], provider_id: &str
     if let Some(entry) = auth.get("entries").and_then(|entries| entries.get(provider_id)) {
         signed.insert("auth".to_owned(), pi_credential_grant_identity(entry));
     }
-    signed.insert("models".to_owned(), read("models.json")?);
+    let models = read_plain_json(&agent_dir.join("models.json")).map_err(unavailable)?;
+    signed.insert("models".to_owned(), serde_json::from_str(models.as_deref().unwrap_or("{}")).map_err(unavailable)?);
     let text = aiden_json::to_string(&serde_to_aiden_json(&Value::Object(signed)));
     Ok(hex_encode(&hmac_sha256(key, &[text.as_bytes()])))
 }

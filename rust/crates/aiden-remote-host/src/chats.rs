@@ -428,14 +428,20 @@ fn is_visual_tool_call_id(value: &str) -> bool {
 /// A message's stored attachments of the kinds the contract knows (`image` and `text`). A phone
 /// refuses the whole chat for any other, so a PDF is left out.
 pub fn attachments_for_a_phone(message: &Object) -> Vec<Value> {
+    attachments_of(message, &["image", "text"])
+}
+
+fn attachments_of(message: &Object, kinds: &[&str]) -> Vec<Value> {
     let mut attachments =
         aiden_chats::message_fields::safe_stored_attachments(message.get("attachments")).unwrap_or_default();
-    attachments.retain(|a| matches!(a.get("kind").and_then(Value::as_str), Some("image" | "text")));
+    attachments.retain(|a| a.get("kind").and_then(Value::as_str).is_some_and(|kind| kinds.contains(&kind)));
     attachments
 }
 
+/// The attachments a phone lists. A PDF is there by its name, as a file of the kind phones know (`text`):
+/// without it, a prompt that is only a PDF is an empty bubble.
 fn project_attachments(message: &Object) -> Vec<Value> {
-    let attachments = attachments_for_a_phone(message);
+    let attachments = attachments_of(message, &["image", "text", "document"]);
     // `assistantImagePlacements` (contract revision 44): the call that produced each assistant image.
     let placements = (message.get("role").and_then(Value::as_str) == Some("assistant")).then(|| {
         let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
@@ -450,7 +456,10 @@ fn project_attachments(message: &Object) -> Vec<Value> {
         .iter()
         .filter_map(Value::as_object)
         .map(|a| {
-            let kind = a.get("kind").and_then(Value::as_str).unwrap_or("file");
+            let kind = match a.get("kind").and_then(Value::as_str).unwrap_or("file") {
+                "document" => "text",
+                kind => kind,
+            };
             let mime = a.get("mimeType").and_then(Value::as_str).unwrap_or_default();
             let mime_ok = (1..=120).contains(&mime.len()) && mime.bytes().all(|b| (0x21..=0x7e).contains(&b));
             let mut out = Object::new();

@@ -1313,10 +1313,29 @@ impl Router {
         &self.extensions
     }
 
-    async fn run_input_start(&self, stream_id: &str) -> Option<aiden_chat_orchestration::service::InputTurn> {
-        match &self.extensions.run_input_start {
-            Some(start) => start(stream_id).await,
-            None => None,
+    /// The place of the input of `device_id` in the line of its run, once the run takes input. A device
+    /// that is removed meanwhile sends nothing any more, and its removal does not wait for the run.
+    async fn run_input_start(
+        &self,
+        device_id: &str,
+        stream_id: &str,
+    ) -> HostResult<Option<aiden_chat_orchestration::service::InputTurn>> {
+        let Some(start) = &self.extensions.run_input_start else { return Ok(None) };
+        let mut start = start(stream_id);
+        let start = loop {
+            tokio::select! {
+                start = &mut start => break start,
+                () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+            }
+            self.deps.devices.acquire(device_id, false)?;
+        };
+        self.deps.devices.acquire(device_id, false)?;
+        match start {
+            aiden_chat_orchestration::service::RunInputStart::Asked(turn) => Ok(turn),
+            aiden_chat_orchestration::service::RunInputStart::StillStarting => {
+                let message = "This response is still starting. Send your message again in a moment.";
+                Err(ServiceError::new(ErrorCode::RateLimited, message, 429).retryable().into())
+            }
         }
     }
 
@@ -2292,7 +2311,7 @@ impl Router {
                         self.json(request, 202, &value)
                     }
                     RouteLabel::RunInputs => {
-                        let _turn = self.run_input_start(&first_param).await;
+                        let _turn = self.run_input_start(&device.id, &first_param).await?;
                         let value = port.submit_input(&device.id, &first_param, &body, &key, access).await?;
                         self.json(request, 200, &value)
                     }
@@ -2546,7 +2565,7 @@ impl Router {
                 }
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
                 // Not in the Bot's lane, where a Stop would have to wait for it.
-                let _input_turn = self.run_input_start(&first_param).await;
+                let _input_turn = self.run_input_start(&device.id, &first_param).await?;
                 let _turn = begin_chat_mutation(chats, &device, &chat_id, "stream").await?;
                 let result = streams.submit_input(&device.id, &first_param, &body, &key).await?;
                 self.json(request, 200, &result)
