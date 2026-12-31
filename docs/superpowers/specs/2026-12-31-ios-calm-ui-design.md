@@ -83,3 +83,40 @@ File layout, exact curve values, how sections share rows, test structure.
 ## Done means
 
 Every option A screen matches its mock or has a written reason; the unit suite and the affected UI suites pass on the simulator; light, dark, large text and Reduce Motion are looked at; docs (`PROJECT_SPEC.md`, `ios/AGENTS.md`, playbook, changelog) match. Real haptics and the real camera need the owner's iPhone.
+
+## Build decisions
+
+Made while mapping the mocks onto the code (2026-12-31). The mocks set the look; where they leave out a real state, a safety detail or an accessibility cue, the app keeps it as quiet words.
+
+### Kit names
+
+- **Motion**, `Config/AidenMotion.swift`: `press` 0.16 s, `choose` 0.22 s, `settle` (spring 0.32 s, keeps the finger's speed), `change` 0.28 s, `fade` 0.18 s, `confirm` (spring 0.38 s). Under Reduce Motion, press, choose and settle don't move, and the rest become a 0.15 s fade.
+- **Haptics**, added to `AidenHapticEvent`: `tick` (passing a stop), `soft` (landing, deny, answer sent), `limit` (an end, or a stop that can't run), `firm` (a code recognised). Every haptic goes through `AidenHapticCenter`.
+- **Status**: `AidenStatusText`, with a new `working` tone that has its own readable colour, since the default accent is ink.
+- **Rows**: `AidenTextRow` on the canvas, `AidenQuietLine` for a line that opens something, `AidenListSectionHeader` with an optional action.
+
+### Text size
+
+- Default 17 pt, stored under a new key. The app has no control for the old value, so an old 14 would be stuck. No Text size control is added.
+
+### Kept although the mocks drop them
+
+- Unread stays as a medium-weight title and the spoken "Unread". Computer names show whenever more than one computer is paired.
+- Approvals and questions stay in the transcript with the composer in view, so Stop, steering and drafts stay reachable. Typed arguments, risk words, the exact command and wider scopes all stay.
+- Privacy footers, permission before Start chat, commit and push confirmations, and the review before a scheduled task stay.
+- Additions and deletions in a diff keep a sign as well as a colour.
+- "Git" and "Artifacts" keep their names, which match the Mac.
+
+### Finding things
+
+- The drawer gains a "Needs you" row, so Done and Snoozed stay reachable when nothing is waiting. It ships in the same change that removes the All/Inbox filter.
+- Home's Recent shows up to 12 chats, then All chats.
+
+### Model sheet
+
+- The ends show the two end stops' own names. Stops are named by the person on their computer, so the app never claims one is faster or more thorough.
+- "Back to my usual" names the stop it returns to, is off when already there, and leaves the sheet open.
+
+### Scan
+
+- Pairing opens full screen on every device, always with Close. The check draws when the code is read, together with "Connecting to…", so it isn't taken for success.
