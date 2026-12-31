@@ -283,9 +283,8 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
-    let mut body = col()
-        .children(host.title_provider_save_banner().map(|banner| col().mx(16.0).mt(12.0).child(banner)))
-        .child(custom);
+    let mut body =
+        col().children(host.title_provider_save_banner().map(|banner| banner.px(16.0).mt(12.0))).child(custom);
     let supported = host.apple_foundation_models_supported();
     if supported && let Some(status) = &ui.foundation_models {
         body = body.child(crate::foundation_models::card::<H>(ui, status, look));

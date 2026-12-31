@@ -200,9 +200,18 @@ fn a_failed_switch_puts_it_back_and_says_why() {
     host.set_enabled_error = Some("This computer cannot run Aiden's MCP server.".to_owned());
     let mut h = mount(host);
     click_named(&mut h, "switch", "Let apps use Aiden");
-    assert_eq!(h.state().toasts, vec!["This computer cannot run Aiden's MCP server."]);
+    assert!(h.state().toasts.is_empty(), "the banner says it, not a toast");
+    let said = "Couldn't turn on the MCP server. This computer cannot run Aiden's MCP server.";
+    assert!(has_text(&h, said));
     assert!(!is_checked(&h, "switch", "Let apps use Aiden"));
     assert!(has_text(&h, "Off"));
+
+    // Retry turns it on; the banner goes.
+    h.update(|s, _| s.set_enabled_error = None);
+    click_named(&mut h, "button", "Retry");
+    assert!(!has_text(&h, said));
+    assert!(has_text(&h, "Listening on port 49400"));
+    assert_eq!(h.state().set_enabled_calls, vec![true, true]);
 }
 
 /// ts: a port held by another program says so and can try the same port again

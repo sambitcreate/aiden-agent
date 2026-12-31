@@ -1,12 +1,12 @@
 //! port-of: renderer/components/settings/appearance-settings.test.tsx
 
-use aiden_feature_settings::appearance::{self, MODE_GROUP_KEY, THEME_GROUP_KEY, tile_swatch_key};
+use aiden_feature_settings::appearance::{self, CHAT_BUBBLES_KEY, MODE_GROUP_KEY, THEME_GROUP_KEY, tile_swatch_key};
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_rune_test::Harness;
 use aiden_settings_core::SettingsSection;
-use aiden_theme::{AppearanceConfig, AppearanceMode, PRESETS, Scheme};
+use aiden_theme::{AppearanceConfig, AppearanceMode, ChatViewStyle, PRESETS, Scheme, SystemAppearance};
 
-use crate::{checked_in, mount_appearance, states};
+use crate::{checked_in, is_checked as checked, mount_appearance, states};
 
 fn mount() -> Harness<FakeSettingsHost> {
     let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
@@ -239,4 +239,125 @@ fn secondary_chat_tuning_and_quick_chat_fold_into_settings_disclosure_cards_with
     h.press(" ");
     h.settle();
     says(&h, "Window Aiden title bar");
+}
+
+fn saves_after_the_quiet_period(h: &mut Harness<FakeSettingsHost>) {
+    h.update(|s, _| {
+        s.now += appearance::SAVE_DEBOUNCE_MS;
+        appearance::tick(s);
+    });
+    h.settle();
+}
+
+/// ts: Chat bubbles renders with Experimental badge in Chat group and toggles chatViewStyle between cards and classic
+#[test]
+fn chat_bubbles_renders_with_an_experimental_badge_and_toggles_between_cards_and_classic() {
+    let mut h = mount();
+    assert!(!checked(&h, CHAT_BUBBLES_KEY));
+    assert!(crate::has_text(&h, "Experimental"));
+    for (on, style) in [(true, ChatViewStyle::Cards), (false, ChatViewStyle::Classic)] {
+        assert!(h.click(CHAT_BUBBLES_KEY));
+        saves_after_the_quiet_period(&mut h);
+        assert_eq!(checked(&h, CHAT_BUBBLES_KEY), on);
+        assert_eq!(h.state().appearance_saves.last().map(|saved| saved.chat_view_style), Some(style));
+    }
+}
+
+/// ts: Chat bubbles blocks toggles until hydrated so persisted AppearanceConfig is never clobbered
+#[test]
+fn chat_bubbles_blocks_toggles_until_the_saved_appearance_is_loaded() {
+    let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+    host.appearance = None;
+    let mut h = mount_appearance(host);
+    assert!(crate::is_disabled(&h, CHAT_BUBBLES_KEY));
+    h.click(CHAT_BUBBLES_KEY);
+    saves_after_the_quiet_period(&mut h);
+    assert!(h.state().appearance_saves.is_empty(), "a press before the load must not save the defaults");
+
+    let stored = AppearanceConfig { mode: AppearanceMode::Dark, ui_font_size: 16.0, ..AppearanceConfig::default() };
+    h.update(|s, _| s.appearance = Some(stored.clone()));
+    h.settle();
+    assert!(h.click(CHAT_BUBBLES_KEY));
+    saves_after_the_quiet_period(&mut h);
+    let expected = AppearanceConfig { chat_view_style: ChatViewStyle::Cards, ..stored };
+    assert_eq!(h.state().appearance_saves, [expected]);
+}
+
+/// ts: Chat bubbles save failures surface in SettingsSaveBanner with Retry and Dismiss
+#[test]
+fn chat_bubbles_save_failures_show_in_the_banner_with_retry_and_dismiss() {
+    let mut h = mount();
+    h.update(|s, _| s.fail_appearance_save = Some("Disk full".to_owned()));
+    assert!(h.click(CHAT_BUBBLES_KEY));
+    saves_after_the_quiet_period(&mut h);
+    assert!(crate::has_text(&h, "Appearance changes are not saved"));
+    assert!(crate::has_text(&h, "Disk full"));
+    assert!(h.by_role("button", "Dismiss").is_some());
+
+    h.update(|s, _| s.fail_appearance_save = None);
+    assert!(h.click(appearance::RETRY_KEY));
+    h.settle();
+    assert!(!crate::has_text(&h, "Disk full"));
+    assert_eq!(h.state().appearance_saves.last().map(|saved| saved.chat_view_style), Some(ChatViewStyle::Cards));
+}
+
+/// ts: Chat bubbles preserves native dark mode and high contrast when toggled
+#[test]
+fn chat_bubbles_preserves_native_dark_mode_and_high_contrast_when_toggled() {
+    let mut h = mount();
+    assert!(h.click(CHAT_BUBBLES_KEY));
+    saves_after_the_quiet_period(&mut h);
+    let saved = h.state().appearance_saves.last().expect("saved").clone();
+    assert_eq!(saved.mode, AppearanceMode::System);
+    for (dark, scheme) in [(true, Scheme::Dark), (false, Scheme::Light)] {
+        let system = SystemAppearance { dark, high_contrast: dark, reduced_motion: false };
+        let before = AppearanceConfig { mode: AppearanceMode::System, ..AppearanceConfig::default() };
+        let (before, after) = (aiden_theme::apply(&before, system), aiden_theme::apply(&saved, system));
+        assert_eq!(after.scheme, scheme);
+        assert_eq!(after.system_high_contrast, dark);
+        assert_eq!(after.tokens, before.tokens, "the look the system asks for stays");
+    }
+}
+
+/// ts: opening the experiments anchor glides the Chat bubbles row into view, or jumps under Reduce Motion
+#[test]
+fn opening_the_experiments_anchor_glides_the_chat_bubbles_row_into_view_or_jumps_under_reduce_motion() {
+    for reduced in [false, true] {
+        let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+        host.capabilities = aiden_settings_core::SettingsCapabilities::electron(true, true, true, true, true);
+        host.reduced_motion = reduced;
+        let place = aiden_settings_core::section::settings_location(SettingsSection::Experiments, false, 1_000);
+        host.ui.section = place.section;
+        host.ui.anchor = place.anchor;
+        let mut h = Harness::mount(host, |s, cx| aiden_feature_settings::view(s, cx), (1280.0, 520.0), false);
+        h.advance(1_000.0);
+        let [_, top, _, height] = h.by_key(aiden_feature_settings::shell::CONTENT_KEY).expect("content").info.rect;
+        let (_, y) = h.by_key(CHAT_BUBBLES_KEY).expect("the row's switch").center();
+        assert!((top..top + height).contains(&y), "reduced={reduced}: y={y}, content={top}..{}", top + height);
+    }
+}
+
+/// ts: embedded LinksSettings failures route into AppearanceSettings sticky SettingsSaveBanner with Retry and Dismiss
+#[test]
+fn a_failed_link_choice_shares_the_pages_one_banner_with_a_failed_appearance_change() {
+    let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+    host.browser_link_opening = Some("browser");
+    host.fail_link_save = Some("disk full".to_owned());
+    host.fail_appearance_save = Some("Disk full".to_owned());
+    let mut h = crate::mount_shell(host);
+    assert!(h.click(&radio_key_of(THEME_GROUP_KEY, "slate")));
+    saves_after_the_quiet_period(&mut h);
+    crate::links_settings::choose_system_browser(&mut h);
+    assert!(crate::has_text(&h, "Could not save Open chat links in. disk full"));
+    assert!(crate::has_text(&h, "Disk full Could not save"), "both failures in one text");
+    assert_eq!(h.all_by_role("button").iter().filter(|b| b.name() == Some("Dismiss")).count(), 1, "one banner");
+
+    h.update(|s, _| {
+        s.fail_link_save = None;
+        s.fail_appearance_save = None;
+    });
+    assert!(h.click(appearance::RETRY_KEY));
+    h.settle();
+    assert!(h.by_key(appearance::BANNER_KEY).is_none(), "Retry saves both");
+    assert_eq!(h.state().browser_link_opening, Some("external"));
 }

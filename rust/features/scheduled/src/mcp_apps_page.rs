@@ -7,6 +7,7 @@ use aiden_mcp_server::{
     AidenMcpAccessLevel, AidenMcpAppProjection, AidenMcpServerProblem, AidenMcpServerStatus, IssuedAidenMcpApp,
     aiden_mcp_client_snippets,
 };
+use aiden_settings_core::{DEFAULT_SAVE_ERROR_TITLE, save_failure_message};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
@@ -14,6 +15,7 @@ use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
 };
+use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::{Chrome, FieldLayout, FieldSetHead, field, field_set, field_set_with};
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::{Pal, Tone};
@@ -190,7 +192,8 @@ pub struct McpAppsPage {
     pub apps: Vec<AidenMcpAppProjection>,
     /// `apps.isError`.
     pub apps_error: bool,
-    pub switching: bool,
+    /// The last switch of the server that failed (`serverSave`'s failure).
+    pub switch_failed: Option<SwitchFailure>,
     /// `adding`: the add-app dialog is open.
     pub add: Option<AddAppDraft>,
     /// `issued`: the one-time credential dialog.
@@ -210,7 +213,7 @@ impl McpAppsPage {
             status: None,
             apps: Vec::new(),
             apps_error: false,
-            switching: false,
+            switch_failed: None,
             add: None,
             issued: None,
             revoking: None,
@@ -218,6 +221,13 @@ impl McpAppsPage {
             copied: None,
         }
     }
+}
+
+/// A switch of the server that failed: what the save banner says, and what Retry runs again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchFailure {
+    pub message: String,
+    pub enabled: bool,
 }
 
 /// What the page asks of the host (`aidenMcpApi` + `toast`).
@@ -241,27 +251,40 @@ pub trait McpAppsPageHost: 'static {
 }
 
 fn set_enabled<H: McpAppsPageHost>(h: &mut H, enabled: bool) {
-    // Optimistic: the switch moves at once and rolls back on failure.
-    let previous = h.mcp_apps_page().status.clone();
-    {
-        let page = h.mcp_apps_page_mut();
-        if let Some(status) = page.status.as_mut() {
-            status.running = enabled && status.running;
-            status.enabled = enabled;
+    match h.mcp_apps_set_enabled(enabled) {
+        Ok(status) => {
+            let page = h.mcp_apps_page_mut();
+            page.status = Some(status);
+            page.switch_failed = None;
         }
-        page.switching = true;
-    }
-    let result = h.mcp_apps_set_enabled(enabled);
-    h.mcp_apps_page_mut().switching = false;
-    match result {
-        Ok(status) => h.mcp_apps_page_mut().status = Some(status),
         Err(error) => {
-            h.mcp_apps_page_mut().status = previous;
-            let fallback =
+            let failure =
                 if enabled { "Couldn't turn on the MCP server." } else { "Couldn't turn off the MCP server." };
-            h.mcp_apps_toast_error(if error.is_empty() { fallback } else { &error });
+            let message = save_failure_message(&error, failure);
+            h.mcp_apps_page_mut().switch_failed = Some(SwitchFailure { message, enabled });
         }
     }
+}
+
+/// `<SettingsSaveBanner save={serverSave} />`.
+fn switch_banner<H: McpAppsPageHost>(st: &McpAppsPage, look: &ScheduledLook) -> Option<El> {
+    let failed = st.switch_failed.as_ref()?;
+    let enabled = failed.enabled;
+    Some(settings_save_banner(
+        "aiden-mcp-save-banner",
+        &SaveBanner {
+            title: DEFAULT_SAVE_ERROR_TITLE,
+            error: &failed.message,
+            can_retry: true,
+            retrying: false,
+            mb: 28.0,
+            dismiss_label: DISMISS_LABEL,
+        },
+        move |h: &mut H, _: &mut Tx| set_enabled(h, enabled),
+        |h: &mut H, _: &mut Tx| h.mcp_apps_page_mut().switch_failed = None,
+        &look.p,
+        &look.t,
+    ))
 }
 
 fn add_app<H: McpAppsPageHost>(h: &mut H) {
@@ -479,11 +502,7 @@ pub fn page<H: McpAppsPageHost>(host: &H, look: &ScheduledLook) -> El {
                 "aiden-mcp-enable-switch",
                 "Let apps use Aiden",
                 enabled,
-                move |h| {
-                    if !h.mcp_apps_page().switching {
-                        set_enabled(h, !enabled);
-                    }
-                },
+                move |h| set_enabled(h, !enabled),
                 p,
             )),
         FieldLayout::Trailing,
@@ -517,7 +536,6 @@ pub fn page<H: McpAppsPageHost>(host: &H, look: &ScheduledLook) -> El {
                 .icon(&aiden_icons::lucide::ROTATE_CW)
                 .variant(Variant::Filled)
                 .size(Size::Small)
-                .disabled(st.switching)
                 .on_press(|h, _| set_enabled(h, true))
                 .build(p, t),
             FieldLayout::Trailing,
@@ -526,6 +544,7 @@ pub fn page<H: McpAppsPageHost>(host: &H, look: &ScheduledLook) -> El {
             t,
         ));
     }
+    root = root.children(switch_banner::<H>(st, look));
     root = root.child(field_set("aiden-mcp-server-section", "MCP server", None, server_rows, Chrome::Settings, p, t));
 
     // FieldSet "Apps": an app's token is shown only once, so Add app waits for the address its

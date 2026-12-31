@@ -14,6 +14,13 @@ pub const PARTIAL_APPLY_TITLE: &str = "Saved, but not fully applied";
 /// Default banner title when a settings save itself failed.
 pub const DEFAULT_SAVE_ERROR_TITLE: &str = "Changes could not be saved";
 
+/// `errorMessage`: the authored failure line, then the error's own words when it has any.
+#[must_use]
+pub fn save_failure_message(error: &str, failure: &str) -> String {
+    let detail = error.trim();
+    if detail.is_empty() || detail == failure { failure.to_owned() } else { format!("{failure} {detail}") }
+}
+
 /// Wraps a post-persistence effect failure detail with [`SETTINGS_EFFECTS_FAILURE_MARKER`].
 #[must_use]
 pub fn settings_effects_failure_error(detail: &str) -> String {

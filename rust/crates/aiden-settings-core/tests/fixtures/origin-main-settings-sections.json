@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "c99113fb02",
+  "sourceCommit": "652f186cf9",
   "SETTINGS_SECTIONS": [
     "providers",
     "agentSlider",
@@ -677,7 +677,8 @@
         "shortcut"
       ],
       "anchors": [
-        "links"
+        "links",
+        "experiments"
       ]
     },
     {
@@ -686,14 +687,6 @@
       "group": "App",
       "tabs": [
         "notifications"
-      ]
-    },
-    {
-      "id": "experiments",
-      "title": "Experiments",
-      "group": "App",
-      "tabs": [
-        "experiments"
       ]
     },
     {

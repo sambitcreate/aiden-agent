@@ -723,12 +723,7 @@ fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, loo
                             spec.title,
                             Some(&summary),
                             None,
-                            SettingsDisclosureExtras {
-                                action: Some(add_btn),
-                                // The button sits in the fold's `<summary>`, so its name joins the fold's.
-                                trailing_label: Some(format!("Add a rule to {}", spec.title)),
-                                ..Default::default()
-                            },
+                            SettingsDisclosureExtras { action: Some(add_btn), ..Default::default() },
                             open,
                             body,
                             move |s: &mut H| {
@@ -765,12 +760,7 @@ fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, loo
                             "Rules",
                             Some("No standing rules yet · Add allow, ask, or block rules"),
                             None,
-                            SettingsDisclosureExtras {
-                                action: Some(header_add),
-                                // The button sits in the fold's `<summary>`, so its name joins the fold's.
-                                trailing_label: Some("Add rule".to_owned()),
-                                ..Default::default()
-                            },
+                            SettingsDisclosureExtras { action: Some(header_add), ..Default::default() },
                             open,
                             body,
                             |s: &mut H| {

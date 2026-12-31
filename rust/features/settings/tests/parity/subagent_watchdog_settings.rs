@@ -330,3 +330,43 @@ fn opens_info_hint_tooltips_for_every_watchdog_topic() {
         assert!(h.all_by_role("tooltip").is_empty(), "{topic}");
     }
 }
+
+/// rust-only: a change that does not save stays in the page's banner, and Retry puts it into the settings as they
+/// are then; an interval outside its limits is said under its field, and leaving the page forgets it
+#[test]
+fn a_failed_change_waits_for_retry_and_a_wrong_interval_is_said_under_its_field() {
+    let mut h = mount_watchdog();
+    h.update(|s, _| s.fail_subagent_save = Some("disk full".to_owned()));
+    assert!(h.click("watchdog-lsp-switch"));
+    h.settle();
+    assert!(crate::has_text(&h, "Could not save Workspace LSP pre-pass. disk full"));
+    assert!(states(&h, "watchdog-lsp-switch").iter().any(|s| s == "checked"), "the switch shows what is saved");
+
+    h.update(|s, _| s.fail_subagent_save = None);
+    assert!(h.click("watchdog-enable-switch"));
+    h.settle();
+    assert!(crate::has_text(&h, "Could not save Workspace LSP pre-pass."), "another save does not hide it");
+    assert!(h.click("settings-save-banner-subagent-watchdog-retry"));
+    h.settle();
+    assert!(!crate::has_text(&h, "Could not save"));
+    assert_eq!(
+        h.state().subagent_watchdog_saves.last(),
+        Some(&Some(json!({ "enabled": true, "lspPrepass": false }))),
+        "Retry keeps the change saved in between"
+    );
+
+    assert!(h.click("watchdog-cadence-mid_run"));
+    h.settle();
+    let saves = h.state().subagent_watchdog_saves.len();
+    let input = h.by_name("Mid-run interval").expect("Mid-run interval input");
+    h.click_node(&input);
+    h.press("cmd+a");
+    h.type_text("0");
+    h.focus("watchdog-lsp-switch");
+    h.settle();
+    let wrong = h.state().ui.subagents.mid_run_interval_error.expect("the interval's error");
+    assert!(crate::has_text(&h, wrong));
+    assert_eq!(h.state().subagent_watchdog_saves.len(), saves, "nothing was saved");
+    h.update(|s, _| aiden_feature_settings::shell::enter_section(s, SettingsSection::Memory));
+    assert!(h.state().ui.subagents.mid_run_interval_error.is_none());
+}

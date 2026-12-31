@@ -12,7 +12,7 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, alert_dialog, dialog_footer, info_hint,
     menu,
 };
-use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
+use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::{
     Chrome, FieldLayout, field, field_rows, field_set, field_with, opened_by_itself, settings_disclosure,
 };
@@ -248,6 +248,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 can_retry: true,
                 retrying: st.saving,
                 mb: 28.0,
+                dismiss_label: DISMISS_LABEL,
             },
             move |h: &mut H, _tx| change.clone().save(h),
             |h: &mut H, _tx| h.scheduled_settings_state_mut().save_error = None,

@@ -11,6 +11,7 @@
 
 pub(crate) mod folds;
 mod frontmatter;
+mod saves;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -34,6 +35,7 @@ use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
 use crate::Look;
 use crate::host::SettingsHost;
+use crate::save_banner::save_banner;
 use crate::widgets::{
     disclosure_description, field, field_with_hint, info_hint, settings_group, settings_group_described,
 };
@@ -334,7 +336,8 @@ pub struct SubagentsSettingsUi {
     /// `false` while the interval draft follows the saved value (React's `useEffect` re-sync);
     /// the first edit copies the saved value into `mid_run_interval_input`.
     pub mid_run_interval_dirty: bool,
-    pub watchdog_error: Option<String>,
+    /// Why the typed mid-run interval was refused, under its field (`toolCountError`).
+    pub mid_run_interval_error: Option<&'static str>,
     pub reviewing_watchdog_id: Option<String>,
     // Selects (Default model/effort, role/custom-agent model/effort, Watchdog model/effort)
     /// The open select's trigger key.
@@ -347,10 +350,10 @@ pub struct SubagentsSettingsUi {
 /// What a Settings → Subagents toast's Undo button restores.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubagentUndo {
-    /// `commit(previousSubagentModels, "Reverted subagent model settings.", false)`.
-    Models(Option<Value>),
-    /// `settingsApi.setSubagentWatchdog(normalizeForSave(previousWatchdog))`.
-    Watchdog(Option<Value>),
+    /// The fields one change of the Models & Scope page wrote, as they were before it.
+    Models(Vec<(&'static str, Option<Value>)>),
+    /// The same for the Watchdog & Verification page.
+    Watchdog(Vec<(&'static str, Option<Value>)>),
     /// `restoreMemory(previousTexts)`.
     Memory { agent_name: String, scope_key: String, texts: Vec<String> },
     /// `undoRefinementChange(previousText, previousRevisionId)`.
@@ -386,7 +389,7 @@ impl Default for SubagentsSettingsUi {
             refinement_proposal: None,
             mid_run_interval_input: TextEdit::new("8"),
             mid_run_interval_dirty: false,
-            watchdog_error: None,
+            mid_run_interval_error: None,
             reviewing_watchdog_id: None,
             open_menu: None,
             menu_highlight: None,
@@ -411,6 +414,8 @@ fn current_subagent_models(host: &dyn SettingsHost) -> Object {
 }
 
 pub use crate::subagents_watchdog::watchdog_page;
+pub(crate) use saves::{FieldSave, MODELS_SAVES, WATCHDOG_SAVES, commit_watchdog};
+use saves::{commit_models, save_models, save_watchdog};
 
 pub(crate) fn current_subagent_watchdog(host: &dyn SettingsHost) -> Object {
     host.settings_raw().and_then(|v| v.get("subagentWatchdog").and_then(Value::as_object).cloned()).unwrap_or_default()
@@ -492,35 +497,6 @@ fn normalize_models_for_save(draft: &Object) -> Option<Value> {
     (!next.is_empty()).then_some(Value::Object(next))
 }
 
-fn normalize_watchdog_for_save(draft: &Object) -> Option<Value> {
-    let mut next = Object::new();
-    if draft.get("enabled").and_then(Value::as_bool) == Some(true) {
-        next.insert("enabled", Value::Bool(true));
-    }
-    if let Some(m) = draft.get("model").and_then(Value::as_str).filter(|s| s.contains('/')) {
-        next.insert("model", Value::from(m));
-    }
-    if let Some(e) = draft.get("effort").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        next.insert("effort", Value::from(e));
-    }
-    if draft.get("cadence").and_then(Value::as_str) == Some("mid_run") {
-        next.insert("cadence", Value::from("mid_run"));
-    }
-    if let Some(n) = draft.get("midRunEveryToolCalls").and_then(Value::as_i64)
-        && (1..=64).contains(&n)
-        && n != DEFAULT_MID_RUN_EVERY_TOOL_CALLS
-    {
-        next.insert("midRunEveryToolCalls", Value::from(n));
-    }
-    if draft.get("lspPrepass").and_then(Value::as_bool) == Some(false) {
-        next.insert("lspPrepass", Value::Bool(false));
-    }
-    if draft.get("failClosedOnError").and_then(Value::as_bool) == Some(true) {
-        next.insert("failClosedOnError", Value::Bool(true));
-    }
-    (!next.is_empty()).then_some(Value::Object(next))
-}
-
 fn effective_scope(current: &Object) -> (String, Vec<String>, bool) {
     if let Some(scope) = current.get("modelScope").and_then(Value::as_object) {
         let mode = scope.get("mode").and_then(Value::as_str).unwrap_or("all").to_owned();
@@ -543,46 +519,6 @@ fn effective_scope(current: &Object) -> (String, Vec<String>, bool) {
     ("all".to_owned(), Vec::new(), false)
 }
 
-/// `commit(nextDraft, description, allowUndo)` (`subagent-models-settings.tsx`).
-fn commit_models_with(host: &mut dyn SettingsHost, draft: Option<Object>, summary: &str, allow_undo: bool) {
-    let previous = host.settings_raw().and_then(|v| v.get("subagentModels").cloned()).filter(|v| !v.is_null());
-    let payload = draft.as_ref().and_then(normalize_models_for_save);
-    folds::keep_open(host);
-    match host.set_subagent_models(payload) {
-        Ok(()) if allow_undo => {
-            host.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Models(previous));
-            host.subagent_undo_toast(summary);
-        }
-        Ok(()) => host.toast_success(summary, None),
-        Err(err) => host.toast_error(&error_message(&err, "Could not save subagent model settings."), None),
-    }
-}
-
-fn commit_models(host: &mut dyn SettingsHost, draft: Object, summary: &str) {
-    commit_models_with(host, Some(draft), summary, true);
-}
-
-/// `commit(nextDraft, summary)` (`subagent-watchdog-settings.tsx`).
-pub(crate) fn commit_watchdog(host: &mut dyn SettingsHost, draft: Object, summary: &str) {
-    let previous = host.settings_raw().and_then(|v| v.get("subagentWatchdog").cloned()).filter(|v| !v.is_null());
-    let payload = normalize_watchdog_for_save(&draft);
-    folds::keep_open(host);
-    host.settings_ui_mut().subagents.watchdog_error = None;
-    match host.set_subagent_watchdog(payload) {
-        Ok(()) => {
-            // `useEffect(() => setToolCountDraft(...), [current.midRunEveryToolCalls])`.
-            host.settings_ui_mut().subagents.mid_run_interval_dirty = false;
-            host.settings_ui_mut().subagents.pending_undo = Some(SubagentUndo::Watchdog(previous));
-            host.subagent_undo_toast(summary);
-        }
-        Err(err) => {
-            let message = error_message(&err, "Could not save watchdog settings.");
-            host.settings_ui_mut().subagents.watchdog_error = Some(message.clone());
-            host.toast_error(&message, None);
-        }
-    }
-}
-
 /// `errorMessage(error, fallback)`: an empty message takes the fallback.
 pub(crate) fn error_message(err: &str, fallback: &str) -> String {
     if err.is_empty() { fallback.to_owned() } else { err.to_owned() }
@@ -594,19 +530,24 @@ pub fn undo_from_toast(host: &mut dyn SettingsHost) {
         return;
     };
     match undo {
-        SubagentUndo::Models(previous) => {
-            let draft = previous.and_then(|v| v.as_object().cloned());
-            commit_models_with(host, draft, "Reverted subagent model settings.", false);
+        // Only the changed field goes back; what changed since stays.
+        SubagentUndo::Models(before) => {
+            let Some(field) = before.first().map(|(field, _)| *field) else { return };
+            let save = FieldSave {
+                field,
+                summary: "Reverted subagent model settings.",
+                failure: "Could not undo subagent model settings.",
+            };
+            save_models(host, before, save, false);
         }
-        SubagentUndo::Watchdog(previous) => {
-            let payload = previous.and_then(|v| v.as_object().and_then(normalize_watchdog_for_save));
-            folds::keep_open(host);
-            match host.set_subagent_watchdog(payload) {
-                Ok(()) => host.settings_ui_mut().subagents.mid_run_interval_dirty = false,
-                Err(err) => {
-                    host.toast_error(&error_message(&err, "Could not undo watchdog settings change."), None);
-                }
-            }
+        SubagentUndo::Watchdog(before) => {
+            let Some(field) = before.first().map(|(field, _)| *field) else { return };
+            let save = FieldSave {
+                field,
+                summary: "Reverted watchdog settings.",
+                failure: "Could not undo watchdog settings change.",
+            };
+            save_watchdog(host, before, save, false);
         }
         SubagentUndo::Memory { agent_name, scope_key, texts } => {
             match host.subagent_memory_edit(&agent_name, &scope_key, SubagentMemoryEditAction::Restore { texts }) {
@@ -803,7 +744,12 @@ fn update_override(
     }
     map.insert(name, Value::Object(entry));
     next.insert(map_key, Value::Object(map));
-    commit_models(host, next, &format!("Updated {name} model settings."));
+    let save = FieldSave {
+        field: map_key,
+        summary: &format!("Updated {name} model settings."),
+        failure: &format!("Could not save {name} model settings."),
+    };
+    commit_models(host, &next, save);
 }
 
 fn pattern_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
@@ -833,7 +779,9 @@ pub(crate) fn mid_run_interval_access<H: SettingsHost>(host: &mut H) -> &mut Tex
         ui.mid_run_interval_input = TextEdit::new(saved.to_string());
         ui.mid_run_interval_dirty = true;
     }
-    &mut host.settings_ui_mut().subagents.mid_run_interval_input
+    let ui = &mut host.settings_ui_mut().subagents;
+    ui.mid_run_interval_error = None;
+    &mut ui.mid_run_interval_input
 }
 
 /// `current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS`.
@@ -949,7 +897,12 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             } else {
                 next.insert("defaultModel", Value::from(value));
             }
-            commit_models(h, next, "Updated default subagent model.");
+            let save = FieldSave {
+                field: "defaultModel",
+                summary: "Updated default subagent model.",
+                failure: "Could not save default subagent model.",
+            };
+            commit_models(h, &next, save);
         }),
         look,
     );
@@ -967,7 +920,12 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             } else {
                 next.insert("defaultEffort", Value::from(value));
             }
-            commit_models(h, next, "Updated default subagent effort.");
+            let save = FieldSave {
+                field: "defaultEffort",
+                summary: "Updated default subagent effort.",
+                failure: "Could not save default subagent effort.",
+            };
+            commit_models(h, &next, save);
         }),
         look,
     );
@@ -1008,15 +966,16 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         } else {
                             next.remove("allowCostlierModels");
                         }
-                        commit_models(
-                            h,
-                            next,
-                            if checked {
+                        let save = FieldSave {
+                            field: "allowCostlierModels",
+                            summary: if checked {
                                 "Allowed costlier models for subagents."
                             } else {
                                 "Restricted subagents from costlier models."
                             },
-                        );
+                            failure: "Could not save costlier models setting.",
+                        };
+                        commit_models(h, &next, save);
                     },
                     p,
                 ),
@@ -1192,7 +1151,9 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 } else {
                     "Limited subagents to matching model patterns."
                 };
-                commit_models(h, next, summary);
+                let save =
+                    FieldSave { field: "modelScope", summary, failure: "Could not save allowed subagent models." };
+                commit_models(h, &next, save);
             },
             look,
         )
@@ -1230,7 +1191,12 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             }
             next.insert("modelScope", Value::Object(scope));
             next.remove("allowedModels");
-            commit_models(h, next, &format!("Added \"{trimmed}\" to allowed subagent models."));
+            let save = FieldSave {
+                field: "modelScope",
+                summary: &format!("Added \"{trimmed}\" to allowed subagent models."),
+                failure: "Could not save allowed subagent models.",
+            };
+            commit_models(h, &next, save);
         };
 
         // Pattern chips (or the empty note) come first, as in React.
@@ -1272,11 +1238,12 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                                     }
                                     next.insert("modelScope", Value::Object(scope));
                                     next.remove("allowedModels");
-                                    commit_models(
-                                        h,
-                                        next,
-                                        &format!("Removed \"{remove_pat}\" from allowed subagent models."),
-                                    );
+                                    let save = FieldSave {
+                                        field: "modelScope",
+                                        summary: &format!("Removed \"{remove_pat}\" from allowed subagent models."),
+                                        failure: "Could not save allowed subagent models.",
+                                    };
+                                    commit_models(h, &next, save);
                                 })
                                 .build(p, t)
                                 .label(format!("Remove pattern {pat}")),
@@ -1377,15 +1344,16 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     scope.insert("strict", Value::Bool(true));
                 }
                 next.insert("modelScope", Value::Object(scope));
-                commit_models(
-                    h,
-                    next,
-                    if checked {
+                let save = FieldSave {
+                    field: "modelScope",
+                    summary: if checked {
                         "Enabled strict model scope enforcement."
                     } else {
                         "Disabled strict model scope enforcement."
                     },
-                );
+                    failure: "Could not save strict mode.",
+                };
+                commit_models(h, &next, save);
             },
             p,
         ),
@@ -1464,15 +1432,16 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     } else {
                         next.insert("autoResumeOnReopen", Value::Bool(false));
                     }
-                    commit_models(
-                        h,
-                        next,
-                        if checked {
+                    let save = FieldSave {
+                        field: "autoResumeOnReopen",
+                        summary: if checked {
                             "Enabled automatic workflow resume on reopen."
                         } else {
                             "Disabled automatic workflow resume on reopen."
                         },
-                    );
+                        failure: "Could not save auto-resume setting.",
+                    };
+                    commit_models(h, &next, save);
                 },
                 p,
             ),
@@ -1495,15 +1464,16 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     } else {
                         next.insert("verifyResponseModel", Value::Bool(false));
                     }
-                    commit_models(
-                        h,
-                        next,
-                        if checked {
+                    let save = FieldSave {
+                        field: "verifyResponseModel",
+                        summary: if checked {
                             "Enabled response model ID verification."
                         } else {
                             "Disabled response model ID verification."
                         },
-                    );
+                        failure: "Could not save response model ID verification.",
+                    };
+                    commit_models(h, &next, save);
                 },
                 p,
             ),
@@ -1542,7 +1512,12 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             list.push(Value::from(expected.as_str()));
             aliases.insert(key.as_str(), Value::Array(list));
             next.insert("modelResponseAliases", Value::Object(aliases));
-            commit_models(h, next, &format!("Added response alias for {key}."));
+            let save = FieldSave {
+                field: "modelResponseAliases",
+                summary: &format!("Added response alias for {key}."),
+                failure: "Could not save model response alias.",
+            };
+            commit_models(h, &next, save);
         };
 
         let mut alias_block = col().w_full().px(16.0).py(12.0).gap(12.0).child(
@@ -1617,7 +1592,12 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                                     } else {
                                         next.insert("modelResponseAliases", Value::Object(aliases));
                                     }
-                                    commit_models(h, next, &format!("Removed response alias for {rm_key}."));
+                                    let save = FieldSave {
+                                        field: "modelResponseAliases",
+                                        summary: &format!("Removed response alias for {rm_key}."),
+                                        failure: "Could not remove model response alias.",
+                                    };
+                                    commit_models(h, &next, save);
                                 })
                                 .build(p, t)
                                 .label(format!("Remove alias {key} to {target}")),
@@ -1693,6 +1673,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     col()
         .key("subagent-models-page")
         .w_full()
+        .children(save_banner(host, MODELS_SAVES, 28.0, look))
         .child(defaults_group)
         .child(roles_group)
         .child(allowed_group)

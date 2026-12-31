@@ -5140,8 +5140,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_access_requests.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "8d72e401f48231a617078617c66a1a8caa933421cb7ac348cacda0e49f0bf0a7"
+      "commit": "652f186cf9",
+      "sha256": "addbc0be8801ad38c4520b5c950b8ab574750a715eb6dbb2ab897f8b7c618bac"
     }
   },
   {
@@ -5172,8 +5172,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_computers/screen.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "a09ed8165d0e6a52db629decb2bcb919b434e645553ad80e8ac4ebda4c3937f8"
+      "commit": "652f186cf9",
+      "sha256": "0b733fe2e2e20a8f2a7125d6ae0770c77d5e077c7df2762a8123d637326d6d06"
     }
   },
   {

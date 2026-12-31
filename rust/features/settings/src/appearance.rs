@@ -17,10 +17,10 @@ use aiden_theme::{
     PresetId, Scheme, ThemeSelection, ThemeVariant, WorkDetails, effective_scheme, preset_variant,
     resolve_theme_tokens,
 };
-use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::theme_tile::theme_tile;
 use aiden_ui::pal::to_color;
@@ -33,6 +33,7 @@ pub use chat::shows_tool_activity;
 
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost, SidebarView};
+use crate::save_banner::{SettingsSaveState, dismiss_scope, retry_scope, save_task};
 use crate::widgets::SelectValue;
 use crate::widgets::{choice_ink, on_change, option_key, roving, section_heading};
 
@@ -45,7 +46,6 @@ pub mod copy {
     pub const DESCRIPTION: &str =
         "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.";
     pub const NOT_SAVED: &str = "Appearance changes are not saved.";
-    pub const RETRY: &str = "Retry";
     pub const SAVE_FAILED: &str = "Aiden could not save appearance settings.";
     pub const MODE_FAILED: &str = "Aiden could not change the theme mode.";
     pub const THEME: &str = "Theme";
@@ -63,6 +63,7 @@ pub mod copy {
     pub const TOOL_ACTIVITY: &str = "Show tool activity";
     pub const TOOL_ACTIVITY_DESCRIPTION: &str = "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes.";
     pub const LINKS_EMBEDDED: &str = "Open chat links in";
+    pub const LINKS_SAVE_FAILED: &str = "Could not save Open chat links in.";
     pub const LINKS_DESCRIPTION_MAC: &str =
         "Local dev servers always open in Aiden. ⌘-click a link to open it in the other browser.";
     pub const LINKS_DESCRIPTION_OTHER: &str =
@@ -76,6 +77,12 @@ pub mod copy {
     pub const INLINE_VISUALS: &str = "Inline visuals";
     pub const INLINE_VISUALS_DESCRIPTION: &str =
         "Let Aiden draw charts, diagrams, and interactive explainers in the chat.";
+    pub const CHAT_BUBBLES: &str = "Chat bubbles";
+    pub const EXPERIMENTAL: &str = "Experimental";
+    pub const CHAT_BUBBLES_DESCRIPTION: &str =
+        "Show one prompt and reply per magnetic card instead of the classic chat stream.";
+    pub const CHAT_BUBBLES_HINT: &str =
+        "Includes a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized outcome pills.";
     pub const CHAT_DETAILS: &str = "Chat details";
     pub const CHAT_WIDTH: &str = "Chat width";
     pub const CHAT_WIDTH_DESCRIPTION: &str = "Sets how wide messages and the composer can grow in the conversation.";
@@ -115,7 +122,8 @@ pub const THEME_GROUP_KEY: &str = "appearance-theme";
 pub const WIDTH_GROUP_KEY: &str = "appearance-width";
 pub const SIDEBAR_GROUP_KEY: &str = "appearance-sidebar";
 pub const BANNER_KEY: &str = "appearance-status";
-pub const RETRY_KEY: &str = "appearance-retry";
+pub const RETRY_KEY: &str = "appearance-status-retry";
+pub const CHAT_BUBBLES_KEY: &str = "appearance-chat-bubbles";
 pub const TOOL_ACTIVITY_KEY: &str = "appearance-tool-activity";
 pub const CONTEXT_USAGE_KEY: &str = "appearance-context-usage";
 pub const WORK_DETAILS_KEY: &str = "appearance-work-details";
@@ -194,12 +202,16 @@ fn apply_revision(host: &mut dyn SettingsHost, config: AppearanceConfig, revisio
     ui.save_due_ms = Some(due);
 }
 
-/// Runs a save whose quiet period has passed. The app calls it on its tick.
-pub fn tick(host: &mut dyn SettingsHost) {
-    let due = host.settings_ui().appearance.save_due_ms;
-    if due.is_some_and(|due| host.now_ms() >= due) {
-        flush(host);
+/// Runs a save whose quiet period has passed. The app calls it on its tick; true asks it to draw,
+/// because the banner came or went.
+pub fn tick(host: &mut dyn SettingsHost) -> bool {
+    let ui = &host.settings_ui().appearance;
+    let had_failed = ui.save_error.is_some();
+    if ui.save_due_ms.is_none_or(|due| host.now_ms() < due) {
+        return false;
     }
+    flush(host);
+    had_failed != host.settings_ui().appearance.save_error.is_some()
 }
 
 /// Saves the pending config now (`queueSave`): Retry, and leaving the page with unsaved edits.
@@ -349,9 +361,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let hydrated = host.appearance_config().is_some();
     let config = host.appearance_config().cloned().unwrap_or_default();
     let mut page = col().key(PAGE_KEY).w_full().pb(28.0);
-    if let Some(error) = &host.settings_ui().appearance.save_error {
-        page = page.child(banner::<H>(error, look));
-    }
+    page = page.children(save_banner(host, look));
     // `<QuickChatSettings />` sits between the chat group and the Linux Window group.
     page = page
         .child(theme_section(host, &config, look))
@@ -371,67 +381,53 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     page
 }
 
-fn banner<H: SettingsHost + 'static>(error: &str, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let status = p.status(aiden_ui::pal::Tone::Red);
-    let line = t.small.lh(t.small.size * 1.4);
-    let (title, detail) = match aiden_settings_core::settings_effects_failure_detail(error) {
-        Some(d) => (
-            aiden_settings_core::PARTIAL_APPLY_TITLE,
-            format!("{} Aiden saved this change, but could not apply everything: {d}", copy::SAVE_FAILED),
-        ),
-        None => (copy::NOT_SAVED, error.to_owned()),
+/// The links row saves on its own (`linksSave`); its failures join the page's banner.
+const LINKS_SAVES: &str = "links";
+
+/// `<SettingsSaveBanner save={pageSave} />`: one banner for the appearance and for the links row
+/// inside it. Retry and Dismiss cover both.
+fn save_banner<H: SettingsHost + 'static>(host: &H, look: &Look) -> Option<El> {
+    let ui = host.settings_ui();
+    let links = ui.save_state(LINKS_SAVES);
+    let links_error = links.and_then(SettingsSaveState::error);
+    let appearance = ui.appearance.save_error.as_deref();
+    let partial = appearance.and_then(aiden_settings_core::settings_effects_failure_detail);
+    let detail = match (appearance, partial) {
+        (_, Some(d)) => {
+            Some(format!("{} Aiden saved this change, but could not apply everything: {d}", copy::SAVE_FAILED))
+        }
+        (error, None) => error.map(str::to_owned),
     };
-    row()
-        .key(BANNER_KEY)
-        .role("alert")
-        .items_start()
-        .justify_between()
-        .gap(12.0)
-        .mb(18.0)
-        .px(12.0)
-        .py(10.0)
-        .radius(RADII.card)
-        .fill(status.surface)
-        .child(
-            row()
-                .min_w(0.0)
-                .grow(1.0)
-                .items_start()
-                .gap(10.0)
-                .child(icon(&aiden_icons::lucide::CIRCLE_ALERT, 16.0).color(status.ink).mt(2.0).a11y_hidden())
-                .child(
-                    col()
-                        .min_w(0.0)
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(text(title).font(t.small_strong).color(status.ink))
-                        .child(text(detail).font(line).color(status.ink).wrap()),
-                ),
-        )
-        .child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .child(
-                    Button::new(RETRY_KEY, copy::RETRY)
-                        .variant(Variant::Filled)
-                        .size(Size::Small)
-                        .on_press(|s: &mut H, _| retry(s))
-                        .build(p, t),
-                )
-                .child(
-                    Button::new("appearance-banner-dismiss", "Dismiss")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .icon(&aiden_icons::lucide::X)
-                        .icon_only()
-                        .on_press(|s: &mut H, _| {
-                            s.settings_ui_mut().appearance.save_error = None;
-                        })
-                        .build(p, t),
-                ),
-        )
+    let title = match (&detail, &links_error) {
+        (None, None) => return None,
+        (Some(_), None) if partial.is_some() => aiden_settings_core::PARTIAL_APPLY_TITLE,
+        (Some(_), None) => copy::NOT_SAVED,
+        _ => aiden_settings_core::DEFAULT_SAVE_ERROR_TITLE,
+    };
+    let error = detail.into_iter().chain(links_error).collect::<Vec<_>>().join(" ");
+    Some(settings_save_banner(
+        BANNER_KEY,
+        &SaveBanner {
+            title,
+            error: &error,
+            can_retry: ui.appearance.pending_save.is_some() || links.is_some_and(SettingsSaveState::can_retry),
+            retrying: false,
+            mb: 28.0,
+            dismiss_label: DISMISS_LABEL,
+        },
+        |s: &mut H, _: &mut Tx| {
+            if s.settings_ui().appearance.save_error.is_some() {
+                retry(s);
+            }
+            retry_scope(s, LINKS_SAVES);
+        },
+        |s: &mut H, _: &mut Tx| {
+            s.settings_ui_mut().appearance.save_error = None;
+            dismiss_scope(s, LINKS_SAVES);
+        },
+        &look.p,
+        &look.t,
+    ))
 }
 
 fn mode_options() -> [(AppearanceMode, &'static str, &'static rune::Icon); 3] {
@@ -799,10 +795,10 @@ pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
             }
         }
         OpenSelect::BrowserLinkOpening => {
-            if let Err(err) = host.set_browser_link_opening(value) {
-                let msg = if err.trim().is_empty() { "Couldn't save this setting.".to_owned() } else { err };
-                host.toast_error(&msg, None);
-            }
+            let value = value.to_owned();
+            save_task(host, LINKS_SAVES, &["linkPreference"], copy::LINKS_SAVE_FAILED, move |host| {
+                host.set_browser_link_opening(&value)
+            });
         }
         OpenSelect::BusySend => {
             if let Some(v) = BusySend::parse(value) {
@@ -826,6 +822,14 @@ pub(crate) fn links_anchor_key(host: &dyn SettingsHost) -> Option<String> {
     let ui = host.settings_ui();
     let request = (ui.section == aiden_settings_core::SettingsSection::Links).then_some(ui.anchor).flatten()?;
     host.browser_link_opening().is_some().then(|| format!("appearance-links-anchor-{request}"))
+}
+
+/// The key of the marker that scrolls to the Chat bubbles row, while Settings is open at the
+/// `experiments` anchor. Each request has its own key, so a new jump scrolls again.
+pub(crate) fn experiments_anchor_key(host: &dyn SettingsHost) -> Option<String> {
+    let ui = host.settings_ui();
+    let request = (ui.section == aiden_settings_core::SettingsSection::Experiments).then_some(ui.anchor).flatten()?;
+    Some(format!("appearance-experiments-anchor-{request}"))
 }
 
 fn select_field<H: SettingsHost + 'static>(

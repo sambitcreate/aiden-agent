@@ -89,7 +89,6 @@ pub fn nav_icon(page: SettingsPageId) -> &'static rune::Icon {
         SettingsPageId::Connections => &l::LINK_2,
         SettingsPageId::Preferences => &l::SETTINGS,
         SettingsPageId::Notifications => &l::BELL,
-        SettingsPageId::Experiments => &l::FLASK_CONICAL,
         SettingsPageId::StorageAbout => &l::INFO,
     }
 }
@@ -272,10 +271,15 @@ pub fn active_page(pages: &[SettingsPage], section: SettingsSection) -> Option<&
 /// content back at the top.
 pub fn open_section(host: &mut dyn SettingsHost, section: SettingsSection, tx: &mut Tx) {
     enter_section(host, section);
-    // A page opens at its top. Anchored spots (Bot bubbles on Bots, Links on Preferences)
+    // A page opens at its top. Anchored spots (Bot bubbles on Bots, Links and Experiments on Preferences)
     // scroll themselves into view instead once mounted, and in one commit Rune's explicit offset
     // would win over that jump.
-    if crate::bot_bubbles::bubbles_anchor_key(host).is_none() && crate::appearance::links_anchor_key(host).is_none() {
+    let anchors = [
+        crate::bot_bubbles::bubbles_anchor_key(host),
+        crate::appearance::links_anchor_key(host),
+        crate::appearance::experiments_anchor_key(host),
+    ];
+    if anchors.iter().all(Option::is_none) {
         tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
     }
 }
@@ -590,7 +594,9 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .child(icon(&aiden_icons::lucide::LIST_FILTER, 18.0).color(p.text))
         .child(text(copy::shell::ALL_SETTINGS).font(t.large_strong).color(p.text));
 
-    let listbox_binding = is_searching.then_some((SEARCH_LISTBOX_KEY, active_opt_key.as_deref()));
+    // The page, tab and anchor results are the listbox; without one, nothing is expanded.
+    let has_listbox = is_searching && !rows.is_empty();
+    let listbox_binding = has_listbox.then_some((SEARCH_LISTBOX_KEY, active_opt_key.as_deref()));
     let search = ListSearch {
         key: SEARCH_KEY,
         noun: copy::shell::SEARCH_NOUN,
@@ -603,10 +609,13 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         clear_label: None,
         focus: Focus { focused: ui.search_focused, set: |host: &mut H, value: bool| set_search_focus(host, value) },
     }
-    .build_with_listbox(listbox_binding, p, t);
-    // Escape clears the query and blurs it; ArrowDown/ArrowUp/Home/End/Enter drive listbox search
-    // options (or row-level hits when only rows match).
+    .build_combobox(listbox_binding, p, t);
+    // The input's keys, not the Clear button's: Escape clears the query and leaves the field; the
+    // arrows and Enter drive the results. Home and End stay with the text.
     let search = col().mb(14.0).child(search).on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+        if !s.settings_ui().search_focused {
+            return false;
+        }
         if ev.key != Key::Escape {
             return crate::search::search_field_key(s, ev, tx);
         }
@@ -621,15 +630,14 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let unified_hits_binding = (!search_options.is_empty()).then_some((search_options.len(), active_opt_idx));
     let hits =
         row_results.as_ref().and_then(|res| crate::search::hits::<H>(res, &dup_skip, unified_hits_binding, look));
-    let hits_in_listbox = is_searching && !rows.is_empty();
-    let (listbox_hits, trailing_hits) = if hits_in_listbox { (hits, None) } else { (None, hits) };
+    let (listbox_hits, trailing_hits) = if has_listbox { (hits, None) } else { (None, hits) };
 
     let live_text = search_live_announcement(is_searching, search_options.len(), deduped_rows.len());
     let live_region =
         text(live_text).key(SEARCH_LIVE_KEY).role("status").live_region(LiveRegion::Polite).size(0.0, 0.0).opacity(0.0);
 
     let mut nav = col().key(NAV_KEY).role("navigation").label(copy::shell::NAV_LABEL).w_full();
-    if is_searching {
+    if has_listbox {
         let mut listbox =
             col().key(SEARCH_LISTBOX_KEY).role("listbox").label("Settings search results").w_full().gap(14.0);
         let mut opt_cursor = 0usize;
@@ -673,9 +681,8 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     .child(list),
             );
         }
-        // Main keeps the listbox while a search matches nothing (settings-sidebar.tsx:266).
         nav = nav.child(listbox.children(listbox_hits));
-    } else {
+    } else if !is_searching {
         let nav_order: Rc<[RovingItem]> = SETTINGS_GROUPS
             .iter()
             .flat_map(|g| rows.iter().filter(move |r| r.page.group == *g))
@@ -814,7 +821,7 @@ fn search_single_option<H: SettingsHost + 'static>(
         .role("option")
         .label(item.page.title)
         .a11y_selected(is_keyboard_active)
-        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .min_h(36.0)
         .items_center()
@@ -854,11 +861,9 @@ fn search_parent_with_subtargets<H: SettingsHost + 'static>(
 ) -> El {
     let (p, t) = (&look.p, &look.t);
     let primary = item.target;
-    let mut parent_btn = row()
+    // A heading for its options that still opens the page's first match on a click.
+    let parent = row()
         .key(nav_key(item.page.id))
-        .role("button")
-        .label(item.page.title)
-        .tab_index(-1)
         .w_full()
         .min_h(36.0)
         .items_center()
@@ -868,13 +873,11 @@ fn search_parent_with_subtargets<H: SettingsHost + 'static>(
         .button_shape()
         .hover_fill(p.list_hover)
         .press_fill(p.list_selection)
-        .no_focus_ring()
         .child(icon(nav_icon(item.page.id), 18.0).color(p.text2))
         .child(search_page_label_col(&item.page, query, look))
-        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, primary, tx));
-    if let Some(subtitle) = search_subtitle(item.page.id) {
-        parent_btn = parent_btn.description(subtitle);
-    }
+        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, primary, tx))
+        .role("presentation")
+        .focusable(false);
 
     let mut sub_list = col().w_full().pl(20.0).gap(2.0);
     for &target in &item.targets {
@@ -891,9 +894,9 @@ fn search_parent_with_subtargets<H: SettingsHost + 'static>(
         let mut opt = row()
             .key(search_option_key(item.page.id, target))
             .role("option")
-            .label(format!("{label} {badge_text}"))
+            .label(format!("{}: {label}, {badge_text}", item.page.title))
             .a11y_selected(is_keyboard_active)
-            .focusable(true)
+            .tab_index(-1)
             .w_full()
             .min_h(32.0)
             .items_center()
@@ -923,12 +926,15 @@ fn search_parent_with_subtargets<H: SettingsHost + 'static>(
                 ui.search_active_index = my_idx;
             })
             .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, target, tx));
+        if let Some(subtitle) = search_subtitle(item.page.id) {
+            opt = opt.description(subtitle);
+        }
         if is_current {
             opt = opt.current(rune::Current::Page);
         }
         sub_list = sub_list.child(opt);
     }
-    col().w_full().gap(2.0).child(parent_btn).child(sub_list)
+    col().w_full().gap(2.0).child(parent).child(sub_list)
 }
 
 /// The content scroll area (`max-w-5xl px-5 py-6`, scroll title “Settings”): the `h-13` toolbar
@@ -995,7 +1001,7 @@ pub fn settings_page<H: SettingsHost + 'static>(
     column.children(crate::reveal::light(host, look))
 }
 
-/// The active section's page (`origin/main` 13-page dispatch).
+/// The active section's page (`origin/main` 12-page dispatch).
 pub fn section_body<H: SettingsHost + 'static>(
     host: &H,
     page: &SettingsPage,
@@ -1052,9 +1058,6 @@ pub fn section_body<H: SettingsHost + 'static>(
             _ => crate::appearance::page(host, look),
         },
         SettingsPageId::Notifications => crate::notifications::page(host, look),
-        SettingsPageId::Experiments => {
-            from_registry(SettingsPageId::Experiments).unwrap_or_else(|| crate::experiments::page(host, look))
-        }
         SettingsPageId::StorageAbout => match section {
             SettingsSection::Storage => from_registry(SettingsPageId::StorageAbout).unwrap_or_else(el),
             _ => crate::about::page(host, look),

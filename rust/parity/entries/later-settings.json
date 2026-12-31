@@ -525,8 +525,8 @@
     ],
     "reason": "All 17 TS cases on the FakeModelsHost (Settings → Agent Slider in aiden-feature-models slider_settings.rs, registered by the desktop for SettingsPageId::AgentSlider). The TS IPC server's settleSave is the fake's save_plan (keep, refuse, or hold until the test answers); the 500 ms name pause runs on the fake clock through tick (the host's poll); the sonner action toast is the host's one action toast with its Undo.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "31cfb14082ffc15ffc9d781e4d82d2d9738eba6b698ad684cb23f2cdc375d41c"
+      "commit": "652f186cf9",
+      "sha256": "0252e0c58952dcd0f1c090d39e5e1c9ce880a57f1d8efc6fa158eea6ea59d5ca"
     }
   },
   {
@@ -564,8 +564,8 @@
     ],
     "reason": "aiden_feature_settings::approval_rules mounted in Settings -> Approvals (approvals.rs) and shell overlays (shell.rs); wired to desktop ApprovalRulesPage/ApprovalRuleBook (hosts/approval_rules.rs + hosts/settings.rs + app.rs); all 13 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "f15fa0d59d1a27d954dec6432ba183b88cc6c02790e26cf0dfdfd7c2096d0865"
+      "commit": "652f186cf9",
+      "sha256": "fb0aceaaa2ed70409c16d7f58a7f0e8c486b11beb27e244e5ab770a5fd240214"
     }
   },
   {
@@ -605,8 +605,8 @@
       "rust/features/settings/tests/parity/bot_computers_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "8feeaf4d9e03570799bf3bb9ddbe5fd3bebbb22bd084e2450a85af26bdff13d0"
+      "commit": "652f186cf9",
+      "sha256": "c2846cbf64c08e563952eb30e60d4f4bfce6fcd56fe9f988e7d0bc4ccea67c3b"
     }
   },
   {
@@ -637,8 +637,8 @@
     ],
     "reason": "aiden_feature_settings::limits::compaction_budget_group is the desktop Context & Limits budget editor (hosts/settings.rs limits_page; saves through ConfigStore::set_compaction_model_budget; disclosure auto-open synced on page open and save); all 8 TS cases ported.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "240c5990978a8b7889090fca69fa63b3f1eaa379308840fcd0e40cff842c2a6d"
+      "commit": "652f186cf9",
+      "sha256": "01b54589d16385d0b5a63ba1722e16ebb0d56bcacbd8eebaa6d0138211f6e2a5"
     }
   },
   {
@@ -692,8 +692,8 @@
       "rust/apps/aiden-desktop/tests/e2e/diagnostics_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "396dcfdf1c1d314fcf1c7ba8017573a4ca712a01b31d5e48f9a04969beecc42b"
+      "commit": "652f186cf9",
+      "sha256": "8fe51862b596b702430662fbceacf515830b3d56617ed7062e397369b46d697b"
     },
     "excludedCases": [
       {
@@ -750,8 +750,8 @@
       "rust/features/voice/tests/parity/dictation_shortcut_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "2302c9268d12d54495a5afe54eeed52f239f3a68ab98935fc4ec0148305d9fdd"
+      "commit": "652f186cf9",
+      "sha256": "282ab397eb21ac6c63db5d163df7ba11ebc017d5fb43cc8f5684784010d33bb6"
     }
   },
   {
@@ -775,37 +775,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "v0.7",
-    "status": "ported",
+    "milestone": "v0.5",
+    "status": "ts-removed",
     "rust": [
-      "rust/features/settings/src/experiments.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "Chat bubbles experiment blocks toggles until hydrated so persisted AppearanceConfig is never clobbered",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "Chat bubbles experiment preserves native dark mode and high contrast when toggled",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "Chat bubbles experiment recovers via Retry when initial appearance hydration rejects",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "Chat bubbles experiment falls back safely when nativeTheme.getInfo rejects during hydration",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
+      "rust/features/settings/tests/parity/appearance_settings.rs"
     ],
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "969eb17a6912d7e8a9552c8c8e13ac8881c6590d1f68b447285fcab76b684098"
-    }
+    },
+    "reason": "#1275 (652f186cf9) removed the Experiments page and this file with it; Chat bubbles is a row of Preferences > Appearance, whose tests hold the switch, its wait for the saved appearance and its failures."
   },
   {
     "ts": "renderer/components/settings/gemini-live-settings.test.tsx",
@@ -894,11 +873,12 @@
     "milestone": "v0.4",
     "status": "ported",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "e5d7298178670295db0b898c33f323ca297233686bb595d48460a805745884d2"
+      "commit": "652f186cf9",
+      "sha256": "e3bbc6ad6091c4684d7f2cb5168a881bb276f2d793246ff1d47c42cc39602710"
     },
     "rust": [
-      "rust/features/browser/tests/parity/links_settings.rs"
+      "rust/features/browser/tests/parity/links_settings.rs",
+      "rust/features/settings/tests/parity/links_settings.rs"
     ]
   },
   {
@@ -927,8 +907,8 @@
       "rust/features/live/tests/parity/live_voice_approval_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "7d67189184a3957eb6bbdb962b7842c0556a58f6cfb240b9411264c04193571f"
+      "commit": "652f186cf9",
+      "sha256": "7b7a767bf8bcfcb46438f818101c20a3f9c677275ea33b4b34385b8c1e415078"
     }
   },
   {
@@ -977,8 +957,8 @@
       "rust/features/settings/tests/parity/mcp_settings/connector_page.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "1b9446627d00fa9608722e1d2e2e5c791f6cf0675c0b656284e49d46d7c7a0d4"
+      "commit": "652f186cf9",
+      "sha256": "46f98d93fcd88b2188b4e386a05f748c1ac774d19daaaee2335188850642ba01"
     },
     "reason": "All 60 v0.2 cases ported and pass in rust/features/settings/src/mcp/{mod,fields,view}.rs (Connectors directory, configured rows, live status, launch approvals, exposure controls, Composio service/watch checks, custom connector editor, preset & iMCP setup dialogs, OAuth/provider-key/secret fields, remove & disable confirmations).",
     "excludedCases": [
@@ -1153,8 +1133,8 @@
     ],
     "reason": "Rendered in Settings -> Appearance via aiden_feature_settings::quick_chat::section and persisted through SettingsHost::save_settings.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "b34649a17132e07fa2057634cc0873c9430cbf53a204a27bf1126a175103e104"
+      "commit": "652f186cf9",
+      "sha256": "beeae0569d48e3b74fee6cf27d04499b44c4ce8272c47dc22ce9de774f2bdcc0"
     }
   },
   {
@@ -1209,8 +1189,8 @@
       "rust/apps/aiden-desktop/tests/e2e/simulator_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "25d2172664247cfc818bb30c07b000b64e395a5feada2b5bbd71b49b29ecb203"
+      "commit": "652f186cf9",
+      "sha256": "68368db946d0deccbdaa702543b1b6267771e9c6b21b808d6f6b77e75475c94d"
     },
     "reason": "All 10 cases pass 1:1: 8 in features/devices/tests/parity/simulator_settings.rs and the 2 joined desktop destination/missing-Node Retry cases in apps/aiden-desktop/tests/e2e/simulator_settings.rs."
   },
@@ -1313,8 +1293,8 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings::subagents, wired into desktop SettingsHost.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "6418585d2952213f9f3680fee57d23c55d0410851c41a7ee644c586d12f1eb79"
+      "commit": "652f186cf9",
+      "sha256": "245f7309f8e645dc6a28077301d0218140192d2338a55a7fed39658663c4b20d"
     }
   },
   {
@@ -1356,8 +1336,8 @@
       "rust/features/voice/tests/parity/tts_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "d3bb915ade640ffbcf17df4c6720231efd0e2babf86486215ddd85e8bc80afe0"
+      "commit": "652f186cf9",
+      "sha256": "51887225191d1a769d2b89392bfe6da1e16709f3ed34ffa76029ad13b2178af7"
     }
   },
   {
@@ -1372,8 +1352,8 @@
       "rust/apps/aiden-desktop/tests/e2e/voice_settings_gemini_setup.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "c1d427ee0aaa493358f8b1cf1a5e5802a8ae77dd86ab82bb5b46602f831c3521"
+      "commit": "652f186cf9",
+      "sha256": "66b64bd803c2f439b7490736323cf580f371a1857da353ba2b95d4a511f681ec"
     },
     "excludedCases": [
       {
@@ -1549,7 +1529,8 @@
     "milestone": "v0.7",
     "status": "ported",
     "rust": [
-      "rust/features/settings/src/save_banner.rs"
+      "rust/features/settings/src/save_banner.rs",
+      "rust/features/settings/tests/parity/save_queue.rs"
     ],
     "excludedCases": [
       {
@@ -1592,8 +1573,8 @@
       }
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "e6c51a8477f64fbcd03985a44d407aad59a07c809945b7a1236da06ac855bb4c"
+      "commit": "652f186cf9",
+      "sha256": "f8d924eb8f2468c4580ae1d44cbf3950f432b992bbd66aad58637aa038adf82f"
     }
   },
   {
@@ -1617,13 +1598,14 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "n/a",
-    "status": "not-applicable",
-    "naCategory": "replaced",
-    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"on Linux where Devices & Bots collapses to Bots, searching 'message each other' keeps Bots clickable as a button and surfaces Bot messaging\"; \"pressing Escape clears the query, resets selection, blurs input, and restores browse mode\".",
-    "coveredBy": [
-      "aiden_feature_settings::parity::settings_unification::settings_search_opens_matched_tab",
-      "aiden_feature_settings::parity::settings_unification::settings_search_shows_nested_tabs_and_anchors_with_keyboard_listbox_and_live_count"
+    "milestone": "v0.7",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "652f186cf9",
+      "sha256": "78cadacb96fe634147086643de22477ca7dd7c9fea43a3a45a194df1c58a553e"
+    },
+    "rust": [
+      "rust/features/settings/tests/parity/sidebar_view.rs"
     ]
   },
   {
@@ -1778,8 +1760,8 @@
     ],
     "reason": "Production profile writes <userData>/logs/aiden.log through aiden-analytics diagnostic_journal; Settings → About exports (gzip bundle, 0600, manifest runtimeProfile). Deleting removes only diagnostics and preserves settings.json in the same folder. Deviation: the TS skip becomes a production-env harness run, and the renderer ErrorEvent is App::report_ui_error (the Rune UI boundary analog).",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "58def891921da49a0b874c7963b47e05911d63809e922d098b8ac41a3f8e07df"
+      "commit": "652f186cf9",
+      "sha256": "cbd38dc43755a05563db2310f55b0be4b56de72669fba8323d30114b742ac64d"
     }
   },
   {
