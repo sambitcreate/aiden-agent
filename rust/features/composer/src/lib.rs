@@ -33,6 +33,7 @@ use aiden_composer_core::mentions::MentionCandidate;
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_composer_core::todo::TodoSnapshotView;
+use aiden_kernel::composer_keys::ComposerKeys;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
 use aiden_protocol::Attachment;
 use aiden_ui::{Pal, Type};
@@ -108,9 +109,9 @@ pub use views::quote_chips::{QUOTE_CHIPS_KEY, quote_chip_key};
 pub use views::review_comment_chips::{REVIEW_COMMENT_CHIPS_KEY, review_comment_chip_key};
 pub use views::shell::slash_palette_view;
 pub use views::shell::{
-    COMPOSER_INPUT_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE, accept_attachments,
-    attachment_intake_blocked, composer, context_bar_is_full, deliver_composer_images, deliver_draft,
-    detach_pending_send, receive_dropped_paths, return_strip_focus, settle_design_comment_save,
+    COMPOSER_INPUT_KEY, COMPOSER_INPUT_SCROLL_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE,
+    accept_attachments, attachment_intake_blocked, composer, context_bar_is_full, deliver_composer_images,
+    deliver_draft, detach_pending_send, receive_dropped_paths, return_strip_focus, settle_design_comment_save,
     settle_design_comment_save_by_id, settle_design_comment_save_for_chat, settle_send, settle_steer_outcome,
     sync_design_chip_workspace, view,
 };
@@ -478,6 +479,14 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// (`useOptionalShortcutLabel("workspace.openFolder")`); `None` when unassigned.
     fn open_folder_shortcut(&self) -> Option<String> {
         None
+    }
+    /// The keys that send, break the line and take the other busy action, as the person set them.
+    fn composer_keys(&self) -> ComposerKeys {
+        ComposerKeys::defaults(self.platform())
+    }
+    /// Runs the window's own command on `ev`, a Return with a modifier that no message box key names.
+    fn window_key(&mut self, _ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+        false
     }
     /// Opens the Context tab from the meter's "View context details" (`onViewDetails`); `None` leaves
     /// the button out.

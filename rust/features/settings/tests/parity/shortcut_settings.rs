@@ -11,7 +11,7 @@ use aiden_settings_core::SettingsSection;
 use crate::{a11y_node, has_text, mount_shortcuts, states, texts};
 
 /// The text drawn inside the element keyed `key` (the recorder's `textContent`).
-fn text_under<S>(h: &aiden_rune_test::Harness<S>, key: &str) -> String {
+pub(crate) fn text_under<S>(h: &aiden_rune_test::Harness<S>, key: &str) -> String {
     let node = h.by_key(key).expect("element");
     let prefix = format!("{}/", node.info.path);
     h.elements().into_iter().filter(|e| e.path.starts_with(&prefix)).filter_map(|e| e.text).collect::<Vec<_>>().join("")

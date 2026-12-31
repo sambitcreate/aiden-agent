@@ -1,0 +1,2144 @@
+[
+  {
+    "role": "button",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "All settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search settings"
+  },
+  {
+    "role": "navigation",
+    "name": "Settings"
+  },
+  {
+    "role": "text",
+    "name": "Models & Context"
+  },
+  {
+    "role": "button",
+    "name": "Providers"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Providers"
+  },
+  {
+    "role": "text",
+    "name": "Autonomy & Devices"
+  },
+  {
+    "role": "button",
+    "name": "Approvals"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Approvals"
+  },
+  {
+    "role": "text",
+    "name": "App"
+  },
+  {
+    "role": "button",
+    "name": "Appearance"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Appearance"
+  },
+  {
+    "role": "button",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "button",
+    "name": "About"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "About"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "group",
+    "name": "Settings"
+  },
+  {
+    "role": "heading",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "text",
+    "name": "One command map powers the app, command palette, menus, and these controls. Global shortcuts work while Aiden is in the background."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search keyboard shortcuts"
+  },
+  {
+    "role": "heading",
+    "name": "Global shortcuts"
+  },
+  {
+    "role": "group",
+    "name": "Focus composer"
+  },
+  {
+    "role": "text",
+    "name": "Focus composer"
+  },
+  {
+    "role": "text",
+    "name": "Global · Off"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Bring Aiden forward and focus the message composer."
+  },
+  {
+    "role": "code",
+    "name": "⌘⌥Space"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌥Space"
+  },
+  {
+    "role": "group",
+    "name": "Toggle Quick Chat"
+  },
+  {
+    "role": "text",
+    "name": "Toggle Quick Chat"
+  },
+  {
+    "role": "text",
+    "name": "Global · Off"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open or hide the floating chat starter from anywhere."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧Space"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧Space"
+  },
+  {
+    "role": "group",
+    "name": "Start or stop dictation"
+  },
+  {
+    "role": "text",
+    "name": "Start or stop dictation"
+  },
+  {
+    "role": "text",
+    "name": "Global · Off"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Dictate into the focused app."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧D"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧D"
+  },
+  {
+    "role": "group",
+    "name": "Open Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Open Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Global · Off"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open the docked Aiden assistant."
+  },
+  {
+    "role": "code",
+    "name": "⌘⌥A"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌥A"
+  },
+  {
+    "role": "heading",
+    "name": "In-app shortcuts"
+  },
+  {
+    "role": "group",
+    "name": "Open command palette"
+  },
+  {
+    "role": "text",
+    "name": "Open command palette"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Search commands, chats, models, providers, and settings."
+  },
+  {
+    "role": "code",
+    "name": "⌘K"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘K"
+  },
+  {
+    "role": "group",
+    "name": "New chat"
+  },
+  {
+    "role": "text",
+    "name": "New chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Start a new chat in the active workspace."
+  },
+  {
+    "role": "code",
+    "name": "⌘N"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘N"
+  },
+  {
+    "role": "group",
+    "name": "Search chats"
+  },
+  {
+    "role": "text",
+    "name": "Search chats"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open the palette in chat search."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧F"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧F"
+  },
+  {
+    "role": "group",
+    "name": "New chat in…"
+  },
+  {
+    "role": "text",
+    "name": "New chat in…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Choose a workspace, then start a new chat there."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧N"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧N"
+  },
+  {
+    "role": "group",
+    "name": "Previous chat"
+  },
+  {
+    "role": "text",
+    "name": "Previous chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open the previous chat in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧["
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧["
+  },
+  {
+    "role": "group",
+    "name": "Next chat"
+  },
+  {
+    "role": "text",
+    "name": "Next chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open the next chat in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧]"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧]"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 1"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 1"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 1 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘1"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘1"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 2"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 2"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 2 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘2"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘2"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 3"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 3"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 3 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘3"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘3"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 4"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 4"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 4 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘4"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘4"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 5"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 5"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 5 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘5"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘5"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 6"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 6"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 6 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘6"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘6"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 7"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 7"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 7 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘7"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘7"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 8"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 8"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 8 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘8"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘8"
+  },
+  {
+    "role": "group",
+    "name": "Open chat 9"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 9"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open chat 9 in the sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘9"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘9"
+  },
+  {
+    "role": "group",
+    "name": "Change model"
+  },
+  {
+    "role": "text",
+    "name": "Change model"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Choose the active provider and model."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧M"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧M"
+  },
+  {
+    "role": "group",
+    "name": "Previous Agent Slider stop"
+  },
+  {
+    "role": "text",
+    "name": "Previous Agent Slider stop"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Move the open chat to the Agent Slider's previous stop, skipping stops that can't run."
+  },
+  {
+    "role": "code",
+    "name": "⌘⌥["
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌥["
+  },
+  {
+    "role": "group",
+    "name": "Next Agent Slider stop"
+  },
+  {
+    "role": "text",
+    "name": "Next Agent Slider stop"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Move the open chat to the Agent Slider's next stop, skipping stops that can't run."
+  },
+  {
+    "role": "code",
+    "name": "⌘⌥]"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌥]"
+  },
+  {
+    "role": "group",
+    "name": "Manage providers"
+  },
+  {
+    "role": "text",
+    "name": "Manage providers"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Review providers and refresh their model catalogs."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Search settings"
+  },
+  {
+    "role": "text",
+    "name": "Search settings"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open quick settings search."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Settings"
+  },
+  {
+    "role": "text",
+    "name": "Open Settings"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open Aiden settings."
+  },
+  {
+    "role": "code",
+    "name": "⌘,"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘,"
+  },
+  {
+    "role": "group",
+    "name": "Open workspace in preferred editor"
+  },
+  {
+    "role": "text",
+    "name": "Open workspace in preferred editor"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open the active workspace in its preferred editor."
+  },
+  {
+    "role": "code",
+    "name": "⌘O"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘O"
+  },
+  {
+    "role": "group",
+    "name": "Open folder…"
+  },
+  {
+    "role": "text",
+    "name": "Open folder…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Choose a folder with the system dialog and start the new chat there."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧O"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧O"
+  },
+  {
+    "role": "group",
+    "name": "Toggle sidebar"
+  },
+  {
+    "role": "text",
+    "name": "Toggle sidebar"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Show or hide the leading sidebar."
+  },
+  {
+    "role": "code",
+    "name": "⌘B"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘B"
+  },
+  {
+    "role": "group",
+    "name": "Toggle terminal"
+  },
+  {
+    "role": "text",
+    "name": "Toggle terminal"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Show or hide the workspace terminal."
+  },
+  {
+    "role": "code",
+    "name": "⌘J"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘J"
+  },
+  {
+    "role": "group",
+    "name": "Toggle Environment"
+  },
+  {
+    "role": "text",
+    "name": "Toggle Environment"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open the workspace tools launcher or hide the panel."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧E"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧E"
+  },
+  {
+    "role": "group",
+    "name": "Toggle Quick View"
+  },
+  {
+    "role": "text",
+    "name": "Toggle Quick View"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Show or hide the compact workspace summary."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Show running subagents"
+  },
+  {
+    "role": "text",
+    "name": "Show running subagents"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Open or close the subagent tray above the composer while subagents are shown."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧S"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧S"
+  },
+  {
+    "role": "group",
+    "name": "Save file"
+  },
+  {
+    "role": "text",
+    "name": "Save file"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Save the active file editor."
+  },
+  {
+    "role": "code",
+    "name": "⌘S"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘S"
+  },
+  {
+    "role": "group",
+    "name": "Go back"
+  },
+  {
+    "role": "text",
+    "name": "Go back"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Return to the previous page in Aiden."
+  },
+  {
+    "role": "code",
+    "name": "⌘["
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘["
+  },
+  {
+    "role": "group",
+    "name": "Go forward"
+  },
+  {
+    "role": "text",
+    "name": "Go forward"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Go forward again after going back."
+  },
+  {
+    "role": "code",
+    "name": "⌘]"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘]"
+  },
+  {
+    "role": "group",
+    "name": "Go to Bots"
+  },
+  {
+    "role": "text",
+    "name": "Go to Bots"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open the Bots home."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open a Bot…"
+  },
+  {
+    "role": "text",
+    "name": "Open a Bot…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Search your Bots and open one's chat."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Bubble this Bot"
+  },
+  {
+    "role": "text",
+    "name": "Bubble this Bot"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Shrink the open Bot's chat into a floating bubble."
+  },
+  {
+    "role": "code",
+    "name": "⌘⌥B"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌥B"
+  },
+  {
+    "role": "group",
+    "name": "Go to Scheduled"
+  },
+  {
+    "role": "text",
+    "name": "Go to Scheduled"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open scheduled tasks."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Go to Profile"
+  },
+  {
+    "role": "text",
+    "name": "Go to Profile"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open your profile and usage."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Focus sidebar"
+  },
+  {
+    "role": "text",
+    "name": "Focus sidebar"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Move focus to the sidebar's current row."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Focus conversation"
+  },
+  {
+    "role": "text",
+    "name": "Focus conversation"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Move focus to the conversation so arrow keys scroll it."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Focus side panel"
+  },
+  {
+    "role": "text",
+    "name": "Focus side panel"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Move focus into the open side panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Changes"
+  },
+  {
+    "role": "text",
+    "name": "Open Changes"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Show this folder's Git changes in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Files"
+  },
+  {
+    "role": "text",
+    "name": "Open Files"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Browse and edit this folder's files in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Browser"
+  },
+  {
+    "role": "text",
+    "name": "Open Browser"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open the shared browser in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Device"
+  },
+  {
+    "role": "text",
+    "name": "Open Device"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open a simulator or emulator in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Context"
+  },
+  {
+    "role": "text",
+    "name": "Open Context"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "See what fills this chat's context in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Subagents"
+  },
+  {
+    "role": "text",
+    "name": "Open Subagents"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Inspect this chat's subagents in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Open Artifacts"
+  },
+  {
+    "role": "text",
+    "name": "Open Artifacts"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Open this folder's artifact pages in the Environment panel."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Rename chat…"
+  },
+  {
+    "role": "text",
+    "name": "Rename chat…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Rename the open chat."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Duplicate chat"
+  },
+  {
+    "role": "text",
+    "name": "Duplicate chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Copy the open conversation into a new chat."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Delete chat…"
+  },
+  {
+    "role": "text",
+    "name": "Delete chat…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Permanently delete the open chat after you confirm."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Export chat"
+  },
+  {
+    "role": "text",
+    "name": "Export chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Save the open chat as an Aiden chat file."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Compact chat"
+  },
+  {
+    "role": "text",
+    "name": "Compact chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Summarize this chat's context with the engine chosen in Settings."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Fork chat…"
+  },
+  {
+    "role": "text",
+    "name": "Fork chat…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Start a new chat from a completed turn, with or without a summary."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Move to workspace…"
+  },
+  {
+    "role": "text",
+    "name": "Move to workspace…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Move the open chat, with its history, to another workspace or No workspace."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Copy last reply"
+  },
+  {
+    "role": "text",
+    "name": "Copy last reply"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Copy Aiden's latest reply in this chat."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Chat details"
+  },
+  {
+    "role": "text",
+    "name": "Chat details"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Review stored details for the open chat."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Change folder access"
+  },
+  {
+    "role": "text",
+    "name": "Change folder access"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "Choose how much this chat may do in its folder."
+  },
+  {
+    "role": "code",
+    "name": "Unassigned"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Unassigned"
+  },
+  {
+    "role": "group",
+    "name": "Stop reply"
+  },
+  {
+    "role": "text",
+    "name": "Stop reply"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Stop the reply Aiden is writing in the open chat."
+  },
+  {
+    "role": "code",
+    "name": "⌘."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘."
+  },
+  {
+    "role": "group",
+    "name": "Find in chat"
+  },
+  {
+    "role": "text",
+    "name": "Find in chat"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Search the open conversation's text."
+  },
+  {
+    "role": "code",
+    "name": "⌘F"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘F"
+  },
+  {
+    "role": "group",
+    "name": "Workspace settings"
+  },
+  {
+    "role": "text",
+    "name": "Workspace settings"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Rename this workspace and choose which skills and connectors its chats can use."
+  },
+  {
+    "role": "code",
+    "name": "⌘⇧,"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘⇧,"
+  },
+  {
+    "role": "group",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "See every key Aiden understands, including the built-in ones."
+  },
+  {
+    "role": "code",
+    "name": "⌘/"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘/"
+  },
+  {
+    "role": "group",
+    "name": "Attach files…"
+  },
+  {
+    "role": "text",
+    "name": "Attach files…"
+  },
+  {
+    "role": "text",
+    "name": "In app"
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "text",
+    "name": "Choose files or images to send with your next message."
+  },
+  {
+    "role": "code",
+    "name": "⌘U"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "⌘U"
+  }
+]

@@ -85,8 +85,8 @@
       "rust/crates/aiden-composer-core/tests/parity/composer_attachment_operation.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "0292b7f9bf159e3f13274ad673c0222a8493fc9b14f225b5df52bd4c5ab3b919"
+      "commit": "652f186cf9",
+      "sha256": "755600b6199578e0238cd9a1186e400573d50df22c384d53a30e5e328b094a2f"
     }
   },
   {

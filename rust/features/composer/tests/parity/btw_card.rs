@@ -5,6 +5,7 @@ use aiden_feature_composer::{
     BTW_INPUT_KEY, BtwCardHost, BtwCardStatus, BtwCardView, BtwLiveView, btw_card, btw_slash_blocked_reason,
     reduce_btw_view,
 };
+use aiden_kernel::composer_keys::ComposerKeys;
 use aiden_rune_test::Harness;
 use aiden_theme::Scheme;
 use aiden_ui::{Pal, Type};
@@ -19,6 +20,7 @@ struct FakeBtwHost {
     refuse_with: Option<String>,
     toasts: Vec<String>,
     closed: bool,
+    keys: ComposerKeys,
 }
 
 impl FakeBtwHost {
@@ -38,6 +40,7 @@ impl FakeBtwHost {
             refuse_with: None,
             toasts: vec![],
             closed: false,
+            keys: ComposerKeys::defaults(aiden_core::Platform::MacOs),
         }
     }
 }
@@ -60,6 +63,9 @@ impl BtwCardHost for FakeBtwHost {
     fn btw_clear(&mut self) {}
     fn btw_close(&mut self) {
         self.closed = true;
+    }
+    fn btw_keys(&self) -> ComposerKeys {
+        self.keys.clone()
     }
     fn btw_toast_error(&mut self, message: &str) {
         self.toasts.push(message.to_owned());
@@ -227,4 +233,44 @@ fn btw_slash_eligibility_is_scoped_to_ordinary_chat_surfaces() {
     assert!(btw_slash_blocked_reason(true, true, true).is_some());
     assert!(btw_slash_blocked_reason(false, true, false).is_some());
     assert_eq!(btw_slash_blocked_reason(true, true, false), None);
+}
+
+/// ts: BTW follow-up respects rebound composer submit/newline keys and Chromium keyCode 229 IME guard
+#[test]
+fn btw_follow_up_follows_the_persons_own_send_and_new_line_keys() {
+    let mut host = FakeBtwHost::answered();
+    host.keys = crate::composer_keys::swapped();
+    let mut h = Harness::mount(host, render_btw, (720.0, 600.0), false);
+    h.settle();
+    assert!(h.click(BTW_INPUT_KEY));
+    h.type_text("Line 1");
+
+    // The Return that confirms an input method's word stays its own.
+    h.rt.ime(Ime::Preedit("に".to_owned(), Some((0, 3)), Vec::new()));
+    h.rt.frame(0.0);
+    h.press("Enter");
+    h.press("Meta+Enter");
+    h.settle();
+    assert!(h.state().asked.is_empty() && h.state().draft.is_composing());
+    h.rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+    h.rt.ime(Ime::Disabled);
+    h.settle();
+    assert_eq!(h.state().draft.text, "Line 1");
+
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().draft.text, "Line 1\n");
+    assert!(h.state().asked.is_empty());
+    h.press("Meta+Enter");
+    h.settle();
+    assert_eq!(h.state().asked, ["Line 1"]);
+
+    // A side question has one way to send, so the other send key asks it too.
+    h.click(BTW_INPUT_KEY);
+    h.type_text("Again");
+    h.settle();
+    assert_eq!(h.state().draft.text, "Again");
+    h.press("Meta+Shift+Enter");
+    h.settle();
+    assert_eq!(h.state().asked, ["Line 1", "Again"]);
 }

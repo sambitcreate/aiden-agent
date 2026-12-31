@@ -95,6 +95,16 @@ Commands like `/goal` and `/until` act on the computer, and `/until` runs a shel
 
 The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is closed by default: code that writes to a message box and says nothing makes the text words. A draft that goes on in another chat's box is copied with its authorship and gets a record of its own, so what the person does in one box says nothing about the other. A deletion leaves the text the person's only when the record describes the text the box held just before it. Who wrote a draft is not saved: one that comes back after a restart is words until the person types in it.
 
+## Pictures for a model that can't see
+
+With a model known to read text only, a picture is attached by its path: the message carries the line `Image file path: <path>`, so the model can hand the file to a tool. The picture is checked as before (at most 8 MB, and its bytes must match its type), and only the line counts towards the message's size.
+
+- A picked or dropped picture stays where it is.
+- A pasted one is written to `aiden-clipboard-images-<uid>` in the system's temporary folder. The folder is open to the user alone (0700) and so is each file (0600). A paste that is refused or cancelled leaves no file.
+- Files older than a day go, and so do the oldest beyond 100, at each start and after each paste. Taking the chip off a message does not delete the file.
+- Quick Chat and the Bots' message boxes always attach the picture itself.
+- Rust app only: a new chat on a paired computer leaves the picture out and says so, because a path on this computer means nothing there. The code is `rust/crates/aiden-chat-orchestration/src/attachment_staging.rs` and `rust/apps/aiden-desktop/src/attachment_intake.rs`.
+
 ## Review comments and quotes (Rust app)
 
 A message takes up to 10 review comments (a note on lines of a file or a diff) and up to 10 quotes (a passage of a reply or a file). Each is a chip above the message box; resting on it or clicking it opens a card with the whole text.

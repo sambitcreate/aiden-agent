@@ -1183,6 +1183,7 @@ dependencies = [
  "aiden-core",
  "aiden-icons",
  "aiden-json",
+ "aiden-kernel",
  "aiden-rune-test",
  "aiden-schedule",
  "aiden-shared",

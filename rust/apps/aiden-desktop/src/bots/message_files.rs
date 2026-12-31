@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use aiden_bot_runtime::bot_session_service::BotInputAttachment;
-use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
+use aiden_chat_orchestration::attachment_ingestion::{ImageIntake, PdfIntake};
 use aiden_feature_bots_pages::chat_pane::BotChatAttachment;
 use aiden_feature_bots_pages::composer_extras::BotIncomingFiles;
 use aiden_feature_bots_pages::remote_bot_chat_view::RemoteBotAttachment;
@@ -97,7 +97,7 @@ fn carried(attachment: &BotChatAttachment) -> Result<Attachment, String> {
 fn room(app: &mut App) -> Option<AttachmentRoom> {
     let staged: Vec<Attachment> =
         app.bots_ui.chat_pane.attachments.iter().filter_map(|attachment| carried(attachment).ok()).collect();
-    let room = AttachmentRoom::beside(&staged, true, PDFS);
+    let room = AttachmentRoom::beside(&staged, ImageIntake::Inline, PDFS);
     if room.is_empty() {
         app.toast("This message has reached its attachment limit.", None);
         return None;
@@ -168,7 +168,7 @@ pub(super) fn attach_remote_bot_files(app: &mut App, host_id: &str, bot_id: &str
 
 fn attach_remote_bot_picture(app: &mut App, host_id: &str, bot_id: &str, png: &[u8]) {
     // The chat checks what is already in the box, as it does for picked files.
-    if let Some(files) = pasted(app, png, AttachmentRoom::beside(&[], true, PDFS)) {
+    if let Some(files) = pasted(app, png, AttachmentRoom::beside(&[], ImageIntake::Inline, PDFS)) {
         stage_remote(app, host_id, bot_id, files);
     }
 }

@@ -2,6 +2,7 @@
 //! command palette and their keys (`renderer/shared/keybindings.ts`, `command-palette.tsx`).
 
 mod bots;
+mod composer_keys;
 mod window_zoom;
 
 use aiden_desktop::command_palette::{PaletteItem, items_for};

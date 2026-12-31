@@ -4,12 +4,15 @@
 //! picker holds its reservation while its dialog is open. Paths come only from a native dialog or
 //! drop, and are read once, within the room the message has left.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aiden_chat_orchestration::attachment_ingestion::{
-    AttachmentIngestionLease, ClipboardImage, MAX_IMAGE_BYTES, PdfIntake, PickedAttachmentReadOptions,
+    AttachmentIngestionLease, ClipboardImage, ImageIntake, MAX_IMAGE_BYTES, PdfIntake, PickedAttachmentReadOptions,
     SelectedAttachmentPaths, attachment_ingestion_representation_bytes, materialize_clipboard_attachments,
     read_picked_attachments, select_attachment_paths, validate_clipboard_attachments,
+};
+use aiden_chat_orchestration::attachment_staging::{
+    StagedImageLimits, StagedImages, clipboard_image_dir, stage_clipboard_attachments, sweep_staged_images,
 };
 use aiden_kernel::AppFeedback as _;
 use aiden_protocol::{Attachment, AttachmentKind};
@@ -36,15 +39,15 @@ pub(crate) struct AttachmentRoom {
     pub slots: usize,
     /// Bytes it can still carry.
     pub bytes: u64,
-    /// Whether its model sees images.
-    pub images: bool,
+    /// What it does with a picture.
+    pub images: ImageIntake,
     /// What it does with a PDF.
     pub pdfs: PdfIntake,
 }
 
 impl AttachmentRoom {
     /// The room left beside `attachments`.
-    pub(crate) fn beside(attachments: &[Attachment], images: bool, pdfs: PdfIntake) -> Self {
+    pub(crate) fn beside(attachments: &[Attachment], images: ImageIntake, pdfs: PdfIntake) -> Self {
         let inline: Vec<InlineAttachment<'_>> = attachments.iter().map(InlineAttachment::from).collect();
         Self {
             slots: attachment_slots_remaining(attachments.len() as f64),
@@ -82,6 +85,7 @@ impl AdmittedPick {
         let options = PickedAttachmentReadOptions {
             is_active: Some(&is_active),
             max_batch_bytes: Some(self.room.bytes),
+            images: self.room.images,
             pdfs: self.room.pdfs,
             ..PickedAttachmentReadOptions::default()
         };
@@ -90,7 +94,7 @@ impl AdmittedPick {
 }
 
 /// Reads one file Aiden wrote or was already given, as an attachment.
-pub(crate) fn read_attachment(path: &std::path::Path, pdfs: PdfIntake) -> Result<Attachment, String> {
+pub(crate) fn read_attachment(path: &Path, pdfs: PdfIntake) -> Result<Attachment, String> {
     let options = PickedAttachmentReadOptions { pdfs, ..PickedAttachmentReadOptions::default() };
     read_picked_attachments(&[path.to_path_buf()], &options)?.pop().ok_or_else(|| "Couldn't read that file.".to_owned())
 }
@@ -121,7 +125,7 @@ pub(crate) fn quick_chat_room(attachments: &[QuickChatAttachment]) -> Option<Att
     let room = AttachmentRoom {
         slots: attachment_slots_remaining(attachments.len() as f64),
         bytes: MAX_ATTACHMENT_INLINE_BYTES.saturating_sub(used),
-        images: true,
+        images: ImageIntake::Inline,
         pdfs: PdfIntake::Accepted,
     };
     (!room.is_empty()).then_some(room)
@@ -187,6 +191,20 @@ fn read_image(
     materialize_clipboard_attachments(&payload, &|| lease.is_active())
 }
 
+/// The same for a model that can't see: the picture becomes a private file in `dir`, which goes
+/// again unless a message takes it.
+fn stage_clipboard_image(
+    bridge: &QuickChatBridge,
+    png: &[u8],
+    room: AttachmentRoom,
+    dir: &Path,
+) -> Result<StagedImages, String> {
+    let images = [ClipboardImage { mime_type: "image/png", bytes: png }];
+    let payload = validate_clipboard_attachments(&images, room.slots, room.bytes)?;
+    let lease = bridge.attachment_admission().acquire(MAIN_DOCUMENT, payload.count(), payload.representation_bytes)?;
+    stage_clipboard_attachments(&payload, dir, StagedImageLimits::default(), &|| lease.is_active())
+}
+
 /// How many files or images were left out, and why.
 pub(crate) fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
     let files = if count == 1 { format!("{noun} was") } else { format!("{noun}s were") };
@@ -195,7 +213,28 @@ pub(crate) fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
 
 impl App {
     fn attachment_room(&self) -> AttachmentRoom {
-        AttachmentRoom::beside(&self.composer.attachments, !self.composer_snap.text_only_model, PdfIntake::Accepted)
+        let images = match crate::browser_grab::text_only_model(self) {
+            false => ImageIntake::Inline,
+            // A path on this computer means nothing to the computer the chat runs on.
+            true if crate::peers::active_peer_route(self).is_some() => ImageIntake::Refused,
+            true => ImageIntake::ByPath,
+        };
+        AttachmentRoom::beside(&self.composer.attachments, images, PdfIntake::Accepted)
+    }
+
+    fn clipboard_image_dir(&self) -> PathBuf {
+        clipboard_image_dir(self.env.env_snapshot.non_empty("TMPDIR").map(Path::new))
+    }
+
+    /// Clears pasted pictures an earlier run left behind (`main/index.ts:3739`), off the window's
+    /// thread.
+    pub(crate) fn sweep_left_clipboard_images(&self) {
+        let (dir, now_ms) = (self.clipboard_image_dir(), self.env.clock.now_ms());
+        std::thread::spawn(move || {
+            if let Err(error) = sweep_staged_images(&dir, StagedImageLimits::default(), now_ms) {
+                eprintln!("aiden: could not sweep stale pasted images at startup: {error}");
+            }
+        });
     }
 
     /// `pdfSupported`: whether the composer's model reads PDFs itself. `None` when that is not
@@ -276,7 +315,8 @@ impl App {
     fn take_read_files(&mut self, read: Result<(Vec<Attachment>, usize), String>, room: AttachmentRoom, what: &str) {
         match read {
             Ok((attachments, skipped)) => {
-                let accepted = aiden_feature_composer::accept_attachments(self, &attachments, room.images);
+                let accepted =
+                    aiden_feature_composer::accept_attachments(self, &attachments, room.images == ImageIntake::Inline);
                 self.read_pdf_texts_ahead(&attachments);
                 let skipped = skipped + attachments.len() - accepted;
                 if skipped > 0 {
@@ -296,16 +336,32 @@ impl App {
             return;
         }
         let Some(token) = self.composer.attach_op.begin() else { return };
-        let read = read_clipboard_image(&self.quick_chat_bridge, png_bytes, room);
+        let read = self.take_pasted_image(png_bytes, room);
         self.composer.attach_op.finish(token);
         match read {
-            Ok(added) => {
-                if aiden_feature_composer::accept_attachments(self, &added, room.images) == 0 {
-                    self.toast(&skipped_copy(1, "clipboard", "image"), None);
-                }
-            }
+            Ok(0) => self.toast(&skipped_copy(1, "clipboard", "image"), None),
+            Ok(_) => {}
             Err(error) => self.toast_error_now(&error, None),
         }
         self.sync();
+    }
+
+    /// Puts a pasted picture on the message, and says how many it took.
+    fn take_pasted_image(&mut self, png: &[u8], room: AttachmentRoom) -> Result<usize, String> {
+        match room.images {
+            ImageIntake::Refused => Ok(0),
+            ImageIntake::Inline => {
+                let added = read_clipboard_image(&self.quick_chat_bridge, png, room)?;
+                Ok(aiden_feature_composer::accept_attachments(self, &added, true))
+            }
+            ImageIntake::ByPath => {
+                let staged = stage_clipboard_image(&self.quick_chat_bridge, png, room, &self.clipboard_image_dir())?;
+                let accepted = aiden_feature_composer::accept_attachments(self, staged.attachments(), false);
+                if accepted > 0 {
+                    staged.keep();
+                }
+                Ok(accepted)
+            }
+        }
     }
 }

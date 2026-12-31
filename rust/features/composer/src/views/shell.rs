@@ -14,6 +14,7 @@ use aiden_composer_core::review_comments::append_review_comments_to_prompt;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_composer_core::text_quotes::format_text_quotes_for_prompt;
 use aiden_icons::lucide;
+use aiden_kernel::composer_keys::{ComposerKeyAction, ComposerPress, insert_newline};
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
 use aiden_shared::text_match::{byte_range, title_ranges};
 use aiden_slash::catalog::{SkillCatalogEntry, SlashCommandDefinition, SlashCommandIcon};
@@ -22,7 +23,7 @@ use aiden_slash::core::{
     SlashSession, SlashSessionKind, rank_slash_results, selected_skill_composer_reducer, selected_skill_status,
 };
 use aiden_ui::components::button::{Button, Size, Variant, action_group};
-use aiden_ui::components::field::{Density, Focus, textarea};
+use aiden_ui::components::field::{Density, Focus, scrolling_field, textarea};
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, PopupMotion, dialog, dialog_footer, menu_trigger,
     popup_motion,
@@ -31,7 +32,9 @@ use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{FocusExt, Motion, Pal, Type};
-use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, col, el, icon, row, text, text_input};
+use rune::{
+    Align, Cx, El, InputCause, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, col, el, icon, row, text, text_input,
+};
 
 use super::approvals::approvals_chip;
 use super::commands::{
@@ -63,6 +66,8 @@ use crate::{ComposerHost, ComposerSlot, SendMode, SubmittedDraft};
 
 /// The message box's key.
 pub const COMPOSER_INPUT_KEY: &str = "composer-input";
+/// The key of the box the message box scrolls in.
+pub const COMPOSER_INPUT_SCROLL_KEY: &str = "composer-input-scroll";
 /// The shell's key.
 pub const COMPOSER_KEY: &str = "composer";
 pub(super) const SLASH_KEY: &str = "slash-palette";
@@ -740,8 +745,8 @@ pub fn submit(h: &mut dyn ComposerHost, tx: &mut Tx) {
     submit_with_alternate(h, tx, false, None);
 }
 
-/// [`submit`], with the command `picked` in the palette, if one was, and Mod+Enter's other way of
-/// sending while a reply runs.
+/// [`submit`], with the command `picked` in the palette, if one was, and the other way of sending
+/// while a reply runs.
 pub(super) fn submit_with_alternate(
     h: &mut dyn ComposerHost,
     tx: &mut Tx,
@@ -1064,17 +1069,6 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if ev.key == Key::Enter
-        && (ev.mods.cmd || ev.mods.ctrl)
-        && !ev.mods.shift
-        && !ev.mods.alt
-        && !composing
-        && h.snapshot().is_generating
-    {
-        submit_with_alternate(h, tx, true, None);
-        return true;
-    }
-
     if ev.key == Key::Up && plain && !composing {
         let st = h.composer();
         if !st.busy_menu_open && !st.approvals_menu_open && !st.picker.open && step_history_up(h, tx) {
@@ -1143,6 +1137,56 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     false
+}
+
+/// The person's own keys in the message box, after its menus had the press ([`shell_keys`]) and before
+/// the field: send, the other busy action, and a line break.
+fn composer_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let press = h.composer_keys().press(ev, tx);
+    if press == ComposerPress::Unclaimed {
+        let _ = h.window_key(ev, tx);
+    }
+    run_press(h, press, tx)
+}
+
+/// Does what a press means. False when the press is not the box's.
+fn run_press(h: &mut dyn ComposerHost, press: ComposerPress, tx: &mut Tx) -> bool {
+    match press {
+        ComposerPress::Pass => return false,
+        ComposerPress::Unclaimed | ComposerPress::Repeat => {}
+        ComposerPress::Act(ComposerKeyAction::Submit) => submit(h, tx),
+        ComposerPress::Act(ComposerKeyAction::SubmitAlternate) => submit_with_alternate(h, tx, true, None),
+        ComposerPress::Act(ComposerKeyAction::Newline) => {
+            // The words of a live dictation are not the draft yet: the field is read-only.
+            if h.voice_input().is_none_or(|v| !v.previewing) {
+                insert_newline(&mut h.composer_mut().edit);
+                draft_edited(h, Some(InputCause::LineBreak));
+            }
+        }
+    }
+    true
+}
+
+/// After the person changed the draft's text.
+fn draft_edited(h: &mut dyn ComposerHost, cause: Option<InputCause>) {
+    let text_now = {
+        let state = h.composer_mut();
+        state.typed.changed(&state.edit, cause, !state.driven);
+        state.send_error = None;
+        state.client_send_blocked_reason = None;
+        if state.history_palette_suppress.as_deref() != Some(state.edit.text.as_str()) {
+            state.history_palette_suppress = None;
+        }
+        state.edit.text.clone()
+    };
+    h.composer_mut().mention_selected = None;
+    drop_foreign_mentions(h);
+    refresh_mention_dismissal(h);
+    if h.composer().history.open {
+        detach_history(h);
+    } else {
+        h.persist_draft(&text_now);
+    }
 }
 
 /// `ICONS[command.icon]` (`composer-slash-palette.tsx`).
@@ -2431,38 +2475,16 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .color(p.text)
         .w_full()
         .min_h(64.0)
-        .max_h(192.0)
         .px(6.0)
         .py(8.0)
-        // React's textarea is an inline-block in a block shell: its line box leaves the strut's
-        // descent below the 64 pt field before the footer's `mt-1.5`.
-        .mb(textarea_line_strut(t))
         .on_edit(|h: &mut H| &mut h.composer_mut().edit)
         .on_focus_change(|h: &mut H, focused: bool, _tx: &mut Tx| {
             if !focused {
                 detach_history(h);
             }
         })
-        .on_input_change(|h: &mut H, tx: &mut Tx| {
-            let text_now = {
-                let state = h.composer_mut();
-                state.typed.changed(&state.edit, tx.input_cause(), !state.driven);
-                state.send_error = None;
-                state.client_send_blocked_reason = None;
-                if state.history_palette_suppress.as_deref() != Some(state.edit.text.as_str()) {
-                    state.history_palette_suppress = None;
-                }
-                state.edit.text.clone()
-            };
-            h.composer_mut().mention_selected = None;
-            drop_foreign_mentions(h);
-            refresh_mention_dismissal(h);
-            if h.composer().history.open {
-                detach_history(h);
-            } else {
-                h.persist_draft(&text_now);
-            }
-        })
+        .on_input_change(|h: &mut H, tx: &mut Tx| draft_edited(h, tx.input_cause()))
+        .on_input_key(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| composer_keys(h, ev, tx))
         .on_input_paste(|h: &mut H, clip, _tx| {
             if !h.surfaces().attachments {
                 return false;
@@ -2481,7 +2503,10 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
             }
             false
         })
-        .on_submit(|h: &mut H, tx: &mut Tx| submit(h, tx));
+        .on_submit(|h: &mut H, tx: &mut Tx| {
+            let press = h.composer_keys().plain_return();
+            let _ = run_press(h, press, tx);
+        });
     // The textarea owns whichever listbox is open (`aria-controls` + `aria-activedescendant`).
     let editor = if let Some(option) = active_history_option_key(host) {
         editor.controls(HISTORY_LIST_KEY).active_descendant(option)
@@ -2730,7 +2755,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .child(slash_palette(host, has_context_bar, p, t))
         .child(mention_picker(host, m, p, t))
         .child(history_popover(host, m, p, t))
-        .child(editor)
+        // React's textarea is an inline-block in a block shell: its line box leaves the strut's
+        // descent below the 64 pt field before the footer's `mt-1.5`.
+        .child(scrolling_field(COMPOSER_INPUT_SCROLL_KEY, editor).max_h(192.0).mb(textarea_line_strut(t)))
         .child(status)
         .child(footer);
     if state.queued_editing_id.is_some() {

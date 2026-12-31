@@ -41,7 +41,8 @@ pub const MAX_ATTACHMENT_INGESTION_REPRESENTATION_BYTES: u64 =
 /// `TEXT_TRUNCATION_SUFFIX`.
 pub const TEXT_TRUNCATION_SUFFIX: &str = "\n… [truncated]";
 
-const INACTIVE: &str = "The renderer document is no longer active.";
+pub(crate) const INACTIVE: &str = "The renderer document is no longer active.";
+pub(crate) const IMAGE_MISMATCH: &str = "Clipboard image bytes do not match the declared image type.";
 const PATH_CHANGED: &str = "The selected file path changed. Please select it again.";
 const INVALID_CLIPBOARD: &str = "Invalid clipboard image payload.";
 const INVALID_RESERVATION: &str = "Invalid attachment ingestion reservation.";
@@ -67,7 +68,7 @@ fn image_mime(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn clipboard_image_name(mime_type: &str) -> &'static str {
+pub(crate) fn clipboard_image_name(mime_type: &str) -> &'static str {
     match mime_type {
         "image/jpeg" => "Pasted image.jpg",
         "image/gif" => "Pasted image.gif",
@@ -95,6 +96,18 @@ pub enum PdfIntake {
     Accepted,
     /// It takes none, and this says so.
     Refused(&'static str),
+}
+
+/// What a message does with a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageIntake {
+    /// Its model sees it: the picture itself goes along (`includeImages`).
+    #[default]
+    Inline,
+    /// Its model can't see: the picture stays a file, and the message names its path.
+    ByPath,
+    /// It takes none.
+    Refused,
 }
 
 /// `isPdfAttachmentPath`.
@@ -301,6 +314,8 @@ pub struct PickedAttachmentReadOptions<'a> {
     pub is_active: Option<&'a dyn Fn() -> bool>,
     /// Production may narrow, but never widen, the fixed process limit.
     pub max_batch_bytes: Option<u64>,
+    /// What to do with a picture.
+    pub images: ImageIntake,
     /// What to do with a PDF.
     pub pdfs: PdfIntake,
     /// After the path's identity was captured.
@@ -498,6 +513,15 @@ fn image_attachment(name: &str, mime_type: &str, bytes: &[u8]) -> Attachment {
     }
 }
 
+/// A picture as a text attachment that names its file (`formatImagePathAttachmentText`), and the
+/// bytes that text takes of the message.
+pub(crate) fn image_path_attachment(name: &str, path: &Path) -> (Attachment, u64) {
+    let text = format!("Image file path: {}", path.display());
+    let bytes = text.len() as u64;
+    let named = attachment(name, "text/plain", AttachmentKind::Text, bytes);
+    (Attachment { text: Some(JsString::from(text)), ..named }, bytes)
+}
+
 /// Whether a file that is not named `.pdf` is one. A text that only mentions the signature, like
 /// this program's own sources, stays a text.
 fn is_unnamed_pdf(bytes: &[u8], partial: bool) -> bool {
@@ -577,12 +601,17 @@ fn read_one(
         if initial.size > MAX_IMAGE_BYTES {
             return Err(format!("{name} is too large to attach (max 8 MB)."));
         }
-        if initial.size > remaining_batch_bytes {
+        let inline = options.images == ImageIntake::Inline;
+        if inline && initial.size > remaining_batch_bytes {
             return Err(batch_limit_error());
         }
         let bytes = read_checked(&mut file, MAX_IMAGE_BYTES, initial, &identity, path, &name, options)?;
         if !image_bytes_match_mime(&bytes, mime_type) {
             return Err(format!("{name} doesn't match its image file type."));
+        }
+        if !inline {
+            let (read, text_bytes) = image_path_attachment(&name, &identity.open_path);
+            return if text_bytes > remaining_batch_bytes { Err(batch_limit_error()) } else { Ok((read, text_bytes)) };
         }
         return Ok((image_attachment(&name, mime_type, &bytes), bytes.len() as u64));
     }
@@ -648,19 +677,21 @@ pub struct SelectedAttachmentPaths {
     pub skipped: usize,
 }
 
-/// Which picked files the message still has room for: images only for a model that sees them, and
-/// each file once.
+/// Which picked files the message still has room for: no images when it takes none, and each file
+/// once.
 #[must_use]
 pub fn select_attachment_paths(
     picked: &[PathBuf],
     remaining_slots: usize,
-    include_images: bool,
+    images: ImageIntake,
 ) -> SelectedAttachmentPaths {
     let mut seen = HashSet::new();
     let paths: Vec<PathBuf> = picked
         .iter()
         .take(200)
-        .filter(|path| (include_images || !is_image_attachment_path(path)) && seen.insert(path.as_path()))
+        .filter(|path| {
+            (images != ImageIntake::Refused || !is_image_attachment_path(path)) && seen.insert(path.as_path())
+        })
         .take(remaining_slots)
         .cloned()
         .collect();
@@ -680,7 +711,7 @@ pub struct ClipboardImage<'a> {
 /// `ValidatedClipboardAttachmentPayload`.
 #[derive(Debug)]
 pub struct ValidatedClipboardAttachments<'a> {
-    images: &'a [ClipboardImage<'a>],
+    pub(crate) images: &'a [ClipboardImage<'a>],
     /// Bytes of every image together.
     pub inline_bytes: u64,
     /// Room to reserve before converting them.
@@ -733,7 +764,7 @@ pub fn materialize_clipboard_attachments(
             return Err(INACTIVE.to_owned());
         }
         if !image_bytes_match_mime(image.bytes, image.mime_type) {
-            return Err("Clipboard image bytes do not match the declared image type.".to_owned());
+            return Err(IMAGE_MISMATCH.to_owned());
         }
         attachments.push(image_attachment(clipboard_image_name(image.mime_type), image.mime_type, image.bytes));
     }

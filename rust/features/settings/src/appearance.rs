@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use aiden_keymap::CommandId;
 use aiden_theme::generated::RADII;
 use aiden_theme::{
     AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, InlineVisuals, LinuxTitleBar, PRESETS,
@@ -68,8 +69,14 @@ pub mod copy {
     pub const LINKS_DESCRIPTION_OTHER: &str =
         "Local dev servers always open in Aiden. Ctrl-click a link to open it in the other browser.";
     pub const BUSY_SEND: &str = "Send behavior while busy";
-    pub const BUSY_SEND_DESCRIPTION: &str = "Enter and the Send button use this default while a response runs.";
-    pub const BUSY_SEND_HINT: &str = "Cmd/Ctrl+Enter uses the other action. Steer accepts text only.";
+    /// After the send key's name.
+    pub const BUSY_SEND_DESCRIPTION: &str = " and the Send button use this default while a response runs.";
+    /// While Send message has no key.
+    pub const BUSY_SEND_DESCRIPTION_NO_KEY: &str = "The Send button uses this default while a response runs.";
+    /// After the other action's key's name.
+    pub const BUSY_SEND_HINT: &str = " uses the other action. Steer accepts text only.";
+    /// While Alternate busy send has no key.
+    pub const BUSY_SEND_HINT_NO_KEY: &str = "Steer accepts text only.";
     pub const CONTEXT_USAGE: &str = "Show context usage in composer";
     pub const CONTEXT_USAGE_DESCRIPTION: &str =
         "Show the token meter beside your message. Context details remain available in the workspace panel.";
@@ -831,7 +838,7 @@ pub(crate) fn links_anchor_key(host: &dyn SettingsHost) -> Option<String> {
 fn select_field<H: SettingsHost + 'static>(
     host: &H,
     which: OpenSelect,
-    (key, label, description): (&'static str, &'static str, &'static str),
+    (key, label, description): (&'static str, &'static str, &str),
     value: &str,
     open: Option<OpenSelect>,
     look: &Look,
@@ -896,12 +903,15 @@ fn select_field<H: SettingsHost + 'static>(
         ));
     }
     let hint = match which {
-        OpenSelect::WorkDetails => Some(("work details", copy::WORK_DETAILS_HINT)),
-        OpenSelect::BusySend => Some(("send behavior while busy", copy::BUSY_SEND_HINT)),
-        OpenSelect::CollapseTiming => Some(("collapsing work details", copy::COLLAPSE_HINT)),
+        OpenSelect::WorkDetails => Some(("work details", copy::WORK_DETAILS_HINT.to_owned())),
+        OpenSelect::BusySend => {
+            let named = (copy::BUSY_SEND_HINT, copy::BUSY_SEND_HINT_NO_KEY);
+            Some(("send behavior while busy", named_by_key(host, CommandId::ComposerSubmitAlternate, named)))
+        }
+        OpenSelect::CollapseTiming => Some(("collapsing work details", copy::COLLAPSE_HINT.to_owned())),
         _ => None,
     }
-    .map(|(topic, body)| crate::widgets::info_hint(host, &format!("{key}-hint"), topic, body, look));
+    .map(|(topic, body)| crate::widgets::info_hint(host, &format!("{key}-hint"), topic, &body, look));
     let narrow = crate::host::is_narrow_content(host);
     let title = crate::widgets::field_title(None, label, hint, look);
     crate::widgets::field_titled(
@@ -912,6 +922,13 @@ fn select_field<H: SettingsHost + 'static>(
         (FieldLayout::Split, narrow),
         look,
     )
+}
+
+/// A sentence that starts with the key of `id`, or its form for a command without one.
+fn named_by_key<H: SettingsHost>(host: &H, id: CommandId, (after_key, without): (&str, &str)) -> String {
+    let platform = crate::shortcuts::keyboard_platform(host.platform());
+    aiden_keymap::ComposerShortcutBindings::label(host.effective_binding(id).as_deref(), platform)
+        .map_or_else(|| without.to_owned(), |key| format!("{key}{after_key}"))
 }
 
 fn width_column(width: ChatWidth) -> f32 {

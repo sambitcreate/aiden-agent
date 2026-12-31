@@ -22,6 +22,7 @@ mod follow_through_chips;
 mod goal_bar;
 mod grabbed_element_chip;
 mod new_chat_workspaces;
+mod own_keys;
 mod quote_chip;
 mod quotes;
 mod relative_time;

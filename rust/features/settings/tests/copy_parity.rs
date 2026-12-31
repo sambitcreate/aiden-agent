@@ -29,7 +29,6 @@ fn appearance_copy_matches_the_react_page() {
         &[
             TITLE,
             NOT_SAVED,
-            RETRY,
             SAVE_FAILED,
             MODE_FAILED,
             THEME,
@@ -46,7 +45,9 @@ fn appearance_copy_matches_the_react_page() {
             TOOL_ACTIVITY_DESCRIPTION,
             BUSY_SEND,
             BUSY_SEND_DESCRIPTION,
+            BUSY_SEND_DESCRIPTION_NO_KEY,
             BUSY_SEND_HINT,
+            BUSY_SEND_HINT_NO_KEY,
             CONTEXT_USAGE,
             CONTEXT_USAGE_DESCRIPTION,
             CHAT_WIDTH,
@@ -55,6 +56,7 @@ fn appearance_copy_matches_the_react_page() {
             SIDEBAR_DESCRIPTION,
         ],
     );
+    assert_all_in("renderer/components/settings/settings-save-banner.tsx", &[RETRY]);
     assert_all_in("renderer/components/settings/sidebar-view-picker.tsx", &[BY_WORKSPACE, RECENT_ONLY]);
 }
 

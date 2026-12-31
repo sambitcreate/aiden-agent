@@ -1,5 +1,6 @@
 //! The Chat group and the Chat details card under it (`appearance-settings.tsx:657-751`).
 
+use aiden_keymap::CommandId;
 use aiden_theme::AppearanceConfig;
 use aiden_ui::components::controls;
 use aiden_ui::components::settings::FieldLayout;
@@ -43,11 +44,16 @@ pub(super) fn chat_group<H: SettingsHost + 'static>(host: &H, config: &Appearanc
             look,
         ));
     }
+    let busy_send = super::named_by_key(
+        host,
+        CommandId::ComposerSubmit,
+        (copy::BUSY_SEND_DESCRIPTION, copy::BUSY_SEND_DESCRIPTION_NO_KEY),
+    );
     rows.extend([
         select_field(
             host,
             OpenSelect::BusySend,
-            (BUSY_SEND_KEY, copy::BUSY_SEND, copy::BUSY_SEND_DESCRIPTION),
+            (BUSY_SEND_KEY, copy::BUSY_SEND, &busy_send),
             config.busy_send_behavior.label(),
             open,
             look,

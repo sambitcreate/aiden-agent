@@ -3776,8 +3776,8 @@
       "rust/features/composer/tests/parity/btw_card.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "17f622577cb0f9cc027dd2de6500241557708fbebff339d4018a89402a44f01a"
+      "commit": "652f186cf9",
+      "sha256": "ba60706c0d0c28f255e0507401b27c4e36406d8df9bff4ae59eb4de369bde3d9"
     },
     "reason": "Ported in aiden-feature-composer::views::btw_card. App reach: mounted in aiden-desktop view.rs composer_dock with impl BtwCardHost for App in turns/btw.rs (verified by e2e extensions_flows::btw_slash_command_streams_answer_into_btw_card_and_closes)."
   },

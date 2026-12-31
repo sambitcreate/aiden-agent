@@ -31,6 +31,7 @@ pub mod admission;
 pub mod answering_runs;
 pub mod app_tools;
 pub mod attachment_ingestion;
+pub mod attachment_staging;
 pub mod background_job_tool;
 pub mod background_jobs;
 pub mod chat_activity;

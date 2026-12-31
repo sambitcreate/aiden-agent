@@ -2,6 +2,7 @@
 
 use aiden_feature_settings::appearance::{self, MODE_GROUP_KEY, THEME_GROUP_KEY, tile_swatch_key};
 use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_keymap::CommandId;
 use aiden_rune_test::Harness;
 use aiden_settings_core::SettingsSection;
 use aiden_theme::{AppearanceConfig, AppearanceMode, PRESETS, Scheme};
@@ -239,4 +240,31 @@ fn secondary_chat_tuning_and_quick_chat_fold_into_settings_disclosure_cards_with
     h.press(" ");
     h.settle();
     says(&h, "Window Aiden title bar");
+}
+
+/// ts: Send behavior while busy shows the active submit and alternate busy-send shortcuts
+#[test]
+fn send_while_busy_names_the_persons_own_keys() {
+    let shown = |keys: &[(CommandId, Option<&str>)]| {
+        let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+        host.binding_overrides = keys.iter().map(|&(id, key)| (id, key.map(str::to_owned))).collect();
+        let mut h = mount_appearance(host);
+        let about = h.by_role("button", "About send behavior while busy").expect("the hint");
+        h.click_node(&about);
+        h.settle();
+        h.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>()
+    };
+    let own = shown(&[
+        (CommandId::ComposerSubmit, Some("Command+Return")),
+        (CommandId::ComposerSubmitAlternate, Some("Command+Shift+Return")),
+    ]);
+    for words in [
+        "⌘↩ and the Send button use this default while a response runs.",
+        "⌘⇧↩ uses the other action. Steer accepts text only.",
+    ] {
+        assert!(own.iter().any(|text| text == words), "{words}: {own:?}");
+    }
+    // Without a key, only the button is named (appearance-settings.tsx:725-742).
+    let none = shown(&[(CommandId::ComposerSubmit, None), (CommandId::ComposerSubmitAlternate, None)]);
+    assert!(!none.iter().any(|text| text.contains('↩')), "{none:?}");
 }
