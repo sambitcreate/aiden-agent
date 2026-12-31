@@ -281,7 +281,7 @@ publish = false
 # ---------------------------------------------------------------------------------------------
 # Rune pin block (same rev as opencode-rune). Keep every rev equal. Members add features locally
 # (aiden-desktop: native-file-dialog, hunspell, tooling and the platform ones; aiden-rune-test:
-# devtools; aiden-markdown: rune-kit markdown). This rev needs no `[patch.crates-io]`.
+# devtools; aiden-markdown: rune-kit markdown, math and mermaid). This rev needs no `[patch.crates-io]`.
 #
 # Rune gates what used to be always on, and a missing feature is silent (no blur, no text editing,
 # an image that does not decode), so everything the app relies on is named here. New at this pin:

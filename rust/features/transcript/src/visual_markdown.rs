@@ -5,12 +5,8 @@
 //! that asks "Open this link?" first, disabled while the visual streams, and any other link is
 //! plain text.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use aiden_markdown::MarkdownTheme;
 use aiden_markdown::chat::{ChatMarkdown, MarkdownEvent};
-use aiden_markdown::math::MathTypesetter;
 use rune::{El, Link, Span, col};
 
 use crate::host::TranscriptHost;
@@ -110,31 +106,26 @@ fn blocks(source: &str) -> Vec<String> {
     out
 }
 
-/// The chat's math engine, shared by every formula.
-type Math = Option<Rc<RefCell<MathTypesetter>>>;
-
 fn markdown<H: TranscriptHost + 'static>(
     key: String,
     source: String,
     draft: bool,
     inline: bool,
-    math: &Math,
     theme: &MarkdownTheme,
 ) -> El {
-    let mut md = ChatMarkdown::<H>::new(key, source).restricted(true).inline(inline);
-    if let Some(engine) = math {
-        md = md.math(engine.clone());
-    }
-    md.on_event(move |h: &mut H, event, _tx| {
-        // Autolinks and reference links take the same confirmed, https-only way.
-        if let MarkdownEvent::OpenLink(url) = event
-            && !draft
-            && is_https_href(&url)
-        {
-            crate::link_open::ask_to_open(h, &url);
-        }
-    })
-    .build(theme)
+    ChatMarkdown::<H>::new(key, source)
+        .restricted(true)
+        .inline(inline)
+        .on_event(move |h: &mut H, event, _tx| {
+            // Autolinks and reference links take the same confirmed, https-only way.
+            if let MarkdownEvent::OpenLink(url) = event
+                && !draft
+                && is_https_href(&url)
+            {
+                crate::link_open::ask_to_open(h, &url);
+            }
+        })
+        .build(theme)
 }
 
 /// Inline Markdown text into `out` with its emphasis, strong and code spans; images become
@@ -226,7 +217,6 @@ pub(crate) fn view<H: TranscriptHost + 'static>(
     source: &str,
     draft: bool,
     inline: bool,
-    math: Math,
     theme: &MarkdownTheme,
 ) -> El {
     let source = if draft { crate::visuals::holdback_streaming_ui_fence(source) } else { source };
@@ -237,7 +227,7 @@ pub(crate) fn view<H: TranscriptHost + 'static>(
             return doc;
         }
         let src = std::mem::take(run).join("\n\n");
-        doc.child(markdown::<H>(format!("{key}-md-{index}"), src, draft, inline, &math, theme))
+        doc.child(markdown::<H>(format!("{key}-md-{index}"), src, draft, inline, theme))
     };
     for (i, block) in blocks(source).into_iter().enumerate() {
         let parts = if block.trim_start().starts_with("```") || block.trim_start().starts_with("~~~") {

@@ -220,13 +220,13 @@ fn menu_items(h: &H) -> Vec<String> {
     h.all_by_role("menuitem").iter().filter_map(|item| item.name().map(str::to_owned)).collect()
 }
 
-fn choose(h: &mut H, name: &str) {
+pub fn choose(h: &mut H, name: &str) {
     let item = h.by_role("menuitem", name).unwrap_or_else(|| panic!("the {name} entry"));
     h.click_node(&item);
     h.settle();
 }
 
-fn open_menu_at(h: &mut H, text: &str) {
+pub fn open_menu_at(h: &mut H, text: &str) {
     let [x, y, w, height] = rect_of(h, text);
     h.rt.secondary_down(x + w / 2.0, y + height / 2.0);
     h.rt.secondary_up(x + w / 2.0, y + height / 2.0);
