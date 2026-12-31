@@ -534,7 +534,6 @@ pub struct WebSearchUi {
     pub filter: WebSearchFilter,
     pub show_more_providers: bool,
     pub notice: Option<String>,
-    pub error: Option<String>,
     pub dialog: Option<WebSearchDialogUi>,
     pub dialog_key_pool: WebSearchKeyPoolUi,
     pub web_page: WebPageUi,

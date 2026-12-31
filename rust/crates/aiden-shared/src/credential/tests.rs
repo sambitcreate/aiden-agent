@@ -148,6 +148,9 @@ fn a_reader_stops_when_its_budget_is_spent() {
 /// Two lines of the documents hold a setting and a header, and a rule of this app hides all of their value.
 const DATA: [&str; 2] = ["`VITE_SECRET=secret2`", "; HttpOnly; Path=/`"];
 
+/// This document quotes the credentials that main shows and this app hides.
+const QUOTES_CREDENTIALS: &str = "docs/plans/rust-rune-port/electron-defects.md";
+
 fn files(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -174,7 +177,7 @@ fn ordinary_files_look_as_they_do_in_main() {
     let mut failures = Vec::new();
     for path in paths {
         let name = path.to_string_lossy();
-        if name.contains(".test.") {
+        if name.contains(".test.") || path.ends_with(QUOTES_CREDENTIALS) {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();

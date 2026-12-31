@@ -76,9 +76,9 @@ pub(crate) fn deduped_row_hits(
 }
 
 /// Keys in the search field once something is typed:
-/// - When page/tab/anchor options match (`UI-09`, #1138), ArrowDown/ArrowUp/Home/End walk the
-///   unified sequence `[page/tab/anchor options..., deduped row hits...]`, scroll the active option
-///   into view (`scroll_into_view`), and Enter opens either the section or the row hit (`M5`/`M6`).
+/// - When page/tab/anchor options match (`UI-09`, #1138), ArrowDown/ArrowUp walk the unified
+///   sequence `[page/tab/anchor options..., deduped row hits...]`, scroll the active option into
+///   view (`scroll_into_view`), and Enter opens either the section or the row hit (`M5`/`M6`).
 /// - When only row-level hits match (no page/tab/anchor matches), Down moves focus into the row
 ///   hits list and Enter jumps to the first matching row.
 pub(crate) fn search_field_key<H: SettingsHost + 'static>(host: &mut H, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -118,21 +118,6 @@ pub(crate) fn search_field_key<H: SettingsHost + 'static>(host: &mut H, event: &
                 ui.search_active_query = trimmed;
                 ui.search_active_index = next;
                 tx.scroll_into_view(key_at(next));
-                return true;
-            }
-            Key::Home => {
-                let ui = host.settings_ui_mut();
-                ui.search_active_query = trimmed;
-                ui.search_active_index = 0;
-                tx.scroll_into_view(key_at(0));
-                return true;
-            }
-            Key::End => {
-                let last = len - 1;
-                let ui = host.settings_ui_mut();
-                ui.search_active_query = trimmed;
-                ui.search_active_index = last;
-                tx.scroll_into_view(key_at(last));
                 return true;
             }
             Key::Enter => {
@@ -240,7 +225,6 @@ fn hit_row<H: SettingsHost + 'static>(
         .role(if unified_entry.is_some() { "option" } else { "button" })
         .label(entry.title)
         .description(entry.description)
-        .focusable(true)
         .w_full()
         .min_h(32.0)
         .items_center()
@@ -256,13 +240,13 @@ fn hit_row<H: SettingsHost + 'static>(
         .press_on_return()
         .on_press(move |s: &mut H, tx: &mut Tx| crate::reveal::reveal_row(s, &target, tx));
     if let Some((unified_idx, active)) = unified_entry {
-        r = r.a11y_selected(active).on_hover(move |s: &mut H| {
+        r = r.a11y_selected(active).tab_index(-1).on_hover(move |s: &mut H| {
             let ui = s.settings_ui_mut();
             ui.search_active_query = ui.search.text.trim().to_owned();
             ui.search_active_index = unified_idx;
         });
     } else {
-        r = r.on_key(move |s: &mut H, event: &KeyEvent, tx: &mut Tx| {
+        r = r.focusable(true).on_key(move |s: &mut H, event: &KeyEvent, tx: &mut Tx| {
             match (&event.key, &below) {
                 (Key::Up, _) => {
                     tx.scroll_into_view(above.clone());

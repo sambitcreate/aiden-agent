@@ -2278,8 +2278,14 @@ impl BrowserService {
     /// `save()`: custom profiles, defaults and workspace access overrides, written atomically
     /// with owner-only permissions. A failed write is reported and browsing continues.
     fn save(&self, guard: &BrowserServiceInner) {
+        if let Err(error) = self.try_save(guard) {
+            eprintln!("aiden: browser preferences could not be saved: {error}");
+        }
+    }
+
+    fn try_save(&self, guard: &BrowserServiceInner) -> Result<(), aiden_fs::StoreError> {
         self.state_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Some(target) = &self.storage else { return };
+        let Some(target) = &self.storage else { return Ok(()) };
         let workspace_access: serde_json::Map<String, serde_json::Value> = guard
             .workspaces
             .iter()
@@ -2295,9 +2301,7 @@ impl BrowserService {
             "workspaceAccess": workspace_access,
         });
         let options = aiden_fs::WriteAtomic { mode: Some(0o600), mkdir_mode: Some(0o700), ..Default::default() };
-        if let Err(error) = aiden_fs::write_file_atomic(target, json.to_string().as_bytes(), options) {
-            eprintln!("aiden: browser preferences could not be saved: {error}");
-        }
+        aiden_fs::write_file_atomic(target, json.to_string().as_bytes(), options)
     }
 
     /// Underlying engine handle (e.g. for HTML visual snapshots).
@@ -2346,6 +2350,17 @@ impl BrowserService {
             }
         }
         defaults
+    }
+
+    /// `setLinkOpening`: where links open. A choice that can't be stored is an error, and the last one stays.
+    /// (Electron only writes that failure to its diagnostics.)
+    pub fn set_link_opening(&self, link_opening: crate::link_routing::BrowserLinkOpening) -> Result<(), String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::mem::replace(&mut guard.defaults.link_opening, link_opening);
+        self.try_save(&guard).map_err(|error| {
+            guard.defaults.link_opening = previous;
+            error.to_string()
+        })
     }
 
     /// NOTE O-browser13: registers an agent `open_file` acquisition for `workspace_id`

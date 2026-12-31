@@ -1,8 +1,11 @@
 //! port-of: tests/e2e/environment-devices-stream.spec.ts
 
+use std::os::unix::fs::PermissionsExt as _;
+
 use aiden_core::Platform;
 use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
+use aiden_protocol::AttachmentKind;
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 
 use crate::environment_devices_support::{
@@ -31,6 +34,40 @@ fn open_devices(app: &mut AppHarness) {
 fn is_live(app: &AppHarness) -> bool {
     let ui = &app.h.state().devices.ui;
     ui.frame.is_some() && ui.stream_status == aiden_feature_devices::ViewerStreamStatus::Live
+}
+
+/// rust-only: the viewer's screenshot goes the way of a pasted picture (renderer/components/composer.tsx:3185),
+/// so a model that can't see gets its path; one the message does not take leaves no file.
+#[test]
+fn a_screenshot_goes_by_its_path_to_a_model_that_cant_see() {
+    let (mut app, _guard, backend) = setup();
+    *backend.state.hub.shared.jpeg_size.lock().unwrap() = Some((390, 844));
+    open_devices(&mut app);
+    click_in_view(&mut app, "devices-enable-consent");
+    app.wait_until("the simulator row", |a| a.role("button", &format!("Open {IOS_NAME}")).is_some());
+    app.click_role("button", &format!("Open {IOS_NAME}"));
+    app.wait_until("the live viewer", is_live);
+    crate::attachments_contract::by_path::set_vision(&mut app, false);
+
+    click_in_view(&mut app, "viewer-screenshot");
+    app.wait_until("the screenshot", |a| !a.state().composer.attachments.is_empty());
+    let attachment = app.state().composer.attachments[0].clone();
+    assert_eq!(attachment.kind, AttachmentKind::Text);
+    assert_eq!(attachment.name.to_string(), format!("{IOS_NAME} screenshot.png"));
+    let text = attachment.text.expect("the path").to_string();
+    let file = std::path::PathBuf::from(text.strip_prefix("Image file path: ").expect("the path"));
+    let mode = std::fs::metadata(&file).expect("the picture").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(std::fs::read(&file).expect("the picture").starts_with(b"\x89PNG"));
+
+    // A message on its way takes nothing more.
+    app.h.update(|s, _| s.composer.sending = true);
+    click_in_view(&mut app, "viewer-screenshot");
+    app.wait_until("the refusal", |a| a.has_text_containing("The chat composer is not available."));
+    app.h.update(|s, _| s.composer.sending = false);
+    assert_eq!(app.state().composer.attachments.len(), 1);
+    let left = std::fs::read_dir(file.parent().expect("its folder")).expect("the folder");
+    assert_eq!(left.count(), 1);
 }
 
 /// ts: paints MJPEG through the proxy, sends touches, reconnects input, and attaches a screenshot

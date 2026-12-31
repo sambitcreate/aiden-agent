@@ -36,7 +36,6 @@ pub struct TtsSettingsState {
     pub snapshot: Option<TtsSettingsSnapshotView>,
     pub load_error: bool,
     pub voices: Vec<TtsVoiceSummary>,
-    pub saving: bool,
     pub dedicated_key: TextEdit,
     pub dedicated_key_focused: bool,
     pub delivery_note: TextEdit,
@@ -60,7 +59,6 @@ impl Default for TtsSettingsState {
             snapshot: None,
             load_error: false,
             voices: Vec::new(),
-            saving: false,
             // `type="password"`: the key is never shown.
             dedicated_key: TextEdit::default().secure(),
             dedicated_key_focused: false,
@@ -182,11 +180,13 @@ fn input_shell(key: &str, input: El, focused: bool, p: &Pal) -> El {
         .child(input)
 }
 
-/// Stateless Text to Speech settings surface (`TtsSettingsView`).
+/// Stateless Text to Speech settings surface (`TtsSettingsView`). `banner` is the page's save
+/// banner, while one of its saves failed.
 pub fn tts_settings_view<S: 'static>(
     state: &TtsSettingsState,
     access: impl Fn(&mut S) -> &mut TtsSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, TtsSettingsAction) + Clone + 'static,
+    banner: Option<El>,
     m: &Motion,
     p: &Pal,
     t: &Type,
@@ -226,7 +226,6 @@ pub fn tts_settings_view<S: 'static>(
     };
 
     let settings = &snapshot.settings;
-    let saving = state.saving;
 
     // --- Group 1: Setup ---
     let mut setup_rows: Vec<El> = Vec::new();
@@ -234,14 +233,11 @@ pub fn tts_settings_view<S: 'static>(
     // Read aloud switch
     let cb_enabled = on_action.clone();
     let enabled_now = settings.enabled;
-    let mut enabled_toggle = switch(
+    let enabled_toggle = switch(
         "tts-enabled-switch",
         "Read aloud",
         enabled_now,
         move |s: &mut S| {
-            if access(s).saving {
-                return;
-            }
             cb_enabled(
                 s,
                 TtsSettingsAction::Patch(TtsSettingsPatch {
@@ -252,9 +248,6 @@ pub fn tts_settings_view<S: 'static>(
         },
         p,
     );
-    if saving {
-        enabled_toggle = enabled_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-    }
     setup_rows.push(field(
         "tts-field-enabled",
         "Read aloud",
@@ -284,7 +277,7 @@ pub fn tts_settings_view<S: 'static>(
                 label: "Google API key source",
                 value: cred_label(source),
                 width: Some(224.0),
-                disabled: saving,
+                disabled: false,
                 busy: false,
                 options: [
                     ("saved-google", TtsCredentialSource::SavedGoogle),
@@ -329,7 +322,7 @@ pub fn tts_settings_view<S: 'static>(
     if settings.credential_source == TtsCredentialSource::Dedicated {
         let cb_save_key = on_action.clone();
         let cb_clear_key = on_action.clone();
-        let can_save = !saving && !state.dedicated_key.text.trim().is_empty();
+        let can_save = !state.dedicated_key.text.trim().is_empty();
         let key_input = text_input(&state.dedicated_key, t.regular)
             .key("tts-dedicated-key-input")
             .label("Dedicated Google API key")
@@ -338,7 +331,6 @@ pub fn tts_settings_view<S: 'static>(
             .caret(p.text, p.list_selection)
             .color(p.text)
             .grow(1.0)
-            .disabled(saving)
             .no_focus_ring()
             .on_focus_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| {
                 access(s).dedicated_key_focused = on;
@@ -378,7 +370,6 @@ pub fn tts_settings_view<S: 'static>(
                     Button::new("tts-clear-dedicated-key", "Remove")
                         .size(Size::Small)
                         .variant(Variant::Transparent)
-                        .disabled(saving)
                         .on_press(move |s: &mut S, _tx| {
                             cb_clear_key(s, TtsSettingsAction::ClearDedicatedKey);
                         })
@@ -439,7 +430,7 @@ pub fn tts_settings_view<S: 'static>(
                 label: "Speech model",
                 value: model_label(model_now),
                 width: Some(224.0),
-                disabled: saving,
+                disabled: false,
                 busy: false,
                 options: MODELS
                     .iter()
@@ -496,7 +487,7 @@ pub fn tts_settings_view<S: 'static>(
                 (v.provider_voice_id.clone(), v.name.clone(), chosen_voice.as_deref() == Some(&v.provider_voice_id))
             }))
             .collect();
-    let preview_disabled = !state.preview_active && (saving || !settings.enabled || !snapshot.credential_ready);
+    let preview_disabled = !state.preview_active && (!settings.enabled || !snapshot.credential_ready);
     let preview_label = if state.preview_active { "Stop preview" } else { "Preview sample" };
     let preview_active = state.preview_active;
     let cb_preview = on_action.clone();
@@ -512,7 +503,7 @@ pub fn tts_settings_view<S: 'static>(
                     label: "Read aloud voice",
                     value: &current_voice_label,
                     width: Some(176.0),
-                    disabled: saving,
+                    disabled: false,
                     busy: false,
                     options: voice_options,
                 },
@@ -574,7 +565,7 @@ pub fn tts_settings_view<S: 'static>(
                 label: "Delivery style",
                 value: preset_label(preset_now),
                 width: Some(176.0),
-                disabled: saving,
+                disabled: false,
                 busy: false,
                 options: PRESETS
                     .iter()
@@ -614,7 +605,6 @@ pub fn tts_settings_view<S: 'static>(
         .caret(p.text, p.list_selection)
         .color(p.text)
         .grow(1.0)
-        .disabled(saving)
         .no_focus_ring()
         .on_focus_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| {
             let st = access(s);
@@ -642,14 +632,11 @@ pub fn tts_settings_view<S: 'static>(
     // Read inline code switch
     let cb_inline = on_action.clone();
     let reading_now = settings.reading;
-    let mut inline_toggle = switch(
+    let inline_toggle = switch(
         "tts-inline-code-switch",
         "Read inline code",
         reading_now.inline_code,
         move |s: &mut S| {
-            if access(s).saving {
-                return;
-            }
             cb_inline(
                 s,
                 TtsSettingsAction::Patch(TtsSettingsPatch {
@@ -663,9 +650,6 @@ pub fn tts_settings_view<S: 'static>(
         },
         p,
     );
-    if saving {
-        inline_toggle = inline_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-    }
     delivery_code_rows.push(field(
         "tts-field-inline-code",
         "Read inline code",
@@ -679,14 +663,11 @@ pub fn tts_settings_view<S: 'static>(
 
     // Read fenced code blocks switch
     let cb_fenced = on_action.clone();
-    let mut fenced_toggle = switch(
+    let fenced_toggle = switch(
         "tts-fenced-code-switch",
         "Read fenced code blocks",
         reading_now.fenced_code,
         move |s: &mut S| {
-            if access(s).saving {
-                return;
-            }
             cb_fenced(
                 s,
                 TtsSettingsAction::Patch(TtsSettingsPatch {
@@ -700,9 +681,6 @@ pub fn tts_settings_view<S: 'static>(
         },
         p,
     );
-    if saving {
-        fenced_toggle = fenced_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-    }
     delivery_code_rows.push(field(
         "tts-field-fenced-code",
         "Read fenced code blocks",
@@ -741,7 +719,6 @@ pub fn tts_settings_view<S: 'static>(
         Button::new("tts-clear-cache-button", "Clear generated audio")
             .size(Size::Small)
             .variant(Variant::Muted)
-            .disabled(saving)
             .on_press(move |s: &mut S, _tx| {
                 cb_clear_cache(s, TtsSettingsAction::ClearCache);
             })
@@ -770,7 +747,7 @@ pub fn tts_settings_view<S: 'static>(
         preset_label(preset_now)
     );
 
-    let mut root = col().key("tts-settings-root").w_full().child(field_set(
+    let mut root = col().key("tts-settings-root").w_full().children(banner).child(field_set(
         "tts-group-setup",
         "Setup",
         None,

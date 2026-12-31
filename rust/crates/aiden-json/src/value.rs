@@ -21,6 +21,18 @@ pub enum Value {
 }
 
 impl Value {
+    /// Gives back the room that growing left unused, in the values inside too.
+    pub fn shrink_to_fit(&mut self) {
+        match self {
+            Self::Array(items) => {
+                items.shrink_to_fit();
+                items.iter_mut().for_each(Self::shrink_to_fit);
+            }
+            Self::Object(object) => object.shrink_to_fit(),
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) => {}
+        }
+    }
+
     /// `typeof value === "object" && value !== null && !Array.isArray(value)`.
     pub fn is_object(&self) -> bool {
         matches!(self, Self::Object(_))

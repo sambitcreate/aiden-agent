@@ -779,12 +779,22 @@ impl App {
     }
 
     /// Persist & broadcast link-opening preference (`browser:set-link-preference`).
-    pub fn set_link_opening_preference(&mut self, pref: BrowserLinkOpening) {
-        self.services.browser.update_defaults(|d| d.link_opening = pref);
+    pub fn set_link_opening_preference(&mut self, pref: BrowserLinkOpening) -> Result<(), String> {
+        self.services.browser.set_link_opening(pref)?;
         self.transcript_ui.link_opener.on_preference_event(pref);
         let ws = self.active_browser_workspace_id();
         let state = self.services.browser.get_state(&ws);
         self.browser.strip_state = Some(state);
+        Ok(())
+    }
+
+    /// The same from a surface without a banner of its own: a failure is a toast.
+    pub fn choose_link_opening(&mut self, pref: BrowserLinkOpening) {
+        if let Err(error) = self.set_link_opening_preference(pref) {
+            self.transcript_ui.link_opener.on_preference_event(self.services.browser.defaults().link_opening);
+            let failure = "Couldn't save your link preference.";
+            self.toast_error_now(&aiden_settings_core::save_failure_message(&error, failure), None);
+        }
     }
 }
 
@@ -913,7 +923,7 @@ impl BrowserHost for App {
                 }
             }
             BrowserPanelCommand::SetLinkOpening(pref) => {
-                self.set_link_opening_preference(pref);
+                self.choose_link_opening(pref);
             }
             BrowserPanelCommand::SetDefaultAgentAccess(allow) => {
                 self.services.browser.update_defaults(|d| {

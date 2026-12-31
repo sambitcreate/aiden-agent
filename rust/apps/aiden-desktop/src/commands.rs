@@ -444,10 +444,17 @@ pub const fn claims_from_browser(id: CommandId) -> bool {
 }
 
 /// Commands without a handler here: the Agent slider registers its own
-/// (`providers::register_slider_commands`), and dictation types into the app in front, so only its
-/// system-wide key starts it (`menu.rs`).
-const HANDLED_ELSEWHERE: [CommandId; 3] =
-    [CommandId::AgentSliderPrevious, CommandId::AgentSliderNext, CommandId::DictationToggle];
+/// (`providers::register_slider_commands`), dictation types into the app in front, so only its
+/// system-wide key starts it (`menu.rs`), and each message box reads the three composer keys itself
+/// (`aiden_kernel::composer_keys`; command-system-core.ts passes over the composer scope too).
+const HANDLED_ELSEWHERE: [CommandId; 6] = [
+    CommandId::AgentSliderPrevious,
+    CommandId::AgentSliderNext,
+    CommandId::DictationToggle,
+    CommandId::ComposerSubmit,
+    CommandId::ComposerNewline,
+    CommandId::ComposerSubmitAlternate,
+];
 
 /// Checks `handlers` for a command registered twice, or one that nothing handles.
 pub fn validate_handlers(handlers: &[CommandHandler<App>]) -> Result<(), Vec<String>> {

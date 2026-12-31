@@ -11,7 +11,9 @@ use aiden_json::{Object, Value};
 use aiden_pi_ai::catalog::{builtin_provider_ids, model_not_supported, pinned_models, provider_not_supported};
 use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::transport::{can_reach, speaks};
-use aiden_pi_ai::types::{API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, Model, ModelCost};
+use aiden_pi_ai::types::{
+    API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, Model, ModelCost, ModelCostTier,
+};
 use aiden_providers::bundled_catalog::shipped_catalog;
 use aiden_providers::catalog::{CatalogProvider, with_working_limits};
 use aiden_providers::generation_runtime::without_message_threads;
@@ -106,16 +108,87 @@ fn text<'v>(object: &'v Object, name: &str) -> Option<&'v str> {
     object.get(name).and_then(Value::as_str)
 }
 
-fn numbers(cost: &Object) -> ModelCost {
-    let number = |name: &str| cost.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+/// The prices that `cost` names; the others stay as in `before`.
+fn prices(before: &ModelCost, cost: &Object) -> ModelCost {
+    let number = |from: &Object, name: &str, before: f64| from.get(name).and_then(Value::as_f64).unwrap_or(before);
+    let tiers = cost.get("tiers").and_then(Value::as_array).map(|tiers| {
+        let tier = |tier: &Object| ModelCostTier {
+            input_tokens_above: number(tier, "inputTokensAbove", 0.0),
+            input: number(tier, "input", 0.0),
+            output: number(tier, "output", 0.0),
+            cache_read: number(tier, "cacheRead", 0.0),
+            cache_write: number(tier, "cacheWrite", 0.0),
+        };
+        tiers.iter().filter_map(Value::as_object).map(tier).collect()
+    });
     ModelCost {
-        input: number("input"),
-        output: number("output"),
-        cache_read: number("cacheRead"),
-        cache_write: number("cacheWrite"),
-        image_output: None,
-        tiers: None,
+        input: number(cost, "input", before.input),
+        output: number(cost, "output", before.output),
+        cache_read: number(cost, "cacheRead", before.cache_read),
+        cache_write: number(cost, "cacheWrite", before.cache_write),
+        image_output: before.image_output,
+        tiers: tiers.or_else(|| before.tiers.clone()),
     }
+}
+
+/// The input kinds that a model's `input` lists.
+fn input_kinds(settings: &Object) -> Option<Vec<String>> {
+    let kinds = settings.get("input")?.as_array()?;
+    Some(kinds.iter().filter_map(|kind| kind.as_str().map(str::to_owned)).collect())
+}
+
+/// The cache lifetimes that `settings` names; the others stay as in `before`.
+fn cache_lifetimes(before: Option<&PromptCacheConfig>, settings: &Object) -> Option<PromptCacheConfig> {
+    let Some(cache) = settings.get("promptCache").and_then(Value::as_object) else { return before.cloned() };
+    let seconds = |name: &str| cache.get(name).and_then(Value::as_f64);
+    Some(PromptCacheConfig {
+        short: seconds("short").or_else(|| before.and_then(|before| before.short)),
+        long: seconds("long").or_else(|| before.and_then(|before| before.long)),
+    })
+}
+
+/// Puts the entries of `over` into `base`, one by one.
+fn merge(base: &mut Option<Object>, over: Option<&Object>) {
+    let Some(over) = over else { return };
+    let merged = base.get_or_insert_default();
+    for (name, value) in over {
+        merged.insert(name.clone(), value.clone());
+    }
+}
+
+/// The same for sampling settings, which are kept per thinking level (`mergeSamplingParamsByThinkingLevel`).
+fn merge_by_level(base: &mut Option<Object>, over: Option<&Object>) {
+    let Some(over) = over else { return };
+    let merged = base.get_or_insert_default();
+    for (level, params) in over {
+        let mut level_params = merged.get(level).and_then(Value::as_object).cloned();
+        merge(&mut level_params, params.as_object());
+        merged.insert(level.clone(), Value::Object(level_params.unwrap_or_default()));
+    }
+}
+
+/// What `modelOverrides` says about one model (`applyModelOverride`). `inputLimits` is left out: no
+/// request of this app reads it.
+fn apply_override(model: &mut Model, over: &Object) {
+    let number = |name: &str| over.get(name).and_then(Value::as_f64);
+    let object = |name: &str| over.get(name).and_then(Value::as_object);
+    if let Some(name) = text(over, "name") {
+        name.clone_into(&mut model.name);
+    }
+    model.reasoning = over.get("reasoning").and_then(Value::as_bool).unwrap_or(model.reasoning);
+    merge(&mut model.thinking_level_map, object("thinkingLevelMap"));
+    if let Some(kinds) = input_kinds(over) {
+        model.input = kinds;
+    }
+    if let Some(cost) = object("cost") {
+        model.cost = prices(&model.cost, cost);
+    }
+    model.prompt_cache = cache_lifetimes(model.prompt_cache.as_ref(), over);
+    model.context_window = number("contextWindow").unwrap_or(model.context_window);
+    model.max_tokens = number("maxTokens").unwrap_or(model.max_tokens);
+    merge(&mut model.sampling_params, object("samplingParams"));
+    merge_by_level(&mut model.sampling_params_by_thinking_level, object("samplingParamsByThinkingLevel"));
+    merge_compat(&mut model.compat, object("compat"));
 }
 
 /// What the models of one provider in `models.json` take from it.
@@ -134,12 +207,12 @@ struct Defaults<'c> {
 /// One of the `models` of a provider (`modelFromJson`). `earlier` are the ones before it.
 fn model(from: &Defaults<'_>, definition: &Object, earlier: &[Model]) -> Option<Model> {
     let id = text(definition, "id").filter(|id| !id.is_empty())?;
+    let object = |name: &str| definition.get(name).and_then(Value::as_object);
     let own_api = text(definition, "api").or(from.own_api);
     let own_url = text(definition, "baseUrl").or(from.own_url);
     // A provider Pi does not ship has no defaults of its own: a model without an api or address
     // borrows an earlier model's.
     let lender = (!from.built_in).then(|| find_model_defaults(earlier, id, own_api)).flatten();
-    let input = definition.get("input").and_then(Value::as_array);
     let mut model = Model {
         id: id.to_owned(),
         name: text(definition, "name").unwrap_or(id).to_owned(),
@@ -147,22 +220,18 @@ fn model(from: &Defaults<'_>, definition: &Object, earlier: &[Model]) -> Option<
         provider: from.provider_id.to_owned(),
         base_url: own_url.or(lender.map(|lender| &*lender.base_url)).unwrap_or(from.url).to_owned(),
         reasoning: definition.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
-        input: input.map_or_else(
-            || vec!["text".to_owned()],
-            |kinds| kinds.iter().filter_map(|kind| kind.as_str().map(str::to_owned)).collect(),
-        ),
-        cost: definition.get("cost").and_then(Value::as_object).map(numbers).unwrap_or_default(),
-        context_window: definition.get("contextWindow").and_then(Value::as_f64).unwrap_or(32_000.0),
-        max_tokens: definition.get("maxTokens").and_then(Value::as_f64).unwrap_or(4096.0),
+        input: input_kinds(definition).unwrap_or_else(|| vec!["text".to_owned()]),
+        cost: object("cost").map(|cost| prices(&ModelCost::default(), cost)).unwrap_or_default(),
+        context_window: definition.get("contextWindow").and_then(Value::as_f64).unwrap_or(128_000.0),
+        max_tokens: definition.get("maxTokens").and_then(Value::as_f64).unwrap_or(16_384.0),
         compat: from.compat.cloned(),
-        prompt_cache: definition.get("promptCache").and_then(Value::as_object).map(|cache| PromptCacheConfig {
-            short: cache.get("short").and_then(Value::as_f64),
-            long: cache.get("long").and_then(Value::as_f64),
-        }),
-        thinking_level_map: definition.get("thinkingLevelMap").and_then(Value::as_object).cloned(),
+        prompt_cache: cache_lifetimes(None, definition),
+        thinking_level_map: object("thinkingLevelMap").cloned(),
+        sampling_params: object("samplingParams").cloned(),
+        sampling_params_by_thinking_level: object("samplingParamsByThinkingLevel").cloned(),
         ..Model::default()
     };
-    merge_compat(&mut model.compat, definition.get("compat").and_then(Value::as_object));
+    merge_compat(&mut model.compat, object("compat"));
     Some(model)
 }
 
@@ -226,14 +295,12 @@ pub(super) fn apply(providers: &mut Vec<CliRegisteredProvider>, configured: &Obj
         }
         let overrides = settings.get("modelOverrides").and_then(Value::as_object);
         for model in &mut provider.models {
-            let changes = overrides.and_then(|all| all.get(&model.id)).and_then(Value::as_object);
-            merge_compat(&mut model.compat, changes.and_then(|one| one.get("compat")).and_then(Value::as_object));
-            let number = |name: &str| changes.and_then(|one| one.get(name)).and_then(Value::as_f64);
-            if let Some(length) = number("contextWindow") {
-                model.context_window = length;
-                provider.own_lengths.insert(model.id.clone());
+            if let Some(over) = overrides.and_then(|all| all.get(&model.id)).and_then(Value::as_object) {
+                apply_override(model, over);
+                if over.get("contextWindow").and_then(Value::as_f64).is_some() {
+                    provider.own_lengths.insert(model.id.clone());
+                }
             }
-            model.max_tokens = number("maxTokens").unwrap_or(model.max_tokens);
             without_message_threads(model);
         }
     }
@@ -397,6 +464,49 @@ mod tests {
         let own = r#"{"providers":{"anthropic":{"modelOverrides":{"claude-opus-5-5":{"contextWindow":1000000}}}}}"#;
         std::fs::write(dir.path().join("models.json"), own).unwrap();
         assert_eq!(given().context_window, 1_000_000.0);
+    }
+
+    /// The expected values are Pi's (`modelFromJson`, `applyModelOverride`).
+    #[test]
+    fn models_json_may_have_comments_and_overrides_every_field_of_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = EnvSnapshot::from_pairs([("ANTHROPIC_API_KEY".to_owned(), "key".to_owned())]);
+        let own = r#"{ "providers": {
+            // my own server
+            "local": { "baseUrl": "http://127.0.0.1:1/v1", "apiKey": "own", "models": [{ "id": "small" }] },
+            "anthropic": { "modelOverrides": { "claude-opus-5-5": {
+                "name": "Mine", "reasoning": false, "input": ["text"], "cost": { "output": 1.5 },
+                "thinkingLevelMap": { "max": "highest" }, "promptCache": { "long": 60 },
+                "samplingParams": { "top_p": 0.5 }, "samplingParamsByThinkingLevel": { "off": { "top_k": 3 } },
+            } } },
+        } }"#;
+        std::fs::write(dir.path().join("models.json"), own).unwrap();
+        let runtime = CliModelRuntime::open_with_env(dir.path(), env).unwrap();
+        let small = runtime.get_model("local", "small").unwrap().0;
+        assert_eq!((small.context_window, small.max_tokens), (128_000.0, 16_384.0));
+        let before = pinned_models("anthropic").into_iter().find(|model| model.id == "claude-opus-5-5").unwrap();
+        let model = runtime.get_model("anthropic", "claude-opus-5-5").unwrap().0;
+        assert_eq!(
+            (&*model.name, model.reasoning, model.input.iter().any(|kind| kind == "image")),
+            ("Mine", false, false)
+        );
+        assert_eq!((model.cost.input, model.cost.output), (before.cost.input, 1.5));
+        assert_eq!(model.thinking_level_map.unwrap().get("max"), Some(&json!("highest")));
+        let lifetimes = model.prompt_cache.unwrap();
+        assert_eq!((lifetimes.short, lifetimes.long), (before.prompt_cache.unwrap().short, Some(60.0)));
+        assert_eq!(model.sampling_params.map(Value::Object), Some(json!({ "top_p": 0.5 })));
+        assert_eq!(model.sampling_params_by_thinking_level.map(Value::Object), Some(json!({ "off": { "top_k": 3 } })));
+    }
+
+    #[test]
+    fn a_shell_command_as_a_key_is_never_sent_as_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = r#"{"providers":{"local":{"baseUrl":"http://127.0.0.1:1/v1","apiKey":"!pass show key","models":[{"id":"m"}]}}}"#;
+        std::fs::write(dir.path().join("models.json"), own).unwrap();
+        let runtime = CliModelRuntime::open_with_env(dir.path(), EnvSnapshot::default()).unwrap();
+        let refused = runtime.resolve_api_key("local").unwrap_err();
+        assert!(refused.contains("shell command") && !refused.contains("pass show"), "{refused}");
+        assert!(runtime.list_available_providers().is_empty());
     }
 
     fn after_is_from_provider(name: &str) -> bool {

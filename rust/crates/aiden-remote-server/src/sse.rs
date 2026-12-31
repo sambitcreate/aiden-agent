@@ -250,6 +250,10 @@ pub fn open_cursor_sse_demand(
     }
 }
 
+/// How long a server that stops still gives a progress stream: a change that was published right before
+/// waits for its turn (changes are bundled), and the client has to ask for it.
+const LAST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
 enum Step {
     Continue,
     Wait,
@@ -269,16 +273,24 @@ async fn pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state
     let mut heartbeat =
         tokio::time::interval_at(tokio::time::Instant::now() + state.timing.heartbeat, state.timing.heartbeat);
     let outcome = loop {
-        // Stop pulling while the client is blocked; past the drain timeout it is dropped.
-        let permit = tokio::select! {
-            biased;
-            reserved = tokio::time::timeout(state.timing.drain_timeout, sender.reserve()) => match reserved {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) => break Step::Abort,
-                Err(_) => break Step::Abort,
-            },
-            () = state.shutdown.cancelled() => break Step::Abort,
+        // Stop pulling while the client is blocked; past the drain timeout, or once the cursor gave it
+        // up (a phone over its limit), it is dropped.
+        let drained = tokio::time::timeout(state.timing.drain_timeout, sender.reserve());
+        tokio::pin!(drained);
+        let mut may_change = true;
+        let reserved = loop {
+            if cursor.is_closed() {
+                break None;
+            }
+            tokio::select! {
+                biased;
+                reserved = &mut drained => break reserved.ok().and_then(Result::ok),
+                () = state.shutdown.cancelled() => break None,
+                // A stream that is over still has its last frames to send.
+                changed = cursor.changed(), if may_change => may_change = changed,
+            }
         };
+        let Some(permit) = reserved else { break Step::Abort };
         let step = match cursor.pull() {
             Pull::Frames(frames) => {
                 let mut frames = frames.into_iter();
@@ -349,6 +361,8 @@ async fn demand_pump(
         tokio::time::interval_at(tokio::time::Instant::now() + state.timing.heartbeat, state.timing.heartbeat);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut queued = VecDeque::<String>::new();
+    let mut last_frame = None;
+    let mut last_frame_by = || *last_frame.get_or_insert_with(|| tokio::time::Instant::now() + LAST_FRAME_WAIT);
     let outcome = 'outer: loop {
         // Wait until the connection polls for the next frame. While the socket is blocked, do
         // not pull from `cursor` so full-snapshot sources coalesce intermediate updates in place
@@ -363,7 +377,9 @@ async fn demand_pump(
                 biased;
                 () = sender.closed() => break false,
                 demand = demand_rx.recv() => break demand.is_some(),
-                () = state.shutdown.cancelled() => break false,
+                () = state.shutdown.cancelled() => {
+                    break matches!(tokio::time::timeout_at(last_frame_by(), demand_rx.recv()).await, Ok(Some(())));
+                }
                 () = &mut drain_deadline => break false,
                 changed = cursor.changed() => {
                     if !changed || cursor.is_closed() {
@@ -406,7 +422,12 @@ async fn demand_pump(
                         break 'outer Step::Abort;
                     }
                 }
-                () = state.shutdown.cancelled() => break 'outer Step::Abort,
+                () = state.shutdown.cancelled() => {
+                    let changed = tokio::time::timeout_at(last_frame_by(), cursor.changed()).await;
+                    if changed != Ok(true) || cursor.is_closed() {
+                        break 'outer Step::Abort;
+                    }
+                }
                 _ = heartbeat.tick() => {
                     if sender.send(Chunk::Frame(Bytes::from_static(b": heartbeat\n\n"))).await.is_err() {
                         break 'outer Step::Abort;
@@ -552,4 +573,66 @@ pub async fn open_host_feed_sse(
         headers: sse_headers(),
         body: ReplyBody::HostFeed(HostFeedBody { receiver, finished: Some(finished_tx), abort, aborted: false }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use tokio::sync::Notify;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Given {
+        closed: AtomicBool,
+        let_go: AtomicUsize,
+        wake: Notify,
+    }
+
+    /// Always has a frame, until it is given up.
+    struct Busy(Arc<Given>);
+
+    impl SseCursor for Busy {
+        fn pull(&mut self) -> Pull {
+            Pull::Frames(vec!["data: x\n\n".to_owned()])
+        }
+        fn changed(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(async {
+                self.0.wake.notified().await;
+                true
+            })
+        }
+        fn close(&mut self, _finished: bool) {
+            self.0.let_go.fetch_add(1, Ordering::SeqCst);
+        }
+        fn is_closed(&self) -> bool {
+            self.0.closed.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A phone that reads too slowly loses its place when it is over its limit, not after the drain time.
+    #[tokio::test]
+    async fn a_client_that_was_given_up_is_let_go_while_it_still_blocks() {
+        let given = Arc::new(Given::default());
+        let reply = open_cursor_sse_boxed(
+            Box::new(Busy(Arc::clone(&given))),
+            SseTiming::default(),
+            CancellationToken::new(),
+            None,
+            Vec::new(),
+        );
+        let ReplyBody::Sse(_blocked) = reply.body else { panic!("expected ReplyBody::Sse") };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(given.let_go.load(Ordering::SeqCst), 0);
+        given.closed.store(true, Ordering::SeqCst);
+        given.wake.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while given.let_go.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("its place is free");
+    }
 }

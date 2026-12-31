@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use aiden_chat_orchestration::service::{OpenTurnCheckpoint, TurnCheckpoints};
+use aiden_chat_orchestration::service::{OpenTurnCheckpoint, RUN_START_WAIT, RunInputStart, TurnCheckpoints};
 use aiden_chat_orchestration::{ChatRunInputAdmissionResult, RunInputRejectionReason};
 use aiden_generation_core::contracts::CancelOrigin;
 
@@ -82,7 +82,7 @@ impl Starting {
     ) -> tokio::task::JoinHandle<ChatRunInputAdmissionResult> {
         let (service, request) = (self.rig.service.clone(), input(mode, text));
         let sent = tokio::spawn(async move {
-            let _turn = service.wait_for_run_start("s1").await;
+            let _turn = service.wait_for_run_start("s1", RUN_START_WAIT).await;
             service.admit_run_input(request).await.unwrap()
         });
         // Long enough to stand in line.
@@ -146,5 +146,36 @@ async fn a_stop_while_the_files_are_recorded_answers_the_waiting_input_at_once()
     let (_, end) = tokio::time::timeout(SOON, turn.rig.until_end()).await.expect("the turn ends");
     assert!(end.cancelled);
     assert_eq!((turn.saved().len(), turn.wrote.lock().unwrap().len()), (0, 0));
-    assert!(turn.rig.service.wait_for_run_start("s1").await.is_none(), "a run that is over is not waited for");
+    let over = turn.rig.service.wait_for_run_start("s1", RUN_START_WAIT).await;
+    assert!(matches!(over, RunInputStart::Asked(None)), "a run that is over is not waited for");
+}
+
+/// Input that comes when the run has begun, but before the waiting one is saved, does not overtake it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_that_comes_as_the_run_begins_stands_behind_the_waiting_one() {
+    let first = FauxStep::Gated(Arc::new(Notify::new()), text_reply("First."));
+    let turn = starting(vec![first]).await;
+    let service = turn.rig.service.clone();
+    let waiting = tokio::spawn(async move { service.wait_for_run_start("s1", RUN_START_WAIT).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    turn.held.release.notify_one();
+    let RunInputStart::Asked(Some(place)) = tokio::time::timeout(SOON, waiting).await.unwrap().unwrap() else {
+        panic!("the waiting input has its place");
+    };
+    let service = turn.rig.service.clone();
+    let mut later = tokio::spawn(async move { service.wait_for_run_start("s1", RUN_START_WAIT).await });
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut later).await.is_err(), "it waits for its turn");
+    drop(place);
+    let later = tokio::time::timeout(SOON, later).await.unwrap().unwrap();
+    assert!(matches!(later, RunInputStart::Asked(Some(_))));
+}
+
+/// An answer would be kept for the phone's request, and the same words would get it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_takes_too_long_to_start_is_told_apart_from_one_that_is_over() {
+    let mut turn = starting(vec![text("Late.")]).await;
+    let waited = turn.rig.service.wait_for_run_start("s1", Duration::from_millis(60)).await;
+    assert!(matches!(waited, RunInputStart::StillStarting), "{waited:?}");
+    turn.held.release.notify_one();
+    tokio::time::timeout(SOON, turn.rig.until_end()).await.expect("the turn ends");
 }

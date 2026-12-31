@@ -50,6 +50,8 @@ http.workspace = true
 http-body-util.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
+# TCP keepalive of the phones' connections.
+rustix = { workspace = true, features = ["net"] }
 flate2.workspace = true
 # `push`: the one outbound request, to Aiden's push relay.
 ureq.workspace = true

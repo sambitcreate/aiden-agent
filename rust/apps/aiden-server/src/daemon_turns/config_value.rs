@@ -23,13 +23,19 @@ pub(super) fn resolve_config_value(value: &str, env: &EnvSnapshot) -> Option<Str
 /// Only then may the provider's own variable count: its key is not meant for the address in that file.
 ///
 /// # Errors
-/// Names the variable that is not set.
+/// Names the variable that is not set. A key that is a shell command (`!command`) is refused like a
+/// header that is one: aiden serve runs none, and the command itself must not be sent as the key.
 pub(super) fn filled_in_key(
     provider_id: &str,
     configured: Option<&str>,
     env: &EnvSnapshot,
 ) -> Option<Result<String, String>> {
     let configured = configured.map(str::trim).filter(|key| !key.is_empty())?;
+    if configured.starts_with('!') {
+        return Some(Err(format!(
+            "The API key of provider \"{provider_id}\" in models.json is a shell command, which aiden serve doesn't run. Use an environment variable ($NAME)."
+        )));
+    }
     Some(resolve_config_value(configured, env).ok_or_else(|| {
         let missing = missing_variable(configured, env).unwrap_or_default();
         format!("Failed to resolve API key for provider \"{provider_id}\" from environment variable: {missing}")

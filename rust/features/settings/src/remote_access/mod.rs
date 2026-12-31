@@ -188,6 +188,8 @@ pub struct RemoteAccessUi {
     pub setup_error: Option<String>,
     /// What is under way ([`RemoteWork`]); the page starts nothing else meanwhile.
     pub busy: Option<String>,
+    /// A folder that was chosen while the page was busy; it is approved next.
+    pub chosen_root: Option<std::path::PathBuf>,
     /// The page was left while its pairing code was made.
     pub pairing_left: bool,
     pub pairing: Option<RemotePairingBootstrapView>,
@@ -248,6 +250,7 @@ impl Default for RemoteAccessUi {
             setup_review_dialog: DialogState::default(),
             setup_error: None,
             busy: None,
+            chosen_root: None,
             pairing_left: false,
             pairing: None,
             pairing_dialog: DialogState::default(),

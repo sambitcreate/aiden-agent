@@ -9,6 +9,7 @@ use aiden_composer_core::mentions::MentionCandidate;
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_core::Platform;
+use aiden_kernel::composer_keys::ComposerKeys;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
@@ -151,6 +152,10 @@ pub struct FakeComposerHost {
     pub reordered_queued: Vec<(String, isize)>,
     /// Optional "Open folder…" shortcut label (e.g. `⌘⇧O`).
     pub open_folder_shortcut: Option<String>,
+    /// The message box keys (`None`: the defaults).
+    pub keys: Option<ComposerKeys>,
+    /// Key presses offered to the window ([`ComposerHost::window_key`]).
+    pub window_keys: Vec<rune::KeyEvent>,
     /// Recorded queued-message ids sent immediately as Steer guidance.
     pub steered_queued: Vec<String>,
     /// The queued message the editor holds back (`queue.edit` .. `queue.closeEditor`).
@@ -310,6 +315,8 @@ impl Default for FakeComposerHost {
             edited_queued: Vec::new(),
             reordered_queued: Vec::new(),
             open_folder_shortcut: None,
+            keys: None,
+            window_keys: Vec::new(),
             steered_queued: Vec::new(),
             editing_queued: None,
             inspected_paths: Vec::new(),
@@ -611,6 +618,13 @@ impl ComposerHost for FakeComposerHost {
     }
     fn attachment_thumbnail(&self, attachment: &aiden_protocol::Attachment) -> Option<rune::Image> {
         self.thumbnails.get(&attachment.id).cloned()
+    }
+    fn composer_keys(&self) -> ComposerKeys {
+        self.keys.clone().unwrap_or_else(|| ComposerKeys::defaults(self.platform()))
+    }
+    fn window_key(&mut self, ev: &rune::KeyEvent, _tx: &mut Tx) -> bool {
+        self.window_keys.push(ev.clone());
+        true
     }
     fn open_folder_shortcut(&self) -> Option<String> {
         self.open_folder_shortcut.clone()

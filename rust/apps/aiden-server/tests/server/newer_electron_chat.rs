@@ -49,9 +49,12 @@ async fn a_phone_reads_continues_and_forks_it_and_the_chat_file_keeps_everything
     // The phone's own parser refuses a whole chat for an attachment kind it does not know.
     dto::parse_chat_projection(&read).unwrap();
     let shown = messages(&read)[0].get("attachments").and_then(Value::as_array).cloned().unwrap();
-    assert_eq!(shown.iter().map(|a| text(a, "id")).collect::<Vec<_>>(), ["front", "back"]);
+    // The PDF is listed by name (`aiden-remote-chats.ts:593-606`), as a file of a kind that phones know.
+    let shown: Vec<_> = shown.iter().map(|a| ["name", "kind", "mimeType"].map(|key| text(a, key)).join(" ")).collect();
+    assert_eq!(shown[1], "report.pdf text application/pdf", "{shown:?}");
+    assert_eq!(shown.len(), 3, "{shown:?}");
     let sent = aiden_json::to_string(&read);
-    assert!(!sent.contains(CANARY) && !sent.contains("refs/aiden") && !sent.contains("report.pdf"), "{sent}");
+    assert!(!sent.contains(CANARY) && !sent.contains("refs/aiden") && !sent.contains(&STANDARD.encode(PDF)), "{sent}");
 
     let body = json!({"text": "What does it say?"});
     let turn = post(client, &format!("/chats/{CHAT}/turns"), &credential, "turn-newer-key-000001", &body).await;

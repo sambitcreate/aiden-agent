@@ -36,6 +36,7 @@ use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
 use aiden_genui_core::aiden_ui::ChatUiVisualV1;
 use aiden_json::Value as AidenValue;
 use aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService;
+use aiden_tools::bounded_shell::agent_run_command_env;
 use aiden_ui::toast::{ToastId, ToastSpec};
 use rune::{El, Tx, col};
 
@@ -207,7 +208,7 @@ impl DesktopArtifacts {
             notify_ui.wake();
         });
 
-        let env_map: HashMap<String, String> = program_env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        let env_map: HashMap<String, String> = agent_run_command_env(program_env).into_iter().collect();
         let env_fn = Arc::new(move || env_map.clone());
         let mut runner_deps = WorkspaceArtifactRunnerDeps::production(store.clone(), env_fn, Arc::clone(&notify));
         let runner_clock = Arc::clone(&clock);

@@ -123,6 +123,7 @@ impl SettingsUi {
         agents.clear_memory = Default::default();
         agents.refinement_proposal = None;
         agents.reviewing_watchdog_id = None;
+        agents.mid_run_interval_error = None;
         let remote = &mut self.remote;
         remote.setup_review = None;
         remote.setup_review_dialog.open = false;

@@ -70,7 +70,7 @@ fn text_attachment(id: &str, name: &str) -> Attachment {
     }
 }
 
-fn image_attachment(id: &str, name: &str, size: f64) -> Attachment {
+pub fn image_attachment(id: &str, name: &str, size: f64) -> Attachment {
     Attachment {
         id: id.to_owned(),
         name: name.into(),
@@ -147,7 +147,7 @@ fn mounted_established_composer_blocks_attachment_intake_until_failed_send_resto
         let mut accepted_external = false;
         h.update(|host, _| {
             accepted_external =
-                deliver_composer_images(host, &registry, "chat-1", std::slice::from_ref(&extra_image), true);
+                deliver_composer_images(host, &registry, "chat-1", 1, |_| panic!("no image may be read"));
             deliver_draft(
                 host,
                 DraftDelivery::Staged {

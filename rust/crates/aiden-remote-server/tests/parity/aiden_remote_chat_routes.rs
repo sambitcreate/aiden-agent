@@ -5,6 +5,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly")]
 
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aiden_chat_orchestration::service::RunInputStart;
 use aiden_json::{Value, json};
 
 use crate::support::{App, Options};
@@ -81,6 +86,49 @@ async fn stream_inputs_admit_a_steer_and_replay_their_key() {
         .header("idempotency-key", "stream-input-key-04")
         .json(&json!({"mode": "queue", "text": "hello"}));
     assert_eq!(app.send(other).await.status, 404);
+}
+
+/// A phone's input for a run that is still starting: nothing is recorded for its key while the run may
+/// still take the input, and a phone that is removed meanwhile sends nothing.
+#[tokio::test]
+async fn input_for_a_starting_run_can_be_sent_again_and_ends_with_its_device() {
+    let starts = Arc::new(Mutex::new(vec![RunInputStart::Asked(None), RunInputStart::StillStarting]));
+    let app = App::new(Options {
+        capabilities: vec!["chat:read", "chat:write", "server:read"],
+        submit_input: true,
+        extend: Some(Box::new(move |extensions| {
+            extensions.run_input_start = Some(Arc::new(move |_| {
+                let next = starts.lock().unwrap().pop();
+                Box::pin(async move {
+                    match next {
+                        Some(start) => start,
+                        None => std::future::pending().await,
+                    }
+                })
+            }));
+        })),
+        ..Options::default()
+    })
+    .await;
+    let stream_id = app.start_turn("turn-starting-key-01").await;
+    let post = || {
+        App::authed("POST", &format!("/streams/{stream_id}/inputs"))
+            .header("idempotency-key", "stream-starting-key-01")
+            .json(&json!({"mode": "steer", "text": "Also check login"}))
+    };
+    let early = app.send(post()).await;
+    let error = json_body(&early).get("error").cloned().unwrap();
+    assert_eq!((early.status, error.get("retryable")), (429, Some(&Value::Bool(true))));
+    let again = app.send(post()).await;
+    assert_eq!(json_body(&again).get("status").and_then(Value::as_str), Some("admitted"));
+
+    let sent = || app.calls.lock().unwrap().iter().filter(|call| call.starts_with("input:")).count();
+    let before = sent();
+    let (removed, ()) = tokio::join!(app.send(post()), async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        app.devices.blocked.store(true, Ordering::SeqCst);
+    });
+    assert_eq!((removed.status, sent()), (403, before));
 }
 
 /// `GET /chats/{id}/attachments/{id}/content` serves an authenticated image and never text.

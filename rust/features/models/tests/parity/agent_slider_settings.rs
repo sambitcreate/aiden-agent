@@ -13,8 +13,8 @@ use aiden_feature_models::fake::{FakeModelsHost, FakeToast, FakeWrite, SavePlan,
 use aiden_feature_models::host::ModelSelection;
 use aiden_feature_models::slider::THUMB_KEY;
 use aiden_feature_models::slider_settings::{
-    ADD_KEY, ANNOUNCEMENT_KEY, LABEL_SAVE_DELAY_MS, REPLACE_DIALOG_KEY, TEMPLATES_KEY, finish_agent_slider_save,
-    move_key, name_key, page, tick, undo_from_toast,
+    ADD_KEY, ANNOUNCEMENT_KEY, LABEL_SAVE_DELAY_MS, REPLACE_DIALOG_KEY, SAVE_BANNER_KEY, TEMPLATES_KEY,
+    finish_agent_slider_save, move_key, name_key, page, tick, undo_from_toast,
 };
 use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
 use aiden_provider_prefs::types::{ModelInfo, Provider, ProviderModelMetadata};
@@ -511,7 +511,7 @@ fn an_older_save_that_fails_while_a_newer_one_is_queued_neither_reports_nor_undo
     assert_eq!(h.state().slider.as_ref().unwrap().home_stop_id, "fast");
     wait(&mut h, 50);
     assert!(is_home(&h, "Fast"), "the newer edit stays on screen");
-    assert!(!toasted(&h, SAVE_ERROR), "a superseded failure isn't reported");
+    assert!(h.by_key(SAVE_BANNER_KEY).is_none(), "a superseded failure isn't reported");
 }
 
 /// ts: when the newest save fails, the editor reports it and shows what main kept
@@ -529,9 +529,17 @@ fn when_the_newest_save_fails_the_editor_reports_it_and_shows_what_main_kept() {
         finish_agent_slider_save(s, result);
     });
     h.settle();
-    assert!(toasted(&h, SAVE_ERROR));
+    assert!(!toasted(&h, SAVE_ERROR), "the banner reports it, not a toast");
+    assert!(h.by_key(SAVE_BANNER_KEY).is_some());
     assert_eq!(h.state().slider.as_ref().unwrap().home_stop_id, "smart");
     assert!(is_home(&h, "Smart"), "the editor settles on the slider main kept");
+
+    // Retry saves the refused edit; the banner goes.
+    assert!(h.click(&format!("{SAVE_BANNER_KEY}-retry")));
+    h.settle();
+    assert_eq!(h.state().slider.as_ref().unwrap().home_stop_id, "fast");
+    assert!(is_home(&h, "Fast"));
+    assert!(h.by_key(SAVE_BANNER_KEY).is_none());
 }
 
 /// Radix `RadioGroup` (agent-slider-settings.tsx `<RadioGroup aria-label="Home stop">`): Tab

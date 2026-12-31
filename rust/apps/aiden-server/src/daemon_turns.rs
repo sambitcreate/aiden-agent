@@ -60,7 +60,7 @@ use aiden_memory::context::{MEMORY_SYSTEM_PROMPT, format_always_on_memory, forma
 use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_pi_ai::catalog::pi_default_model_for;
 use aiden_pi_ai::env_api_keys::{ambient_sign_in, env_api_key};
-use aiden_pi_ai::provider_env::{ProviderEnv, has_provider_env};
+use aiden_pi_ai::provider_env::{ProviderEnv, has_provider_env, provider_env_of};
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
 use aiden_pi_ai::types::{
     API_ANTHROPIC_MESSAGES, AssistantMessage, CacheRetention, Content, Context, Message, MessageContent, Model,
@@ -99,10 +99,13 @@ pub use crate::generation_watchdog::{
 };
 use crate::provider_sign_in::ServerSignIns;
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
+pub use agent_folder::resolve_cli_agent_dir;
 
 mod account_auth;
 mod advisor;
+mod agent_folder;
 mod bot_turn;
+pub(crate) mod commented_json;
 mod compaction;
 mod config_value;
 mod configured_models;
@@ -144,7 +147,7 @@ use recovery::{NextStep, Recovery, RecoverySettings, model_settings_key};
 use request_headers::{ConfiguredHeaders, ProviderHeaders, RequestHeaders};
 use spilled_output::{TurnSpills, remove_leftovers, temporary_folder};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
-use system_prompt::{chat_prompt, offer_for_access};
+use system_prompt::{OwnPrompt, chat_prompt, offer_for_access, scheduled_prompt};
 use thinking::turn_thinking_level;
 use turn_prompt::{Intake, copied_prompt, project_pdfs, remember_pdf_names, turn_prompt};
 pub use usage::{record_usages, usage_summary, usage_summary_for_range};
@@ -840,15 +843,6 @@ pub fn cli_app_topic_snapshot(agent_dir: &Path, topic: &str) -> Result<Value, St
                 .to_owned(),
         ),
     }
-}
-
-/// Resolves the CLI agent directory, honoring `AIDEN_CODING_AGENT_DIR` over `HOME`.
-pub fn resolve_cli_agent_dir(env: &EnvSnapshot) -> PathBuf {
-    if let Some(dir) = env.get("AIDEN_CODING_AGENT_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    let home = env.get("HOME").filter(|s| !s.is_empty()).unwrap_or(".");
-    PathBuf::from(home).join(".aiden").join("agent")
 }
 
 /// Static CLI version reported by `--version` (matches `packages/cli/package.json`).
@@ -1930,11 +1924,11 @@ pub trait ProviderAuthPort: Send + Sync {
         self.resolve_api_key(provider_id, configured_key).ok().flatten().is_some()
     }
 
-    /// What a request to `provider_id` reads beside its key, such as an AWS profile.
+    /// What a request to `provider_id` over `api` reads beside its key, such as an AWS profile.
     ///
     /// # Errors
     /// The stored credential cannot be read.
-    fn request_env(&self, _provider_id: &str) -> Result<ProviderEnv, String> {
+    fn request_env(&self, _provider_id: &str, _api: &str) -> Result<ProviderEnv, String> {
         Ok(ProviderEnv::default())
     }
 
@@ -2234,13 +2228,14 @@ impl ProviderAuthPort for CliProviderAuth {
         ambient_sign_in(provider_id, &|name| self.env.get(name).map(str::to_owned), &|file| file.exists()).is_some()
     }
 
-    fn request_env(&self, provider_id: &str) -> Result<ProviderEnv, String> {
-        if !has_provider_env(provider_id) {
+    fn request_env(&self, provider_id: &str, api: &str) -> Result<ProviderEnv, String> {
+        let settings_of = provider_env_of(provider_id, api);
+        if !has_provider_env(settings_of) {
             return Ok(ProviderEnv::default());
         }
         let stored = read_auth_credential(&self.agent_dir, provider_id)?;
         let own = stored.as_ref().and_then(|(_, _, credential)| credential.get("env")).and_then(Value::as_object);
-        Ok(ProviderEnv::of(provider_id, own, &|name| self.env.get(name).map(str::to_owned)))
+        Ok(ProviderEnv::of(settings_of, own, &|name| self.env.get(name).map(str::to_owned)))
     }
 
     fn account_auth(&self, provider_id: &str) -> Option<Value> {
@@ -2261,7 +2256,13 @@ impl ProviderAuthPort for CliProviderAuth {
         configured: &ConfiguredHeaders,
     ) -> Result<Vec<(String, String)>, String> {
         let headers = configured.filled_in(&self.env)?;
-        stored_keys::remember_filled_in_headers(&self.agent_dir.join("models.json"), provider_id, configured, &headers);
+        stored_keys::remember_filled_in_headers(
+            &self.agent_dir.join("models.json"),
+            provider_id,
+            configured,
+            &headers,
+            &self.env,
+        );
         Ok(headers)
     }
 }
@@ -2386,7 +2387,7 @@ impl CliModelRuntime {
     pub fn open_with_auth(agent_dir: &Path, auth: Arc<dyn ProviderAuthPort>) -> Result<Self, String> {
         let mut providers = configured_models::builtin(agent_dir);
         let models_path = agent_dir.join("models.json");
-        let models = read_json_optional(&models_path)?;
+        let models = commented_json::read_commented_json(&models_path)?;
         let configured = models.as_ref().and_then(|root| root.get("providers")).and_then(Value::as_object);
         stored_keys::remember_configured_secrets(&models_path, configured);
         if let Some(configured) = configured {
@@ -4904,10 +4905,10 @@ impl DaemonChats {
 
         assert_authority().await?;
 
-        // Build AGENTS.md instructions: global AGENTS.md always included; workspace AGENTS.md included
-        // only when has_workspace_access, and fails closed if symlinked or hard-linked.
+        // AGENTS.md: the global one, and the workspace's only when has_workspace_access; fails closed if
+        // symlinked or hard-linked. A Bot has instructions of its own (daemon-chats.ts, agentsInstructions).
         let mut system_sections: Vec<String> = Vec::new();
-        let global_root = capture_canonical_directory_identity(&self.agent_dir, false).ok();
+        let global_root = capture_canonical_directory_identity(&self.agent_dir, false).ok().filter(|_| !is_bot_chat);
         let workspace_root = pinned_workspace.as_ref().filter(|_| bot_runtime.is_none() && has_workspace_access);
         let mut limited: Vec<AgentsInstructionNotice> = Vec::new();
         for (root, scope) in [
@@ -5078,7 +5079,7 @@ impl DaemonChats {
         // provider's prompt cache holds up to the first difference.
         let coding_access = bot_runtime.is_none().then_some(initial_access);
         let cwd = bot_runtime.is_none().then(|| workspace_root_opt.as_deref().unwrap_or(&self.root));
-        system_sections.insert(0, chat_prompt(coding_access, &model, cwd));
+        system_sections.insert(0, chat_prompt(OwnPrompt::read(&self.agent_dir)?, coding_access, &model, cwd));
         system_sections.extend(memory_writes.is_some().then(|| MEMORY_SYSTEM_PROMPT.to_owned()));
         let mut system_prompt = system_sections.join("\n\n");
         let mut stable_head: Option<String> = None;
@@ -5348,6 +5349,8 @@ impl DaemonChats {
             let signed =
                 account_auth::off_worker(run.cancel.cancelled(), move || account_auth::signed(&signing, unsigned));
             let (mut signed_model, signed_options) = signed.await?.ok_or("Generation cancelled.")?;
+            // Renewing a sign-in can take a while: access taken away meanwhile sends nothing.
+            assert_authority().await?;
             drop(hold);
             without_message_threads(&mut signed_model);
             let mut stream = stream_simple_with_payload(
@@ -6227,7 +6230,7 @@ where
         None => None,
     };
 
-    let mut system_parts = vec!["You are Aiden executing a scheduled task.".to_owned()];
+    let mut system_parts = vec![scheduled_prompt(OwnPrompt::read(agent_dir)?)];
     if let Ok(global_root) = capture_canonical_directory_identity(agent_dir, false)
         && let Some(global_agents) = read_cli_agents_instructions(&global_root)?
         && !global_agents.trim().is_empty()

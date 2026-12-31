@@ -113,6 +113,12 @@ impl Object {
         self.map.retain(|k, v| keep(k, v));
         self.index_keys = self.map.keys().take_while(|k| array_index(k).is_some()).count();
     }
+
+    /// Gives back the room that growing and [`Object::retain`] left unused, in the values too.
+    pub fn shrink_to_fit(&mut self) {
+        self.map.shrink_to_fit();
+        self.map.values_mut().for_each(Value::shrink_to_fit);
+    }
 }
 
 impl<'a> IntoIterator for &'a Object {

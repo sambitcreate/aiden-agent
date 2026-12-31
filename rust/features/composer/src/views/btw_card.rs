@@ -3,8 +3,10 @@
 
 use aiden_extensions::btw_shared::{BTW_QUESTION_CODE_POINTS, BtwEventPayload, BtwEventV1, BtwTerminalStatus};
 use aiden_icons::lucide;
+use aiden_kernel::composer_keys::{ComposerKeyAction, ComposerKeys, ComposerPress, insert_newline};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::field::scrolling_field;
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, LiveRegion, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -133,6 +135,8 @@ pub trait BtwCardHost {
     fn btw_clear(&mut self);
     /// Closes the side-question card.
     fn btw_close(&mut self);
+    /// The keys that send and break the line, as the person set them.
+    fn btw_keys(&self) -> ComposerKeys;
     /// Reports an error toast when a follow-up send is refused.
     fn btw_toast_error(&mut self, message: &str);
 }
@@ -150,6 +154,19 @@ pub fn btw_slash_blocked_reason(
         return Some("Send the first message before asking a side question.");
     }
     None
+}
+
+/// Does what a press means. A side question has one way to send, so both send keys ask it.
+fn run_press(host: &mut dyn BtwCardHost, press: ComposerPress, running: bool) -> bool {
+    match press {
+        ComposerPress::Pass => return false,
+        ComposerPress::Unclaimed | ComposerPress::Repeat => {}
+        ComposerPress::Act(ComposerKeyAction::Submit | ComposerKeyAction::SubmitAlternate) => {
+            submit_followup(host, running);
+        }
+        ComposerPress::Act(ComposerKeyAction::Newline) => insert_newline(host.btw_draft_mut()),
+    }
+    true
 }
 
 fn submit_followup(host: &mut dyn BtwCardHost, running: bool) {
@@ -268,30 +285,23 @@ pub fn btw_card<H: BtwCardHost + 'static>(view: &BtwCardView, draft: &TextEdit, 
         .label("Ask a follow-up side question")
         .placeholder(placeholder, p.text2)
         .color(p.text)
-        .grow(1.0)
-        .min_w(0.0)
         .min_h(28.0)
         .py(4.0)
         .on_edit(|h: &mut H| h.btw_draft_mut())
+        .on_input_key(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            let press = h.btw_keys().press(ev, tx);
+            run_press(h, press, running)
+        })
         .on_submit(move |h: &mut H, _tx: &mut Tx| {
-            if h.btw_draft().is_composing() {
-                return;
-            }
-            submit_followup(h, running);
+            let press = h.btw_keys().plain_return();
+            let _ = run_press(h, press, running);
         })
         .on_key_preview(move |h: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
-            if ev.key == Key::Escape {
+            let close = ev.key == Key::Escape && !h.btw_draft().is_composing();
+            if close {
                 h.btw_close();
-                return true;
             }
-            if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
-                if h.btw_draft().is_composing() {
-                    return true;
-                }
-                submit_followup(h, running);
-                return true;
-            }
-            false
+            close
         });
 
     let send_btn = Button::<H>::new(BTW_SEND_KEY, "Ask follow-up side question")
@@ -318,7 +328,7 @@ pub fn btw_card<H: BtwCardHost + 'static>(view: &BtwCardView, draft: &TextEdit, 
                 .fill(p.input)
                 .px(12.0)
                 .py(8.0)
-                .child(input)
+                .child(scrolling_field("btw-card-input-scroll", input).max_h(96.0).grow(1.0).min_w(0.0))
                 .child(send_btn),
         )
         .child(

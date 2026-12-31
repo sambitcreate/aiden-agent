@@ -244,10 +244,6 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                             Some(Some(ws_path.as_path())),
                             task.script.as_deref(),
                         )?;
-                        let mut env_map = BTreeMap::new();
-                        for (k, v) in self.env.iter() {
-                            env_map.insert(k.to_owned(), v.to_owned());
-                        }
                         let res = run_bound_scheduled_script(
                             task.script_binding.as_ref(),
                             BoundScriptRunOptions {
@@ -256,7 +252,8 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                                 output_limit: None,
                                 cancel: Some(cancel_rx),
                                 group_probe: None,
-                                env: env_map,
+                                // It gets this process's own, prepared by the runner.
+                                env: BTreeMap::new(),
                             },
                             None::<fn() -> std::future::Ready<()>>,
                         )

@@ -253,16 +253,23 @@ impl GenerationService {
         }
     }
 
-    /// The line of the input that waits for `stream_id` to begin. None when the run takes input,
-    /// is being stopped or is over.
+    /// The line of the input for `stream_id`. None when the run is being stopped or is over.
     pub(super) fn input_line(&self, stream_id: &str) -> Option<Arc<tokio::sync::Mutex<()>>> {
         // Starting turns first: one on its way to `live` is in both, never in neither.
         if let Some(entry) = lock(&self.0.starting).get(stream_id).filter(|entry| entry.is_preparing()) {
             return (!entry.is_stopped()).then(|| entry.input_order.clone());
         }
         let live = lock(&self.0.live).get(stream_id)?.clone();
-        let waits = !live.harness.has_begun() && lock(&live.cancellation).is_none();
-        waits.then(|| live.input_order.clone())
+        lock(&live.cancellation).is_none().then(|| live.input_order.clone())
+    }
+
+    /// Whether `stream_id` will take input but does not yet.
+    pub(super) fn is_run_starting(&self, stream_id: &str) -> bool {
+        if let Some(entry) = lock(&self.0.starting).get(stream_id).filter(|entry| entry.is_preparing()) {
+            return !entry.is_stopped();
+        }
+        let live = lock(&self.0.live).get(stream_id).cloned();
+        live.is_some_and(|live| !live.harness.has_begun() && lock(&live.cancellation).is_none())
     }
 
     /// Turns being prepared, as `(stream_id, chat_id, owner)`.

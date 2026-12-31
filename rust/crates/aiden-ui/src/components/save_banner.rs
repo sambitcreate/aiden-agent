@@ -22,10 +22,19 @@ pub struct SaveBanner<'a> {
     pub retrying: bool,
     /// Space under the banner.
     pub mb: f32,
+    /// What the Dismiss button is called (`dismissLabel`).
+    pub dismiss_label: &'a str,
 }
+
+/// `dismissLabel`'s default.
+pub const DISMISS_LABEL: &str = "Dismiss";
 
 /// `<SettingsSaveBanner />`: a soft red `Callout` (`role="alert"`) with the alert glyph, title and
 /// detail, then Retry and Dismiss. The controls are `<key>-retry` and `<key>-dismiss`.
+///
+/// It stays pinned at the top of its scroll container (`sticky top-0`) on an opaque strip, so a
+/// failure further down a tall page stays in view. Make it a direct child of the page's column: it
+/// sticks only while its parent is in view.
 pub fn settings_save_banner<S: 'static>(
     key: &str,
     banner: &SaveBanner<'_>,
@@ -47,7 +56,7 @@ pub fn settings_save_banner<S: 'static>(
         );
     }
     actions = actions.child(
-        Button::new(format!("{key}-dismiss"), "Dismiss")
+        Button::new(format!("{key}-dismiss"), banner.dismiss_label)
             .variant(Variant::Transparent)
             .size(Size::Small)
             .icon(&lucide::X)
@@ -61,7 +70,7 @@ pub fn settings_save_banner<S: 'static>(
         .gap(2.0)
         .child(text(banner.title.to_owned()).font(t.small_strong).color(status.ink).wrap())
         .child(text(banner.error.to_owned()).font(t.small).color(status.ink).wrap());
-    row()
+    let callout = row()
         .key(key.to_owned())
         .role("alert")
         .w_full()
@@ -69,7 +78,6 @@ pub fn settings_save_banner<S: 'static>(
         .justify_between()
         .gap(12.0)
         .padding(12.0)
-        .mb(banner.mb)
         .radius(RADII.card)
         .fill(status.surface)
         .child(
@@ -81,5 +89,15 @@ pub fn settings_save_banner<S: 'static>(
                 .child(icon(&lucide::CIRCLE_ALERT, 16.0).color(status.ink).mt(2.0).a11y_hidden())
                 .child(copy),
         )
-        .child(actions)
+        .child(actions);
+    // `sticky top-0 z-20 -mt-2 bg-background pt-2 pb-2`.
+    col()
+        .key(format!("{key}-pin"))
+        .w_full()
+        .mt(-8.0)
+        .mb(banner.mb)
+        .py(8.0)
+        .fill(p.window_base)
+        .sticky_top(0.0)
+        .child(callout)
 }

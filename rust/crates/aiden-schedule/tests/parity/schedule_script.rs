@@ -12,7 +12,7 @@ use std::time::Duration;
 use aiden_schedule::script::{
     BoundScriptRunOptions, ProcessGroupProbe, ScriptLookupInput, assert_scheduled_script_binding,
     bind_scheduled_script, list_scheduled_scripts, resolve_scheduled_script, run_bound_scheduled_script,
-    run_scheduled_script,
+    run_scheduled_script, script_environment,
 };
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -460,7 +460,7 @@ async fn scripts_run_without_aidens_own_credentials_and_with_agent_path() {
     let script = files.root.path().join("env.sh");
     std::fs::write(
         &script,
-        "#!/bin/bash\nprintf \"%s|%s|%s\" \"${AIDEN_TELEGRAM_BOT_TOKEN-unset}\" \"${NPM_TOKEN-unset}\" \"$PATH\"",
+        "#!/bin/bash\nprintf \"%s|%s|%s|%s\" \"${AIDEN_TELEGRAM_BOT_TOKEN-unset}\" \"${NPM_TOKEN-unset}\" \"$PATH\" \"$TERM $PAGER\"",
     )
     .unwrap();
     let mut opts = BoundScriptRunOptions::new(files.root.path());
@@ -469,8 +469,30 @@ async fn scripts_run_without_aidens_own_credentials_and_with_agent_path() {
     let parts: Vec<&str> = res.stdout.split('|').collect();
     assert_eq!(parts[0], "unset");
     assert_eq!(parts[1], "tooling-token");
+    assert_eq!(parts[3], "dumb cat");
     #[cfg(target_os = "macos")]
     {
         assert!(parts[2].split(':').any(|p| p == "/opt/homebrew/bin"));
     }
+}
+
+/// rust: a script starts without a terminal's settings and Aiden's credentials in any spelling, and
+/// what the schedule sets for it wins (`{ ...agentShellCommandEnvironment(), ...options.env }`).
+#[test]
+fn a_script_gets_the_non_interactive_defaults_under_what_the_schedule_sets() {
+    let of = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+    };
+    let process = of(&[
+        ("TERM", "xterm-256color"),
+        ("PAGER", "less"),
+        ("aiden_custom_token", "secret"),
+        ("AIDEN_CONFIG_DIR", "/tmp/aiden"),
+        ("GH_TOKEN", "theirs"),
+    ]);
+    let env = script_environment(process, &of(&[("PAGER", "more"), ("AIDEN_CHECK_RUNS", "2")]));
+    let value = |name: &str| env.get(name).map(String::as_str);
+    assert_eq!([value("TERM"), value("PAGER"), value("GIT_TERMINAL_PROMPT")], [Some("dumb"), Some("more"), Some("0")]);
+    assert_eq!([value("aiden_custom_token"), value("GH_TOKEN")], [None, Some("theirs")]);
+    assert_eq!([value("AIDEN_CONFIG_DIR"), value("AIDEN_CHECK_RUNS")], [Some("/tmp/aiden"), Some("2")]);
 }

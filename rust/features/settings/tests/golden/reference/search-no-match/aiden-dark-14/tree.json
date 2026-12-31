@@ -38,7 +38,7 @@
               "states": [],
               "children": [
                 {
-                  "role": "searchbox",
+                  "role": "combobox",
                   "name": "Search settings",
                   "states": [
                     "focused"
@@ -85,12 +85,6 @@
               "name": "Settings",
               "states": [],
               "children": [
-                {
-                  "role": "listbox",
-                  "name": "Settings search results",
-                  "states": [],
-                  "children": []
-                },
                 {
                   "role": "paragraph",
                   "name": "",
@@ -544,12 +538,12 @@
                       ]
                     },
                     {
-                      "role": "group",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "DisclosureTriangle",
+                          "role": "button",
                           "name": "Diagnostics 0 B across 0 files · Crash capture off",
                           "states": [],
                           "children": [

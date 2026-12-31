@@ -18,6 +18,7 @@ use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuest
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
 use aiden_json::{Object, Value};
+use aiden_kernel::composer_keys::ComposerKeys;
 use aiden_shell_core::quick_chat::{
     BlurHideInput, NextModeInput, QuickChatExpandRequest, QuickChatOpenSource, QuickChatWindowMode, RectBounds,
     compute_quick_chat_initial_bounds_with_stage, compute_quick_chat_transition_bounds_with_stage,
@@ -78,6 +79,8 @@ pub struct QuickChatSnapshot {
     pub models: Arc<QuickChatModels>,
     /// The effective `agentSlider.previous` / `agentSlider.next` accelerators.
     pub slider_shortcuts: [Option<String>; 2],
+    /// The message box keys, as saved in the main window.
+    pub composer_keys: ComposerKeys,
     pub workspaces: Vec<QuickChatWorkspace>,
     pub look: Option<(Pal, Type, Motion)>,
     /// The appearance behind `look`, for the conversation's Markdown.
@@ -370,6 +373,7 @@ impl QuickChatBridge {
             providers,
             models,
             slider_shortcuts,
+            composer_keys,
             workspaces,
             look,
             pointer_cursors,
@@ -390,6 +394,7 @@ impl QuickChatBridge {
                 || g.snapshot.providers != providers
                 || (!Arc::ptr_eq(&g.snapshot.models, &models) && g.snapshot.models != models)
                 || g.snapshot.slider_shortcuts != slider_shortcuts
+                || g.snapshot.composer_keys != composer_keys
                 || g.snapshot.workspaces != workspaces
                 || g.snapshot.live_turns != live_turns
                 || g.snapshot.turn_errors != turn_errors
@@ -415,6 +420,7 @@ impl QuickChatBridge {
                 g.snapshot.providers = providers;
                 g.snapshot.models = models;
                 g.snapshot.slider_shortcuts = slider_shortcuts;
+                g.snapshot.composer_keys = composer_keys;
                 g.snapshot.workspaces = workspaces;
                 g.snapshot.look = look;
                 g.snapshot.pointer_cursors = pointer_cursors;
@@ -1284,6 +1290,7 @@ pub fn sync_main_bridge(s: &mut App) {
             s.bindings().get(aiden_keymap::CommandId::AgentSliderPrevious).map(str::to_owned),
             s.bindings().get(aiden_keymap::CommandId::AgentSliderNext).map(str::to_owned),
         ],
+        composer_keys: s.composer_keys_now(),
         workspaces: s.qc_workspaces(),
         look: Some(s.qc_look()),
         appearance: Some(appearance.unwrap_or_else(|| Arc::new(s.applied.clone()))),

@@ -28,7 +28,7 @@ fn save_page_with(app: &AppHarness, title: &str, refresh: serde_json::Value) -> 
         "fallbackText": compiled.fallback_text,
     });
     let held = |file: &str| format!("while [ -e {file} ]; do sleep 0.05; done");
-    let source = format!("echo $$ >> reads; {}; cat pulls.json", held("hold-source"));
+    let source = format!("echo $$ >> reads; echo $TERM $PAGER > source-env; {}; cat pulls.json", held("hold-source"));
     let action = format!("echo $$ >> runs; {}; echo Merged it all", held("hold-action"));
     let content = WorkspaceArtifactContent {
         title: title.to_owned(),
@@ -69,7 +69,12 @@ fn launch() -> (AppHarness, String, String) {
 /// [`launch`], the first page with this `refresh`.
 fn launch_with(refresh: serde_json::Value) -> (AppHarness, String, String) {
     let mut app = AppHarness::launch(
-        Options::default().with_workspace("Demo").with_workspace_permission("ask").with_env("AIDEN_ANALYTICS", "0"),
+        Options::default()
+            .with_workspace("Demo")
+            .with_workspace_permission("ask")
+            .with_env("AIDEN_ANALYTICS", "0")
+            .with_person_env("PATH", "/usr/bin:/bin")
+            .with_person_env("PAGER", "less"),
     );
     app.resize((1700.0, 900.0));
     app.finish_lm_studio_onboarding();
@@ -121,6 +126,8 @@ fn the_window_answers_while_a_page_reads_its_data() {
         assert!(!app.has_text("Pull 7"));
         std::fs::remove_file(&hold).unwrap();
         app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+        // `env: agentShellCommandEnvironment` (main/services/workspace-artifacts/main.ts:85)
+        assert_eq!(lines(&app, "source-env"), ["dumb cat"]);
 
         // Read again by hand, and answered once another page is open: nothing on it changes.
         std::fs::write(&hold, "").unwrap();

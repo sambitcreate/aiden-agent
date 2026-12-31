@@ -409,9 +409,11 @@ fn commit_workspace_name(s: &mut dyn WorkspaceSettingsHost) {
 
 /// Renders the full body of the Workspace settings dialog (`WorkspaceSettingsBody`):
 /// vertical tablist (General, Skills, Connectors) on the left and the selected tabpanel on the right.
+/// `save_banner` says which change of any tab was not saved.
 pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
     host: &H,
     approval_fields: Option<El>,
+    save_banner: Option<El>,
     viewport_h: f32,
     look: &Look,
 ) -> El {
@@ -496,6 +498,7 @@ pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
         .min_h(0.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .pr(4.0)
+        .children(save_banner.map(|banner| banner.fill(look.p.popover)))
         .child(panel_content);
 
     row()

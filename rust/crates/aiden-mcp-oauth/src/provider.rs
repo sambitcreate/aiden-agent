@@ -21,14 +21,15 @@ use url::Url;
 use crate::client::{
     CodeExchangeRequest, DiscoveryOptions, ExplainedMcpOAuthFailure, FailureKind, McpOAuthClientMetadata,
     McpOAuthFailure, Pkce, discover_mcp_oauth, exchange_code, explain_mcp_oauth_failure, is_loopback_oauth_host,
-    refresh_tokens, register_client,
+    refresh_tokens, register_client, select_resource,
 };
+use crate::hook::SignInChallenge;
 use crate::http::HttpClient;
 use crate::identity::{McpOAuthClientIdentity, mcp_oauth_binding_for_server, mcp_oauth_client_identity};
 use crate::loopback::{
     LoopbackCallback, McpOAuthCallbackPage, McpOAuthLoopback, McpOAuthLoopbackOptions, start_mcp_oauth_loopback,
 };
-use crate::metadata::AuthorizationServerMetadata;
+use crate::metadata::{AuthorizationServerMetadata, DiscoveryState};
 use crate::operation::{McpOAuthGeneration, McpOAuthOperation, McpOAuthOperationGate};
 pub use crate::renewals::RefreshLocks;
 use crate::session::{
@@ -104,8 +105,8 @@ impl McpOAuthStatusSink for NoopStatusSink {
 pub enum ProbeOutcome {
     /// The connection worked.
     Authorized,
-    /// The server wants a browser sign-in (a 401 challenge).
-    SignInRequired,
+    /// The server wants a browser sign-in (a 401 challenge), and what it says about it.
+    SignInRequired(SignInChallenge),
     /// The server refused the credentials.
     Rejected(String),
     /// The server could not be reached or answered with a server error.
@@ -134,7 +135,7 @@ pub struct NoConnectionPorts;
 
 impl McpOAuthConnectionPorts for NoConnectionPorts {
     fn probe(&self, _server: &McpServer) -> ProbeOutcome {
-        ProbeOutcome::SignInRequired
+        ProbeOutcome::SignInRequired(SignInChallenge::default())
     }
 
     fn verify(&self, _server: &McpServer, _tokens: &OAuthTokens) -> ProbeOutcome {
@@ -585,14 +586,24 @@ impl McpOAuthProvider {
     }
 
     /// `saveDiscoveryState`.
-    pub fn save_discovery_state(&self, state: &crate::metadata::DiscoveryState) -> Result<(), String> {
+    pub fn save_discovery_state(&self, state: &DiscoveryState) -> Result<(), String> {
         self.assert_can_mutate()?;
         self.authorization.lock().unwrap_or_else(PoisonError::into_inner).save_discovery(state)
     }
 
     /// `discoveryState`: every flow starts here; a background connection without tokens stops
     /// before any discovery request.
-    pub fn discovery_state(&self) -> Result<Option<crate::metadata::DiscoveryState>, BackgroundAuthError> {
+    pub fn discovery_state(&self) -> Result<Option<DiscoveryState>, BackgroundAuthError> {
+        self.discovery_state_from(None)
+    }
+
+    /// [`Self::discovery_state`] after a 401 that named `resource_metadata_url` as the place of the
+    /// protected-resource metadata. An earlier discovery that found no such document is made again
+    /// there (not in main, which keeps the authorization server it guessed).
+    fn discovery_state_from(
+        &self,
+        resource_metadata_url: Option<&str>,
+    ) -> Result<Option<DiscoveryState>, BackgroundAuthError> {
         self.assert_can_mutate().map_err(BackgroundAuthError::Other)?;
         self.flow_read_tokens.store(false, Ordering::SeqCst);
         if self.mode == McpOAuthProviderMode::Background
@@ -601,21 +612,20 @@ impl McpOAuthProvider {
             return Err(self.sign_in_required(None));
         }
         let existing = self.authorization.lock().unwrap_or_else(PoisonError::into_inner).discovery_state();
-        if let Some(existing) = existing {
+        let Some(server) = &self.server else { return Ok(existing) };
+        let Some(url) = &server.url else { return Ok(existing) };
+        let metadata_url = mcp_oauth_metadata_url_for_server(server).map_err(BackgroundAuthError::Other)?;
+        if let Some(existing) = existing
+            && (metadata_url.is_some() || !existing.missed(resource_metadata_url))
+        {
             return Ok(Some(existing));
         }
-        let Some(server) = &self.server else { return Ok(None) };
-        let Some(url) = &server.url else { return Ok(None) };
-        let metadata_url = match mcp_oauth_metadata_url_for_server(server) {
-            Ok(metadata_url) => metadata_url,
-            Err(error) => return Err(BackgroundAuthError::Other(error)),
-        };
         let is_current = || self.mutation_is_current();
         let options = DiscoveryOptions {
             service_url: url,
             service_headers: server.headers.clone(),
             metadata_url,
-            resource_metadata_url: None,
+            resource_metadata_url: resource_metadata_url.map(str::to_owned),
             timeout: Duration::from_secs(30),
             is_current: Some(&is_current),
         };
@@ -726,14 +736,19 @@ impl McpOAuthProvider {
         let observed = self.last_tokens.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let refresh = self.runtime.refresh_locks.clone();
         let server_id = self.server_id.clone();
-        refresh.with(&server_id, || self.refresh_locked(observed.as_ref(), true))
+        refresh.with(&server_id, || self.refresh_locked(observed.as_ref(), None, true))
     }
 
     /// `adaptRemoteOAuthProvider`'s `refresh(staleToken)`: replace `stale`, the access token that
     /// expired or was rejected. Under the grant's refresh lock: when another client already saved
     /// a different token while this one waited, that token is used and nothing is refreshed;
-    /// otherwise the refresh runs (`authorizeMcp`).
-    pub fn refresh_stale(&self, stale: Option<&str>) -> Result<(), BackgroundAuthError> {
+    /// otherwise the refresh runs (`authorizeMcp`). `resource_metadata_url` is the place the server's
+    /// refusal named.
+    pub fn refresh_stale(
+        &self,
+        stale: Option<&str>,
+        resource_metadata_url: Option<&str>,
+    ) -> Result<(), BackgroundAuthError> {
         let refresh = self.runtime.refresh_locks.clone();
         let server_id = self.server_id.clone();
         refresh.with(&server_id, || {
@@ -741,7 +756,7 @@ impl McpOAuthProvider {
             if current.is_some() && current.as_deref() != stale {
                 return Ok(());
             }
-            self.refresh_locked(None, true).map(|_| ())
+            self.refresh_locked(None, resource_metadata_url, true).map(|_| ())
         })
     }
 
@@ -750,12 +765,13 @@ impl McpOAuthProvider {
     /// provider presented (another client may have rotated them meanwhile), and the flow runs once
     /// more: with the rotated tokens when there are some, otherwise it needs a sign-in.
     pub fn authorize_mcp(&self) -> Result<OAuthTokens, BackgroundAuthError> {
-        self.refresh_locked(None, true)
+        self.refresh_locked(None, None, true)
     }
 
     fn refresh_locked(
         &self,
         observed: Option<&ObservedTokens>,
+        resource_metadata_url: Option<&str>,
         rerun_on_invalid_grant: bool,
     ) -> Result<OAuthTokens, BackgroundAuthError> {
         let session = self.bound_session().map_err(BackgroundAuthError::Other)?;
@@ -771,11 +787,9 @@ impl McpOAuthProvider {
         let Some(refresh_token) = stored.refresh_token.clone() else {
             return Err(self.sign_in_required(Some(&ObservedTokens::of(&stored, session.grant_id.as_deref()))));
         };
-        let discovery = match self.discovery_state() {
-            Ok(Some(discovery)) => discovery,
-            Ok(None) => return Err(BackgroundAuthError::Other("OAuth discovery is unavailable.".to_owned())),
-            Err(error) => return Err(error),
-        };
+        let discovery = self
+            .discovery_state_from(resource_metadata_url)?
+            .ok_or_else(|| BackgroundAuthError::Other("OAuth discovery is unavailable.".to_owned()))?;
         let metadata =
             discovery.authorization_server().map_err(|error| BackgroundAuthError::Other(error.message().to_owned()))?;
         // A metadata-document client stores no registration: the document URL is the client id.
@@ -788,7 +802,9 @@ impl McpOAuthProvider {
                 }
             },
         };
-        let resource = self.server.as_ref().and_then(|server| server.url.clone()).unwrap_or_default();
+        let service_url = self.server.as_ref().and_then(|server| server.url.as_deref()).unwrap_or_default();
+        let resource = select_resource(service_url, discovery.resource_metadata.as_ref())
+            .map_err(|error| BackgroundAuthError::Other(error.message().to_owned()))?;
         // Held until the tokens are saved.
         let Some(_on_its_way) = self.runtime.refresh_locks.renewals.begin() else {
             return Err(BackgroundAuthError::Other("Aiden is quitting.".to_owned()));
@@ -799,7 +815,7 @@ impl McpOAuthProvider {
             &client,
             &metadata.token_endpoint_auth_methods(),
             &refresh_token,
-            Some(&resource),
+            resource.as_deref(),
             Duration::from_secs(30),
         )
         .map_err(|failure| failure.from_guessed_address(discovery.is_guessed()));
@@ -843,7 +859,7 @@ impl McpOAuthProvider {
                 }
                 // Pi's `authorizeMcp`: after `invalid_grant` the flow runs once more (`runFlow`).
                 if rerun_on_invalid_grant && failure.code() == Some("invalid_grant") {
-                    return self.refresh_locked(None, false);
+                    return self.refresh_locked(None, resource_metadata_url, false);
                 }
                 return Err(self.sign_in_required(None));
             }
@@ -1249,21 +1265,24 @@ pub fn authorize_mcp_server(
         };
         let mut provider = sign_in(McpOAuthProviderMode::Interactive, &redirect_uri);
         // 1. Probe without tokens: a 401 starts discovery, registration and the browser.
-        match runtime.connection.probe(server) {
-            ProbeOutcome::SignInRequired | ProbeOutcome::Authorized => {}
+        let challenge = match runtime.connection.probe(server) {
+            ProbeOutcome::SignInRequired(challenge) => challenge,
+            ProbeOutcome::Authorized => SignInChallenge::default(),
             ProbeOutcome::Rejected(message) | ProbeOutcome::Unavailable(message) => {
                 return Err(McpOAuthFailure::plain(message));
             }
-        }
+        };
         if let Some(reason) = operation.signal.reason() {
             return Err(cancellation(Some(reason)));
         }
         // 2. Discovery, client identity, PKCE and the browser.
         let discovery = provider
-            .discovery_state()
+            .discovery_state_from(challenge.resource_metadata_url.as_deref())
             .map_err(|error| McpOAuthFailure::plain(error.to_string()))?
             .ok_or_else(|| McpOAuthFailure::plain("OAuth discovery is unavailable."))?;
         let metadata = discovery.authorization_server()?;
+        let resource = select_resource(&service_url, discovery.resource_metadata.as_ref())?;
+        let wanted = challenge.wanted_scope(discovery.resource_metadata.as_ref());
         let client = match identity.clone() {
             McpOAuthClientIdentity::PreRegistered { client_id, client_secret } => {
                 provider.configured_client(&client_id, client_secret.as_deref()).map_err(McpOAuthFailure::plain)?
@@ -1285,6 +1304,7 @@ pub fn authorize_mcp_server(
                                 &*runtime.http,
                                 &endpoint,
                                 &provider.client_metadata(),
+                                wanted.as_deref(),
                                 Duration::from_secs(30),
                             )
                         };
@@ -1314,14 +1334,8 @@ pub fn authorize_mcp_server(
             Some(&service_url),
             transaction.lock().unwrap_or_else(PoisonError::into_inner).read().granted_scope.as_deref(),
         );
-        // The protected resource's `scopes_supported` are requested too (pi's default), so a
-        // re-authorization never narrows the grant the server advertises.
-        let advertised = discovery
-            .resource_metadata
-            .as_ref()
-            .and_then(|metadata| metadata.scopes_supported.as_ref())
-            .map(|scopes| scopes.join(" "));
-        let merged = crate::session::mcp_scope_tokens(&[granted.as_deref(), advertised.as_deref()]);
+        // Granted scopes are asked for again, so a re-authorization never narrows the grant.
+        let merged = crate::session::mcp_scope_tokens(&[granted.as_deref(), wanted.as_deref()]);
         let scope = (!merged.is_empty()).then(|| merged.join(" "));
         let state = flow.lock().unwrap_or_else(PoisonError::into_inner).state.clone();
         let authorization_url = crate::client::authorization_request_url(
@@ -1331,7 +1345,7 @@ pub fn authorize_mcp_server(
             &state,
             &pkce.challenge,
             scope.as_deref(),
-            &service_url,
+            resource.as_deref(),
         )?;
         provider
             .redirect_to_authorization(&authorization_url)
@@ -1362,7 +1376,7 @@ pub fn authorize_mcp_server(
                 code: &exchange.authorization_code,
                 redirect_uri: &redirect_uri,
                 verifier: &verifier,
-                resource: &service_url,
+                resource: resource.as_deref(),
             },
             Duration::from_secs(30),
         )?;
@@ -1388,7 +1402,7 @@ pub fn authorize_mcp_server(
             Arc::new(sign_in(McpOAuthProviderMode::Verify, &redirect_uri)),
         ) {
             ProbeOutcome::Authorized => {}
-            ProbeOutcome::SignInRequired | ProbeOutcome::Rejected(_) => {
+            ProbeOutcome::SignInRequired(_) | ProbeOutcome::Rejected(_) => {
                 return Err(McpOAuthFailure::plain(McpOAuthVerificationRejectedError.to_string()));
             }
             ProbeOutcome::Unavailable(message) => {

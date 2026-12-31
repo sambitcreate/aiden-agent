@@ -26,7 +26,8 @@ use aiden_analytics::report::set_analytics_reporter;
 use aiden_analytics::sanitize::{ErrorInput, SanitizedException, is_system_error_code, sanitize_exception};
 use aiden_analytics::time::calendar_day;
 use aiden_analytics::transport::{
-    LogTransport, PostError, PostHogPoster, PostHogTransport, PostSignal, ServiceTransport, UreqPoster,
+    FETCH_RETRY_DELAY, LogTransport, PostError, PostHogPoster, PostHogTransport, PostSignal, ServiceTransport,
+    UreqPoster,
 };
 use aiden_core::{Clock as _, EnvSnapshot, IdSource, RandomIds, SystemClock, spawn_lock::SpawnLocked as _};
 use aiden_json::{Object, Value};
@@ -595,8 +596,7 @@ pub fn server_transport_factory(context: &ServerAnalyticsContext) -> Option<Serv
         return Some(Arc::new(move |allow_send| {
             let inner: Arc<dyn PostHogPoster> = poster_override.clone().unwrap_or_else(|| Arc::new(UreqPoster::new()));
             let gated = Arc::new(GatedPoster { agent_dir: agent_dir.clone(), allow_send, inner });
-            let posthog =
-                Arc::new(PostHogTransport::with_poster(api_key, gated, Duration::from_millis(10), Box::new(|_| {})));
+            let posthog = Arc::new(PostHogTransport::with_poster(api_key, gated, FETCH_RETRY_DELAY, Box::new(|_| {})));
             Ok(Arc::new(CappedShutdownTransport { inner: posthog }))
         }));
     }

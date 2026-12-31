@@ -1,11 +1,11 @@
 {
   "pictures": {
     "aiden-dark-14": {
-      "react": "d5384a21c69d1139",
+      "react": "67214a083ea261f3",
       "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of icons, the switch, the pictured banner's app mark and card corners differs by a pixel, and the ground of the pictured banner by one shade. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-light-14": {
-      "react": "1349af6d3a5af574",
+      "react": "c0f4770b80acf33e",
       "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of icons, the switch, the pictured banner's app mark and card corners differs by a pixel, and the ground of the pictured banner by one shade. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     }
   }

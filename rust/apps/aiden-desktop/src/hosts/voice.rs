@@ -914,6 +914,7 @@ pub fn voice_speech_page(s: &App, section: SettingsSection, look: &Look) -> rune
             &s.voice_ui.tts,
             |app: &mut App| &mut app.voice_ui.tts,
             crate::tts::handle_settings_action,
+            save_banner_over(s, "tts", vec![crate::tts::SAVES], BANNER_MARGIN, crate::tts::retry_saves, look),
             &look.m,
             &look.p,
             &look.t,

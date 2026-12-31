@@ -16,10 +16,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::lan_addresses::system_lookup;
 use crate::transport::{
-    MAX_ERROR_BYTES, PeerIdentityErrorSource, PeerTransportError, PeerTransportErrorCode, build_webpki_verifier,
-    connect_tcp, header_lookup, is_rustls_identity_error, parse_peer_error_envelope, peer_request_url,
-    peer_spki_fingerprint, peer_status_error, read_bounded_body, read_http_head, resolve_socket_addrs,
-    run_with_timeout_and_cancel, tls_connect_error,
+    BodyReadError, MAX_ERROR_BYTES, PeerIdentityErrorSource, PeerTransportError, PeerTransportErrorCode,
+    build_webpki_verifier, connect_tcp, header_lookup, is_rustls_identity_error, parse_peer_error_envelope,
+    peer_request_url, peer_spki_fingerprint, peer_status_error, read_bounded_body, read_http_head,
+    resolve_socket_addrs, run_with_timeout_and_cancel, tls_connect_error,
 };
 
 const MAX_BODY_BYTES: usize = 262_144;
@@ -346,18 +346,21 @@ impl PeerBootstrapClient for PeerBootstrapTransport {
         let content_length = header_lookup(&resp_headers, "content-length").and_then(|v| v.parse::<usize>().ok());
         let limit = if success { MAX_BODY_BYTES } else { MAX_ERROR_BYTES };
         let raw =
-            read_bounded_body(&mut reader, chunked, content_length, limit, timeout, &cancel).await.map_err(|_| {
-                if success {
-                    PeerTransportError::new(
+            read_bounded_body(&mut reader, chunked, content_length, limit, timeout, &cancel).await.map_err(|err| {
+                match err {
+                    // The answer was cut or stalled: nothing is known about it, and a poll asks again.
+                    BodyReadError::Timeout | BodyReadError::Cancelled | BodyReadError::Io => {
+                        PeerTransportError::new(PeerTransportErrorCode::Unavailable, None, None, None, None, None)
+                    }
+                    BodyReadError::TooLarge | BodyReadError::Malformed if success => PeerTransportError::new(
                         PeerTransportErrorCode::InvalidResponse,
                         Some(status),
                         None,
                         None,
                         None,
                         None,
-                    )
-                } else {
-                    peer_status_error(status, None)
+                    ),
+                    BodyReadError::TooLarge | BodyReadError::Malformed => peer_status_error(status, None),
                 }
             })?;
         let text = String::from_utf8(raw).map_err(|_| {

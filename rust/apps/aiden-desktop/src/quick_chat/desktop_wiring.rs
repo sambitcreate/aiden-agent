@@ -164,6 +164,10 @@ impl QuickChatHost for App {
         kit(self)
     }
 
+    fn qc_composer_keys(&self) -> aiden_kernel::composer_keys::ComposerKeys {
+        self.composer_keys_now()
+    }
+
     fn qc_set_mode(&mut self, mode: QuickChatWindowMode) {
         let decision = resolve_next_quick_chat_mode(NextModeInput {
             current_mode: self.quick_chat.window_mode,
