@@ -9,6 +9,8 @@
 mod accessibility;
 #[path = "account/cloud_providers.rs"]
 mod account_cloud_providers;
+#[path = "account/legacy_keys.rs"]
+mod account_legacy_keys;
 #[path = "account/sign_in.rs"]
 mod account_sign_in;
 #[path = "account/spending.rs"]

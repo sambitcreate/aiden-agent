@@ -26,9 +26,9 @@ use crate::provider::{
     onboarding_builtin_provider_setup_label,
 };
 use crate::view::{
-    CHECK_SERVER_BUTTON_KEY, GOOGLE_ACCESS_DIALOG_KEY, GOOGLE_REPAIR_KEY, GOOGLE_SCOPE_ERROR_KEY, GOOGLE_SCOPE_KEY,
-    HOSTED_API_KEY_INPUT_KEY, INLINE_AUTH_INPUT_KEY, INLINE_AUTH_SUBMIT_KEY, MORE_PROVIDERS_KEY, OTHER_KEY,
-    PROVIDER_SEARCH_KEY, SERVER_URL_INPUT_KEY, TTS_PRIVACY_KEY, VALIDATE_KEY_BUTTON_KEY, copy, step_heading,
+    CHATGPT_SIGN_IN_KEY, CHECK_SERVER_BUTTON_KEY, GOOGLE_ACCESS_DIALOG_KEY, GOOGLE_REPAIR_KEY, GOOGLE_SCOPE_ERROR_KEY,
+    GOOGLE_SCOPE_KEY, HOSTED_API_KEY_INPUT_KEY, INLINE_AUTH_INPUT_KEY, INLINE_AUTH_SUBMIT_KEY, MORE_PROVIDERS_KEY,
+    OTHER_KEY, PROVIDER_SEARCH_KEY, SERVER_URL_INPUT_KEY, TTS_PRIVACY_KEY, VALIDATE_KEY_BUTTON_KEY, copy, step_heading,
 };
 
 fn provider_search_access<H: OnboardingHost>(host: &mut H) -> &mut rune::TextEdit {
@@ -433,6 +433,39 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
     body
 }
 
+/// What an OpenAI sign-in shares, beside the button that starts it (`OnboardingOpenAiLogin`). It stays
+/// while a sign-in runs; the button waits while one starts, while the step saves, and as long as OpenAI
+/// has no account to sign in to.
+fn openai_sign_in_row<H: OnboardingHost + 'static>(
+    openai: Option<&Provider>,
+    ui: &crate::host::OnboardingUi,
+    viewport_w: f32,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let method = openai
+        .and_then(|openai| interactive_auth_methods(openai).into_iter().find(|method| method.method_type == "oauth"));
+    let starting = ui.inline_auth.as_ref().is_some_and(|auth| auth.provider_id == "openai" && auth.starting);
+    let blocked = ui.saving || starting || method.is_none();
+    let words = text(copy::OPENAI_SIGN_IN_DISCLOSURE).font(t.small).color(p.text2).wrap();
+    let button = Button::new(CHATGPT_SIGN_IN_KEY, copy::OPENAI_SIGN_IN)
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .disabled(blocked)
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            if let Some(method) = &method {
+                machine::start_builtin_auth(s, "openai", &method.method_type, &method.label, tx);
+            }
+        })
+        .build(p, t);
+    // `max-[520px]:flex-col`
+    if viewport_w <= 520.0 {
+        col().w_full().items_start().gap(12.0).child(words.w_full()).child(button)
+    } else {
+        row().w_full().items_center().gap(12.0).child(words.min_w(0.0).grow(1.0)).child(button)
+    }
+}
+
 fn inline_builtin_auth_body<H: OnboardingHost + 'static>(host: &H, provider: &Provider, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.onboarding_ui();
@@ -687,41 +720,22 @@ pub(crate) fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) 
 
             // Group 1 — Sign in (ChatGPT + Google Antigravity)
             let chatgpt_selected = ui.provider_choice == Some(OnboardingProviderChoice::OpenAiSignIn);
-            let chatgpt_ready = machine::chatgpt_ready_provider(host).is_some();
-            let chatgpt_body = if chatgpt_selected {
-                let mut inner = col().w_full().gap(8.0);
+            let chatgpt_connection = machine::chatgpt_ready_provider(host);
+            let chatgpt_ready = chatgpt_connection.is_some();
+            let chatgpt_body = chatgpt_selected.then(|| {
+                let mut inner = col().w_full().gap(10.0);
+                if let Some((_, model)) = &chatgpt_connection {
+                    inner = inner.child(green_status_banner(format!("Connected and ready ({model})."), p, t));
+                }
+                inner = inner.child(openai_sign_in_row::<H>(openai_builtin, ui, viewport_w, look));
+                if let Some(auth) = ui.inline_auth.as_ref().filter(|a| a.provider_id == "openai") {
+                    inner = inner.child(render_active_inline_auth::<H>(auth, ui, look));
+                }
                 if let Some(codex_card) = host.onboarding_codex_card() {
                     inner = inner.child(codex_card(host, look));
                 }
-                if let Some(auth) = ui.inline_auth.as_ref().filter(|a| a.provider_id == "openai") {
-                    inner = inner.child(render_active_inline_auth::<H>(auth, ui, look));
-                } else if let Some(openai) = openai_builtin {
-                    let oauth_methods: Vec<_> =
-                        interactive_auth_methods(openai).into_iter().filter(|m| m.method_type == "oauth").collect();
-                    if !oauth_methods.is_empty() {
-                        let mut row_el = row().w_full().flex_wrap().gap(8.0);
-                        for method in oauth_methods {
-                            let pid = openai.id.clone();
-                            let mtype = method.method_type.clone();
-                            let mlabel = method.label.clone();
-                            row_el = row_el.child(
-                                Button::new(format!("onboarding-chatgpt-method-{mtype}"), method.label)
-                                    .variant(Variant::Muted)
-                                    .size(Size::Small)
-                                    .disabled(ui.saving)
-                                    .on_press(move |s: &mut H, tx: &mut Tx| {
-                                        machine::start_builtin_auth(s, &pid, &mtype, &mlabel, tx);
-                                    })
-                                    .build(p, t),
-                            );
-                        }
-                        inner = inner.child(row_el);
-                    }
-                }
-                Some(inner)
-            } else {
-                None
-            };
+                inner
+            });
 
             let mut sign_in = vec![provider_choice_card(
                 "onboarding-choice-chatgpt".to_owned(),

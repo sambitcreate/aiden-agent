@@ -189,7 +189,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-provider-prefs/tests/parity/pi_provider_display.rs"
+      "rust/crates/aiden-provider-prefs/tests/parity/pi_provider_display.rs",
+      "rust/features/onboarding/tests/parity/pi_provider_display.rs"
     ],
     "portedAgainst": {
       "commit": "c99113fb02",
@@ -211,11 +212,6 @@
         "coveredBy": [
           "aiden_provider_prefs::parity::pi_provider_display::keeps_the_selected_pi_providers_first_in_product_order_and_puts_every_other_provider_under_more"
         ]
-      },
-      {
-        "title": "ChatGPT onboarding resumes current OpenAI without reconnecting or switching to legacy, and respects hidden models",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
       }
     ]
   },

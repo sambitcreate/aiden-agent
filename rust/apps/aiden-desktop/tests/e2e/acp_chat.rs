@@ -237,6 +237,17 @@ fn antigravity_chat_streams_asks_for_approval_and_stops_through_the_acp_harness(
         "the ACP session runs in the chat's workspace folder"
     );
 
+    //    What Aiden notes after the person's message comes with it: the message stays the input, and no
+    //    summary of earlier messages is announced (`acp/prompt.test.ts`).
+    app.send("/visualize the weekly total");
+    app.wait_until("the prompt with its note", |_| logged(&log, "prompt").len() == 2);
+    let noted = logged(&log, "prompt").remove(1);
+    let texts: Vec<&str> =
+        noted.get("texts").and_then(|t| t.as_array()).into_iter().flatten().filter_map(|t| t.as_str()).collect();
+    assert_eq!(noted.get("contextText"), Some(&serde_json::Value::Null), "{noted}");
+    assert!(texts.len() == 2 && texts[0].contains("the weekly total") && texts[1].contains("/visualize"), "{noted}");
+    app.wait_until("the noted turn ends", |a| a.state().turns.live.is_empty());
+
     //    An agent draws inline visuals through Aiden's own tools (`acp/generative-ui-bridge.test.ts`).
     app.send("bridge-draw:Harness revenue");
     app.wait_for_reply("drawn");
