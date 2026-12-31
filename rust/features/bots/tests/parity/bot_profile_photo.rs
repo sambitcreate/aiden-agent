@@ -47,9 +47,9 @@ fn existing_photo() -> BotRendererCanonicalPhoto {
     }
 }
 
-struct TestHost {
+pub(super) struct TestHost {
     ui: BotPhotoUi,
-    bot: Option<BotDefinition>,
+    pub(super) bot: Option<BotDefinition>,
     store: BotPhotoStore,
     set_calls: Vec<(String, BotAvatarUploadRequest)>,
     remove_calls: Vec<String>,
@@ -61,7 +61,7 @@ struct TestHost {
 }
 
 impl TestHost {
-    fn new(initial: Option<BotRendererCanonicalPhoto>) -> Self {
+    pub(super) fn new(initial: Option<BotRendererCanonicalPhoto>) -> Self {
         let mut store = BotPhotoStore::new();
         if let Some(photo) = initial {
             store.seed("bot-1", photo);
@@ -155,7 +155,7 @@ fn panel_view(state: &TestHost, _cx: &mut Cx<TestHost>) -> El {
     bot_profile_photo_panel(state, &look())
 }
 
-fn mount(host: TestHost) -> Harness<TestHost> {
+pub(super) fn mount(host: TestHost) -> Harness<TestHost> {
     let mut h = Harness::mount(host, panel_view, VIEWPORT, false);
     h.settle();
     h
@@ -185,14 +185,14 @@ fn avatar_src(h: &Harness<TestHost>) -> Option<String> {
     marker.0.clone()
 }
 
-fn click_role(h: &mut Harness<TestHost>, role: &str, name: &str) {
+pub(super) fn click_role(h: &mut Harness<TestHost>, role: &str, name: &str) {
     let node = h.by_role(role, name).unwrap_or_else(|| panic!("missing {role} {name:?}"));
     h.click_node(&node);
     h.settle();
 }
 
 /// Opens the look popover at the top of the Bot's settings and returns its photo buttons.
-fn open_photo_menu(h: &mut Harness<TestHost>) -> Vec<String> {
+pub(super) fn open_photo_menu(h: &mut Harness<TestHost>) -> Vec<String> {
     click_role(h, "button", "Change Planner’s look");
     let popover = h.by_role("dialog", "Planner’s look").expect("look popover");
     subtree_elements(h, &popover)

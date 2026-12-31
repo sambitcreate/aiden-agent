@@ -12,7 +12,6 @@ pub(in crate::bots) fn handle_routine_editor_change(app: &mut App, change: Routi
             RoutineEditorChange::Prompt(value) => draft.prompt = value,
             RoutineEditorChange::Time(value) => draft.time = value,
             RoutineEditorChange::Date(value) => draft.date = value,
-            RoutineEditorChange::Timezone(value) => draft.timezone = value,
             RoutineEditorChange::MonthDay(value) => draft.month_day = value,
             RoutineEditorChange::ApprovedReads(value) => draft.approved_reads = value,
             RoutineEditorChange::Kind(kind) => {

@@ -4,8 +4,10 @@ use std::rc::Rc;
 
 use aiden_feature_bots_pages::event_routines::{
     BotEventRoutineAction, BotEventRoutineTrigger, BotEventRoutineView, BotWatchSource, BotWatchStatus,
-    EventRoutineDraft, EventRoutineKind, WatchLineTone, bot_event_routines_view, bot_watch_status_line,
+    EventRoutineDraft, EventRoutineEditorEdits, EventRoutineKind, EventRoutineLink, EventRoutinesHandlers,
+    EventRoutinesProps, WatchLineTone, bot_event_routines_view, bot_watch_status_line,
 };
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use rune::{Cx, El};
 
 use super::{all_text, has_role_name, kit, mount_with, states};
@@ -15,22 +17,32 @@ const NOW: i64 = 1_793_188_800_000;
 struct State {
     routines: Vec<BotEventRoutineView>,
     draft: Option<EventRoutineDraft>,
-    shown_link: Option<Option<String>>,
+    edits: EventRoutineEditorEdits,
+    select: PanelSelect,
+    shown_link: Option<EventRoutineLink>,
     webhook_link: Option<String>,
     created: Vec<BotEventRoutineTrigger>,
     updated: Vec<(BotEventRoutineTrigger, bool, Option<BotEventRoutineTrigger>)>,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
-    let (p, t, _) = kit();
-    let link_ref = s.shown_link.as_ref().map(|o| o.as_deref());
-    bot_event_routines_view(
-        "Scout",
-        &s.routines,
-        s.draft.as_ref(),
-        link_ref,
-        NOW,
-        Rc::new(|st: &mut State, action: BotEventRoutineAction| match action {
+    let (p, t, m) = kit();
+    let props = EventRoutinesProps {
+        bot_name: "Scout",
+        routines: &s.routines,
+        draft: s.draft.as_ref(),
+        link: s.shown_link.as_ref(),
+        saving: false,
+        now: NOW,
+        platform: Some("darwin"),
+        edits: (&s.edits, |st: &mut State| &mut st.edits),
+        select: (&s.select, |st: &mut State| &mut st.select),
+    };
+    let handlers = EventRoutinesHandlers {
+        on_change: Rc::new(|_, _| {}),
+        on_copy_link: Rc::new(|_, _| {}),
+        on_model: Rc::new(|_, _| {}),
+        on_action: Rc::new(|st: &mut State, action: BotEventRoutineAction| match action {
             BotEventRoutineAction::OpenAdd => st.draft = Some(EventRoutineDraft::default()),
             BotEventRoutineAction::OpenEdit(id) => {
                 if let Some(r) = st.routines.iter().find(|r| r.id == id) {
@@ -47,8 +59,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     r.enabled = enabled;
                 }
             }
-            BotEventRoutineAction::RotateLink(_) => {
-                st.shown_link = Some(Some("http://mac.local:4567/hooks/bot-routines/new".to_owned()));
+            BotEventRoutineAction::RotateLink(routine_id) => {
+                let url = Some("http://mac.local:4567/hooks/bot-routines/new".to_owned());
+                st.shown_link = Some(EventRoutineLink { routine_id, url });
             }
             BotEventRoutineAction::Submit => {
                 let Some(d) = st.draft.take() else { return };
@@ -79,7 +92,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     let watch = matches!(trigger, BotEventRoutineTrigger::Watch { .. }).then(BotWatchStatus::default);
                     let id = format!("r{}", st.routines.len() + 1);
                     st.routines.push(BotEventRoutineView {
-                        id,
+                        id: id.clone(),
                         bot_id: "bot-a".to_owned(),
                         name: d.name,
                         prompt: d.prompt,
@@ -88,20 +101,23 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                         watch,
                     });
                     if is_webhook {
-                        st.shown_link = Some(st.webhook_link.clone());
+                        st.shown_link = Some(EventRoutineLink { routine_id: id, url: st.webhook_link.clone() });
                     }
                 }
             }
+            BotEventRoutineAction::CancelEditor => st.draft = None,
+            BotEventRoutineAction::Remove(id) => st.routines.retain(|routine| routine.id != id),
         }),
-        &p,
-        &t,
-    )
+    };
+    bot_event_routines_view(&props, &handlers, PanelLook { m: &m, p: &p, t: &t })
 }
 
 fn empty_state(link: Option<&str>) -> State {
     State {
         routines: Vec::new(),
         draft: None,
+        edits: EventRoutineEditorEdits::default(),
+        select: PanelSelect::default(),
         shown_link: None,
         webhook_link: link.map(str::to_owned),
         created: Vec::new(),
@@ -125,7 +141,10 @@ fn choosing_a_folder_saves_a_file_change_trigger_and_lists_it_with_its_label() {
     h.click("er-submit");
     h.settle();
     assert!(all_text(&h).contains("When files change in Inbox"));
-    assert_eq!(h.state().created, vec![BotEventRoutineTrigger::FileChange { folder: "Inbox".to_owned() }]);
+    assert_eq!(
+        h.state().created,
+        vec![BotEventRoutineTrigger::FileChange { folder: "Inbox".to_owned(), pattern: None }]
+    );
 }
 
 /// ts: a link routine shows its link once, with Copy; without Aiden On The Go it says how to turn it on

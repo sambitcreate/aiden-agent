@@ -2,14 +2,17 @@
 
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::ActionCallback;
 use aiden_feature_bots_pages::memory_page::{
-    BotMemoryAction, BotMemoryEdit, BotMemoryEntry, BotMemoryPageState, BotMemoryStoreView, BotMemoryTarget,
-    BotMemoryView, MemoryEditDialog, PendingMemoryDelete, bot_memory_page, memory_edit_error_message,
+    BotMemoryAction, BotMemoryEdit, BotMemoryEntry, BotMemoryPageState, BotMemoryProps, BotMemoryStoreView,
+    BotMemoryTarget, BotMemoryView, MemoryEditDialog, MemoryPageEdits, PendingMemoryDelete, bot_memory_dialog,
+    bot_memory_page, memory_edit_error_message,
 };
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use aiden_ui::toast::ToastId;
 use rune::{Cx, El};
 
-use super::{all_text, has_role_name, kit, mount_with};
+use super::{Harness, all_text, field, has_role_name, kit, mount_with};
 
 fn make_store(entries: Vec<BotMemoryEntry>, limit_chars: usize) -> BotMemoryStoreView {
     let used_chars: usize = entries.iter().map(|e| e.text.len()).sum();
@@ -40,7 +43,11 @@ fn meals_entry() -> BotMemoryEntry {
 
 struct State {
     page: BotMemoryPageState,
+    edit: MemoryPageEdits,
+    menu: PanelSelect,
     host_view: BotMemoryView,
+    loading: bool,
+    failed: bool,
     edits: Vec<BotMemoryEdit>,
     block_password: bool,
     /// How many deletes offered Undo.
@@ -48,9 +55,9 @@ struct State {
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
-    let (p, t, _) = kit();
-    bot_memory_page(
-        &s.page,
+    let (p, t, m) = kit();
+    let look = PanelLook { m: &m, p: &p, t: &t };
+    let on_action: ActionCallback<State, BotMemoryAction> =
         Rc::new(|st: &mut State, action: BotMemoryAction| match action {
             BotMemoryAction::OpenEdit { target, entry } => {
                 st.page.edit_dialog =
@@ -70,7 +77,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 st.edits.push(edit);
                 if st.block_password && d.draft.contains("password") {
                     if let Some(dlg) = st.page.edit_dialog.as_mut() {
-                        dlg.error = Some(memory_edit_error_message("blocked").to_owned());
+                        dlg.error = Some(memory_edit_error_message("blocked", "About you", None));
                     }
                     return;
                 }
@@ -81,7 +88,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 if !list.iter().any(|e| e.id == d.entry_id) {
                     st.page.view = st.host_view.clone();
                     if let Some(dlg) = st.page.edit_dialog.as_mut() {
-                        dlg.error = Some(memory_edit_error_message("entry_not_found").to_owned());
+                        dlg.error = Some(memory_edit_error_message("entry_not_found", "About you", None));
                     }
                     return;
                 }
@@ -115,10 +122,28 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 st.host_view = make_view(vec![], vec![], true);
                 st.page.view = st.host_view.clone();
             }
-        }),
-        &p,
-        &t,
-    )
+            BotMemoryAction::Reload => {}
+        });
+    let page = bot_memory_page(
+        &BotMemoryProps {
+            state: &s.page,
+            loading: s.loading,
+            failed: s.failed,
+            select: (&s.menu, |st: &mut State| &mut st.menu),
+            on_action: &on_action,
+        },
+        look,
+    );
+    let edits = (&s.edit, (|st: &mut State| &mut st.edit) as fn(&mut State) -> &mut MemoryPageEdits);
+    rune::el().child(page).children(bot_memory_dialog(&s.page, edits, false, (1200.0, 800.0), &on_action, look))
+}
+
+/// Opens a memory's "…" menu and chooses from it (`bot-memory-page.tsx:201-222`).
+fn choose(h: &mut Harness<State>, entry: &str, choice: &str) {
+    h.click(&format!("mem-more-{entry}"));
+    h.settle();
+    h.click(&format!("mem-more-{entry}-list-{choice}"));
+    h.settle();
 }
 
 fn make_state(v: BotMemoryView) -> State {
@@ -130,6 +155,10 @@ fn make_state(v: BotMemoryView) -> State {
             ..Default::default()
         },
         host_view: v,
+        edit: MemoryPageEdits::default(),
+        menu: PanelSelect::default(),
+        loading: false,
+        failed: false,
         edits: Vec::new(),
         block_password: false,
         offers: 0,
@@ -143,11 +172,13 @@ fn the_bots_settings_show_how_much_it_remembers_and_memory_opens_the_panels_memo
     let st = make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true));
     assert_eq!(st.page.settings_summary(), "3 things");
     let h = mount_with(st, view);
-    let txt = all_text(&h);
     assert!(has_role_name(&h, "list", "About you"));
     assert!(has_role_name(&h, "list", "Planner’s notes"));
-    assert!(txt.contains("56 of 1,375 characters"), "got: {txt}");
-    assert!(txt.contains("46 of 2,200 characters"), "got: {txt}");
+    // The meter says it to a screen reader; the page shows the share (`bot-memory-page.tsx:87-113`).
+    assert_eq!(field(&h, "meter-user", "value").as_deref(), Some("56 of 1,375 characters"));
+    assert_eq!(field(&h, "meter-notes", "value").as_deref(), Some("46 of 2,200 characters"));
+    let shown = all_text(&h);
+    assert!(shown.contains("4% full") && shown.contains("2% full"), "got: {shown}");
 }
 
 /// ts: an empty memory invites the person to share something and offers nothing to erase
@@ -164,8 +195,7 @@ fn an_edit_main_refuses_explains_why_in_the_dialog_a_valid_edit_saves_and_shows_
     let mut st = make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true));
     st.block_password = true;
     let mut h = mount_with(st, view);
-    h.click("mem-edit-u-short");
-    h.settle();
+    choose(&mut h, "u-short", "edit");
     assert!(all_text(&h).contains("22 / 500"));
 
     h.update(|s, _| s.page.edit_dialog.as_mut().unwrap().draft = "My password is hunter2".to_owned());
@@ -196,8 +226,7 @@ fn an_edit_main_refuses_explains_why_in_the_dialog_a_valid_edit_saves_and_shows_
 #[test]
 fn an_edit_to_a_memory_that_changed_elsewhere_says_so_and_shows_the_fresh_list() {
     let mut h = mount_with(make_state(make_view(vec![short_entry()], vec![], true)), view);
-    h.click("mem-edit-u-short");
-    h.settle();
+    choose(&mut h, "u-short", "edit");
     h.update(|s, _| {
         s.host_view = make_view(
             vec![BotMemoryEntry { id: "u-new".to_owned(), text: "Prefers very short answers.".to_owned() }],
@@ -217,8 +246,7 @@ fn an_edit_to_a_memory_that_changed_elsewhere_says_so_and_shows_the_fresh_list()
 #[test]
 fn delete_hides_a_memory_at_once_undo_brings_it_back_untouched_and_a_kept_delete_is_sent_on_leaving() {
     let mut h = mount_with(make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true)), view);
-    h.click("mem-del-u-kids");
-    h.settle();
+    choose(&mut h, "u-kids", "delete");
     assert!(!all_text(&h).contains("Has two kids"));
 
     // Undo on the toast.
@@ -227,8 +255,7 @@ fn delete_hides_a_memory_at_once_undo_brings_it_back_untouched_and_a_kept_delete
     assert!(all_text(&h).contains("Has two kids"));
     assert!(h.state().edits.is_empty());
 
-    h.click("mem-del-u-kids");
-    h.settle();
+    choose(&mut h, "u-kids", "delete");
     assert!(!all_text(&h).contains("Has two kids"));
     assert!(h.state().edits.is_empty());
 
@@ -243,10 +270,8 @@ fn delete_hides_a_memory_at_once_undo_brings_it_back_untouched_and_a_kept_delete
 #[test]
 fn each_deleted_memory_waits_for_its_own_undo() {
     let mut h = mount_with(make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true)), view);
-    h.click("mem-del-u-kids");
-    h.settle();
-    h.click("mem-del-u-short");
-    h.settle();
+    choose(&mut h, "u-kids", "delete");
+    choose(&mut h, "u-short", "delete");
     assert!(!all_text(&h).contains("Has two kids") && !all_text(&h).contains("Prefers short"));
     let sent = super::edit(&mut h, |s| s.page.take_due_deletes(|toast| toast == ToastId(1)));
     let removed = BotMemoryEdit::Remove { target: BotMemoryTarget::User, entry_id: "u-kids".to_owned() };
@@ -308,4 +333,32 @@ fn a_pushed_memory_change_with_a_new_revision_refreshes_the_page_this_bots_same_
     assert!(!st.page.should_reload_on_push("bot-1", &v.revision));
     let next = make_view(vec![short_entry(), kids_entry()], vec![], true);
     assert!(st.page.should_reload_on_push("bot-1", &next.revision));
+}
+
+/// rust-only: `bot-memory-page.tsx:418-435`: a memory that is being read, or could not be, is never
+/// shown as an empty one.
+#[test]
+fn memory_that_was_not_read_is_not_an_empty_memory() {
+    let mut st = make_state(make_view(vec![], vec![], true));
+    st.loading = true;
+    let mut h = mount_with(st, view);
+    assert!(has_role_name(&h, "status", "Loading memory"));
+    assert!(!all_text(&h).contains("Nothing yet"));
+    h.update(|s, _| (s.loading, s.failed) = (false, true));
+    h.settle();
+    assert!(all_text(&h).contains("Aiden couldn’t load Planner’s memory."));
+    assert!(has_role_name(&h, "button", "Try again"));
+    assert!(!all_text(&h).contains("Nothing yet"));
+}
+
+/// rust-only: `bot-memory-page.tsx:262`: Save waits for a change; the count is of what is typed.
+#[test]
+fn an_unchanged_memory_cannot_be_saved() {
+    let mut h = mount_with(make_state(make_view(vec![short_entry()], vec![], true)), view);
+    choose(&mut h, "u-short", "edit");
+    assert!(super::states(&h, "button", "Save").iter().any(|state| state == "disabled"));
+    h.update(|s, _| s.page.edit_dialog.as_mut().unwrap().draft = "Prefers short answers!".to_owned());
+    h.settle();
+    assert!(!super::states(&h, "button", "Save").iter().any(|state| state == "disabled"));
+    assert!(memory_edit_error_message("over_budget", "About you", None).contains("“About you” too long"));
 }

@@ -142,7 +142,8 @@ pub(crate) fn scheduled_view_look(app: &App, p: aiden_ui::Pal, t: aiden_ui::Type
 
 /// Where a page's own header starts and ends as the window's top bar (`ScrollArea title`): after
 /// the collapsed sidebar's buttons and before the window's.
-fn page_header_pads(app: &App) -> (f32, f32) {
+/// Where a page's title and its actions stand in the header band, beside the window's own buttons.
+pub(crate) fn page_header_pads(app: &App) -> (f32, f32) {
     use aiden_shell::host::ShellUiAccess as _;
     let ui = app.ui();
     let right = aiden_shell::look::window_controls_inset(ui.window_chrome, ui.window_full_screen);

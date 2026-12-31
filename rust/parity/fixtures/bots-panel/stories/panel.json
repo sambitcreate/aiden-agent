@@ -1,0 +1,951 @@
+{
+ "about": "Planner's chat with the Bot panel, for every story of this shard.",
+ "now": 1797240600000,
+ "seededUuids": true,
+ "localStorage": {
+  "aiden-agent.bot-panel.open": "true",
+  "aiden-agent.bot-panel.tab": "activity"
+ },
+ "channels": {
+  "providers:list": [
+   {
+    "id": "custom:lmstudio",
+    "kind": "openai",
+    "label": "LM Studio (local)",
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "deployment": "local",
+    "models": [
+     "aiden-e2e-vision"
+    ],
+    "defaultModel": "aiden-e2e-vision",
+    "needsKey": false,
+    "hasKey": false
+   }
+  ],
+  "providers:refreshIfStale": {
+   "providers": [
+    {
+     "id": "custom:lmstudio",
+     "kind": "openai",
+     "label": "LM Studio (local)",
+     "baseUrl": "http://127.0.0.1:1234/v1",
+     "deployment": "local",
+     "models": [
+      "aiden-e2e-vision"
+     ],
+     "defaultModel": "aiden-e2e-vision",
+     "needsKey": false,
+     "hasKey": false
+    }
+   ],
+   "errors": []
+  },
+  "workspaces:list": [
+   {
+    "id": "aiden-e2e-workspace",
+    "name": "Aiden E2E workspace",
+    "folderPath": "/Users/me/Aiden",
+    "permission": "ask",
+    "createdAt": 1,
+    "updatedAt": 1
+   }
+  ],
+  "workspaces:gitInfo": {
+   "isRepo": true,
+   "branch": "main",
+   "detached": false
+  },
+  "profile:get": {
+   "name": "E2E Local User"
+  },
+  "settings:get": {
+   "sidebar": {
+    "view": "projects"
+   },
+   "botMessagingEnabled": true,
+   "spendingLimits": {
+    "botMonthUsd": 20
+   }
+  },
+  "app:getInfo": {
+   "name": "Aiden Agent",
+   "version": "0.0.0-reference",
+   "environment": "reference",
+   "capabilities": {
+    "platform": "darwin",
+    "subagents": true,
+    "bots": true,
+    "appUpdates": false,
+    "appUpdateNeedsPassword": false,
+    "computerUse": true,
+    "botComputers": true,
+    "hooks": true,
+    "mcpServer": true,
+    "childChats": true,
+    "dockIcon": true,
+    "badgeCount": true,
+    "accessibilityPaste": true,
+    "dictationHoldToTalk": true,
+    "dictationHoldSetup": false,
+    "dictationHoldTrigger": null,
+    "linuxPaste": false,
+    "nativeShare": true,
+    "macAppConnectors": true,
+    "appleFoundationModels": true,
+    "geminiLive": true,
+    "devices": true,
+    "createImages": false,
+    "designMode": false,
+    "designLive": false
+   }
+  },
+  "bots:list": [
+   {
+    "id": "bot-planner",
+    "revision": "r1",
+    "name": "Planner",
+    "description": "Plans meals",
+    "instructions": "Plan meals for the week.\nKeep it simple.",
+    "avatar": {
+     "version": 1,
+     "color": "lilac",
+     "shape": "wisp"
+    },
+    "createdAt": 1794648600000,
+    "updatedAt": 1797154200000
+   },
+   {
+    "id": "bot-inbox",
+    "revision": "r1",
+    "name": "Inbox Helper",
+    "description": "Email",
+    "instructions": "Sort my email.",
+    "avatar": {
+     "version": 1,
+     "color": "lilac",
+     "shape": "wisp"
+    },
+    "createdAt": 1794648600000,
+    "updatedAt": 1797154200000
+   }
+  ],
+  "bots:get": {
+   "$byArg": {
+    "bot-planner": {
+     "id": "bot-planner",
+     "revision": "r1",
+     "name": "Planner",
+     "description": "Plans meals",
+     "instructions": "Plan meals for the week.\nKeep it simple.",
+     "avatar": {
+      "version": 1,
+      "color": "lilac",
+      "shape": "wisp"
+     },
+     "createdAt": 1794648600000,
+     "updatedAt": 1797154200000
+    },
+    "bot-inbox": {
+     "id": "bot-inbox",
+     "revision": "r1",
+     "name": "Inbox Helper",
+     "description": "Email",
+     "instructions": "Sort my email.",
+     "avatar": {
+      "version": 1,
+      "color": "lilac",
+      "shape": "wisp"
+     },
+     "createdAt": 1794648600000,
+     "updatedAt": 1797154200000
+    }
+   }
+  },
+  "bots:getCanonicalPhoto": null,
+  "bots:getCapabilityCatalog": {
+   "revision": "c1",
+   "providers": [
+    {
+     "id": "custom:lmstudio",
+     "label": "LM Studio (local)",
+     "available": true,
+     "models": [
+      {
+       "id": "aiden-e2e-vision",
+       "label": "Aiden E2E Vision",
+       "available": true,
+       "supportsImages": true
+      },
+      {
+       "id": "aiden-e2e-text",
+       "label": "Aiden E2E Text",
+       "available": true,
+       "supportsImages": false
+      }
+     ]
+    }
+   ],
+   "fileScopes": [
+    {
+     "id": "scope-mac",
+     "label": "Entire Mac",
+     "available": true,
+     "description": "Every folder you can open.",
+     "kind": "full_mac"
+    },
+    {
+     "id": "scope-home",
+     "label": "Bot folder",
+     "available": true,
+     "description": "Only this Bot’s own folder.",
+     "kind": "bot_home"
+    }
+   ],
+   "shellAvailable": true,
+   "connections": [
+    {
+     "id": "conn-gmail",
+     "label": "Gmail",
+     "available": true,
+     "description": "Read and send email."
+    }
+   ],
+   "skills": [
+    {
+     "id": "skill-pdf",
+     "label": "PDF",
+     "available": true,
+     "description": "Read and make PDF files."
+    }
+   ],
+   "otherCapabilities": [
+    {
+     "id": "cap-web",
+     "label": "Web search",
+     "available": true,
+     "description": "Search the web."
+    },
+    {
+     "id": "cap-schedules",
+     "label": "Schedules",
+     "available": true,
+     "description": "Run routines on a schedule."
+    }
+   ],
+   "notice": {
+    "version": 1,
+    "requiresAcknowledgement": false,
+    "acceptedAt": "2026-01-01T00:00:00.000Z",
+    "acceptedDecision": "continue_full"
+   }
+  },
+  "bots:getModelThinkingLevels": [
+   "off",
+   "low",
+   "medium",
+   "high"
+  ],
+  "bots:getBotAccess": {
+   "$byArg": {
+    "bot-planner": {
+     "access": {
+      "botId": "bot-planner",
+      "revision": "a1",
+      "policyEpoch": "p1",
+      "summary": "Everything",
+      "accessMode": "full"
+     },
+     "modelSelection": {
+      "providerId": "custom:lmstudio",
+      "modelId": "aiden-e2e-vision"
+     },
+     "webSearchEnabled": true
+    },
+    "bot-inbox": {
+     "access": {
+      "botId": "bot-inbox",
+      "revision": "a1",
+      "policyEpoch": "p1",
+      "summary": "Everything",
+      "accessMode": "full"
+     },
+     "modelSelection": {
+      "providerId": "custom:lmstudio",
+      "modelId": "aiden-e2e-vision"
+     },
+     "webSearchEnabled": true
+    }
+   }
+  },
+  "bots:getAccessNotice": {
+   "version": 1,
+   "requiresAcknowledgement": false,
+   "acceptedAt": "2026-01-01T00:00:00.000Z",
+   "acceptedDecision": "continue_full"
+  },
+  "bots:sessionState": {
+   "kind": "idle"
+  },
+  "bots:live:subscribe": {
+   "$byArg": {
+    "bot-planner": {
+     "botId": "bot-planner",
+     "epoch": "e1",
+     "seq": 1,
+     "entries": [
+      {
+       "id": "u1",
+       "type": "user",
+       "text": "Plan dinners",
+       "imageCount": 0,
+       "at": 1797233400000
+      },
+      {
+       "id": "a1",
+       "type": "assistant",
+       "text": "Here’s your week.",
+       "toolCalls": [],
+       "at": 1797233460000
+      }
+     ],
+     "partial": null,
+     "state": {
+      "kind": "idle"
+     },
+     "question": null,
+     "handoff": null,
+     "accessRequest": null,
+     "plan": null,
+     "activity": null,
+     "queued": [],
+     "activeRoutines": []
+    },
+    "bot-inbox": {
+     "botId": "bot-inbox",
+     "epoch": "e1",
+     "seq": 1,
+     "entries": [],
+     "partial": null,
+     "state": {
+      "kind": "idle"
+     },
+     "question": null,
+     "handoff": null,
+     "accessRequest": null,
+     "plan": null,
+     "activity": null,
+     "queued": [],
+     "activeRoutines": []
+    }
+   }
+  },
+  "bots:live:unsubscribe": null,
+  "bots:live:summary": {
+   "$byArg": {
+    "bot-planner": {
+     "botId": "bot-planner",
+     "lastReplyAt": 1797233400000,
+     "lastLine": "Here’s your week.",
+     "state": {
+      "kind": "idle"
+     }
+    },
+    "bot-inbox": {
+     "botId": "bot-inbox",
+     "lastReplyAt": null,
+     "lastLine": null,
+     "state": {
+      "kind": "idle"
+     }
+    }
+   }
+  },
+  "bots:pendingApprovals": [],
+  "bots:presetBots": {},
+  "bots:files:list": {
+   "files": [
+    {
+     "path": "lists/groceries.md",
+     "kind": "file"
+    }
+   ],
+   "truncated": false
+  },
+  "bots:routines:list": [
+   {
+    "id": "r-meal",
+    "botId": "bot-planner",
+    "name": "Weekly meal prep",
+    "prompt": "Plan five dinners.",
+    "schedule": {
+     "kind": "daily",
+     "time": "09:00"
+    },
+    "timezone": "UTC",
+    "label": "Every day at 9:00 AM",
+    "enabled": true,
+    "nextRunAt": 1797323400000,
+    "lastRunAt": 1797237000000,
+    "lastResult": "success",
+    "pendingFireCount": 0,
+    "updatedAt": 1797154200000
+   },
+   {
+    "id": "r-shop",
+    "botId": "bot-planner",
+    "name": "Shopping list",
+    "prompt": "Write the list.",
+    "schedule": {
+     "kind": "weekly",
+     "days": [
+      5
+     ],
+     "time": "17:00"
+    },
+    "timezone": "UTC",
+    "label": "Every Friday at 5:00 PM",
+    "enabled": false,
+    "pendingFireCount": 0,
+    "updatedAt": 1797154200000
+   },
+   {
+    "id": "r-wake",
+    "botId": "bot-planner",
+    "name": "Check the oven",
+    "prompt": "Check.",
+    "schedule": {
+     "kind": "once",
+     "date": "2026-12-14",
+     "time": "18:00"
+    },
+    "timezone": "UTC",
+    "label": "Today at 6:00 PM",
+    "enabled": true,
+    "nextRunAt": 1797269400000,
+    "pendingFireCount": 0,
+    "wakeUp": {
+     "setAt": 1797237000000
+    },
+    "updatedAt": 1797237000000
+   }
+  ],
+  "bots:memory:get": {
+   "$byArg": {
+    "bot-planner": {
+     "botId": "bot-planner",
+     "revision": "m1",
+     "readable": true,
+     "memory": {
+      "entries": [
+       {
+        "id": "m1",
+        "text": "Dinner is at seven on weekdays."
+       },
+       {
+        "id": "m2",
+        "text": "The oven runs hot, so take ten degrees off."
+       }
+      ],
+      "usedChars": 76,
+      "limitChars": 4400,
+      "overBudget": false
+     },
+     "user": {
+      "entries": [
+       {
+        "id": "p1",
+        "text": "Sam does not eat peanuts."
+       }
+      ],
+      "usedChars": 25,
+      "limitChars": 2750,
+      "overBudget": false
+     },
+     "updatedAt": 1797154200000
+    },
+    "bot-inbox": {
+     "botId": "bot-inbox",
+     "revision": "m1",
+     "readable": true,
+     "memory": {
+      "entries": [
+       {
+        "id": "m1",
+        "text": "Dinner is at seven on weekdays."
+       },
+       {
+        "id": "m2",
+        "text": "The oven runs hot, so take ten degrees off."
+       }
+      ],
+      "usedChars": 76,
+      "limitChars": 4400,
+      "overBudget": false
+     },
+     "user": {
+      "entries": [
+       {
+        "id": "p1",
+        "text": "Sam does not eat peanuts."
+       }
+      ],
+      "usedChars": 25,
+      "limitChars": 2750,
+      "overBudget": false
+     },
+     "updatedAt": 1797154200000
+    }
+   }
+  },
+  "bots:rules:get": {
+   "botId": "bot-planner",
+   "revision": 1,
+   "rules": []
+  },
+  "bots:browser:workspace": null,
+  "bots:eventRoutines:list": [
+   {
+    "id": "e-file",
+    "botId": "bot-planner",
+    "name": "New receipt",
+    "prompt": "File it.",
+    "trigger": {
+     "kind": "file_change",
+     "folder": "receipts",
+     "pattern": "*.pdf"
+    },
+    "enabled": true,
+    "lastRunAt": 1797229800000
+   },
+   {
+    "id": "e-web",
+    "botId": "bot-planner",
+    "name": "Form sent",
+    "prompt": "Read the form.",
+    "trigger": {
+     "kind": "webhook"
+    },
+    "enabled": true
+   }
+  ],
+  "bots:pendingChanges:retired": [],
+  "bots:peers:settings": {
+   "botId": "bot-planner",
+   "revision": "p1",
+   "routingDescription": "Plans meals and shopping",
+   "pairs": [
+    {
+     "id": "pair1",
+     "revision": "1",
+     "peer": {
+      "botId": "bot-inbox",
+      "name": "Inbox Helper"
+     },
+     "approvedAt": 1797154200000
+    }
+   ],
+   "updatedAt": 1797154200000
+  },
+  "bots:peers:catalog": {
+   "botId": "bot-planner",
+   "revision": "pc1",
+   "bots": [
+    {
+     "botId": "bot-inbox",
+     "name": "Inbox Helper",
+     "available": true
+    }
+   ]
+  },
+  "bots:peers:exchanges": {
+   "botId": "bot-planner",
+   "revision": "px1",
+   "exchanges": []
+  },
+  "bots:routineModels:directory": {
+   "botId": "bot-planner",
+   "routines": [
+    {
+     "id": "r-meal",
+     "name": "Weekly meal prep",
+     "kind": "scheduled"
+    }
+   ]
+  },
+  "bots:routineModels:read": {
+   "botId": "bot-planner",
+   "routineId": "r-meal",
+   "revision": "1",
+   "selection": {
+    "mode": "inherit"
+   },
+   "updatedAt": 1797154200000
+  },
+  "bots:routineModels:catalog": {
+   "revision": "rc1",
+   "providers": [
+    {
+     "id": "custom:lmstudio",
+     "label": "LM Studio (local)",
+     "available": true,
+     "models": [
+      {
+       "id": "aiden-e2e-vision",
+       "label": "Aiden E2E Vision",
+       "available": true,
+       "supportsImages": true,
+       "thinkingLevels": [
+        "off",
+        "low",
+        "medium",
+        "high"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "bots:routineModels:runs": [],
+  "bots:routineModels:resumeStatus": null,
+  "bots:openWork:snapshot": {
+   "botId": "bot-planner",
+   "revision": "o1",
+   "items": [
+    {
+     "id": "o1",
+     "revision": "1",
+     "title": "Buy vegetables",
+     "note": "Carrots, leeks and potatoes.",
+     "state": "open",
+     "createdAt": 1797154200000,
+     "updatedAt": 1797237000000,
+     "source": {
+      "kind": "person"
+     },
+     "execution": {
+      "state": "idle",
+      "canStop": false,
+      "blockedReason": "not_linked"
+     },
+     "links": []
+    },
+    {
+     "id": "o2",
+     "revision": "1",
+     "title": "Ask Sam about Friday",
+     "note": "",
+     "state": "waiting",
+     "waitingReason": "Waiting for Sam",
+     "createdAt": 1797067800000,
+     "updatedAt": 1797233400000,
+     "source": {
+      "kind": "person"
+     },
+     "execution": {
+      "state": "idle",
+      "canStop": false,
+      "blockedReason": "not_linked"
+     },
+     "links": []
+    },
+    {
+     "id": "o3",
+     "revision": "1",
+     "title": "Plan last week",
+     "note": "",
+     "state": "done",
+     "createdAt": 1796549400000,
+     "updatedAt": 1796635800000,
+     "source": {
+      "kind": "person"
+     },
+     "execution": {
+      "state": "idle",
+      "canStop": false,
+      "blockedReason": "not_linked"
+     },
+     "links": [],
+     "completion": {
+      "by": "bot",
+      "at": 1796635800000
+     }
+    }
+   ],
+   "undo": []
+  },
+  "bots:connectorWatches:list": {
+   "supported": true,
+   "templates": [
+    {
+     "id": "mail_messages",
+     "title": "New email",
+     "description": "Runs when a matching email arrives.",
+     "kind": "email",
+     "available": true,
+     "intervals": [
+      15,
+      30,
+      60
+     ]
+    },
+    {
+     "id": "calendar_upcoming",
+     "title": "Upcoming events",
+     "description": "Runs before events.",
+     "kind": "calendar",
+     "available": true,
+     "intervals": [
+      15,
+      30,
+      60
+     ]
+    }
+   ],
+   "watches": [
+    {
+     "id": "w1",
+     "botId": "bot-planner",
+     "revision": "w1",
+     "name": "Mail from Sam",
+     "prompt": "Tell me what Sam wants.",
+     "templateId": "mail_messages",
+     "condition": {
+      "kind": "email",
+      "sender": "sam@example.com",
+      "unreadOnly": true
+     },
+     "everyMinutes": 15,
+     "source": {
+      "providerLabel": "Gmail",
+      "accountLabel": "me@example.com",
+      "resourceLabel": "Inbox"
+     },
+     "enabled": true,
+     "state": "unchanged",
+     "lastCheckAt": 1797240000000,
+     "nextCheckAt": 1797240900000
+    }
+   ]
+  },
+  "bots:connectorWatches:discoverSources": {
+   "choices": [
+    {
+     "id": "s1",
+     "templateId": "mail_messages",
+     "providerLabel": "Gmail",
+     "accountLabel": "me@example.com",
+     "resourceLabel": "Inbox",
+     "available": true
+    }
+   ],
+   "unavailableReasons": []
+  },
+  "bots:learning:get": {
+   "lessons": [
+    {
+     "id": "l1",
+     "botId": "bot-planner",
+     "scope": "bot",
+     "cue": "When planning",
+     "lesson": "Keep dinners under thirty minutes on weekdays.",
+     "component": "instructions",
+     "evidence": [],
+     "verdict": "helpful",
+     "source": "person",
+     "status": "active",
+     "createdAt": 1796981400000,
+     "decidedAt": 1797067800000
+    }
+   ],
+   "changes": [
+    {
+     "id": "c1",
+     "botId": "bot-planner",
+     "at": 1797067800000,
+     "kind": "lesson_added",
+     "summary": "Learned to keep weekday dinners short",
+     "target": {
+      "kind": "lesson",
+      "lessonId": "l1"
+     },
+     "before": null,
+     "after": "x",
+     "fingerprintBefore": "a",
+     "fingerprintAfter": "b"
+    }
+   ],
+   "followUps": [
+    {
+     "id": "f1",
+     "text": "Ask how the soup turned out",
+     "dueDate": "2026-12-16",
+     "status": "open"
+    }
+   ],
+   "budget": {
+    "requests": 4,
+    "outputTokens": 1200
+   }
+  },
+  "bots:health:report": {
+   "botId": "bot-planner",
+   "checkedAt": 1797237000000,
+   "trigger": "manual",
+   "results": [
+    {
+     "id": "bot_state",
+     "status": "ok",
+     "label": "Bot"
+    },
+    {
+     "id": "model",
+     "status": "ok",
+     "label": "AI model"
+    },
+    {
+     "id": "connections",
+     "status": "needs_you",
+     "label": "Gmail needs reconnecting",
+     "failure": {
+      "kind": "connection",
+      "code": "authentication"
+     }
+    }
+   ]
+  },
+  "bots:health:check": {
+   "botId": "bot-planner",
+   "checkedAt": 1797237000000,
+   "trigger": "manual",
+   "results": [
+    {
+     "id": "bot_state",
+     "status": "ok",
+     "label": "Bot"
+    },
+    {
+     "id": "model",
+     "status": "ok",
+     "label": "AI model"
+    },
+    {
+     "id": "connections",
+     "status": "needs_you",
+     "label": "Gmail needs reconnecting",
+     "failure": {
+      "kind": "connection",
+      "code": "authentication"
+     }
+    }
+   ]
+  },
+  "bots:issues:list": [],
+  "bots:chatPlaces": {
+   "places": [
+    {
+     "workspaceId": "ws1",
+     "name": "Recipes",
+     "folderPath": "/Users/me/Recipes",
+     "approval": "ask"
+    }
+   ],
+   "available": [
+    {
+     "workspaceId": "ws2",
+     "name": "Garden",
+     "folderPath": "/Users/me/Garden"
+    }
+   ],
+   "enabled": true
+  },
+  "bots:startedChats": [],
+  "spending:status": {
+   "ownerKind": "bot",
+   "ownerId": "bot-planner",
+   "period": "month",
+   "limitUsd": 20,
+   "extraUsd": 0,
+   "spentUsd": 1.24,
+   "state": "ok",
+   "periodStart": 1796117400000,
+   "periodEnd": 1798709400000
+  },
+  "spending:botLimit": {
+   "kind": "default"
+  },
+  "botComputers:status": {
+   "setup": {
+    "kind": "ready",
+    "baseVersion": "13",
+    "baseBuild": "1",
+    "updateAvailable": false,
+    "elementControl": true
+   },
+   "settings": {
+    "maxRunning": 1,
+    "idleStopMinutes": 15,
+    "defaultComputerMode": "shared"
+   },
+   "diskUsedBytes": 3200000000,
+   "freeDiskBytes": 200000000000,
+   "vms": [
+    {
+     "id": "shared",
+     "name": "Shared computer",
+     "kind": "shared",
+     "vmName": "aiden-shared",
+     "state": "stopped",
+     "baseBuild": "1",
+     "outdated": false,
+     "assignedBotIds": [
+      "bot-planner"
+     ],
+     "queuedBotIds": [],
+     "diskUsedBytes": 3200000000,
+     "controller": "bot"
+    }
+   ],
+   "computers": [
+    {
+     "botId": "bot-planner",
+     "vmName": "aiden-shared",
+     "computerId": "shared",
+     "computerName": "Shared computer",
+     "shared": true,
+     "state": "stopped",
+     "baseBuild": "1",
+     "outdated": false,
+     "controller": "bot"
+    }
+   ],
+   "requirements": {
+    "downloadBytes": 420000000,
+    "baseDiskBytes": 4000000000,
+    "setupFreeBytes": 12000000000,
+    "memoryPerComputerBytes": 2147483648,
+    "baseVersion": "13",
+    "maxRunningLimit": 2
+   }
+  },
+  "botComputers:list": [
+   {
+    "id": "shared",
+    "name": "Shared computer",
+    "kind": "shared",
+    "vmName": "aiden-shared",
+    "state": "stopped",
+    "baseBuild": "1",
+    "outdated": false,
+    "assignedBotIds": [
+     "bot-planner"
+    ],
+    "queuedBotIds": [],
+    "diskUsedBytes": 3200000000,
+    "controller": "bot"
+   }
+  ],
+  "browser:getState": null,
+  "mcp:list": [],
+  "mcp:presets": []
+ }
+}

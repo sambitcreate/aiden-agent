@@ -4,7 +4,7 @@
 //! `SelectTrigger`.
 
 use aiden_theme::generated::RADII;
-use rune::{El, HasPopup, KeyEvent, TextEdit, Tx, el, icon, row, text, text_input};
+use rune::{Align, El, HasPopup, KeyEvent, TextEdit, Tx, el, icon, row, text, text_input};
 
 use super::DISABLED_OPACITY;
 use crate::focus::FocusExt;
@@ -77,6 +77,40 @@ pub fn input_submitting<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Start, p, t)
+}
+
+/// [`input_submitting`] with its words in the middle (`<Input className="text-center">`).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input_centred<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    (invalid, disabled): (bool, bool),
+    focus: Focus<S>,
+    submit: Option<fn(&mut S, &mut rune::Tx)>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Center, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+fn input_aligned<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    (invalid, disabled): (bool, bool),
+    focus: Focus<S>,
+    submit: Option<fn(&mut S, &mut rune::Tx)>,
+    align: Align,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let fill = if focus.focused {
         p.control
     } else if invalid {
@@ -89,6 +123,7 @@ pub fn input_submitting<S: 'static>(
         .key(key.to_owned())
         .label(label.to_owned())
         .single_line()
+        .align(align)
         .placeholder(placeholder.to_owned(), p.text2)
         .caret(p.text, p.list_selection)
         .color(p.text)

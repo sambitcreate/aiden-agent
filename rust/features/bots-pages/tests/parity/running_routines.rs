@@ -11,9 +11,11 @@ use aiden_feature_bots_pages::chat_pane::{
     BotActiveRoutine, BotCard, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotLiveEvent,
     BotLiveEventKind, BotLiveSnapshot, BotPaneText, apply_bot_live_event, bot_chat_pane_view,
 };
+use aiden_feature_bots_pages::panel_overview::BotOverviewRoutines;
 use aiden_feature_bots_pages::remote_bot_session::{RemoteBotSessionEntry, remote_bot_transcript_entry};
 use aiden_feature_bots_pages::routines::{
-    BotRoutineSchedule, BotRoutinesAction, BotScheduledRoutine, RoutineEditorEdits, bot_routines_view_with_edits,
+    BotRoutineSchedule, BotRoutinesAction, BotRoutinesHandlers, BotRoutinesProps, BotScheduledRoutine,
+    bot_routines_view,
 };
 use aiden_feature_bots_pages::transcript_rows::{
     BotChatActivityLevel, BotTranscriptRow, BotTranscriptRowOptions, bot_transcript_rows,
@@ -213,7 +215,6 @@ fn a_report_from_a_paired_computer_is_the_card_again() {
 struct Panel {
     routines: Vec<BotScheduledRoutine>,
     running: HashMap<String, bool>,
-    edits: RoutineEditorEdits,
     stopped: Vec<String>,
 }
 
@@ -225,23 +226,18 @@ fn panel(s: &Panel, _: &mut Cx<Panel>) -> El {
             s.stopped.push(id);
         }
     });
-    bot_routines_view_with_edits(
-        "Ada",
-        Some(&s.routines),
-        false,
-        false,
-        &HashSet::new(),
-        &s.running,
-        &HashMap::new(),
-        None,
-        &s.edits,
-        |s: &mut Panel| &mut s.edits,
-        act,
-        Rc::new(|_, _| {}),
-        Rc::new(|_, _| {}),
-        &p,
-        &t,
-    )
+    let toggling = HashMap::new();
+    let props = BotRoutinesProps {
+        bot_name: "Ada",
+        routines: BotOverviewRoutines::Ready { routines: &s.routines, wake_ups: &[], toggling: &toggling },
+        fixing: &HashSet::new(),
+        running: &s.running,
+        now: 0,
+        to_local: &|ms| ms,
+    };
+    let handlers =
+        BotRoutinesHandlers { on_action: act, on_model: Rc::new(|_, _| {}), on_cancel_wake_up: Rc::new(|_, _| {}) };
+    bot_routines_view(&props, &handlers, &p, &t)
 }
 
 /// main: active routines show Running status and a per-run Stop button calling bots:routines:stop
@@ -267,7 +263,6 @@ fn the_panel_says_running_and_stops_only_what_runs() {
     let state = Panel {
         routines: vec![routine("task-running", "Morning brief"), routine("task-idle", "Evening wrap")],
         running: HashMap::from([("task-running".to_owned(), false)]),
-        edits: RoutineEditorEdits::default(),
         stopped: Vec::new(),
     };
     let mut h = mount_with(state, panel);

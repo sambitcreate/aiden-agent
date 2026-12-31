@@ -2,8 +2,9 @@
 
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use aiden_feature_bots_pages::spending_section::{
-    BotSpendingLimitChoice, BotSpendingSectionInput, SpendingProviderInfo, bot_spending_section_controlled,
+    BotSpendingLimitChoice, BotSpendingSectionInput, SpendingProviderInfo, bot_spending_section,
 };
 use rune::{Cx, El};
 
@@ -29,28 +30,26 @@ fn metered_providers() -> Vec<SpendingProviderInfo> {
 
 struct State {
     input: BotSpendingSectionInput,
-    open: bool,
+    select: PanelSelect,
     saved: Vec<BotSpendingLimitChoice>,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
-    let (p, t, _) = kit();
-    bot_spending_section_controlled(
+    let (p, t, m) = kit();
+    let section = bot_spending_section(
         &s.input,
-        s.open,
-        Rc::new(|st: &mut State| st.open = !st.open),
+        (&s.select, |st: &mut State| &mut st.select),
         Rc::new(|st: &mut State, next: BotSpendingLimitChoice| {
             st.input.choice = Some(next.clone());
-            st.open = false;
             st.saved.push(next);
         }),
-        &p,
-        &t,
-    )
+        PanelLook { m: &m, p: &p, t: &t },
+    );
+    rune::el().children(section)
 }
 
 fn state_with(input: BotSpendingSectionInput) -> State {
-    State { input, open: false, saved: Vec::new() }
+    State { input, select: PanelSelect::default(), saved: Vec::new() }
 }
 
 fn base_input() -> BotSpendingSectionInput {

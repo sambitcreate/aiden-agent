@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::ActionCallback;
 use aiden_feature_bots_pages::open_work_page::{
-    BotOpenWorkAction, BotOpenWorkItem, BotOpenWorkMutation, BotOpenWorkPageState, BotOpenWorkSnapshot,
-    OpenWorkCompletion, OpenWorkEditor, OpenWorkEvidenceView, OpenWorkExecution, OpenWorkJournal, OpenWorkLink,
-    OpenWorkStop, OpenWorkUndoHandle, bot_open_work_content,
+    BotOpenWorkAction, BotOpenWorkHandlers, BotOpenWorkItem, BotOpenWorkMutation, BotOpenWorkPageState,
+    BotOpenWorkProps, BotOpenWorkSnapshot, OpenWorkCompletion, OpenWorkEditor, OpenWorkEdits, OpenWorkEvidence,
+    OpenWorkEvidenceRead, OpenWorkEvidenceView, OpenWorkExecution, OpenWorkJournal, OpenWorkLink, OpenWorkSource,
+    OpenWorkStop, OpenWorkUndoHandle, bot_open_work_content, bot_open_work_evidence_dialog,
 };
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use rune::{Cx, El};
 
 use super::{all_text, has_role_name, kit, mount_with, states};
@@ -21,12 +24,13 @@ fn make_item(id: &str) -> BotOpenWorkItem {
         title: "Review invoice".to_owned(),
         note: "Reconcile the total.".to_owned(),
         state: "open".to_owned(),
+        source: OpenWorkSource::default(),
         waiting_reason: None,
         completion: None,
         created_at: 10,
         updated_at: 10,
         links: Vec::new(),
-        execution: OpenWorkExecution { state: "idle".to_owned(), can_stop: false },
+        execution: OpenWorkExecution { state: "idle".to_owned(), can_stop: false, blocked_reason: None },
         last_stop: None,
     }
 }
@@ -43,6 +47,9 @@ struct OwFixture {
     drop_first_reply_with_phone_edit: bool,
     unavailable_then_stale: bool,
     drop_stop_ack_once: bool,
+    edits: OpenWorkEdits,
+    select: PanelSelect,
+    asked: Vec<BotOpenWorkAction>,
 }
 
 impl OwFixture {
@@ -65,6 +72,9 @@ impl OwFixture {
             drop_first_reply_with_phone_edit: false,
             unavailable_then_stale: false,
             drop_stop_ack_once: false,
+            edits: OpenWorkEdits::default(),
+            select: PanelSelect::default(),
+            asked: Vec::new(),
         }
     }
 
@@ -116,7 +126,8 @@ impl OwFixture {
                 && let Some((_, item_id, _)) = self.receipts.get(&mid).cloned()
                 && let Some(idx) = self.host.items.iter().position(|i| i.id == item_id)
             {
-                self.host.items[idx].execution = OpenWorkExecution { state: "idle".to_owned(), can_stop: false };
+                self.host.items[idx].execution =
+                    OpenWorkExecution { state: "idle".to_owned(), can_stop: false, blocked_reason: None };
                 self.host.items[idx].last_stop = Some(OpenWorkStop {
                     mutation_id: mid.clone(),
                     state: "stopped".to_owned(),
@@ -141,7 +152,8 @@ impl OwFixture {
             }
             BotOpenWorkMutation::Edit { id, expected_revision, .. }
             | BotOpenWorkMutation::Dismiss { id, expected_revision, .. }
-            | BotOpenWorkMutation::StopAndDismiss { id, expected_revision, .. } => {
+            | BotOpenWorkMutation::StopAndDismiss { id, expected_revision, .. }
+            | BotOpenWorkMutation::Stop { id, expected_revision, .. } => {
                 let rev = self.host.items.iter().find(|i| i.id == *id).map(|i| i.revision.as_str()).unwrap_or("");
                 (rev, expected_revision.as_str())
             }
@@ -199,8 +211,11 @@ impl OwFixture {
                 self.host.items[idx].note = note.clone();
                 self.host.items[idx].state = state.clone();
                 self.host.items[idx].waiting_reason = if state == "waiting" { waiting_reason.clone() } else { None };
-                self.host.items[idx].completion =
-                    if state == "done" { Some(OpenWorkCompletion { by: "person".to_owned(), at: 100 }) } else { None };
+                self.host.items[idx].completion = if state == "done" {
+                    Some(OpenWorkCompletion { by: "person".to_owned(), at: 100, result: None })
+                } else {
+                    None
+                };
                 (idx, Some(before))
             }
             BotOpenWorkMutation::Dismiss { id, .. } => {
@@ -211,7 +226,7 @@ impl OwFixture {
                 self.host.items[idx].completion = None;
                 (idx, Some(before))
             }
-            BotOpenWorkMutation::StopAndDismiss { id, .. } => {
+            BotOpenWorkMutation::StopAndDismiss { id, .. } | BotOpenWorkMutation::Stop { id, .. } => {
                 let idx = self.host.items.iter().position(|i| i.id == *id).unwrap();
                 let before = self.host.items[idx].clone();
                 self.host.items[idx].last_stop = Some(OpenWorkStop {
@@ -220,7 +235,8 @@ impl OwFixture {
                     requested_at: 100,
                     finished_at: None,
                 });
-                self.host.items[idx].execution = OpenWorkExecution { state: "stopping".to_owned(), can_stop: false };
+                self.host.items[idx].execution =
+                    OpenWorkExecution { state: "stopping".to_owned(), can_stop: false, blocked_reason: None };
                 stop_uncertain = true;
                 (idx, Some(before))
             }
@@ -258,11 +274,10 @@ impl OwFixture {
 }
 
 fn view(f: &OwFixture, _: &mut Cx<OwFixture>) -> El {
-    let (p, t, _) = kit();
+    let (p, t, m) = kit();
+    let look = PanelLook { m: &m, p: &p, t: &t };
     let pending = f.journal.pending(BOT_ID);
-    bot_open_work_content(
-        &f.page,
-        &pending,
+    let on_action: ActionCallback<OwFixture, BotOpenWorkAction> =
         Rc::new(|st: &mut OwFixture, action: BotOpenWorkAction| match action {
             BotOpenWorkAction::OpenAdd => {
                 st.page.editor = Some(OpenWorkEditor {
@@ -360,24 +375,38 @@ fn view(f: &OwFixture, _: &mut Cx<OwFixture>) -> El {
             }
             BotOpenWorkAction::ToggleHistory => st.page.show_history = !st.page.show_history,
             BotOpenWorkAction::RetryPending(m) => st.apply_mutation(m),
-            BotOpenWorkAction::ViewEvidence { kind, .. } => {
-                st.page.evidence = Some(if kind == "source" {
-                    OpenWorkEvidenceView {
-                        title: "Original invoice request".to_owned(),
-                        text: "Compare <invoice> totals with the order.".to_owned(),
-                    }
+            BotOpenWorkAction::ViewEvidence { item_id, kind } => {
+                let (title, text) = if kind == "source" {
+                    ("Original invoice request", "Compare <invoice> totals with the order.")
                 } else {
-                    OpenWorkEvidenceView {
-                        title: "Supporting reply".to_owned(),
-                        text: "The totals differ by 20.".to_owned(),
-                    }
-                });
+                    ("Supporting reply", "The totals differ by 20.")
+                };
+                let entry = OpenWorkEvidenceView { title: title.to_owned(), text: text.to_owned(), truncated: false };
+                st.page.evidence = Some(OpenWorkEvidence { item_id, kind, shown: OpenWorkEvidenceRead::Entry(entry) });
             }
             BotOpenWorkAction::CloseEvidence => st.page.evidence = None,
-        }),
-        &p,
-        &t,
-    )
+            BotOpenWorkAction::ChooseState(state) => st.page.editor.as_mut().unwrap().state = state,
+            BotOpenWorkAction::Reopen(_)
+            | BotOpenWorkAction::Stop(_)
+            | BotOpenWorkAction::ViewExchange(_)
+            | BotOpenWorkAction::RetryEvidence
+            | BotOpenWorkAction::Reload => st.asked.push(action),
+        });
+    let content = bot_open_work_content(
+        &BotOpenWorkProps {
+            bot_name: "Ledger",
+            state: &f.page,
+            pending: &pending,
+            loading: false,
+            failed: false,
+            busy: false,
+            edits: (&f.edits, |st: &mut OwFixture| &mut st.edits),
+            select: (&f.select, |st: &mut OwFixture| &mut st.select),
+        },
+        &BotOpenWorkHandlers { on_action: on_action.clone(), on_field: Rc::new(|_, _| {}) },
+        look,
+    );
+    rune::el().child(content).children(bot_open_work_evidence_dialog(&f.page, (1200.0, 800.0), &on_action, look))
 }
 
 /// ts: work can be added, waiting with a reason, marked done, undone and dismissed through accessible controls
@@ -527,7 +556,7 @@ fn stop_and_dismiss_waits_for_host_acknowledgement_and_retries_the_same_stop_wit
     let mut linked = make_item("work-1");
     linked.state = "waiting".to_owned();
     linked.waiting_reason = Some("The run is unfinished".to_owned());
-    linked.execution = OpenWorkExecution { state: "running".to_owned(), can_stop: true };
+    linked.execution = OpenWorkExecution { state: "running".to_owned(), can_stop: true, blocked_reason: None };
     let mut other = make_item("work-2");
     other.title = "Unrelated work".to_owned();
     let mut h = mount_with(OwFixture::new(vec![linked, other]), view);
@@ -553,7 +582,7 @@ fn stop_and_dismiss_waits_for_host_acknowledgement_and_retries_the_same_stop_wit
 #[test]
 fn a_stop_pending_on_another_device_prevents_new_item_mutations_until_acknowledged() {
     let mut linked = make_item("work-1");
-    linked.execution = OpenWorkExecution { state: "stopping".to_owned(), can_stop: false };
+    linked.execution = OpenWorkExecution { state: "stopping".to_owned(), can_stop: false, blocked_reason: None };
     linked.last_stop = Some(OpenWorkStop {
         mutation_id: "other-stop".to_owned(),
         state: "uncertain".to_owned(),
@@ -576,7 +605,8 @@ fn a_stop_pending_on_another_device_prevents_new_item_mutations_until_acknowledg
     assert!(h.state().ids.is_empty());
 
     h.update(|s, _| {
-        s.page.snapshot.items[0].execution = OpenWorkExecution { state: "idle".to_owned(), can_stop: false }
+        s.page.snapshot.items[0].execution =
+            OpenWorkExecution { state: "idle".to_owned(), can_stop: false, blocked_reason: None }
     });
     h.update(|s, _| s.page.snapshot.items[0].last_stop.as_mut().unwrap().state = "stopped".to_owned());
     h.settle();
@@ -591,7 +621,8 @@ fn an_editor_opened_before_another_devices_stop_cannot_publish_while_acknowledge
     h.settle();
     h.update(|s, _| s.page.editor.as_mut().unwrap().set_title("Keep my draft"));
     h.update(|s, _| {
-        s.page.snapshot.items[0].execution = OpenWorkExecution { state: "stopping".to_owned(), can_stop: false }
+        s.page.snapshot.items[0].execution =
+            OpenWorkExecution { state: "stopping".to_owned(), can_stop: false, blocked_reason: None }
     });
     h.update(|s, _| {
         s.page.snapshot.items[0].last_stop = Some(OpenWorkStop {
@@ -611,7 +642,7 @@ fn an_editor_opened_before_another_devices_stop_cannot_publish_while_acknowledge
 #[test]
 fn an_accepted_stop_response_without_its_acknowledgement_retains_the_exact_saved_request() {
     let mut linked = make_item("work-1");
-    linked.execution = OpenWorkExecution { state: "running".to_owned(), can_stop: true };
+    linked.execution = OpenWorkExecution { state: "running".to_owned(), can_stop: true, blocked_reason: None };
     let mut f = OwFixture::new(vec![linked]);
     f.drop_stop_ack_once = true;
     let mut h = mount_with(f, view);
@@ -635,8 +666,18 @@ fn an_accepted_stop_response_without_its_acknowledgement_retains_the_exact_saved
 fn source_and_result_controls_open_actual_text_as_data_without_interpreting_markup() {
     let mut linked = make_item("work-1");
     linked.links = vec![
-        OpenWorkLink { kind: "source".to_owned(), submission_id: "1".to_owned(), entry_id: "2".to_owned() },
-        OpenWorkLink { kind: "result".to_owned(), submission_id: "1".to_owned(), entry_id: "3".to_owned() },
+        OpenWorkLink {
+            kind: "source".to_owned(),
+            submission_id: Some("1".to_owned()),
+            entry_id: Some("2".to_owned()),
+            exchange_id: None,
+        },
+        OpenWorkLink {
+            kind: "result".to_owned(),
+            submission_id: Some("1".to_owned()),
+            entry_id: Some("3".to_owned()),
+            exchange_id: None,
+        },
     ];
     let mut h = mount_with(OwFixture::new(vec![linked]), view);
     h.click("ow-ev-work-1-source");
@@ -716,4 +757,62 @@ fn editing_text_respects_both_scalar_and_utf_8_bounds_without_cutting_an_emoji()
     assert!(all_text(&h).contains("Added here"));
     assert_eq!(h.state().host.items[0].title, "😀".repeat(160));
     assert_eq!(h.state().host.items[0].note, "界".repeat(682));
+}
+
+/// rust-only: `bot-open-work-page.tsx:250-420`: every kind of link and source the computer sends is
+/// read, and each row says where its work came from, what its run does and what can be done about it.
+#[test]
+fn work_from_routines_and_bot_exchanges_is_read_and_can_be_stopped_or_followed() {
+    let items: Vec<BotOpenWorkItem> = serde_json::from_value(serde_json::json!([
+        {
+            "id": "a", "revision": "1", "title": "Send the report", "note": "To the team.", "state": "waiting",
+            "waitingReason": "The printer", "createdAt": 1, "updatedAt": 1,
+            "source": { "kind": "routine", "submissionId": "s", "entryId": "e", "routineId": "r", "runId": "u" },
+            "links": [{ "kind": "routine", "routineId": "r", "runId": "u" }, { "kind": "issue", "issueId": "i" }],
+            "execution": { "state": "running", "canStop": true }
+        },
+        {
+            "id": "b", "revision": "1", "title": "Ask Beta", "note": "", "state": "open", "createdAt": 1,
+            "updatedAt": 1,
+            "source": { "kind": "peer", "exchangeId": "x-1", "role": "outgoing", "peerBotId": "beta" },
+            "links": [{ "kind": "peer", "exchangeId": "x-1", "peerBotId": "beta" }],
+            "execution": { "state": "queued", "canStop": false, "blockedReason": "mixed_inputs" }
+        }
+    ]))
+    .expect("the computer's items");
+    let mut h = mount_with(OwFixture::new(items), view);
+    let shown = all_text(&h);
+    for line in [
+        "Waiting · The printer · Running",
+        "From an accepted routine",
+        "Open · Queued",
+        "Waiting on a Bot exchange",
+        "This run includes another input, so its work cannot be stopped separately here.",
+    ] {
+        assert!(shown.contains(line), "{line} is missing in {shown}");
+    }
+    for key in ["ow-stop-a", "ow-exchange-b-x-1"] {
+        h.click(key);
+        h.settle();
+    }
+    let asked = [BotOpenWorkAction::Stop("a".to_owned()), BotOpenWorkAction::ViewExchange("x-1".to_owned())];
+    assert_eq!(h.state().asked, asked);
+    assert!(h.by_key("ow-stop-b").is_none(), "nothing to stop there");
+}
+
+/// rust-only: `bot-open-work-page.tsx:167-205`: State is a list in the editor, and Waiting asks why.
+#[test]
+fn the_editor_offers_the_states_and_asks_what_waiting_work_waits_for() {
+    let mut h = mount_with(OwFixture::new(vec![make_item("work-1")]), view);
+    h.click("ow-edit-work-1");
+    h.settle();
+    assert!(h.by_key("ow-open-add").is_none(), "one editor at a time");
+    assert!(h.by_key("ow-reason-input").is_none());
+    assert!(states(&h, "button", "Save work").iter().any(|s| s == "disabled"), "nothing changed yet");
+    h.click("ow-state");
+    h.settle();
+    h.click("ow-state-list-waiting");
+    h.settle();
+    assert_eq!(h.state().page.editor.as_ref().unwrap().state, "waiting");
+    assert!(has_role_name(&h, "textbox", "Waiting reason"));
 }

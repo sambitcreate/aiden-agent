@@ -7,10 +7,11 @@ use aiden_feature_bots::bot_access_draft::{
     BotFileScopeKind, BotFileScopeOption, BotModelOption, BotModelSelection, BotProviderOption, BotToolRef,
     access_draft_from_state,
 };
+use aiden_feature_bots::bot_model_choice::BotModelChoice;
 use aiden_feature_bots::bot_tool_changes::{
-    BotToolChange, BotToolStatus, bot_tool_list, switch_tool, use_every_tool, with_tool_changes,
+    BotToolChange, BotToolStatus, bot_tool_list, switch_files, switch_tool, use_every_tool, with_tool_changes,
 };
-use aiden_feature_bots_pages::advanced_tools::BotToolRow;
+use aiden_feature_bots_pages::advanced_tools::{BotFilesRow, BotToolRow};
 
 use super::runtime::DESKTOP_AUDIENCE_ID;
 use super::ui::RecordedBotAccessUpdate;
@@ -129,7 +130,15 @@ fn list(app: &App) -> Vec<BotToolStatus> {
 
 /// Shows the tools as they are with the waiting switches.
 fn show(app: &mut App) {
-    let rows = list(app)
+    let list = list(app);
+    let about = list.iter().filter_map(|status| {
+        Some((
+            row_id(&BotToolRef::from(&status.tool)),
+            status.tool.description.clone().filter(|about| !about.is_empty())?,
+        ))
+    });
+    let about = about.collect();
+    let rows = list
         .into_iter()
         .map(|status| BotToolRow {
             id: row_id(&BotToolRef::from(&status.tool)),
@@ -141,11 +150,21 @@ fn show(app: &mut App) {
         .collect();
     let ui = &mut app.bots_ui;
     let access = &ui.tool_access;
-    ui.advanced.tools.full = access
-        .read
-        .as_ref()
-        .is_some_and(|read| with_tool_changes(&read.catalog, &read.access, &access.changes).uses_full_access);
+    let draft =
+        access.read.as_ref().map(|read| (read, with_tool_changes(&read.catalog, &read.access, &access.changes)));
+    ui.advanced.tools.full = draft.as_ref().is_some_and(|(_, draft)| draft.uses_full_access);
+    ui.advanced.tools.files = draft.map_or_else(Vec::new, |(read, draft)| {
+        let places = read.catalog.file_scopes.iter().map(|place| BotFilesRow {
+            id: place.id.clone(),
+            label: place.label.clone(),
+            description: place.description.clone(),
+            on: draft.file_scope_ids.contains(&place.id),
+            available: place.available,
+        });
+        places.collect()
+    });
     ui.advanced.tools.rows = rows;
+    ui.advanced.tools.about = about;
     ui.advanced.draft.tools_changed = !access.changes.is_empty();
 }
 
@@ -171,6 +190,7 @@ pub(super) fn pick(app: &mut App, open: bool) {
         load(app);
     }
     app.bots_ui.advanced.tools.picking = open;
+    app.bots_ui.advanced_edits.tool_search = Default::default();
 }
 
 /// Switches the tool of row `id`.
@@ -181,6 +201,15 @@ pub(super) fn switch(app: &mut App, id: &str, on: bool) {
         switch_tool(&read.catalog, &read.access, &mut access.changes, &status.tool, on);
     }
     app.bots_ui.advanced.tools.picking = false;
+    show(app);
+}
+
+/// Lets the Bot use the files of the place `id`, or not.
+pub(super) fn switch_place(app: &mut App, id: &str, on: bool) {
+    let access = &mut app.bots_ui.tool_access;
+    if let Some(read) = &access.read {
+        switch_files(&read.catalog, &read.access, &mut access.changes, id, on);
+    }
     show(app);
 }
 
@@ -205,14 +234,12 @@ pub(super) fn save_changes(app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// Saves `model` and `photo_model` as (provider, model) choices; none keeps the Bot's own. Switches
-/// that wait for Save stay waiting.
-pub(super) fn save_model(
-    app: &mut App,
-    model: Option<(String, String)>,
-    photo_model: Option<(String, String)>,
-) -> Result<(), String> {
-    save(app, model, photo_model, &[])
+/// Saves the Bot's model and its model for photos; a choice without one for photos takes the saved one
+/// away. Switches that wait for Save stay waiting.
+pub(super) fn save_model(app: &mut App, choice: &BotModelChoice) -> Result<(), String> {
+    let choice = choice.clone();
+    let photos = choice.vision_provider_id.zip(choice.vision_model_id);
+    save(app, choice.provider_id.zip(choice.model_id), Some(photos), &[])
 }
 
 /// Full access needs the person's yes to its notice, which "Use everything" is
@@ -231,7 +258,7 @@ fn accept_full_access(app: &App) -> Result<(), String> {
 fn save(
     app: &mut App,
     model: Option<(String, String)>,
-    photo_model: Option<(String, String)>,
+    photo_model: Option<Option<(String, String)>>,
     changes: &[BotToolChange],
 ) -> Result<(), String> {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return Ok(()) };
@@ -305,7 +332,7 @@ fn save(
                 provider_id: full.then_some(provider_id),
                 model_id: full.then_some(model_id),
                 custom: (!full).then_some(custom),
-                vision_model: photo_model.map(Some), // none keeps the saved one
+                vision_model: photo_model, // none keeps the saved one
             },
         })
         .map_err(|e| e.to_string())?;
