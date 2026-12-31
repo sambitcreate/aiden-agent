@@ -47,6 +47,9 @@ Quit it, then delete:
 - anything named `com.sambitcreate.aiden-agent.trial` in `~/Library/Preferences`, `~/Library/Caches`, `~/Library/HTTPStorages` and `~/Library/Saved Application State`
 - "Aiden Agent Trial Safe Storage" and "Aiden Browser Safe Storage" in the Keychain Access app
 
+Leave the small Keychain entries that start with `com.aiden.bot-capability`. Your installed Aiden has
+entries of the same names for its Bots, and the ones of the trial copy do no harm.
+
 If you turned them on, also remove Aiden Agent Trial in System Settings under Notifications and under
 Privacy & Security, and the second computer in the phone app.
 

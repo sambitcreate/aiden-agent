@@ -337,8 +337,8 @@ Against the plan's targets:
 
 ## The shipped `release` profile, packaged (2026-12-30)
 
-Apple M1 Max, macOS 27.0, AC power, load average 4. The trial package of `V75-TRY-PACKAGE` (commit
-`00f932ca9b`, fat LTO, `rust/tools/rustc-release-wrapper.sh`, signed ad hoc), measured with the
+Apple M1 Max, macOS 27.0, AC power, load average 6. The trial package of `V75-TRY-PACKAGE` (commit
+`67d968b412`, fat LTO, `rust/tools/rustc-release-wrapper.sh`, signed ad hoc), measured with the
 program inside the app bundle, offscreen, seven runs:
 
 ```bash
@@ -347,17 +347,17 @@ RUNS=7 LIVE_FRAMES=0 tools/perf-baseline.sh "…/Aiden Agent Trial.app/Contents/
 
 | | `release-quick`, 2026-12-22 | `release`, packaged |
 | --- | --- | --- |
-| Start, render, exit (`chat-history`) | `0.55–0.65 s` | `0.54–0.79 s`, median `0.60 s` |
-| CPU time of a run | not noted | `0.50–0.60 s` |
-| Max RSS | `222 MB` | `260–264 MB` |
-| Peak footprint | `145–146 MB` | `206–209 MB` |
-| Program | `350.0 MB` | `226.5 MB` |
-| `__TEXT,__text` | `192.9 MB` | `152.7 MB` |
+| Start, render, exit (`chat-history`) | `0.55–0.65 s` | `0.49–0.54 s`, median `0.50 s` |
+| CPU time of a run | not noted | `0.51–0.57 s` |
+| Max RSS | `222 MB` | `259–262 MB` |
+| Peak footprint | `145–146 MB` | `204–207 MB` |
+| Program | `350.0 MB` | `228.9 MB` |
+| `__TEXT,__text` | `192.9 MB` | `153.9 MB` |
 | `__TEXT,__eh_frame` | `25.2 MB` | `0.05 MB` |
 
 - Without the wrapper the same `release` build has `13.6 MB` of `__eh_frame`, a `256.0 MB` program, and
   `package macos` refuses it.
 - The two columns are eight days of features apart, so the 60 MB more memory is not the profile's doing.
-- The whole app is `541 MB` (`244 MB` as a ZIP): browser engine `265 MB`, program `217 MB`, resources `59 MB`,
+- The whole app is `544 MB` (`245 MB` as a ZIP): browser engine `265 MB`, program `219 MB`, resources `59 MB`,
   helpers `3 MB`. CuaDriver, lume and the Bot computers' Linux driver are not in it.
 - Not measured: a real window, and start-up from the Dock.
