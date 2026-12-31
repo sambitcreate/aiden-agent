@@ -1002,11 +1002,18 @@ export function streamingRevealHandoffDelay(reduceMotion: boolean): number {
   return reduceMotion ? 0 : STREAMING_REVEAL_HANDOFF_MS;
 }
 
+export interface MarkdownLooseList {
+  readonly ordered: boolean;
+  readonly start: number;
+  readonly items: readonly MarkdownBlock[];
+}
+
 export interface MarkdownBlock {
   readonly key: string;
   readonly start: number;
   readonly text: string;
   readonly committed: boolean;
+  readonly looseList?: MarkdownLooseList;
 }
 
 const LINK_REFERENCE_DEFINITION = /^[ ]{0,3}\[[^\]]+\]:/mu;
@@ -1015,14 +1022,218 @@ const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u;
 const MATH_BLOCK_START_RE = /^ {0,3}\$\$/u;
 const RAW_HTML_BLOCK_START_RE =
   /^ {0,3}(<!--|<pre(?:\s|>|$)|<script(?:\s|>|$)|<style(?:\s|>|$)|<textarea(?:\s|>|$))/iu;
+const THEMATIC_BREAK_RE = /^ {0,3}(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,})[ \t]*$/u;
 const LIST_ITEM_LINE_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/u;
+const PARTIAL_ORDERED_LIST_PREFIX_RE = /^ {0,3}\d{1,9}$/u;
 const INDENTED_CONTINUATION_RE = /^(?: {2,}|\t)/u;
 const INDENTED_CODE_LINE_RE = /^(?: {4}|\t)/u;
+const LOOSE_LIST_ITEM_OPEN_RE = /^( {0,3})([-*+]|\d{1,9}[.)])( {1,4})(\S.*)$/u;
+const GFM_TASK_ITEM_RE = /^\[[ xX]\](?:[ \t]|$)/u;
 
 function rawHtmlClosesOnSameLine(tag: string, body: string): boolean {
   const lower = tag.toLowerCase();
   if (lower === "<!--") return body.includes("-->");
   return body.toLowerCase().includes(`</${lower.slice(1)}>`);
+}
+
+function countLeadingSpaces(line: string): number {
+  let count = 0;
+  while (count < line.length && line[count] === " ") count += 1;
+  return count;
+}
+
+/** CommonMark blank lines consist solely of ASCII spaces and tabs (not U+00A0 NBSP). */
+function isAsciiBlankLine(line: string): boolean {
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charCodeAt(i);
+    if (ch !== 0x20 && ch !== 0x09) return false;
+  }
+  return true;
+}
+
+function opensFence(line: string): { char: string; length: number } | null {
+  const match = FENCE_OPEN_RE.exec(line);
+  if (!match) return null;
+  const marker = match[1]!;
+  const rest = match[2]!;
+  if (marker[0] === "`" && rest.includes("`")) return null;
+  return { char: marker[0]!, length: marker.length };
+}
+
+function closesMarkdownFence(line: string, fence: { char: string; length: number }): boolean {
+  const closeMatch = FENCE_CLOSE_RE.exec(line);
+  if (!closeMatch) return false;
+  const marker = closeMatch[1]!;
+  return marker[0] === fence.char && marker.length >= fence.length;
+}
+
+/**
+ * Splits a single top-level loose list block into memoizable `<li>` item blocks
+ * when CommonMark/GFM output parity is 100% guaranteed (same delimiter, at least
+ * two items separated by a blank line, space-only indentation, no GFM task items,
+ * no under-indented lazy continuations, no unclosed raw HTML, no indented link
+ * reference definitions). Returns `undefined` to fall back to rendering the list
+ * as one normal block while keeping surrounding blocks split.
+ */
+function trySplitLooseList(
+  blockText: string,
+  blockStart: number,
+  blockCommitted: boolean,
+): MarkdownLooseList | undefined {
+  if (blockText.includes("\t")) return undefined;
+
+  let ordered = false;
+  let start = 1;
+  let delimiter = "";
+  let hasInterItemBlankLine = false;
+  let sawBlankSinceLastContent = false;
+  let sawClosedBlankSinceLastContent = false;
+  let currentWidth = 0;
+  let fence: { char: string; length: number } | null = null;
+  let inMathBlock = false;
+
+  const items: Array<{ start: number; lines: string[]; lastNonBlankLen: number }> = [];
+
+  let offset = 0;
+  while (offset < blockText.length) {
+    const newline = blockText.indexOf("\n", offset);
+    const closed = newline >= 0;
+    const lineEnd = closed ? newline + 1 : blockText.length;
+    const rawBodyEnd = closed ? newline : blockText.length;
+    const bodyEnd =
+      rawBodyEnd > offset && blockText[rawBodyEnd - 1] === "\r" ? rawBodyEnd - 1 : rawBodyEnd;
+    const body = blockText.slice(offset, bodyEnd);
+    const blank = isAsciiBlankLine(body);
+    const current = items[items.length - 1];
+
+    if (fence) {
+      if (!current) return undefined;
+      if (blank) {
+        current.lines.push("");
+        offset = lineEnd;
+        continue;
+      }
+      if (countLeadingSpaces(body) < currentWidth) return undefined;
+      const dedented = body.slice(currentWidth);
+      current.lines.push(dedented);
+      current.lastNonBlankLen = current.lines.length;
+      if (closesMarkdownFence(dedented, fence)) fence = null;
+      offset = lineEnd;
+      continue;
+    }
+
+    if (inMathBlock) {
+      if (!current) return undefined;
+      if (blank) {
+        current.lines.push("");
+        offset = lineEnd;
+        continue;
+      }
+      if (countLeadingSpaces(body) < currentWidth) return undefined;
+      const dedented = body.slice(currentWidth);
+      current.lines.push(dedented);
+      current.lastNonBlankLen = current.lines.length;
+      if (dedented.trim().includes("$$")) inMathBlock = false;
+      offset = lineEnd;
+      continue;
+    }
+
+    if (blank) {
+      if (current) {
+        sawBlankSinceLastContent = true;
+        if (closed) sawClosedBlankSinceLastContent = true;
+        current.lines.push("");
+      }
+      offset = lineEnd;
+      continue;
+    }
+
+    if (current && countLeadingSpaces(body) >= currentWidth) {
+      const dedented = body.slice(currentWidth);
+      const rawHtml = RAW_HTML_BLOCK_START_RE.exec(dedented)?.[1];
+      if (rawHtml && !rawHtmlClosesOnSameLine(rawHtml, dedented)) return undefined;
+      if (dedented.includes("]:") && LINK_REFERENCE_DEFINITION.test(dedented)) return undefined;
+      current.lines.push(dedented);
+      current.lastNonBlankLen = current.lines.length;
+      sawBlankSinceLastContent = false;
+      sawClosedBlankSinceLastContent = false;
+      const nextFence = opensFence(dedented);
+      if (nextFence) {
+        fence = nextFence;
+      } else if (MATH_BLOCK_START_RE.test(dedented) && !dedented.trim().slice(2).includes("$$")) {
+        inMathBlock = true;
+      }
+      offset = lineEnd;
+      continue;
+    }
+
+    if (THEMATIC_BREAK_RE.test(body)) return undefined;
+    const match = LOOSE_LIST_ITEM_OPEN_RE.exec(body);
+    if (!match) return undefined;
+
+    const indent = match[1]!;
+    const marker = match[2]!;
+    const gap = match[3]!;
+    const rest = match[4]!;
+    if (GFM_TASK_ITEM_RE.test(rest)) return undefined;
+    const rawHtml = RAW_HTML_BLOCK_START_RE.exec(rest)?.[1];
+    if (rawHtml && !rawHtmlClosesOnSameLine(rawHtml, rest)) return undefined;
+    if (rest.includes("]:") && LINK_REFERENCE_DEFINITION.test(rest)) return undefined;
+
+    const itemOrdered = marker.length > 1;
+    const itemDelimiter = marker[marker.length - 1]!;
+    if (items.length === 0) {
+      ordered = itemOrdered;
+      delimiter = itemDelimiter;
+      start = itemOrdered ? Number(marker.slice(0, -1)) : 1;
+    } else {
+      if (itemOrdered !== ordered || itemDelimiter !== delimiter) return undefined;
+      if (sawBlankSinceLastContent) hasInterItemBlankLine = true;
+    }
+
+    currentWidth = indent.length + marker.length + gap.length;
+    items.push({ start: blockStart + offset, lines: [rest], lastNonBlankLen: 1 });
+    sawBlankSinceLastContent = false;
+    sawClosedBlankSinceLastContent = false;
+
+    const nextFence = opensFence(rest);
+    if (nextFence) {
+      fence = nextFence;
+    } else if (MATH_BLOCK_START_RE.test(rest) && !rest.trim().slice(2).includes("$$")) {
+      inMathBlock = true;
+    }
+    offset = lineEnd;
+  }
+
+  if (items.length < 2 || !hasInterItemBlankLine) return undefined;
+
+  const trailingOpenBlock = fence !== null || inMathBlock;
+  const trailingItemClosed = sawClosedBlankSinceLastContent && !trailingOpenBlock;
+  const builtItems: MarkdownBlock[] = items.map((item, index) => {
+    const isLast = index === items.length - 1;
+    const lines =
+      isLast && trailingOpenBlock ? item.lines : item.lines.slice(0, item.lastNonBlankLen);
+    return {
+      key: `item:${item.start}`,
+      start: item.start,
+      text: lines.join("\n"),
+      committed: blockCommitted || !isLast || trailingItemClosed,
+    };
+  });
+
+  return { ordered, start, items: builtItems };
+}
+
+function buildMarkdownBlock(
+  start: number,
+  text: string,
+  committed: boolean,
+  containsList: boolean,
+): MarkdownBlock {
+  const looseList = containsList ? trySplitLooseList(text, start, committed) : undefined;
+  return looseList
+    ? { key: `block:${start}`, start, text, committed, looseList }
+    : { key: `block:${start}`, start, text, committed };
 }
 
 interface MarkdownBlockScan {
@@ -1056,15 +1267,12 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
     const bodyEnd =
       rawBodyEnd > offset && text[rawBodyEnd - 1] === "\r" ? rawBodyEnd - 1 : rawBodyEnd;
     const body = text.slice(offset, bodyEnd);
-    const trimmed = body.trim();
+    const blank = isAsciiBlankLine(body);
+    const trimmed = blank ? "" : body.trim();
 
     if (fence) {
-      const closeMatch = FENCE_CLOSE_RE.exec(body);
-      if (closeMatch) {
-        const marker = closeMatch[1]!;
-        if (marker[0] === fence.char && marker.length >= fence.length) {
-          fence = null;
-        }
+      if (closesMarkdownFence(body, fence)) {
+        fence = null;
       }
       offset = lineEnd;
       continue;
@@ -1078,7 +1286,7 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       continue;
     }
 
-    if (!trimmed) {
+    if (blank) {
       if (closed && hasContentInBlock && pendingSplitEnd < 0) {
         pendingSplitEnd = lineEnd;
       }
@@ -1086,29 +1294,46 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       continue;
     }
 
-    if (pendingSplitEnd >= 0) {
-      if (
-        (blockContainsList &&
-          (INDENTED_CONTINUATION_RE.test(body) || LIST_ITEM_LINE_RE.test(body))) ||
-        (blockContainsIndentedCode && INDENTED_CODE_LINE_RE.test(body))
-      ) {
-        return { blocks: [], commitCount: 0, commitEnd: baseOffset, fallback: true };
-      }
-      const start = baseOffset + blockStart;
-      blocks.push({
-        key: `block:${start}`,
-        start,
-        text: text.slice(blockStart, pendingSplitEnd),
-        committed: true,
-      });
-      commitCount = blocks.length;
-      commitEnd = baseOffset + pendingSplitEnd;
+    // Only treat a bullet-shaped thematic break (e.g. `* **` or `- --`) as a
+    // confirmed divider once its line is closed; while streaming an unclosed
+    // line like `* **Bold**`, `* **` can still become a bold bullet item.
+    const isConfirmedThematicBreak = closed && THEMATIC_BREAK_RE.test(body);
 
-      blockStart = pendingSplitEnd;
-      pendingSplitEnd = -1;
-      hasContentInBlock = false;
-      blockContainsList = false;
-      blockContainsIndentedCode = false;
+    if (pendingSplitEnd >= 0) {
+      const isListContinuation =
+        blockContainsList &&
+        (INDENTED_CONTINUATION_RE.test(body) ||
+          (!isConfirmedThematicBreak && LIST_ITEM_LINE_RE.test(body)));
+      const isIndentedCodeContinuation =
+        blockContainsIndentedCode && INDENTED_CODE_LINE_RE.test(body);
+      if (isListContinuation || isIndentedCodeContinuation) {
+        // Keep loose-list / indented-code continuations merged in the same block
+        // instead of aborting block splitting for the rest of the document.
+        pendingSplitEnd = -1;
+      } else {
+        const mayGrowIntoContinuation =
+          !closed && blockContainsList && PARTIAL_ORDERED_LIST_PREFIX_RE.test(body);
+        const start = baseOffset + blockStart;
+        const blockCommitted = !mayGrowIntoContinuation;
+        blocks.push(
+          buildMarkdownBlock(
+            start,
+            text.slice(blockStart, pendingSplitEnd),
+            blockCommitted,
+            blockContainsList,
+          ),
+        );
+        if (blockCommitted) {
+          commitCount = blocks.length;
+          commitEnd = baseOffset + pendingSplitEnd;
+        }
+
+        blockStart = pendingSplitEnd;
+        pendingSplitEnd = -1;
+        hasContentInBlock = false;
+        blockContainsList = false;
+        blockContainsIndentedCode = false;
+      }
     }
 
     hasContentInBlock = true;
@@ -1118,15 +1343,11 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       return { blocks: [], commitCount: 0, commitEnd: baseOffset, fallback: true };
     }
 
-    const fenceOpen = FENCE_OPEN_RE.exec(body);
+    const fenceOpen = opensFence(body);
     if (fenceOpen) {
-      const marker = fenceOpen[1]!;
-      const rest = fenceOpen[2]!;
-      if (marker[0] !== "`" || !rest.includes("`")) {
-        fence = { char: marker[0]!, length: marker.length };
-        offset = lineEnd;
-        continue;
-      }
+      fence = fenceOpen;
+      offset = lineEnd;
+      continue;
     }
 
     if (MATH_BLOCK_START_RE.test(body)) {
@@ -1137,7 +1358,7 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
       continue;
     }
 
-    if (LIST_ITEM_LINE_RE.test(body)) {
+    if (!isConfirmedThematicBreak && LIST_ITEM_LINE_RE.test(body)) {
       blockContainsList = true;
     }
     if (INDENTED_CODE_LINE_RE.test(body)) {
@@ -1150,12 +1371,11 @@ function scanMarkdownBlocks(text: string, baseOffset: number): MarkdownBlockScan
   if (hasContentInBlock) {
     const start = baseOffset + blockStart;
     const end = pendingSplitEnd >= 0 ? pendingSplitEnd : text.length;
-    blocks.push({
-      key: `block:${start}`,
-      start,
-      text: text.slice(blockStart, end),
-      committed: pendingSplitEnd >= 0,
-    });
+    const trailingCommitted =
+      pendingSplitEnd >= 0 && !blockContainsList && !blockContainsIndentedCode;
+    blocks.push(
+      buildMarkdownBlock(start, text.slice(blockStart, end), trailingCommitted, blockContainsList),
+    );
   }
 
   return { blocks, commitCount, commitEnd, fallback: false };
@@ -1169,9 +1389,11 @@ function hasCrossBlockReferenceOrFootnote(content: string): boolean {
 
 /**
  * Splits top-level Markdown blocks at closed blank lines whenever the content
- * has no cross-block constructs (link reference definitions, footnotes, loose
- * list continuations, multi-block indented code, or unclosed raw HTML).
- * Returns `null` when callers must fall back to single-document parsing.
+ * has no cross-block constructs (link reference definitions, footnotes, or
+ * unclosed raw HTML). Loose lists and multi-paragraph indented code stay intact
+ * as single blocks (with safe loose lists exposing per-item blocks) while
+ * surrounding blocks continue splitting normally. Returns `null` when callers
+ * must fall back to single-document parsing.
  */
 export function splitMarkdownBlocks(content: string): MarkdownBlock[] | null {
   if (!content) return [];
@@ -1189,36 +1411,110 @@ export class IncrementalMarkdownBlockSplitter {
   private committedPrefix = "";
   private committedBlocks: MarkdownBlock[] = [];
   private fallbackPrefix: string | null = null;
+  private checkedRefPrefix = "";
+  private previousTailLooseList: {
+    blockKey: string;
+    items: readonly MarkdownBlock[];
+  } | null = null;
 
   parse(content: string): MarkdownBlock[] | null {
     if (!content) {
       this.committedPrefix = "";
       this.committedBlocks = [];
       this.fallbackPrefix = null;
+      this.checkedRefPrefix = "";
+      this.previousTailLooseList = null;
       return [];
     }
     if (this.fallbackPrefix !== null && content.startsWith(this.fallbackPrefix)) {
       return null;
     }
     this.fallbackPrefix = null;
-    if (hasCrossBlockReferenceOrFootnote(content)) {
-      this.committedPrefix = "";
-      this.committedBlocks = [];
-      this.fallbackPrefix = content;
-      return null;
+
+    const isAppend = this.checkedRefPrefix.length > 0 && content.startsWith(this.checkedRefPrefix);
+    if (!isAppend) {
+      this.checkedRefPrefix = "";
     }
     if (!content.startsWith(this.committedPrefix)) {
       this.committedPrefix = "";
       this.committedBlocks = [];
+      this.previousTailLooseList = null;
     }
+
+    // Check only the newly appended suffix (overlapping the previous line start)
+    // for link reference definitions or footnotes.
+    if (!isAppend) {
+      if (hasCrossBlockReferenceOrFootnote(content)) {
+        this.committedPrefix = "";
+        this.committedBlocks = [];
+        this.fallbackPrefix = content;
+        this.checkedRefPrefix = "";
+        this.previousTailLooseList = null;
+        return null;
+      }
+    } else if (content.length > this.checkedRefPrefix.length) {
+      const checkedLength = this.checkedRefPrefix.length;
+      const footnoteStart = Math.max(0, checkedLength - 1);
+      const prevNewline = content.lastIndexOf("\n", checkedLength - 1);
+      const lineStart = prevNewline >= 0 ? prevNewline + 1 : 0;
+      const suffix = content.slice(Math.min(footnoteStart, lineStart));
+      if (hasCrossBlockReferenceOrFootnote(suffix)) {
+        this.committedPrefix = "";
+        this.committedBlocks = [];
+        this.fallbackPrefix = content;
+        this.checkedRefPrefix = "";
+        this.previousTailLooseList = null;
+        return null;
+      }
+    }
+    this.checkedRefPrefix = content;
+
     const base = this.committedPrefix.length;
     const tail = scanMarkdownBlocks(content.slice(base), base);
     if (tail.fallback) {
       this.committedPrefix = "";
       this.committedBlocks = [];
       this.fallbackPrefix = content;
+      this.checkedRefPrefix = "";
+      this.previousTailLooseList = null;
       return null;
     }
+
+    // Preserve committed item object identity inside an open growing loose list.
+    const lastTailIndex = tail.blocks.length - 1;
+    const lastTail = lastTailIndex >= 0 ? tail.blocks[lastTailIndex] : undefined;
+    if (lastTail?.looseList && !lastTail.committed) {
+      const prev = this.previousTailLooseList;
+      let items = lastTail.looseList.items;
+      if (prev && prev.blockKey === lastTail.key) {
+        let reusedAny = false;
+        const nextItems = items.map((item, idx) => {
+          const prior = prev.items[idx];
+          if (
+            prior &&
+            prior.committed &&
+            item.committed &&
+            prior.key === item.key &&
+            prior.text === item.text
+          ) {
+            reusedAny = true;
+            return prior;
+          }
+          return item;
+        });
+        if (reusedAny) {
+          items = nextItems;
+          tail.blocks[lastTailIndex] = {
+            ...lastTail,
+            looseList: { ...lastTail.looseList, items },
+          };
+        }
+      }
+      this.previousTailLooseList = { blockKey: lastTail.key, items };
+    } else {
+      this.previousTailLooseList = null;
+    }
+
     const blocks = this.committedBlocks.length
       ? this.committedBlocks.concat(tail.blocks)
       : tail.blocks;
