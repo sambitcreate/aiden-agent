@@ -32,6 +32,7 @@ mod slash_command_performance;
 mod spending_limit_notice;
 mod started_chats_chip;
 mod subagent_composer_pill;
+mod text_only_model;
 mod todo_panel;
 mod workspace_menu;
 mod workspace_picker;
