@@ -2,8 +2,9 @@
 //! connector, and both follow what changes meanwhile (`queryKeys.botCapabilityCatalog` in
 //! renderer/main/bots/bot-advanced.tsx and bot-create-flow.tsx).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::ScheduledSettingsHost as _;
 
@@ -30,10 +31,10 @@ fn a_bots_settings_open_while_a_connector_is_silent() {
     open(&mut app, BOT);
     let connector = ShellConnector::add_silent(&app);
     app.click_button("Show panel");
-    let before = Instant::now();
+    let since = SystemClock::new();
     app.click_role("tab", "Settings");
     app.wait_until("Settings", |a| a.h.by_key("ba-delete-bot").is_some());
-    let waited = before.elapsed();
+    let waited = since.monotonic();
     assert!(waited < THE_CONNECTORS_TIME / 2, "the window stood still for {waited:?}");
     assert!(app.role("status", "Loading the model").is_some(), "{}", app.h.tree());
     assert!(!app.has_text("No AI model yet"));
@@ -50,10 +51,10 @@ fn the_new_bot_dialog_opens_while_a_connector_is_silent_and_makes_the_bot() {
     let connector = ShellConnector::add_silent(&app);
     app.click_button("Create");
     app.wait_until("New bot menuitem", |a| a.role("menuitem", "New bot").is_some());
-    let before = Instant::now();
+    let since = SystemClock::new();
     app.click_role("menuitem", "New bot");
     app.wait_until("the dialog", |a| a.role("dialog", "New bot").is_some());
-    let waited = before.elapsed();
+    let waited = since.monotonic();
     assert!(waited < THE_CONNECTORS_TIME / 2, "the window stood still for {waited:?}");
     app.wait_until("the connector is asked", |_| connector.starts() > 0);
     connector.set_ready(true);

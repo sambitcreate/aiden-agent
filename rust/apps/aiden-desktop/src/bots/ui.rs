@@ -3148,8 +3148,8 @@ fn save_identity(app: &mut App, bot_id: &str) -> Result<(), String> {
 /// tried again.
 fn settings_saved(app: &mut App, bot_id: &str, saved: Result<(), String>) {
     match &saved {
-        Ok(()) => drop(app.toast_now(aiden_ui::toast::ToastKind::Success, "Saved", None)),
-        Err(error) => drop(app.toast_error_now(error, None)),
+        Ok(()) => app.toast_now(aiden_ui::toast::ToastKind::Success, "Saved", None),
+        Err(error) => app.toast_error_now(error, None),
     }
     if app.bots_ui.active_bot_id.as_deref() == Some(bot_id) {
         app.bots_ui.advanced.error = saved.err();
