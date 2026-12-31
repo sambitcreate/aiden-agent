@@ -4,7 +4,6 @@
 
 use aiden_approvals::card_model::{ApprovalCardSource, approval_command, approval_headline};
 use aiden_composer_core::ask_user_question::AskUserQuestionPrompt;
-use aiden_feature_approvals::{ApprovalsState, PendingApproval};
 use aiden_icons::lucide;
 use aiden_peer::hosts::remote_stream_translator::RemoteRunApprovalPrompt;
 use aiden_theme::generated::RADII;
@@ -75,22 +74,10 @@ pub(crate) fn read_only_approval_card(prompt: &RemoteRunApprovalPrompt, reason: 
         .child(note(reason, 10.0, p, t))
 }
 
-/// The waiting approvals of `snap`'s run as the shared card takes them (`ChatApprovalCard` in
-/// `remote-chat-view.tsx`): the first is on the card with its scopes and details, unless it can only be
-/// read here. An approval that left the run leaves the card without an answered line.
-pub fn present_remote_approvals(state: &mut ApprovalsState, snap: &RemoteChatViewSnapshot) {
+/// The approval that waits first in `snap`'s run, and how many wait; none while it can only be read here.
+pub fn answerable_approval(snap: &RemoteChatViewSnapshot) -> Option<(&RemoteRunApprovalPrompt, usize)> {
     let live = !snap.run.ended && snap.run.run_id.is_some() && snap.can_respond_approval;
-    let Some(first) = snap.run.approvals.first().filter(|_| live) else {
-        if state.pending.is_some() {
-            *state = ApprovalsState::default();
-        }
-        return;
-    };
-    let mut pending = PendingApproval::new(&first.approval_id, &first.tool_name, &first.summary);
-    pending.scopes = first.scopes.clone().unwrap_or_default();
-    pending.can_allow = first.can_allow;
-    pending.details.clone_from(&first.details);
-    state.present(pending, snap.run.approvals.len());
+    snap.run.approvals.first().filter(|_| live).map(|first| (first, snap.run.approvals.len()))
 }
 
 /// The tile, the heading and what follows it, side by side.

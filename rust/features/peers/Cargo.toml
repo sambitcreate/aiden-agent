@@ -22,7 +22,6 @@ aiden-composer-core.workspace = true
 aiden-generation-core.workspace = true
 aiden-slash.workspace = true
 aiden-approvals.workspace = true
-aiden-feature-approvals.workspace = true
 aiden-peer.workspace = true
 aiden-remote-proto.workspace = true
 aiden-json.workspace = true
@@ -37,6 +36,7 @@ tokio-util.workspace = true
 async-trait.workspace = true
 
 [dev-dependencies]
+aiden-feature-approvals.workspace = true
 aiden-rune-test.workspace = true
 aiden-testkit.workspace = true
 aiden-remote-host.workspace = true

@@ -16,7 +16,7 @@ use aiden_composer_core::context_pressure::{ChatContextPressure, ContextPressure
 use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, ReplyMachine};
 use aiden_feature_composer::ComposerSlot;
 use aiden_feature_peers::remote_chat_view::{
-    RemoteChatViewHandlers, RemoteChatViewSnapshot, present_remote_approvals, remote_chat_dock_with_cause,
+    RemoteChatViewHandlers, RemoteChatViewSnapshot, answerable_approval, remote_chat_dock_with_cause,
     remote_chat_header, remote_composer_line, remote_fork_error_message, remote_load_older,
 };
 use aiden_feature_peers::remote_fork_lineage::RemoteForkLineage;
@@ -48,6 +48,7 @@ use aiden_ui::toast::ToastKind;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col};
 
+mod approval;
 pub mod background;
 mod empty;
 pub mod hold;
@@ -140,7 +141,7 @@ struct ImageReadStats {
 pub struct RemoteChatUi {
     /// The remote chat the state belongs to.
     pub key: Option<String>,
-    /// The approval card of the chat's run ([`present_remote_approvals`]).
+    /// The approval card of the chat's run ([`approval`]).
     pub approvals: ApprovalsState,
     /// The transcript as the shared list draws it.
     pub transcript: TranscriptSnapshot,
@@ -428,7 +429,7 @@ pub fn refresh(app: &mut App) {
         retry_refusal,
     });
     if let Some(pane) = app.peers.remote_ui.pane.as_ref() {
-        present_remote_approvals(&mut app.peers.remote_ui.approvals, pane);
+        approval::present_remote_approvals(&mut app.peers.remote_ui.approvals, answerable_approval(pane));
     }
     app.peers.remote_ui.selection = Some(selection);
 }

@@ -1015,7 +1015,7 @@ async fn stop_ends_a_turn_that_waits_for_its_sign_in_and_the_new_token_is_still_
     daemon.stop().await;
 }
 
-/// ts: main checks again after `getAuth` (cli-agents-instructions.ts:433-436).
+/// rust-only: main checks again after `getAuth` (cli-agents-instructions.ts:433-436).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn access_taken_away_while_the_sign_in_is_renewed_sends_nothing() {
     use aiden_server::daemon_turns::{DaemonChats, workspace_command};

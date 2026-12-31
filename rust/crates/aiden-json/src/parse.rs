@@ -50,12 +50,15 @@ pub fn parse_bytes_keeping(bytes: &[u8], object_read: &mut dyn FnMut(usize, &mut
     Parser { bytes: text.as_bytes(), text: &text, pos: 0, max_depth, object_read: Some(object_read) }.document()
 }
 
+/// What [`parse_bytes_keeping`] tells its caller: an object's depth, and the object.
+type ObjectRead<'a> = dyn FnMut(usize, &mut Object) + 'a;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     text: &'a str,
     pos: usize,
     max_depth: usize,
-    object_read: Option<&'a mut dyn FnMut(usize, &mut Object)>,
+    object_read: Option<&'a mut ObjectRead<'a>>,
 }
 
 impl Parser<'_> {

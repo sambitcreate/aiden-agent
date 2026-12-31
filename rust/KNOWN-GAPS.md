@@ -332,7 +332,7 @@ Each is short, and Electron does the same work beside its window.
 
 ## `aiden serve` and the `aiden` commands
 
-- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops cache and input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
+- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
 - An exported PDF is named `document.pdf` (as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
 - A Bot's summary is written while you wait. `S/serve_startup/bot`
 - A reply that starts in the moment a workspace's access changes is not refused. `S/host.rs`

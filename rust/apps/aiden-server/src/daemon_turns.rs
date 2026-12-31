@@ -99,9 +99,11 @@ pub use crate::generation_watchdog::{
 };
 use crate::provider_sign_in::ServerSignIns;
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
+pub use agent_folder::resolve_cli_agent_dir;
 
 mod account_auth;
 mod advisor;
+mod agent_folder;
 mod bot_turn;
 pub(crate) mod commented_json;
 mod compaction;
@@ -840,20 +842,6 @@ pub fn cli_app_topic_snapshot(agent_dir: &Path, topic: &str) -> Result<Value, St
             "Usage: aiden app help [query] | status | get <topic> | set <control> <value> <revision> [operation-id]"
                 .to_owned(),
         ),
-    }
-}
-
-/// Resolves the CLI agent directory, honoring `AIDEN_CODING_AGENT_DIR` over `HOME`. A `~` in front is
-/// the home folder also where no shell filled it in (`expandTildePath`).
-pub fn resolve_cli_agent_dir(env: &EnvSnapshot) -> PathBuf {
-    let home = PathBuf::from(env.get("HOME").filter(|s| !s.is_empty()).unwrap_or("."));
-    match env.get("AIDEN_CODING_AGENT_DIR").filter(|s| !s.is_empty()) {
-        Some("~") => home,
-        Some(dir) => match dir.strip_prefix("~/") {
-            Some(below_home) => home.join(below_home),
-            None => PathBuf::from(dir),
-        },
-        None => home.join(".aiden").join("agent"),
     }
 }
 

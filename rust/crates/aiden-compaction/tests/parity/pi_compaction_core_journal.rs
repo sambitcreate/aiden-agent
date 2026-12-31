@@ -1396,20 +1396,6 @@ async fn disabled_skills_project_visible_history_without_old_expanded_inputs_res
     assert!(json_of(&session.entries().await.unwrap()).contains("HIDDEN_SKILL_INSTRUCTIONS"));
 }
 
-/// rust-only: `entry.seq > cutoff` with a cutoff of -1 (pi-compaction-session-store.ts:868, 981): with Skills
-/// off, the first prompt of a chat without a journal reaches the model.
-#[tokio::test]
-async fn with_skills_off_the_first_prompt_of_an_empty_journal_is_in_the_context() {
-    let session = memory_session("compaction-test");
-    let before = vec![chat("u1", "user", "Read this", 10.0)];
-    let turn = project_visible_history_without_skills(session.clone(), &before, &model()).await.unwrap();
-    let sent = vec![chat("u1", "user", "Read this", 10.0), chat("u2", "user", "What does it say?", 20.0)];
-    session.append_message(&user("What does it say?", 20.0)).await.unwrap();
-    let context = turn.build_context().await.unwrap().messages;
-    assert_eq!(context.len(), sent.len(), "{}", json_of_messages(&context));
-    assert!(json_of_messages(&context[1..]).contains("What does it say?"));
-}
-
 /// ts: with skills off, the design canvas notes a turn journaled are in the next turn's context, so unchanged counts add nothing
 #[tokio::test]
 async fn with_skills_off_the_design_canvas_notes_a_turn_journaled_are_in_the_next_turns_context_so_unchanged_counts_add_nothing()

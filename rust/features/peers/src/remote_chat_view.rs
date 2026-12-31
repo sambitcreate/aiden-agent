@@ -20,7 +20,7 @@ use crate::host_recovery::host_recovery_notice;
 use crate::sidebar_remote::remote_host_chip;
 
 mod prompts;
-pub use prompts::present_remote_approvals;
+pub use prompts::answerable_approval;
 use prompts::{interactive_question_card, read_only_approval_card, read_only_question_card};
 
 pub const REMOTE_CHAT_VIEW_KEY: &str = "remote-chat-view";
@@ -97,7 +97,7 @@ pub struct RemoteChatViewHandlers<S: 'static> {
     pub on_dismiss_unresolved: RemoteChatActionFn<S>,
     pub on_dismiss_elsewhere: RemoteChatActionFn<S>,
     pub on_retry_recovery: RemoteChatActionFn<S>,
-    /// The shared approval card with the first waiting approval ([`present_remote_approvals`]), drawn by
+    /// The shared approval card with the first waiting approval ([`answerable_approval`]), drawn by
     /// the app that holds its state.
     pub approval_card: Option<El>,
     /// "I checked <host>" on the unconfirmed-fork notice (`control.dismissFork()`).

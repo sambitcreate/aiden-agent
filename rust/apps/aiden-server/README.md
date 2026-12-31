@@ -119,7 +119,7 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   and 16,384 of output. An `apiKey` or a header can name a variable (`$NAME` or `${NAME}`), but not a command:
   `!command` as a key is refused, never sent. `modelOverrides` count in full.
 - `SYSTEM.md` in the agent folder takes the place of the short system prompt and `APPEND_SYSTEM.md` is added to
-  it, for chats and tasks, not for Bots. A `~` at the start of `AIDEN_CODING_AGENT_DIR` is the home folder.
+  it, for chats, tasks and Bots. A `~` at the start of `AIDEN_CODING_AGENT_DIR` is the home folder.
 - `compaction_end` carries the summary, the token counts and what the summary cost, but no
   `firstKeptEntryId`.
 

@@ -1,10 +1,9 @@
 //! port-of: renderer/main/remote-chat-view.test.tsx
 
-use aiden_feature_approvals::ApprovalsState;
 use aiden_feature_approvals::fake::FakeApprovalsHost;
+use aiden_feature_approvals::{ApprovalsState, PendingApproval};
 use aiden_feature_peers::remote_chat_view::{
-    RemoteChatViewHandlers, RemoteChatViewSnapshot, present_remote_approvals, remote_chat_view,
-    remote_fork_error_message,
+    RemoteChatViewHandlers, RemoteChatViewSnapshot, answerable_approval, remote_chat_view, remote_fork_error_message,
 };
 use aiden_json::{Value, json};
 use aiden_peer::hosts::chat_intent_ledger::ChatIntentKind;
@@ -24,7 +23,6 @@ use aiden_peer::types::{
 };
 use aiden_protocol::{ChatMessage, ChatRole};
 use aiden_rune_test::Harness;
-use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use rune::{Cx, El};
 
 use super::{kit, states};
@@ -212,7 +210,12 @@ fn mount_chat(snap: RemoteChatViewSnapshot) -> Shown {
 
 fn mount_chat_at(snap: RemoteChatViewSnapshot, viewport: (f32, f32)) -> Shown {
     let mut approvals = ApprovalsState::default();
-    present_remote_approvals(&mut approvals, &snap);
+    if let Some((first, waiting)) = answerable_approval(&snap) {
+        let mut pending = PendingApproval::new(&first.approval_id, &first.tool_name, &first.summary);
+        pending.scopes = first.scopes.clone().unwrap_or_default();
+        pending.can_allow = first.can_allow;
+        approvals.present(pending, waiting);
+    }
     let mut host = FakeApprovalsHost::new(approvals);
     // `disabledReason` of the card, as the app gives it.
     let waits = snap.run.run_id.is_none().then_some("Waiting for the run on that computer.");
@@ -562,37 +565,24 @@ fn several_approvals_are_answered_one_at_a_time_the_first_with_a_count_and_the_r
     assert!(txt.contains("Answer the approval above first."));
 }
 
-/// rust-only: the card has what the shared one takes (`remote-chat-view.tsx:1112-1127`): the ways to
-/// allow for longer that the other computer offers, and the details of the request.
+/// rust-only: the ways to allow for longer that the other computer offers (`remote-chat-view.tsx:1112-1127`).
 #[test]
-fn an_approval_offers_the_scopes_and_details_of_the_other_computer() {
+fn an_approval_offers_the_scopes_of_the_other_computer() {
     let mut snap = base_snap(online());
     let asked = |id: &str| {
         json!({ "approvalId": id, "summary": "Push the tag", "toolCallId": "c1", "toolName": "run_shell",
-            "scopes": ["once", "chat", "always"], "details": { "kind": "note" } })
+            "scopes": ["once", "chat", "always"] })
     };
     snap.run = run_from(&[
         ev(1, "run.started", json!({ "runId": "run-1", "chatId": "chat-1" })),
         ev(2, "approval_required", asked("ap-1")),
         ev(3, "approval_required", asked("ap-2")),
     ]);
-    let mut state = ApprovalsState::default();
-    present_remote_approvals(&mut state, &snap);
-    let card = state.pending.clone().expect("the first one is on the card");
-    assert_eq!((card.approval_id.as_str(), state.pending_count), ("ap-1", 2));
-    assert_eq!(card.remember_scopes(), [ToolApprovalScope::Chat, ToolApprovalScope::Always]);
-    assert_eq!(card.details, Some(aiden_json::json!({ "kind": "note" })));
+    let (first, waiting) = answerable_approval(&snap).expect("the first one is on the card");
+    assert_eq!((first.approval_id.as_str(), waiting), ("ap-1", 2));
     assert!(mount_chat(snap.clone()).by_role("button", "More ways to allow").is_some());
-
-    // Answered here: the next one starts afresh, and nothing stays once the run is over.
-    assert!(state.reply.decide("ap-1", aiden_feature_approvals::Decision::Allow, None).is_some());
-    snap.run.approvals.remove(0);
-    present_remote_approvals(&mut state, &snap);
-    assert_eq!(state.pending.as_ref().map(|next| next.approval_id.as_str()), Some("ap-2"));
-    assert!(!state.reply.is_deciding());
     snap.run.ended = true;
-    present_remote_approvals(&mut state, &snap);
-    assert!(state.pending.is_none() && state.answered.is_none());
+    assert!(answerable_approval(&snap).is_none());
 }
 
 /// ts: an approval whose details the host left out can only be denied
