@@ -89,8 +89,12 @@ pub fn fake_pro() -> Model {
     fake_model("fake-pro", "Fake Pro", false)
 }
 
+/// A message the person sent (`userMessage`, `949c8031c2:main/services/acp/test-support.ts:216-222`).
+/// Each gets its own time, as real messages do: only notes Aiden adds to a prompt share its timestamp.
 pub fn user_message(text: &str) -> Message {
-    Message::User(UserMessage { content: MessageContent::Text(text.to_owned()), timestamp: 1.0 })
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let timestamp = f64::from(LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+    Message::User(UserMessage { content: MessageContent::Text(text.to_owned()), timestamp })
 }
 
 pub fn make_transcript(messages: Vec<Message>, system_prompt: Option<&str>, tools: Vec<Tool>) -> TranscriptContext {

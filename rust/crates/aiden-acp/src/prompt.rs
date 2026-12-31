@@ -162,7 +162,20 @@ pub fn build_prompt(input: &BuildPromptInput<'_>) -> Result<BuiltPrompt, AcpHarn
     let limit = input.reconstruction_chars.unwrap_or(DEFAULT_RECONSTRUCTION_CHARS);
     let mut prompt: Vec<ContentBlock> = Vec::new();
     let trailing_results = latest_index < messages.len() - 1;
-    let history_end = if trailing_results { messages.len() } else { latest_index };
+    // The new input is the person's message and what Aiden adds right after it (a turn note such as
+    // `/visualize`, a state update). Those are user messages with the prompt's own timestamp, which
+    // tells them apart from an earlier message that never got a reply. A warm session already saw
+    // the part of that run before `unseen_start`.
+    let mut input_start = latest_index;
+    while let Some(Message::User(before)) = input_start.checked_sub(1).map(|index| &messages[index])
+        && before.timestamp == latest.timestamp
+    {
+        input_start -= 1;
+    }
+    if !input.fresh {
+        input_start = input_start.max(input.unseen_start.min(latest_index));
+    }
+    let history_end = if trailing_results { messages.len() } else { input_start };
     let mut reconstructed = false;
 
     if input.fresh {
@@ -204,35 +217,37 @@ pub fn build_prompt(input: &BuildPromptInput<'_>) -> Result<BuiltPrompt, AcpHarn
                 .to_owned(),
         });
     } else {
-        match &latest.content {
-            MessageContent::Text(s) => {
-                if !s.is_empty() {
-                    prompt.push(ContentBlock::Text { text: s.clone() });
-                }
-            }
-            MessageContent::Blocks(blocks) => {
-                let mut images: Vec<ContentBlock> = Vec::new();
-                let mut texts: Vec<ContentBlock> = Vec::new();
-                for block in blocks {
-                    match block {
-                        Content::Text(t) => texts.push(ContentBlock::Text { text: t.text.clone() }),
-                        Content::Image(img) => {
-                            if !input.capabilities.image {
-                                return Err(AcpHarnessError::new(
-                                    AcpHarnessErrorCode::InvalidInput,
-                                    "This agent does not accept images.",
-                                ));
-                            }
-                            images
-                                .push(ContentBlock::Image { data: img.data.clone(), mime_type: img.mime_type.clone() });
-                        }
-                        _ => {}
+        let mut images: Vec<ContentBlock> = Vec::new();
+        let mut texts: Vec<ContentBlock> = Vec::new();
+        for message in &messages[input_start..=latest_index] {
+            let Message::User(message) = message else { continue };
+            let blocks = match &message.content {
+                MessageContent::Text(said) => {
+                    if !said.is_empty() {
+                        texts.push(ContentBlock::Text { text: said.clone() });
                     }
+                    continue;
                 }
-                prompt.extend(images);
-                prompt.extend(texts);
+                MessageContent::Blocks(blocks) => blocks,
+            };
+            for block in blocks {
+                match block {
+                    Content::Text(t) => texts.push(ContentBlock::Text { text: t.text.clone() }),
+                    Content::Image(_) if !input.capabilities.image => {
+                        return Err(AcpHarnessError::new(
+                            AcpHarnessErrorCode::InvalidInput,
+                            "This agent does not accept images.",
+                        ));
+                    }
+                    Content::Image(img) => {
+                        images.push(ContentBlock::Image { data: img.data.clone(), mime_type: img.mime_type.clone() });
+                    }
+                    _ => {}
+                }
             }
         }
+        prompt.extend(images);
+        prompt.extend(texts);
     }
 
     if prompt.is_empty() {

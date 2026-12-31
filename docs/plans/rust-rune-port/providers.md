@@ -39,6 +39,8 @@ So the Rust port of this area is, at its core, **a Rust port of the subset of pi
 - Before a turn, a built-in provider's model has to be one the account may use, else main's "is not currently available through Pi's … provider" is shown and nothing is sent.
 - Copilot's `availableClassifierModelIds` never makes a stored account another one, and a refresh leaves it as it was, because Electron signs a Bot's approval with it. An approval signed without that list stays and is signed the present way (`adopt_provider_signature`).
 - Only the ChatGPT sign-in sends the per-install device id: `<userData>/provider-login-device-id` on the desktop, `deviceId` in `<agentDir>/settings.json` for the server.
+- First-run setup says what that sign-in shares before one starts, and goes on with the OpenAI connection when an older ChatGPT / Codex sign-in is there too (`chatgpt_ready_provider`).
+- API keys from before Pi's credential store (`provider-keys.json`: `openai`, `anthropic`, `google`, `deepseek`, `moonshot`) move into it on a thread of their own at launch, once the provider aliases are safe (`providers/legacy_keys.rs`). A key in Pi's store wins and is not decrypted for it, a signed-out provider's key stays out, and the old record goes only after Pi's store took the key. A run that could not finish is repeated at a later provider list.
 - Radius speaks Pi's own `pi-messages` protocol (`aiden_pi_ai::api::pi_messages`). Its account's model list comes from `https://radius.pi.dev/v1/config`, only when the person refreshes the catalogs or signs in.
 
 **Provider requests (2026-12-28).**

@@ -67,7 +67,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/features/onboarding/tests/parity/onboarding_flow.rs"
+      "rust/features/onboarding/tests/parity/onboarding_flow.rs",
+      "rust/features/onboarding/tests/parity/openai_sign_in.rs"
     ],
     "portedAgainst": {
       "commit": "c99113fb02",
@@ -158,11 +159,6 @@
       },
       {
         "title": "3-step centered gate advances from Identity & Theme to Connect AI, guards Aiden Live, and blocks Escape dismissal",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
-        "title": "OpenAI onboarding discloses login identity and waits for an available auth method",
         "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
         "milestone": "later"
       },

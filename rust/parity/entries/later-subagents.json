@@ -201,14 +201,7 @@
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "72839831b9e79588835ea4b229ebdb532e31137fe0f7b7587ae8afd6aa82c178"
-    },
-    "excludedCases": [
-      {
-        "title": "a note Aiden adds after the person's message travels with it as the new input, not as history",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/acp/provider.test.ts",

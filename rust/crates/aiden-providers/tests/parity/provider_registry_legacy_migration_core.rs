@@ -1,6 +1,6 @@
 //! port-of: main/services/provider-registry-legacy-migration-core.test.ts
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use aiden_json::Value;
@@ -16,15 +16,20 @@ struct Stores {
     signed_out: RefCell<BTreeSet<String>>,
     custom_owned: Vec<String>,
     fail_modify_for: RefCell<Option<String>>,
+    /// Pi's store refuses the key: the person signed out after the record was read.
+    changed_meanwhile: Cell<bool>,
 }
 
 impl PiCredentialStore for Stores {
-    fn read(&self, id: &str) -> Result<Option<Value>, String> {
-        Ok(self.pi.borrow().get(id).cloned())
+    fn list(&self) -> Result<Vec<String>, String> {
+        Ok(self.pi.borrow().keys().cloned().collect())
     }
-    fn modify(&self, id: &str, next: &mut dyn FnMut(Option<Value>) -> Option<Value>) -> Result<Option<Value>, String> {
+    fn modify(&self, id: &str, next: NextCredential) -> Result<Option<Value>, String> {
         if self.fail_modify_for.borrow().as_deref() == Some(id) {
             return Err("credential store unavailable".into());
+        }
+        if self.changed_meanwhile.get() {
+            return Ok(None);
         }
         let value = next(self.pi.borrow().get(id).cloned());
         if let Some(v) = &value {
@@ -44,7 +49,7 @@ fn stores(legacy: &[(&str, &str)], pi: &[(&str, &str)], custom_owned: &[&str]) -
 }
 
 impl Stores {
-    fn launch_with(&self, signed_out: &dyn Fn(&str) -> Result<bool, String>) -> Result<(), String> {
+    fn launch_with(&self, signed_out: &dyn Fn(&str) -> Result<bool, String>) -> LegacyApiKeyMigrationOutcome {
         migrate_legacy_api_keys_to_pi(&LegacyApiKeyMigrationDependencies {
             read_legacy: &|id| Ok(self.legacy.borrow().get(id).cloned()),
             delete_legacy: &|id| {
@@ -55,7 +60,7 @@ impl Stores {
             credentials: self,
         })
     }
-    fn launch(&self) -> Result<(), String> {
+    fn launch(&self) -> LegacyApiKeyMigrationOutcome {
         self.launch_with(&|id| Ok(self.signed_out.borrow().contains(id)))
     }
     /// What the provider logout path does: drop Pi's credential and its pre-Pi record.
@@ -83,13 +88,13 @@ impl Stores {
 #[test]
 fn a_provider_logged_out_after_migration_stays_logged_out_on_the_next_launch() {
     let s = stores(&[("openai", " sk-openai "), ("moonshot", "sk-moonshot")], &[], &[]);
-    s.launch().unwrap();
+    s.launch();
     assert_eq!(s.pi.borrow().get("openai"), Some(&json(r#"{"type":"api_key","key":"sk-openai"}"#)));
     assert_eq!(s.pi.borrow().get("moonshotai"), Some(&json(r#"{"type":"api_key","key":"sk-moonshot"}"#)));
     assert!(s.legacy.borrow().is_empty(), "migration moves the legacy records");
 
     s.logout("openai");
-    s.launch().unwrap();
+    s.launch();
     assert!(!s.pi.borrow().contains_key("openai"));
     assert_eq!(s.pi.borrow().get("moonshotai"), Some(&json(r#"{"type":"api_key","key":"sk-moonshot"}"#)));
 }
@@ -103,7 +108,7 @@ fn logging_out_removes_a_renamed_providers_pre_pi_record_before_it_is_migrated()
         &[],
     );
     s.logout("moonshotai");
-    s.launch().unwrap();
+    s.launch();
     assert!(!s.pi.borrow().contains_key("moonshotai"));
     assert!(!s.legacy.borrow().contains_key("moonshot"));
     assert_eq!(s.pi.borrow().get("deepseek"), Some(&json(r#"{"type":"api_key","key":"sk-deepseek"}"#)));
@@ -123,7 +128,7 @@ fn logout_keeps_a_legacy_key_a_custom_alias_owns_and_the_next_launch_still_does_
         Some("sk-custom-endpoint"),
         "the custom endpoint's key survives"
     );
-    s.launch().unwrap();
+    s.launch();
     assert!(!s.pi.borrow().contains_key("openai"), "the signed-out built-in stays signed out");
     assert_eq!(s.legacy.borrow().get("openai").map(String::as_str), Some("sk-custom-endpoint"));
 }
@@ -134,17 +139,17 @@ fn an_unreadable_sign_out_marker_skips_the_import_this_run_instead_of_resurrecti
     let s = stores(&[("openai", "sk-custom-endpoint")], &[], &["openai"]);
     s.logout("openai");
     let failures = RefCell::new(1);
-    s.launch_with(&|id| {
+    let unreadable = s.launch_with(&|id| {
         if *failures.borrow() > 0 {
             *failures.borrow_mut() -= 1;
             return Err("decryption failed".into());
         }
         Ok(s.signed_out.borrow().contains(id))
-    })
-    .unwrap();
+    });
+    assert!(!unreadable.complete, "it is tried again");
     assert!(!s.pi.borrow().contains_key("openai"), "an unreadable marker fails closed");
     assert_eq!(s.legacy.borrow().get("openai").map(String::as_str), Some("sk-custom-endpoint"));
-    s.launch().unwrap();
+    s.launch();
     assert!(!s.pi.borrow().contains_key("openai"), "the marker still holds once it reads");
 }
 
@@ -153,7 +158,7 @@ fn an_unreadable_sign_out_marker_skips_the_import_this_run_instead_of_resurrecti
 fn a_current_pi_credential_wins_over_the_legacy_record() {
     let oauth = r#"{"type":"oauth","access":"a","refresh":"r","expires":1}"#;
     let s = stores(&[("anthropic", "sk-stale")], &[("anthropic", oauth)], &[]);
-    s.launch().unwrap();
+    s.launch();
     assert_eq!(s.pi.borrow().get("anthropic"), Some(&json(oauth)));
 }
 
@@ -162,7 +167,49 @@ fn a_current_pi_credential_wins_over_the_legacy_record() {
 fn a_failed_pi_write_keeps_the_legacy_record_so_the_key_is_not_lost() {
     let s = stores(&[("google", "sk-google")], &[], &[]);
     *s.fail_modify_for.borrow_mut() = Some("google".into());
-    assert!(s.launch().unwrap_err().contains("credential store unavailable"));
+    let outcome = s.launch();
+    assert_eq!(outcome.failure.as_deref(), Some("credential store unavailable"));
+    assert!(!outcome.complete && outcome.moved == 0);
     assert_eq!(s.legacy.borrow().get("google").map(String::as_str), Some("sk-google"));
     assert!(!s.pi.borrow().contains_key("google"));
+}
+
+/// ts: uses metadata listing to avoid decrypting existing Pi credentials and reports incomplete when secrets fail
+#[test]
+fn uses_metadata_listing_to_avoid_decrypting_existing_pi_credentials_and_reports_incomplete_when_secrets_fail() {
+    let current = r#"{"type":"api_key","key":"sk-current"}"#;
+    let s = stores(&[("openai", "sk-stale")], &[("openai", current)], &[]);
+    // `PiCredentialStore` has no way to read a credential: listing is all there is before a change.
+    *s.fail_modify_for.borrow_mut() = Some("openai".into());
+    assert_eq!(s.launch(), LegacyApiKeyMigrationOutcome { complete: true, moved: 0, failure: None });
+    assert_eq!(s.pi.borrow().get("openai"), Some(&json(current)));
+
+    // A record that is there and cannot be decrypted is not a record that is absent.
+    let locked = migrate_legacy_api_keys_to_pi(&LegacyApiKeyMigrationDependencies {
+        read_legacy: &|id| if id == "anthropic" { Err("decryption failed".into()) } else { Ok(None) },
+        delete_legacy: &|_| unreachable!("nothing was moved"),
+        signed_out: &|_| Ok(false),
+        credentials: &s,
+    });
+    assert_eq!(locked, LegacyApiKeyMigrationOutcome { complete: false, moved: 0, failure: None });
+}
+
+/// rust-only: a key that Pi's store did not take stays where it is, and one that it took counts even
+/// when the old record cannot be deleted.
+#[test]
+fn the_legacy_record_goes_only_after_pi_took_the_key() {
+    let s = stores(&[("google", "sk-google")], &[], &[]);
+    s.changed_meanwhile.set(true);
+    assert_eq!(s.launch().moved, 0);
+    assert_eq!(s.legacy.borrow().get("google").map(String::as_str), Some("sk-google"));
+
+    s.changed_meanwhile.set(false);
+    let kept = migrate_legacy_api_keys_to_pi(&LegacyApiKeyMigrationDependencies {
+        read_legacy: &|id| Ok(s.legacy.borrow().get(id).cloned()),
+        delete_legacy: &|_| Err("disk full".into()),
+        signed_out: &|_| Ok(false),
+        credentials: &s,
+    });
+    assert_eq!(kept, LegacyApiKeyMigrationOutcome { complete: false, moved: 1, failure: Some("disk full".into()) });
+    assert!(s.launch().complete, "Pi's key wins from now on");
 }

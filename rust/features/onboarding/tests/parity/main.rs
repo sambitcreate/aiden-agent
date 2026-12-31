@@ -6,6 +6,8 @@
 mod onboarding_bots_step;
 mod onboarding_feature_gallery;
 mod onboarding_flow;
+mod openai_sign_in;
+mod pi_provider_display;
 mod usage_data;
 
 use aiden_feature_onboarding::fake::FakeOnboardingHost;
