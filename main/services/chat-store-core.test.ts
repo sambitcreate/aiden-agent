@@ -1532,9 +1532,13 @@ test("a fully valid index is rebound to same-id payloads and canonical payload m
   const restarted = createChatStore(async () => directory);
   assert.deepEqual(await restarted.list("stale-index-workspace"), []);
   assert.deepEqual(await restarted.list("payload-workspace"), [metadata(survivor)]);
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, "index.json"), "utf-8")), [
-    metadata(survivor),
-  ]);
+  const persisted = JSON.parse(
+    await fs.readFile(path.join(directory, "index.json"), "utf-8"),
+  ) as Array<Record<string, unknown>>;
+  assert.equal(persisted.length, 1);
+  assert.match(String(persisted[0]?.fileStamp ?? ""), /^v1:\d+:\d+:-?\d+$/u);
+  const { fileStamp: _persistedStamp, ...persistedPublicMeta } = persisted[0]!;
+  assert.deepEqual(persistedPublicMeta, metadata(survivor));
   assert.equal(
     (await fs.readdir(directory)).some((entry) => /^\.index\.json\..+\.corrupt$/u.test(entry)),
     false,
@@ -1548,7 +1552,14 @@ test("a valid index remains intact when canonical payload validation hits transi
   const chat = await initial.create({ title: "Retry valid index payload" });
   const payload = path.join(directory, `${chat.id}.json`);
   const indexPath = path.join(directory, "index.json");
-  const indexBefore = await fs.readFile(indexPath, "utf-8");
+  // Drop fileStamp to simulate a legacy/mismatched row that forces payload validation
+  // under the default deferred-startup path.
+  const unstampedIndex = (
+    JSON.parse(await fs.readFile(indexPath, "utf-8")) as Array<Record<string, unknown>>
+  ).map(({ fileStamp: _stamp, ...rest }) => rest);
+  const indexBefore = JSON.stringify(unstampedIndex);
+  await fs.writeFile(indexPath, indexBefore, "utf-8");
+
   let failPayloadRead = true;
   const restarted = createChatStore(async () => directory, undefined, {
     readFile: async (target) => {
@@ -1573,18 +1584,41 @@ test("a valid index remains intact when canonical payload validation hits transi
   );
 
   failPayloadRead = false;
-  assert.deepEqual(await restarted.list(), [
-    {
-      id: chat.id,
-      title: chat.title,
-      workspaceId: chat.workspaceId,
-      providerId: chat.providerId,
-      model: chat.model,
-      summaryRevision: chat.summaryRevision,
-      createdAt: chat.createdAt,
-      updatedAt: chat.updatedAt,
+  const expectedMeta = {
+    id: chat.id,
+    title: chat.title,
+    workspaceId: chat.workspaceId,
+    providerId: chat.providerId,
+    model: chat.model,
+    summaryRevision: chat.summaryRevision,
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+  };
+  assert.deepEqual(await restarted.list(), [expectedMeta]);
+
+  // Explicit eager verification (deferStartupIndexVerification: false) preserves
+  // the stamped index across transient EIO too.
+  const stampedBefore = await fs.readFile(indexPath, "utf-8");
+  failPayloadRead = true;
+  const eager = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: false,
+    readFile: async (target) => {
+      if (failPayloadRead && target === payload) {
+        const error = new Error(
+          "injected eager valid-index payload read failure",
+        ) as NodeJS.ErrnoException;
+        error.code = "EIO";
+        throw error;
+      }
+      return fs.readFile(target, "utf-8");
     },
-  ]);
+  });
+  await assert.rejects(eager.list(), (error: unknown) => {
+    return (error as NodeJS.ErrnoException).code === "EIO";
+  });
+  assert.equal(await fs.readFile(indexPath, "utf-8"), stampedBefore);
+  failPayloadRead = false;
+  assert.deepEqual(await eager.list(), [expectedMeta]);
 });
 
 test("summary metadata fails closed when chat state exists without an index", async (t) => {
@@ -3276,23 +3310,20 @@ test("deferStartupIndexVerification still recovers corrupt, missing, and duplica
 
 test("deferStartupIndexVerification reconciles pending transactions by reading only the pending chat", async (t) => {
   const directory = await temporaryDirectory(t, "aiden-deferred-startup-tx-");
-  const writer = createChatStore(async () => directory, undefined, { indexFlushDelayMs: 10_000 });
+  const writer = createChatStore(async () => directory, undefined, { indexFlushDelayMs: 60_000 });
   const chats = [];
   for (let i = 0; i < 15; i += 1) {
     chats.push(await writer.create({ title: `Chat ${i}` }));
   }
-  // Pending coalesced append leaves a durable .chat-transaction.<id>.pending marker.
+  // Pending coalesced append leaves a durable .chat-transaction.<id>.pending marker
+  // while leaving the other 14 chat files and their persisted index fileStamps intact.
   const target = chats[7]!;
   await writer.appendMessage(target.id, { role: "user", content: "Pending question" });
   await writer.appendMessage(target.id, { role: "assistant", content: "Pending answer" });
 
-  // Snapshot directory before the 500ms coalesced index flush runs (simulated crash).
-  const crashedDir = await temporaryDirectory(t, "aiden-deferred-startup-tx-crash-");
-  await fs.cp(directory, crashedDir, { recursive: true });
-  await writer.flushIndex();
-
+  // Simulate restart directly over the same directory before writer's coalesced flush runs.
   const filesRead: string[] = [];
-  const restarted = createChatStore(async () => crashedDir, undefined, {
+  const restarted = createChatStore(async () => directory, undefined, {
     deferStartupIndexVerification: true,
     readFile: async (file) => {
       filesRead.push(path.basename(file));
@@ -3308,7 +3339,7 @@ test("deferStartupIndexVerification reconciles pending transactions by reading o
   // Only index.json and the single pending chat transcript were read.
   assert.deepEqual(filesRead, ["index.json", `${target.id}.json`]);
   assert.equal(
-    (await fs.readdir(crashedDir)).includes(`.chat-transaction.${target.id}.pending`),
+    (await fs.readdir(directory)).includes(`.chat-transaction.${target.id}.pending`),
     false,
   );
 });
@@ -3319,7 +3350,7 @@ test("deferStartupIndexVerification catches missing-file ghosts, non-file payloa
   const ghost = await writer.create({ title: "Deleted ghost" });
   const survivor = await writer.create({ title: "Survivor", workspaceId: "ws-keep" });
 
-  // 1. Deleted payload file leaves an index ghost -> single readdir catches it immediately.
+  // 1. Deleted payload file leaves an index ghost -> single readdir/stat catches it immediately.
   await fs.rm(path.join(directory, `${ghost.id}.json`));
   const afterGhost = createChatStore(async () => directory, undefined, {
     deferStartupIndexVerification: true,
@@ -3333,7 +3364,7 @@ test("deferStartupIndexVerification catches missing-file ghosts, non-file payloa
     1,
   );
 
-  // 2. Payload replaced with a directory -> single readdir catches non-file and surfaces EISDIR.
+  // 2. Payload replaced with a directory -> catches non-file and surfaces EISDIR.
   const payloadPath = path.join(directory, `${survivor.id}.json`);
   const savedPayload = await fs.readFile(payloadPath, "utf8");
   await fs.rm(payloadPath);
@@ -3370,7 +3401,7 @@ test("deferStartupIndexVerification catches missing-file ghosts, non-file payloa
     "google",
   );
 
-  // 4. Legacy index entry missing summaryRevision falls back to full binding and upgrades index.json.
+  // 4. Legacy index entry missing summaryRevision falls back to canonical binding and upgrades index.json.
   const legacyIndex = JSON.parse(
     await fs.readFile(path.join(directory, "index.json"), "utf8"),
   ) as Array<Record<string, unknown>>;
@@ -3383,10 +3414,15 @@ test("deferStartupIndexVerification catches missing-file ghosts, non-file payloa
   assert.ok(upgraded[0]?.summaryRevision);
 });
 
-test("deferStartupIndexVerification self-heals external in-place payload edits on get(), external index edits, and verifyIndex()", async (t) => {
+test("deferStartupIndexVerification reconciles pre-startup payload drift via fileStamp and self-heals post-startup drift on get(), index edits, and verifyIndex()", async (t) => {
   const directory = await temporaryDirectory(t, "aiden-deferred-startup-external-edits-");
   const writer = createChatStore(async () => directory);
   const edited = await writer.create({ title: "Original title", workspaceId: "ws-1" });
+  const botDrifted = await writer.create({
+    title: "Bot original",
+    workspaceId: "ws-1",
+    botId: "bot-alpha",
+  });
   const mismatched = await writer.create({ title: "Will mismatch", workspaceId: "ws-1" });
   const corrupt = await writer.create({ title: "Will corrupt", workspaceId: "ws-1" });
   const untouched = await writer.create({ title: "Untouched", workspaceId: "ws-1" });
@@ -3397,6 +3433,14 @@ test("deferStartupIndexVerification self-heals external in-place payload edits o
   await fs.writeFile(
     editedPath,
     JSON.stringify({ ...editedRaw, title: "Externally updated title", workspaceId: "ws-2" }),
+    "utf8",
+  );
+
+  const botPath = path.join(directory, `${botDrifted.id}.json`);
+  const botRaw = JSON.parse(await fs.readFile(botPath, "utf8")) as Record<string, unknown>;
+  await fs.writeFile(
+    botPath,
+    JSON.stringify({ ...botRaw, title: "Bot renamed", botId: "bot-beta" }),
     "utf8",
   );
 
@@ -3414,34 +3458,65 @@ test("deferStartupIndexVerification self-heals external in-place payload edits o
   const corruptPath = path.join(directory, `${corrupt.id}.json`);
   await fs.writeFile(corruptPath, "{not valid json", "utf8");
 
-  const removedEvents: string[] = [];
+  const startupReads: string[] = [];
   const store = createChatStore(async () => directory, undefined, {
     deferStartupIndexVerification: true,
+    readFile: async (target) => {
+      startupReads.push(path.basename(target));
+      return fs.readFile(target, "utf8");
+    },
   });
+
+  // Cold list() immediately catches all 4 mutated payloads via per-chat fileStamp mismatch
+  // WITHOUT reading the untouched chat transcript!
+  const coldListed = await store.list();
+  assert.equal(coldListed.length, 3);
+  assert.equal(coldListed.find((m) => m.id === edited.id)?.title, "Externally updated title");
+  assert.equal(coldListed.find((m) => m.id === edited.id)?.workspaceId, "ws-2");
+  assert.equal(coldListed.find((m) => m.id === botDrifted.id)?.title, "Bot renamed");
+  assert.equal(coldListed.find((m) => m.id === botDrifted.id)?.botId, "bot-beta");
+  assert.equal(
+    coldListed.find((m) => m.id === mismatched.id),
+    undefined,
+  );
+  assert.equal(
+    coldListed.find((m) => m.id === corrupt.id),
+    undefined,
+  );
+  assert.equal(await store.quarantinedPayloadCount(), 1);
+  assert.equal(
+    startupReads.includes(`${untouched.id}.json`),
+    false,
+    "clean sibling chat must not be read during per-chat stamp reconciliation",
+  );
+
+  // Post-startup external in-place edits while running still self-heal lazily on get().
+  const removedEvents: string[] = [];
   store.onChatRemoved((id) => removedEvents.push(id));
 
-  // Cold list uses fast path (all 4 files exist).
-  assert.equal((await store.list()).length, 4);
+  const untouchedPath = path.join(directory, `${untouched.id}.json`);
+  const untouchedRaw = JSON.parse(await fs.readFile(untouchedPath, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  await fs.writeFile(
+    untouchedPath,
+    JSON.stringify({ ...untouchedRaw, title: "Live edited title", workspaceId: "ws-3" }),
+    "utf8",
+  );
+  const liveLoaded = await store.get(untouched.id);
+  assert.equal(liveLoaded?.title, "Live edited title");
+  assert.equal(liveLoaded?.workspaceId, "ws-3");
+  assert.equal((await store.getMeta(untouched.id))?.title, "Live edited title");
+  assert.equal((await store.getMeta(untouched.id))?.workspaceId, "ws-3");
 
-  // 1. Opening externally edited chat returns canonical data AND heals index.json.
-  const loadedEdited = await store.get(edited.id);
-  assert.equal(loadedEdited?.title, "Externally updated title");
-  assert.equal(loadedEdited?.workspaceId, "ws-2");
-  assert.equal((await store.getMeta(edited.id))?.title, "Externally updated title");
-  assert.equal((await store.getMeta(edited.id))?.workspaceId, "ws-2");
+  // External deletion while running self-heals on get() and notifies onChatRemoved.
+  await fs.rm(editedPath);
+  assert.equal(await store.get(edited.id), null);
+  assert.equal(await store.getMeta(edited.id), null);
+  assert.ok(removedEvents.includes(edited.id));
 
-  // 2. Opening mismatched-ID payload returns null, drops ghost from index, and notifies listeners.
-  assert.equal(await store.get(mismatched.id), null);
-  assert.equal(await store.getMeta(mismatched.id), null);
-  assert.ok(removedEvents.includes(mismatched.id));
-
-  // 3. Opening corrupt payload quarantines it, drops from index, and notifies listeners.
-  assert.equal(await store.get(corrupt.id), null);
-  assert.equal(await store.getMeta(corrupt.id), null);
-  assert.ok(removedEvents.includes(corrupt.id));
-  assert.equal(await store.quarantinedPayloadCount(), 1);
-
-  // 4. External edit to index.json while running forces full canonical binding on next list().
+  // External edit to index.json while running forces full canonical binding on next list().
   const staleIndex = JSON.parse(
     await fs.readFile(path.join(directory, "index.json"), "utf8"),
   ) as Array<Record<string, unknown>>;
@@ -3450,29 +3525,313 @@ test("deferStartupIndexVerification self-heals external in-place payload edits o
   }
   await fs.writeFile(path.join(directory, "index.json"), JSON.stringify(staleIndex), "utf8");
   const rebound = await store.list();
-  assert.equal(rebound.find((m) => m.id === untouched.id)?.title, "Untouched");
+  assert.equal(rebound.find((m) => m.id === untouched.id)?.title, "Live edited title");
 
-  // 5. Explicit verifyIndex() runs full canonical payload binding and repairs in-place drift.
-  const untouchedPath = path.join(directory, `${untouched.id}.json`);
-  const untouchedRaw = JSON.parse(await fs.readFile(untouchedPath, "utf8")) as Record<
-    string,
-    unknown
-  >;
+  // Explicit verifyIndex() forces full canonical payload binding even when index.json is untouched.
   await fs.writeFile(
     untouchedPath,
-    JSON.stringify({ ...untouchedRaw, title: "Verified via verifyIndex" }),
+    JSON.stringify({ ...untouchedRaw, title: "Verified via verifyIndex", workspaceId: "ws-3" }),
     "utf8",
   );
-  const freshDeferred = createChatStore(async () => directory, undefined, {
-    deferStartupIndexVerification: true,
-  });
-  assert.equal((await freshDeferred.list()).find((m) => m.id === untouched.id)?.title, "Untouched");
-  const verified = await freshDeferred.verifyIndex();
+  const verified = await store.verifyIndex();
   assert.equal(verified.find((m) => m.id === untouched.id)?.title, "Verified via verifyIndex");
-  assert.equal((await freshDeferred.getMeta(untouched.id))?.title, "Verified via verifyIndex");
+  assert.equal((await store.getMeta(untouched.id))?.title, "Verified via verifyIndex");
 });
 
-test("deferStartupIndexVerification handles 500 chats under simulated high-latency disk in O(1) file reads", async (t) => {
+test("deferStartupIndexVerification runs privacy cleanups at launch for unopened legacy, mismatched, and old-stamp-version chats", async (t) => {
+  const directory = await temporaryDirectory(t, "aiden-deferred-startup-privacy-");
+  const writer = createChatStore(async () => directory);
+  const cleanSibling = await writer.create({ title: "Clean sibling" });
+  const legacyChat = await writer.create({ title: "Legacy privacy chat" });
+  await writer.appendMessage(legacyChat.id, {
+    role: "assistant",
+    content: "Failed reply",
+    pi: {
+      role: "assistant",
+      content: [],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-5.4",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "error",
+      timestamp: 10,
+    },
+  });
+
+  const canary1 = "PRIVATE_UNOPENED_LAUNCH_CANARY_1";
+  const legacyPath = path.join(directory, `${legacyChat.id}.json`);
+  const injectLegacyPi = async (canary: string) => {
+    const raw = JSON.parse(await fs.readFile(legacyPath, "utf8")) as {
+      messages: Array<Record<string, unknown>>;
+    };
+    const pi = raw.messages[0]?.pi as Record<string, unknown>;
+    pi.errorMessage = `socket connection was closed ${canary}`;
+    pi.diagnostics = { canary };
+    delete raw.messages[0]?.providerFailure;
+    await fs.writeFile(legacyPath, JSON.stringify(raw), "utf8");
+  };
+
+  // Case 1: Pre-PR legacy index.json (missing fileStamp) -> launch list() scrubs unopened chat.
+  await injectLegacyPi(canary1);
+  const indexPath = path.join(directory, "index.json");
+  const unstamped = (
+    JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<Record<string, unknown>>
+  ).map(({ fileStamp: _stamp, ...rest }) => rest);
+  await fs.writeFile(indexPath, JSON.stringify(unstamped), "utf8");
+
+  const firstLaunch = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+  });
+  await firstLaunch.list(); // Never calls get(legacyChat.id)!
+  const afterFirst = await fs.readFile(legacyPath, "utf8");
+  assert.doesNotMatch(afterFirst, new RegExp(canary1, "u"));
+  assert.equal(
+    (JSON.parse(afterFirst) as { messages: Array<{ providerFailure?: { category?: string } }> })
+      .messages[0]?.providerFailure?.category,
+    "network",
+  );
+
+  // Subsequent clean launch reads 0 transcripts (both rows are now stamped v1).
+  const cleanLaunchReads: string[] = [];
+  const cleanLaunch = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+    readFile: async (target) => {
+      cleanLaunchReads.push(path.basename(target));
+      return fs.readFile(target, "utf8");
+    },
+  });
+  await cleanLaunch.list();
+  assert.deepEqual(cleanLaunchReads, ["index.json"]);
+
+  // Case 2: Stamped index, external payload rewrite re-introduces legacy privacy fields ->
+  // launch list() catches the stamp mismatch and scrubs ONLY that chat without reading cleanSibling.
+  const canary2 = "PRIVATE_UNOPENED_LAUNCH_CANARY_2";
+  await injectLegacyPi(canary2);
+  const mismatchReads: string[] = [];
+  const mismatchLaunch = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+    readFile: async (target) => {
+      mismatchReads.push(path.basename(target));
+      return fs.readFile(target, "utf8");
+    },
+  });
+  await mismatchLaunch.list();
+  assert.doesNotMatch(await fs.readFile(legacyPath, "utf8"), new RegExp(canary2, "u"));
+  assert.equal(mismatchReads.includes(`${cleanSibling.id}.json`), false);
+
+  // Case 3: Older stamp version (v0:...) forces reconciliation + privacy cleanup and upgrades to v1.
+  const canary3 = "PRIVATE_UNOPENED_LAUNCH_CANARY_3";
+  await injectLegacyPi(canary3);
+  const stat3 = await fs.lstat(legacyPath, { bigint: true });
+  const oldVersionIndex = (
+    JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<Record<string, unknown>>
+  ).map((row) =>
+    row.id === legacyChat.id
+      ? { ...row, fileStamp: `v0:${stat3.ino}:${stat3.size}:${stat3.mtimeNs}` }
+      : row,
+  );
+  await fs.writeFile(indexPath, JSON.stringify(oldVersionIndex), "utf8");
+
+  const versionLaunch = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+  });
+  await versionLaunch.list();
+  assert.doesNotMatch(await fs.readFile(legacyPath, "utf8"), new RegExp(canary3, "u"));
+  const upgradedIndex = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<{
+    id: string;
+    fileStamp?: string;
+  }>;
+  assert.match(
+    upgradedIndex.find((row) => row.id === legacyChat.id)?.fileStamp ?? "",
+    /^v1:\d+:\d+:-?\d+$/u,
+  );
+});
+
+test("lazy unverified-index repair revalidates memoStamp so unrelated external index.json edits are never dropped", async (t) => {
+  const directory = await temporaryDirectory(t, "aiden-lazy-repair-memostamp-");
+  const writer = createChatStore(async () => directory);
+  const chatA = await writer.create({ title: "Chat A", workspaceId: "ws-1" });
+  const chatB = await writer.create({ title: "Chat B", workspaceId: "ws-1" });
+  const chatC = await writer.create({ title: "Chat C", workspaceId: "ws-1" });
+
+  // Remove chatC from index.json initially so an external process can add it later.
+  const indexPath = path.join(directory, "index.json");
+  const fullIndex = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<
+    Record<string, unknown>
+  >;
+  const chatCRow = fullIndex.find((row) => row.id === chatC.id)!;
+  await fs.writeFile(
+    indexPath,
+    JSON.stringify(fullIndex.filter((row) => row.id !== chatC.id)),
+    "utf8",
+  );
+
+  const store = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+  });
+  // Cold list populates unverified memo with [chatA, chatB].
+  assert.equal((await store.list()).length, 2);
+
+  // 1. Drift repair: externally edit chatA.json AND externally add chatC to index.json.
+  const chatAPath = path.join(directory, `${chatA.id}.json`);
+  const chatARaw = JSON.parse(await fs.readFile(chatAPath, "utf8")) as Record<string, unknown>;
+  await fs.writeFile(
+    chatAPath,
+    JSON.stringify({ ...chatARaw, title: "Chat A external edit" }),
+    "utf8",
+  );
+  const currentDiskIndex = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<
+    Record<string, unknown>
+  >;
+  await fs.writeFile(indexPath, JSON.stringify([...currentDiskIndex, chatCRow]), "utf8");
+
+  const loadedA = await store.get(chatA.id);
+  assert.equal(loadedA?.title, "Chat A external edit");
+
+  const afterDriftIndex = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<{
+    id: string;
+    title: string;
+  }>;
+  assert.equal(afterDriftIndex.find((row) => row.id === chatA.id)?.title, "Chat A external edit");
+  assert.ok(
+    afterDriftIndex.some((row) => row.id === chatC.id),
+    "external index.json addition of chatC must not be clobbered by chatA lazy repair",
+  );
+
+  // 2. Missing-payload repair: reset to fresh cold store with [chatA, chatB], then delete
+  // chatA.json while externally adding chatC back to index.json.
+  await fs.writeFile(
+    indexPath,
+    JSON.stringify(
+      (JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<Record<string, unknown>>).filter(
+        (row) => row.id !== chatC.id,
+      ),
+    ),
+    "utf8",
+  );
+  const store2 = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+  });
+  assert.equal((await store2.list()).length, 2);
+
+  await fs.rm(chatAPath);
+  const diskBeforeMissing = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<
+    Record<string, unknown>
+  >;
+  await fs.writeFile(indexPath, JSON.stringify([...diskBeforeMissing, chatCRow]), "utf8");
+
+  assert.equal(await store2.get(chatA.id), null);
+  const afterMissingIndex = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<{
+    id: string;
+  }>;
+  assert.equal(
+    afterMissingIndex.some((row) => row.id === chatA.id),
+    false,
+  );
+  assert.ok(
+    afterMissingIndex.some((row) => row.id === chatC.id),
+    "external index.json addition of chatC must not be clobbered by missing-payload repair",
+  );
+  assert.deepEqual(new Set((await store2.list()).map((m) => m.id)), new Set([chatB.id, chatC.id]));
+
+  // 3. Corrupt-payload quarantine repair: corrupt chatB.json while externally modifying index.json.
+  const store3 = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+  });
+  assert.equal((await store3.list()).length, 2);
+  const chatD = await writer.create({ title: "Chat D", workspaceId: "ws-1" });
+  const chatBPath = path.join(directory, `${chatB.id}.json`);
+  await fs.writeFile(chatBPath, "{broken", "utf8");
+  assert.equal(await store3.get(chatB.id), null);
+  const afterCorruptIndex = JSON.parse(await fs.readFile(indexPath, "utf8")) as Array<{
+    id: string;
+  }>;
+  assert.equal(
+    afterCorruptIndex.some((row) => row.id === chatB.id),
+    false,
+  );
+  assert.ok(
+    afterCorruptIndex.some((row) => row.id === chatD.id),
+    "external index.json addition of chatD must not be clobbered by corrupt-payload quarantine",
+  );
+});
+
+test("readChat reconciles an unverified index even on chatCache hits populated by a pure read", async (t) => {
+  const directory = await temporaryDirectory(t, "aiden-lazy-repair-cache-hit-");
+  const writer = createChatStore(async () => directory);
+  const chat = await writer.create({ title: "Original cached title", workspaceId: "ws-1" });
+  const pngBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  await writer.appendMessage(chat.id, {
+    role: "user",
+    content: "Check image",
+    attachments: [
+      {
+        id: "img-1",
+        name: "pixel.png",
+        kind: "image",
+        mimeType: "image/png",
+        size: pngBytes.length,
+        data: pngBytes.toString("base64"),
+      },
+    ],
+  });
+  const stored = await writer.getWithImageReferences(chat.id);
+  const sha256 = stored?.messages[0]?.attachments?.[0]?.sha256;
+  assert.ok(sha256);
+
+  // Cold startup trusts stamped index.json (indexPayloadVerified === false).
+  const store = createChatStore(async () => directory, undefined, {
+    deferStartupIndexVerification: true,
+  });
+  assert.equal((await store.list())[0]?.title, "Original cached title");
+
+  // Externally edit the chat payload while running (index.json stays untouched).
+  const chatFile = path.join(directory, `${chat.id}.json`);
+  const raw = JSON.parse(await fs.readFile(chatFile, "utf8")) as Record<string, unknown>;
+  await fs.writeFile(
+    chatFile,
+    JSON.stringify({ ...raw, title: "Edited before pure cache", workspaceId: "ws-2" }),
+    "utf8",
+  );
+
+  // Pure read via findStoredImage() populates chatCache with the edited payload without healing index.json.
+  const imageMeta = await store.findStoredImage(chat.id, sha256);
+  assert.equal(imageMeta?.mimeType, "image/png");
+  const indexBeforeGet = JSON.parse(
+    await fs.readFile(path.join(directory, "index.json"), "utf8"),
+  ) as Array<{ id: string; title: string; workspaceId?: string }>;
+  assert.equal(indexBeforeGet[0]?.title, "Original cached title");
+
+  // Owner read via get() hits chatCache AND must still reconcile index.json!
+  const loaded = await store.get(chat.id);
+  assert.equal(loaded?.title, "Edited before pure cache");
+  assert.equal((await store.getMeta(chat.id))?.title, "Edited before pure cache");
+  assert.equal((await store.getMeta(chat.id))?.workspaceId, "ws-2");
+
+  // Repeat for readWithImageReferencesReadOnly on a second pure-read cache hit.
+  await fs.writeFile(
+    chatFile,
+    JSON.stringify({ ...raw, title: "Edited for readonly cache hit", workspaceId: "ws-3" }),
+    "utf8",
+  );
+  assert.equal((await store.findStoredImage(chat.id, sha256))?.mimeType, "image/png");
+  const projectedTitle = await store.readWithImageReferencesReadOnly(chat.id, (c) => c?.title);
+  assert.equal(projectedTitle, "Edited for readonly cache hit");
+  assert.equal((await store.getMeta(chat.id))?.title, "Edited for readonly cache hit");
+  assert.equal((await store.getMeta(chat.id))?.workspaceId, "ws-3");
+});
+
+test("deferStartupIndexVerification handles 500 chats under simulated high-latency disk in O(1) file reads and reconciles only drifted files", async (t) => {
   const directory = await temporaryDirectory(t, "aiden-deferred-startup-scale-");
   const count = 500;
   const baseTime = 1_750_000_000_000;
@@ -3496,7 +3855,9 @@ test("deferStartupIndexVerification handles 500 chats under simulated high-laten
         { id: `a-${i}`, role: "assistant", content: `Answer ${i}`, createdAt: updatedAt },
       ],
     };
-    await fs.writeFile(path.join(directory, `${id}.json`), JSON.stringify(chat), "utf8");
+    const filePath = path.join(directory, `${id}.json`);
+    await fs.writeFile(filePath, JSON.stringify(chat), "utf8");
+    const stat = await fs.lstat(filePath, { bigint: true });
     metas.push({
       id,
       title: chat.title,
@@ -3505,6 +3866,7 @@ test("deferStartupIndexVerification handles 500 chats under simulated high-laten
       model: chat.model,
       preview: `Answer ${i}`,
       summaryRevision,
+      fileStamp: `v1:${stat.ino}:${stat.size}:${stat.mtimeNs}`,
       lastAssistantMessageId: `a-${i}`,
       lastAssistantSequence: 1,
       lastAssistantAt: updatedAt,
@@ -3536,6 +3898,37 @@ test("deferStartupIndexVerification handles 500 chats under simulated high-laten
   const listed = await cold.list();
   assert.equal(listed.length, count);
   assert.equal(listed[0]?.id, `chat-${String(count - 1).padStart(4, "0")}`);
+  assert.equal("fileStamp" in listed[0]!, false);
   assert.equal(filesRead, 1);
   assert.equal(transcriptReads, 0);
+
+  // Externally mutate 1 of the 500 chat files -> cold restart reads ONLY index.json + that 1 file.
+  const driftedId = "chat-0250";
+  const driftedPath = path.join(directory, `${driftedId}.json`);
+  const driftedRaw = JSON.parse(await fs.readFile(driftedPath, "utf8")) as Record<string, unknown>;
+  await fs.writeFile(
+    driftedPath,
+    JSON.stringify({ ...driftedRaw, title: "Single drifted scale chat" }),
+    "utf8",
+  );
+
+  const driftFilesRead: string[] = [];
+  const coldWithDrift = createChatStore(
+    async () => directory,
+    async (providerId) => providerId,
+    {
+      deferStartupIndexVerification: true,
+      readFile: async (target) => {
+        driftFilesRead.push(path.basename(target));
+        return fs.readFile(target, "utf8");
+      },
+    },
+  );
+  const listedAfterDrift = await coldWithDrift.list();
+  assert.equal(listedAfterDrift.length, count);
+  assert.equal(
+    listedAfterDrift.find((m) => m.id === driftedId)?.title,
+    "Single drifted scale chat",
+  );
+  assert.deepEqual(driftFilesRead, ["index.json", `${driftedId}.json`]);
 });
