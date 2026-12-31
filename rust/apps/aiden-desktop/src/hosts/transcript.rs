@@ -900,8 +900,21 @@ impl App {
         // `ambientProfiles` (`RecentChatCache`): a meter poll reuses the options an unchanged chat
         // already built; a key change (model, folder, permission, connectors) rebuilds them.
         let mcp_server_ids = ambient_mcp_server_ids(&self.services.mcp.configured_servers(), ws_record);
+        // A turn of a model whose Tool calling is off declares none.
+        let tools_off = aiden_chat_orchestration::model_catalog::ModelCatalog::tool_calling_off(
+            &self.services.providers,
+            provider_id,
+            model_id,
+        );
+        // The branch the window already knows; reading the meter starts no Git.
+        let branch = self
+            .workspace_folder
+            .cached_branch
+            .as_ref()
+            .filter(|(id, _)| permission_key(permission) != "none" && workspace_id == Some(id.as_str()))
+            .and_then(|(_, branch)| branch.clone());
         let key = format!(
-            "{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{tools_off}:{}",
             model.context_window,
             model.accepts_images(),
             model.accepts_pdfs(),
@@ -909,6 +922,7 @@ impl App {
             folder_path.as_deref().unwrap_or_default(),
             permission_key(permission),
             mcp_server_ids.join(","),
+            branch.as_deref().unwrap_or_default(),
         );
         let cached = {
             let mut cache = self.ambient_profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -918,7 +932,7 @@ impl App {
             // `buildAgentTools(...)` (context-pressure.ts): the base tools a turn declares, whose
             // names the system prompt is built for.
             let permission_name = permission_key(permission);
-            let base_tools = crate::turns::tools::ambient_base_tools(
+            let mut base_tools = crate::turns::tools::ambient_base_tools(
                 &self.services,
                 &self.env,
                 chat_id,
@@ -926,12 +940,19 @@ impl App {
                 folder_path.as_deref().map(std::path::Path::new),
                 Some(permission_name),
             );
+            if tools_off {
+                base_tools.clear();
+            }
+            // The snapshot the `skill` tool above was built from.
+            let skill_snapshot = crate::turns::skills::host_skills(&self.services, &self.env)
+                .zip(workspace_id)
+                .and_then(|(skills, id)| skills.prompt_snapshot(id, permission_name != "none", &[]));
             let base = aiden_chat_orchestration::prompt::build_workspace_chat_base_prompt(
                 &aiden_chat_orchestration::prompt::WorkspaceChatBasePromptInput {
                     folder_path: folder_path.clone(),
-                    branch: None,
+                    branch: branch.clone(),
                     permission,
-                    skill_snapshot: None,
+                    skill_snapshot,
                     tool_names: base_tools.iter().map(|tool| tool.name().to_owned()).collect(),
                     no_workspace,
                 },
@@ -939,6 +960,11 @@ impl App {
             let built = aiden_chat_orchestration::generation::GenerationContextOptions {
                 context_window: model.context_window,
                 system_prompt: base.system_prompt,
+                prompt_sections: base
+                    .skills
+                    .map(|text| (aiden_chat_orchestration::generation::ContextPromptSectionId::Skills, text))
+                    .into_iter()
+                    .collect(),
                 tools: base_tools
                     .iter()
                     .map(|tool| aiden_chat_orchestration::generation::ContextTool::from_agent_tool(tool.as_ref()))
@@ -970,7 +996,7 @@ impl App {
             codemode,
             &self.services.mcp.peek_built_context_tools(&mcp_server_ids),
         );
-        if !extra.is_empty() {
+        if !tools_off && !extra.is_empty() {
             let names: std::collections::HashSet<String> = options.tools.iter().map(|tool| tool.name.clone()).collect();
             options.tools.extend(extra.into_iter().filter(|tool| !names.contains(&tool.name)));
         }
@@ -1238,6 +1264,64 @@ mod tests {
         app.sync();
         assert!(app.composer_snap.context.is_none());
         assert!(!app.composer_snap.show_context_meter);
+    }
+
+    /// rust-only: what `ambientContextOptions` (context-pressure.ts:200-262) puts into the prompt.
+    #[test]
+    fn the_meter_counts_skills_and_the_branch_and_no_tools_the_model_may_not_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        seed_provider(&mut app, "test-model", 32_768.0);
+        let folder = dir.path().join("project");
+        std::fs::create_dir_all(folder.join(".aiden/skills/tidy")).expect("skill folder");
+        let skill = format!("---\nname: tidy\ndescription: {}\n---\nTidy.\n", "Keeps the folder tidy. ".repeat(20));
+        std::fs::write(folder.join(".aiden/skills/tidy/SKILL.md"), skill).expect("skill");
+        let workspace = json!({ "id": "ws-meter", "name": "Meter", "folderPath": folder.to_string_lossy().as_ref(),
+            "permission": "ask", "createdAt": 1.0, "updatedAt": 1.0 });
+        app.services
+            .stores
+            .local
+            .update(
+                |doc| {
+                    let workspaces = doc.as_object_mut().and_then(|root| root.get_mut("workspaces"));
+                    if let Some(Value::Array(workspaces)) = workspaces {
+                        workspaces.push(workspace.clone());
+                    }
+                    Ok(())
+                },
+                &|| true,
+                None,
+            )
+            .expect("the workspace");
+        let created = app
+            .services
+            .chats
+            .create(NewChat { workspace_id: Some("ws-meter".to_owned()), ..NewChat::default() })
+            .expect("create chat");
+        let chat_id = created.get("id").and_then(Value::as_str).expect("chat id").to_owned();
+        app.navigate(Route::Chat { chat_id: chat_id.clone() });
+        app.sync();
+        app.workspace_folder.cached_branch = None;
+        let read = |app: &App| {
+            let reading = app.project_composer_context(&chat_id, 1_000).expect("projects");
+            let slices = reading.breakdown.expect("a breakdown").categories;
+            let slice = move |id: &str| slices.iter().find(|c| c.id == id).map_or(0.0, |c| c.tokens);
+            (reading.static_tokens, slice("skills"), slice("builtin-tools"))
+        };
+        let (without_branch, skills, tools) = read(&app);
+        assert!(skills > 80.0, "the skill list counts: {skills}");
+        assert!(tools > 0.0);
+
+        app.workspace_folder.cached_branch =
+            Some(("ws-meter".to_owned(), Some("feature/a-long-branch-name".to_owned())));
+        assert!(read(&app).0 > without_branch, "the branch line counts");
+
+        let mut providers = app.services.providers.all();
+        for entry in providers.iter_mut().filter_map(|p| p.model_metadata.as_mut()).flat_map(|m| m.values_mut()) {
+            entry.overrides = Some(json!({ "toolCall": false }));
+        }
+        app.services.providers.set(providers);
+        assert_eq!(read(&app).2, 0.0, "a turn of this model declares no tools");
     }
 
     #[test]

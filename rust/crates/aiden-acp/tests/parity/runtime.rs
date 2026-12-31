@@ -184,6 +184,12 @@ impl GenerationApprovalPort for SequenceApprovals {
 }
 
 /// ts: 300 growing diff updates keep timeline and Remote journal publications bounded and finish with the last line counts
+/// `hostInstructions` (runtime.test.ts:89-98): the fake agent takes HTTP MCP servers, so the bridge's
+/// naming note comes before the system prompt.
+fn host_instructions(system_prompt: &str) -> String {
+    format!("# Instructions from Aiden\n\n{}\n\n{system_prompt}", aiden_acp::mcp_bridge::BRIDGE_TOOL_NAMING_NOTE)
+}
+
 #[tokio::test]
 async fn growing_diff_updates_keep_timeline_and_remote_journal_publications_bounded_and_finish_with_the_last_line_counts()
  {
@@ -486,8 +492,8 @@ async fn host_instructions_reconcile_on_every_turn_including_a_to_b_to_a_while_u
     .await;
     let changed_prompt: Value = serde_json::from_str(&assistant_text(&changed)).unwrap();
     let ctx_b = changed_prompt[0]["resource"]["text"].as_str().unwrap();
-    assert!(ctx_b.starts_with("# Instructions from Aiden\n\nINSTRUCTION_B"));
-    assert!(!ctx_b.contains("# Instructions from Aiden\n\nINSTRUCTION_A"));
+    assert!(ctx_b.starts_with(&host_instructions("INSTRUCTION_B")));
+    assert!(!ctx_b.contains(&host_instructions("INSTRUCTION_A")));
     assert_eq!(h.shared.entries().iter().filter(|e| e["method"] == "newSession").count(), 2);
 
     let reverted = run_turn(
@@ -510,12 +516,7 @@ async fn host_instructions_reconcile_on_every_turn_including_a_to_b_to_a_while_u
     )
     .await;
     let reverted_prompt: Value = serde_json::from_str(&assistant_text(&reverted)).unwrap();
-    assert!(
-        reverted_prompt[0]["resource"]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("# Instructions from Aiden\n\nINSTRUCTION_A")
-    );
+    assert!(reverted_prompt[0]["resource"]["text"].as_str().unwrap().starts_with(&host_instructions("INSTRUCTION_A")));
     assert_eq!(h.shared.entries().iter().filter(|e| e["method"] == "newSession").count(), 3);
     assert_eq!(host.notices.lock().unwrap().len(), 2);
     h.runtime.close().await;
@@ -774,7 +775,7 @@ async fn a_resumed_acp_session_rebuilds_before_prompting_when_saved_host_instruc
     )
     .await;
     let prompt: Value = serde_json::from_str(&assistant_text(&res)).unwrap();
-    assert!(prompt[0]["resource"]["text"].as_str().unwrap().starts_with("# Instructions from Aiden\n\nINSTRUCTION_B"));
+    assert!(prompt[0]["resource"]["text"].as_str().unwrap().starts_with(&host_instructions("INSTRUCTION_B")));
     assert_eq!(shared.entries().iter().filter(|e| e["method"] == "resumeSession").count(), 1);
     assert_eq!(shared.entries().iter().filter(|e| e["method"] == "newSession").count(), 2);
     second.runtime.close().await;
@@ -843,7 +844,7 @@ async fn a_rewound_conversation_starts_a_fresh_session_that_receives_a_reconstru
     assert_eq!(dump[0]["type"], "resource");
     let rt = dump[0]["resource"]["text"].as_str().unwrap();
     assert!(rt.contains("echo:changed"));
-    assert!(rt.contains("# Instructions from Aiden\n\nBe helpful."));
+    assert!(rt.contains(&host_instructions("Be helpful.")));
     assert_eq!(host.notices.lock().unwrap().len(), 1);
     assert_eq!(h.shared.entries().iter().filter(|e| e["method"] == "newSession").count(), 2);
     h.runtime.close().await;
@@ -1343,7 +1344,7 @@ async fn a_host_instruction_refresh_during_a_bridged_tool_rebuilds_before_its_re
     let prompts: Vec<Value> = h.shared.entries().into_iter().filter(|e| e["method"] == "prompt").collect();
     assert_eq!(prompts.len(), 2);
     assert_ne!(prompts[0]["sessionId"], prompts[1]["sessionId"]);
-    assert!(prompts[1]["contextText"].as_str().unwrap().starts_with("# Instructions from Aiden\n\nINSTRUCTION_B"));
+    assert!(prompts[1]["contextText"].as_str().unwrap().starts_with(&host_instructions("INSTRUCTION_B")));
     assert_eq!(h.shared.entries().iter().filter(|e| e["method"] == "newSession").count(), 2);
     h.runtime.close().await;
 }

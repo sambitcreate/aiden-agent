@@ -60,6 +60,7 @@ mod child_usage;
 mod supervisor_bridge;
 pub(crate) use supervisor_bridge::background_host::{DesktopBackgroundHost, existing_host};
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.
+mod stop_hooks;
 pub(crate) mod turn_permission;
 #[path = "subagent_workflow_bridge.rs"]
 mod workflow_bridge;
@@ -385,6 +386,7 @@ pub struct DesktopSubagentRuntime {
     ids: Arc<dyn IdSource>,
     pub(crate) subagent_tools: Arc<DesktopSubagentTools>,
     pi_runtime: LateSlot<PiRuntime>,
+    pub(crate) stop_hooks: stop_hooks::ChatStopHooks,
     turn_contexts: Mutex<HashMap<String, (String, String, String)>>,
     /// Each chat's current turn start options (TS `chatTurnAudience(options)`), recorded by the
     /// tool catalog when the generation starts: the one source of "is this turn unattended".
@@ -445,6 +447,7 @@ impl DesktopSubagentRuntime {
             ids,
             subagent_tools,
             pi_runtime: LateSlot::default(),
+            stop_hooks: stop_hooks::ChatStopHooks::default(),
             turn_contexts: Mutex::new(HashMap::new()),
             turn_permissions: turn_permission::TurnPermissions::default(),
             mcp_inventories: Mutex::new(HashMap::new()),

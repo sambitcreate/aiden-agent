@@ -723,6 +723,23 @@ impl WorkspaceTools {
         .then_some(view)
     }
 
+    /// Whether the chat may be told to suggest a keep-going goal (`createProposeGoalTool`,
+    /// llm-client.ts:3718). Goal rounds and a paired device's turns have the tool too, so the list
+    /// stays the same in every turn; `turnArgsRefusal` answers their calls.
+    fn offers_goal_proposal(&self, chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> bool {
+        let this_turn = self.turn_audiences.of(chat_id);
+        let meta = self.chats.get_meta(chat_id).ok().flatten();
+        let temporary = meta.as_ref().and_then(|m| m.get("ephemeral")).and_then(Value::as_bool) == Some(true);
+        let provider = turn.and_then(|turn| turn.model).map(|(id, _)| id);
+        !temporary
+            && !this_turn.bot
+            && !this_turn.assistant
+            && matches!(this_turn.usage_source.as_deref(), None | Some("chat"))
+            && !provider.is_some_and(aiden_goals::core::is_acp_harness_provider)
+            && aiden_goals::goal_loop_enabled()
+            && !this_turn.excludes(aiden_chat_orchestration::goal::PROPOSE_GOAL_TOOL_NAME)
+    }
+
     fn turn_tools(&self, chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> Vec<Arc<dyn AgentTool>> {
         let folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
         let workspace_id =
@@ -861,7 +878,9 @@ impl WorkspaceTools {
         // (`todo`, `ask_user_question`, `display_image`, and `advisor` come from
         // `DesktopExtensions::turn_extensions`.)
         if let Some(ui) = self.ui.clone() {
-            specs.push(Arc::new(build_propose_goal_tool(chat_id.to_owned(), Arc::clone(&self.chats))));
+            if self.offers_goal_proposal(chat_id, turn) {
+                specs.push(Arc::new(build_propose_goal_tool(chat_id.to_owned(), Arc::clone(&self.chats))));
+            }
             let (app_workspace, app_access) =
                 self.app_tools_workspace(chat_id, settings_doc.as_ref(), local_doc.as_ref(), workspace_id.clone());
             if let Some(controls) = &self.app_controls {
