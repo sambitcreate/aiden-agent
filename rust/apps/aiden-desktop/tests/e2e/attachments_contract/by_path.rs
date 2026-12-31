@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
-use aiden_feature_composer::{ComposerHost as _, request_attach};
+use aiden_feature_composer::{COMPOSER_INPUT_KEY, ComposerHost as _, request_attach};
 use aiden_protocol::AttachmentKind;
 
 use crate::lmstudio_chat_attachments::{paste_clipboard_image, safe_png_bytes};
 
 /// The chat's model reads text only (or pictures again).
-fn set_vision(app: &mut AppHarness, sees: bool) {
+pub(crate) fn set_vision(app: &mut AppHarness, sees: bool) {
     app.h.update(move |s, _| {
         let info = s.providers.models_info.as_mut().expect("the models");
         info.values_mut().flat_map(|models| models.values_mut()).for_each(|model| model.vision = Some(sees));
@@ -143,4 +143,48 @@ fn a_start_clears_old_pasted_pictures() {
     let mut app = app.relaunch();
     app.wait_until("the sweep", |_| !old.exists());
     assert_eq!(staged(&app), [kept]);
+}
+
+/// rust-only: a picture attached before the switch is never sent to a model that can't see, neither
+/// from the box (renderer/components/composer.tsx:3410) nor from the queue
+/// (renderer/main/chat-pane.tsx:3564). The model would answer without it.
+#[test]
+fn pictures_attached_before_the_switch_wait_for_a_model_that_can_see() {
+    let mut app = launch();
+    let asked = |app: &AppHarness, words: &str| {
+        let requests = app.provider.requests();
+        let bodies = requests.iter().map(|r| aiden_json::to_string(&r.body));
+        bodies.filter(|body| body.contains(words) && !body.contains("Write a concise title")).count()
+    };
+
+    paste_clipboard_image(&mut app, &safe_png_bytes(), "");
+    set_vision(&mut app, false);
+    app.send("Describe the first picture");
+    assert!(app.has_text("Switch to a vision-capable model before sending these images."));
+    assert_eq!(app.state().composer.edit.text, "Describe the first picture");
+    assert_eq!(app.state().composer.attachments[0].kind, AttachmentKind::Image);
+    assert_eq!(asked(&app, "Describe the first picture"), 0);
+
+    set_vision(&mut app, true);
+    app.provider.hold_completions();
+    app.press("Enter");
+    app.wait_until("the held response", |a| a.button("Stop generating").is_some());
+    paste_clipboard_image(&mut app, &safe_png_bytes(), "");
+    app.fill(COMPOSER_INPUT_KEY, "Describe the second picture");
+    app.press("Enter");
+    app.wait_until("the waiting message", |a| a.state().composer_snap.queued.len() == 1);
+    set_vision(&mut app, false);
+    app.provider.release_completions();
+    app.wait_until("the reason", |a| {
+        a.has_text_containing("Switch to a vision-capable model before resuming these queued images.")
+    });
+    assert_eq!(app.state().composer_snap.queued.len(), 1, "the message stays, with its picture");
+    assert_eq!(asked(&app, "Describe the second picture"), 0);
+
+    set_vision(&mut app, true);
+    app.click_button("Resume queue");
+    app.wait_until("the message to go", |a| {
+        asked(a, "Describe the second picture") == 1 && a.state().composer_snap.queued.is_empty()
+    });
+    assert!(!app.has_text_containing("before resuming these queued images"));
 }

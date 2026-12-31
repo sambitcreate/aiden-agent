@@ -328,15 +328,16 @@ impl App {
         self.sync();
     }
 
-    /// `readClipboardImages`, for the one image a paste carries.
-    pub(crate) fn read_pasted_image(&mut self, png_bytes: &[u8]) {
+    /// `readClipboardImages`, for the one image a paste carries or another panel hands over, which
+    /// then has a `name` of its own.
+    pub(crate) fn read_image(&mut self, png_bytes: &[u8], name: Option<&str>) {
         let room = self.attachment_room();
         if !clipboard_image_fits(png_bytes, room) {
             self.toast("Clipboard images were empty, unsupported, or beyond the attachment limit.", None);
             return;
         }
         let Some(token) = self.composer.attach_op.begin() else { return };
-        let read = self.take_pasted_image(png_bytes, room);
+        let read = self.take_image(png_bytes, name, room);
         self.composer.attach_op.finish(token);
         match read {
             Ok(0) => self.toast(&skipped_copy(1, "clipboard", "image"), None),
@@ -346,17 +347,21 @@ impl App {
         self.sync();
     }
 
-    /// Puts a pasted picture on the message, and says how many it took.
-    fn take_pasted_image(&mut self, png: &[u8], room: AttachmentRoom) -> Result<usize, String> {
+    /// Puts the picture on the message, and says how many it took.
+    fn take_image(&mut self, png: &[u8], name: Option<&str>, room: AttachmentRoom) -> Result<usize, String> {
+        let named = |read: &[Attachment]| -> Vec<Attachment> {
+            let own_name = |a: &Attachment| name.map_or_else(|| a.name.clone(), Into::into);
+            read.iter().map(|a| Attachment { name: own_name(a), ..a.clone() }).collect()
+        };
         match room.images {
             ImageIntake::Refused => Ok(0),
             ImageIntake::Inline => {
                 let added = read_clipboard_image(&self.quick_chat_bridge, png, room)?;
-                Ok(aiden_feature_composer::accept_attachments(self, &added, true))
+                Ok(aiden_feature_composer::accept_attachments(self, &named(&added), true))
             }
             ImageIntake::ByPath => {
                 let staged = stage_clipboard_image(&self.quick_chat_bridge, png, room, &self.clipboard_image_dir())?;
-                let accepted = aiden_feature_composer::accept_attachments(self, staged.attachments(), false);
+                let accepted = aiden_feature_composer::accept_attachments(self, &named(staged.attachments()), false);
                 if accepted > 0 {
                     staged.keep();
                 }

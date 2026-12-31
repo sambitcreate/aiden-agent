@@ -901,7 +901,7 @@ impl ComposerHost for App {
     }
 
     fn paste_image(&mut self, png_bytes: &[u8]) {
-        self.read_pasted_image(png_bytes);
+        self.read_image(png_bytes, None);
     }
 
     fn attach_paths(&mut self, paths: &[PathBuf]) {

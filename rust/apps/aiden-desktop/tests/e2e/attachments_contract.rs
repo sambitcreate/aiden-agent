@@ -1,6 +1,6 @@
 //! port-of: main/handlers/attachments.contract.test.ts
 
-mod by_path;
+pub(crate) mod by_path;
 
 use std::path::{Path, PathBuf};
 

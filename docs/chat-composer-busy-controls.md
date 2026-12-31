@@ -102,6 +102,8 @@ With a model known to read text only, a picture is attached by its path: the mes
 - A picked or dropped picture stays where it is.
 - A pasted one is written to `aiden-clipboard-images-<uid>` in the system's temporary folder. The folder is open to the user alone (0700) and so is each file (0600). A paste that is refused or cancelled leaves no file.
 - Files older than a day go, and so do the oldest beyond 100, at each start and after each paste. Taking the chip off a message does not delete the file.
+- **Screenshot to chat** in the simulator viewer goes the same way as a pasted picture.
+- A picture that was attached itself before the chat got such a model is not sent. The message stays in the box, which says "Switch to a vision-capable model before sending these images."; a waiting message stays in the queue, which pauses.
 - Quick Chat and the Bots' message boxes always attach the picture itself.
 - Rust app only: a new chat on a paired computer leaves the picture out and says so, because a path on this computer means nothing there. The code is `rust/crates/aiden-chat-orchestration/src/attachment_staging.rs` and `rust/apps/aiden-desktop/src/attachment_intake.rs`.
 

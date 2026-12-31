@@ -315,18 +315,21 @@ pub fn receive_dropped_paths(h: &mut dyn ComposerHost, paths: &[std::path::PathB
     h.attach_paths(paths);
 }
 
-/// Delivers images from an external surface to the single eligible mounted composer (`ImageAttachRegistry`).
-pub fn deliver_composer_images(
-    h: &mut dyn ComposerHost,
+/// Hands `count` images from another surface to the one composer that can take them
+/// (`ImageAttachRegistry`): `receive` reads them as that composer's pasted images. False when no
+/// composer can.
+pub fn deliver_composer_images<H: ComposerHost>(
+    h: &mut H,
     registry: &aiden_composer_core::attach::ImageAttachRegistry,
     chat_id: &str,
-    images: &[aiden_protocol::Attachment],
-    include_images: bool,
+    count: usize,
+    receive: impl FnOnce(&mut H),
 ) -> bool {
-    if h.composer().sending || registry.deliver(chat_id, images.len()).is_none() {
+    if h.composer().sending || registry.deliver(chat_id, count).is_none() {
         return false;
     }
-    accept_attachments(h, images, include_images) > 0
+    receive(h);
+    true
 }
 
 /// An in-flight send detached from a composer that unmounted before the host answered.
@@ -738,6 +741,8 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
 
 /// `blockSend("Message text exceeds the 1 MB limit.")`.
 const TEXT_TOO_LONG: &str = "Message text exceeds the 1 MB limit.";
+/// `blockSend` for a picture that was attached before the chat got a model that can't see.
+const IMAGES_NEED_VISION: &str = "Switch to a vision-capable model before sending these images.";
 
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
@@ -758,10 +763,8 @@ pub(super) fn submit_with_alternate(
     if h.voice_input().is_some_and(|v| v.previewing) {
         return;
     }
-    if h.composer().history.open {
-        let _ = commit_history(h, tx);
-        return;
-    }
+    // A recalled prompt is the draft from here on (`detachComposerHistory`), so it is what goes.
+    commit_history(h, tx);
     sync_design_chip_workspace(h);
     drop_foreign_mentions(h);
     let state = h.composer();
@@ -866,6 +869,10 @@ pub(super) fn submit_with_alternate(
     };
     let chat_id = h.snapshot().chat_id.clone();
     let supports_images = !h.snapshot().text_only_model;
+    if !supports_images && crate::grab::shows_image(&attachments) {
+        h.composer_mut().client_send_blocked_reason = Some(IMAGES_NEED_VISION.to_owned());
+        return;
+    }
     // Steer takes text only, so queued design comments and pointed-at elements wait for the next send.
     let tray_comments = if mode != SendMode::Steer { active_design_comment_tray(h) } else { None };
     let peeked_chips = if mode != SendMode::Steer && element_chips_live(h) {
@@ -999,7 +1006,8 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Down if plain && !composing => return step_history_down(h, tx),
             Key::Enter if plain && !composing => return commit_history(h, tx),
             Key::Escape if plain && !composing => return escape_history(h, tx),
-            Key::Enter if ev.mods.alt && !composing => {
+            // Alt alone: with another modifier it is one of the person's own keys.
+            Key::Enter if ev.mods.alt && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.shift && !composing => {
                 if let Some(id) = forkable_prompt(h) {
                     let saved = h.composer().history.saved_draft.clone();
                     let st = h.composer_mut();
@@ -2036,9 +2044,11 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
                             if h.composer().sending {
                                 return;
                             }
-                            let list = &mut h.composer_mut().attachments;
-                            if index < list.len() {
-                                list.remove(index);
+                            let state = h.composer_mut();
+                            if index < state.attachments.len() {
+                                state.attachments.remove(index);
+                                // The reason was about the message as it was.
+                                state.client_send_blocked_reason = None;
                             }
                             tx.focus(COMPOSER_INPUT_KEY, false);
                         }),

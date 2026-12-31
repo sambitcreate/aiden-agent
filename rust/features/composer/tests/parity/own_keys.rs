@@ -145,22 +145,47 @@ fn a_held_send_key_sends_once() {
 /// (renderer/components/composer.tsx handles the open history first)
 #[test]
 fn return_still_takes_the_older_prompt_when_it_breaks_the_line() {
-    let mut h = composer(swapped(), |host| {
-        host.history_entries = vec![HistoryEntry {
-            id: "h1".to_owned(),
-            prompt: "an older prompt".to_owned(),
-            prompt_preview: "an older prompt".to_owned(),
-            reply_preview: None,
-            reply_status: ReplyStatus::Answered,
-            attachment_count: None,
-            fork_message_id: None,
-            created_at: Some(1.0),
-        }];
-    });
+    let mut h = composer(swapped(), older_prompt);
     press(&mut h, "ArrowUp");
     press(&mut h, "Enter");
     assert_eq!(h.state().draft(), "an older prompt");
     assert!(h.state().sent.is_empty() && !h.state().state.history.open);
+}
+
+/// One sent prompt, which can be changed in a fork.
+fn older_prompt(host: &mut FakeComposerHost) {
+    host.supports_history_fork = true;
+    host.history_entries = vec![HistoryEntry {
+        id: "h1".to_owned(),
+        prompt: "an older prompt".to_owned(),
+        prompt_preview: "an older prompt".to_owned(),
+        reply_preview: None,
+        reply_status: ReplyStatus::Answered,
+        attachment_count: None,
+        fork_message_id: Some("u1".to_owned()),
+        created_at: Some(1.0),
+    }];
+}
+
+/// rust-only: only Return alone keeps the older prompt and only ⌥Return forks; every other press is
+/// the person's own key and sends it (renderer/components/composer.tsx:3326, 3676, 3690, 3767)
+#[test]
+fn the_own_send_key_sends_the_older_prompt_at_once() {
+    for (own, chord) in [
+        (swapped(), "Meta+Enter"),
+        (keys(Some("Command+Alt+Return"), Some("Return"), None), "Meta+Alt+Enter"),
+        // The other busy action sends as usual while nothing runs.
+        (ComposerKeys::defaults(Platform::MacOs), "Meta+Enter"),
+    ] {
+        let mut h = composer(own, older_prompt);
+        press(&mut h, "ArrowUp");
+        assert!(h.state().state.history.open);
+        press(&mut h, chord);
+        let sent: Vec<_> = h.state().sent.iter().map(|(draft, _)| draft.text.clone()).collect();
+        assert_eq!(sent, ["an older prompt"], "{chord}");
+        assert!(!h.state().state.history.open && h.state().forks.is_empty(), "{chord}");
+        assert_eq!(h.state().draft(), "", "{chord}");
+    }
 }
 
 /// rust-only: a tall draft keeps the caret in view when a key breaks its line, as typing does

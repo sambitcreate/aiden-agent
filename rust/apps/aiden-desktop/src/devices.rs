@@ -22,7 +22,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, EnvSnapshot, Platform, SystemClock};
 use aiden_devices::client::ax::AxNode;
@@ -3658,32 +3657,18 @@ impl DevicesHost for App {
             }
             DevicesCommand::AttachScreenshot { host_id, device_id } => {
                 let chat_id = self.device_chat_id();
-                let target_chat = chat_id.clone();
-                let name =
-                    format!("{} screenshot.png", self.devices.device_name(&host_id, &device_id).replace('/', "-"));
+                let name = format!("{} screenshot.png", self.devices.device_name(&host_id, &device_id));
                 self.devices.run(
                     move |s| {
-                        let png = match dispatch_device_channel(
-                            s,
-                            "devices:screenshot",
-                            &[serde_json::json!({ "hostId": host_id, "deviceId": device_id })],
-                        )? {
-                            DeviceIpcReply::Bytes(bytes) => bytes,
-                            _ => return Err("The simulator screenshot failed.".to_owned()),
-                        };
-                        // Attachments are read from a file; this one exists only for that.
-                        let folder = s.screenshot_dir(&chat_id)?.join(new_ssh_device_host_id());
-                        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-                        let file = folder.join(name);
-                        let attachment = std::fs::write(&file, &png)
-                            .map_err(|e| e.to_string())
-                            .and_then(|()| crate::attachment_intake::read_attachment(&file, PdfIntake::Unsupported));
-                        let _ignored = std::fs::remove_dir_all(&folder);
-                        attachment
+                        let arg = serde_json::json!({ "hostId": host_id, "deviceId": device_id });
+                        match dispatch_device_channel(s, "devices:screenshot", &[arg])? {
+                            DeviceIpcReply::Bytes(png) => Ok(png),
+                            _ => Err("The simulator screenshot failed.".to_owned()),
+                        }
                     },
-                    move |app, attachment, _tx| match attachment {
-                        Ok(attachment) => {
-                            if !crate::turns::queue::deliver_images(app, &target_chat, &[attachment]) {
+                    move |app, png, _tx| match png {
+                        Ok(png) => {
+                            if !crate::turns::queue::deliver_image(app, &chat_id, &name, &png) {
                                 app.toast_now(aiden_ui::toast::ToastKind::Normal, COMPOSER_IMAGE_UNAVAILABLE, None);
                             }
                         }
