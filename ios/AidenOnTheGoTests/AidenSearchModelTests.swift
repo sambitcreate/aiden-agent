@@ -1132,6 +1132,183 @@ final class AidenSearchModelTests: XCTestCase {
     }
 }
 
+final class AidenBotSearchMachineTests: XCTestCase {
+    private typealias Machine = AidenBotSearchMachine
+
+    private let start = Date(timeIntervalSince1970: 1_787_100_000)
+    private let both = Machine.Reach(askable: ["studio", "laptop"], skipped: ["mini"])
+    private let hit = AidenSearchBotHit(
+        id: AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: "chat_1"),
+        botID: AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: "bot_scout"),
+        machineName: "Studio Mac", title: "Scout digest", preview: nil,
+        updatedAt: Date(timeIntervalSince1970: 1_787_099_000)
+    )
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    /// Sends the events in order and returns the last one's effects.
+    @discardableResult
+    private func send(_ events: Machine.Event..., to machine: inout Machine) -> [Machine.Effect] {
+        events.reduce([]) { _, event in machine.handle(event) }
+    }
+
+    private func search(_ query: String = "scout", _ reach: Machine.Reach? = nil, after seconds: TimeInterval = 0) -> Machine.Event {
+        .search(query: query, reach: reach ?? both, at: start.addingTimeInterval(seconds))
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    /// Each state that holds a run, with the run's id 1.
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("debouncing", machine(after: search())),
+            ("asking", machine(after: search(), .debounceElapsed(1, both))),
+            ("stopped", machine(after: search(), .debounceElapsed(1, both), .cancelled(1))),
+            ("settled", machine(after: search(), .debounceElapsed(1, both), .everyMachineSettled(1, at: start))),
+        ]
+    }
+
+    private func results(of id: Machine.RunID) -> [(name: String, event: Machine.Event)] {
+        [
+            ("debounceElapsed", .debounceElapsed(id, both)),
+            ("answered", .answered(id, machine: "studio", [hit])),
+            ("failed", .failed(id, machine: "studio")),
+            ("everyMachineSettled", .everyMachineSettled(id, at: start)),
+            ("cancelled", .cancelled(id)),
+        ]
+    }
+
+    func testAnotherRunsResultChangesNothingInAnyState() {
+        for (name, start) in states + [("idle", Machine())] {
+            for (event, result) in results(of: 99) {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAResultTheStateDoesNotAllowIsRecordedAndChangesNothing() {
+        let allowed: [String: Set<String>] = [
+            "debouncing": ["debounceElapsed", "cancelled"],
+            "asking": ["answered", "failed", "everyMachineSettled", "cancelled"],
+            "settled": [],
+        ]
+        for (name, start) in states where name != "stopped" {
+            for (event, result) in results(of: 1) where allowed[name]?.contains(event) == false {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    [.init(machine: "AidenBotSearchMachine", state: name, event: event)]
+                )
+            }
+        }
+    }
+
+    func testAStoppedRunsLateResultsAreDroppedQuietly() throws {
+        let stopped = try XCTUnwrap(states.first { $0.name == "stopped" }).machine
+        for (event, result) in results(of: 1) {
+            var machine = stopped
+            XCTAssertEqual(machine.handle(result), [], event)
+            XCTAssertEqual(machine, stopped, event)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testASearchReplacesWhateverWasGoingOn() {
+        var idle = Machine()
+        XCTAssertEqual(idle.handle(search()), [.startWork(1)])
+        for (name, start) in states {
+            let isWorking = name == "debouncing" || name == "asking"
+            var other = start
+            XCTAssertEqual(other.handle(search("deploy")), (isWorking ? [.cancelWork] : []) + [.startWork(2)], name)
+            guard case .debouncing(let run) = other.state else { return XCTFail(name) }
+            XCTAssertEqual(run.replies, [:], name)
+
+            var blank = start
+            XCTAssertEqual(blank.handle(search("")), isWorking ? [.cancelWork] : [], name)
+            XCTAssertEqual(blank.state, .idle, name)
+
+            var nobody = start
+            XCTAssertEqual(nobody.handle(search("deploy", .init())), isWorking ? [.cancelWork] : [], name)
+            XCTAssertTrue(nobody.isSettled, name)
+        }
+    }
+
+    func testLeavingBotsStopsOnlyARunThatIsWorking() {
+        for (name, start) in states + [("idle", Machine())] {
+            var machine = start
+            let effects = machine.handle(.leftBots)
+            if name == "debouncing" || name == "asking" {
+                XCTAssertEqual(effects, [.cancelWork], name)
+                XCTAssertEqual(machine.run, start.run, name)
+                guard case .stopped = machine.state else { return XCTFail(name) }
+            } else {
+                XCTAssertEqual(effects, [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAnAnswerStandsOnlyForTheSameQueryMachinesAndTime() throws {
+        let settled = try XCTUnwrap(states.first { $0.name == "settled" }).machine
+        var same = settled
+        XCTAssertEqual(same.handle(search(after: Machine.answerLifetime - 1)), [])
+        XCTAssertEqual(same, settled)
+
+        for event in [
+            search(after: Machine.answerLifetime),
+            search("scouts"),
+            search("scout", .init(askable: ["studio"])),
+        ] {
+            var machine = settled
+            XCTAssertEqual(machine.handle(event), [.startWork(2)])
+        }
+    }
+
+    func testAFailedMachineLeavesNoStandingAnswerAndKeepsItsHits() {
+        var machine = machine(after: search(), .debounceElapsed(1, both))
+        send(.answered(1, machine: "studio", [hit]), .answered(1, machine: "laptop", []), .everyMachineSettled(1, at: start), to: &machine)
+        send(search(after: Machine.answerLifetime), .debounceElapsed(2, both), to: &machine)
+        XCTAssertTrue(machine.isSettled, "A run with something to show for each machine went back to waiting")
+        send(.failed(2, machine: "studio"), .everyMachineSettled(2, at: start), to: &machine)
+        XCTAssertEqual(machine.run?.replies["studio"], .init(hits: [hit], failed: true))
+        guard case .settled(_, answer: nil) = machine.state else { return XCTFail("A failed machine's search stood") }
+        XCTAssertEqual(machine.handle(search(after: Machine.answerLifetime)), [.startWork(3)])
+    }
+
+    func testARunWaitsUntilEveryMachineItStartedWithIsHeardFrom() {
+        var machine = machine(after: search())
+        XCTAssertFalse(machine.isSettled)
+        send(.debounceElapsed(1, both), .answered(1, machine: "studio", [hit]), to: &machine)
+        XCTAssertFalse(machine.isSettled)
+        send(.cancelled(1), search(), to: &machine)
+        XCTAssertFalse(machine.isSettled, "The machine that never answered isn't waited for")
+        XCTAssertEqual(machine.run?.replies["studio"]?.hits, [hit])
+
+        // Only the machine that answered can be asked now.
+        send(search("scout", .init(askable: ["studio"])), to: &machine)
+        XCTAssertTrue(machine.isSettled)
+    }
+
+    func testNobodyLeftToAskAfterTheDebounceSettlesWithoutAnAnswer() {
+        let machine = machine(after: search(), .debounceElapsed(1, .init(skipped: ["studio"])))
+        XCTAssertEqual(machine.run?.skipped, ["studio"])
+        guard case .settled(_, answer: nil) = machine.state else { return XCTFail("\(machine.state)") }
+    }
+}
+
 private extension ISO8601DateFormatter {
     static let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
