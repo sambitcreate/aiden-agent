@@ -1000,6 +1000,10 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
 
     for (enabled, state) in [(false, "paused"), (true, "waiting")] {
         let shown = id.clone();
+        // A press is lost while the list is read again after the last change (`bot-connector-watches.tsx:345`).
+        app.wait_until("the switch takes changes again", |a| {
+            a.role("switch", "Team agenda on").is_some() && !a.is_disabled("switch", "Team agenda on")
+        });
         app.click_key(&format!("cw-switch-{id}"));
         app.wait_until("the switch settles", move |a| {
             a.state()
