@@ -1731,25 +1731,20 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           hostRunRegistry.onChange((summary, removed) => {
             hostFeed.noteRun(summary, removed);
             void inboxHintTracker.noteRunChanged(summary.chatId, removed);
-            let cachedFeed:
-              | Promise<{
-                  summaries: { id: string; title: string }[];
-                  botChatIds: ReadonlySet<string>;
-                }>
-              | undefined;
-            const loadFeed = () => (cachedFeed ??= chats.hostFeedChats());
+            let cachedChatId: string | undefined;
+            let cachedChat: Promise<{ id: string; title: string } | null> | undefined;
+            const loadChat = (chatId: string) => {
+              if (cachedChatId !== chatId || cachedChat === undefined) {
+                cachedChatId = chatId;
+                cachedChat = chats.hostFeedChat(chatId);
+              }
+              return cachedChat;
+            };
             void pushService
               .noteRunChange(summary, removed, {
                 instanceId,
-                chatAllowed: async (chatId) => {
-                  const feed = await loadFeed();
-                  if (feed.botChatIds.has(chatId)) return false;
-                  return feed.summaries.some((entry) => entry.id === chatId);
-                },
-                chatTitle: async (chatId) => {
-                  const feed = await loadFeed();
-                  return feed.summaries.find((entry) => entry.id === chatId)?.title ?? "Aiden";
-                },
+                chatAllowed: async (chatId) => (await loadChat(chatId)) !== null,
+                chatTitle: async (chatId) => (await loadChat(chatId))?.title ?? "Aiden",
                 prompt: (id) => hostRunRegistry.pendingPrompt(id),
               })
               .catch(() => undefined);
