@@ -55,8 +55,6 @@ impl From<std::io::Error> for StorageDiagnosticError {
 
 /// How one kind of private record is kept, and what its refusals say.
 pub(crate) struct RecordRules {
-    /// The folder must still resolve to itself, through no symlinked parent.
-    pub canonical: bool,
     pub folder_unavailable: &'static str,
     pub folder_changed: &'static str,
     /// The target is a symlink, has other links or isn't a file.
@@ -98,7 +96,8 @@ impl PrivateRecord {
         let Self { directory, rules, .. } = self;
         let file = directory.join(self.name);
         let canonical = || -> Result<bool, StorageDiagnosticError> {
-            Ok(!rules.canonical || fs::canonicalize(directory)? == *directory)
+            // Through no symlinked parent.
+            Ok(fs::canonicalize(directory)? == *directory)
         };
         current()?;
         // `symlink_metadata` describes the link itself, so a symlinked folder is not a directory.
@@ -130,7 +129,8 @@ impl PrivateRecord {
             match fs::read(&file) {
                 Ok(bytes) => {
                     let saved = parse_json(&String::from_utf8_lossy(&bytes)).ok();
-                    let saved_at = saved.as_ref().and_then(Value::as_object).and_then(rules.saved_at);
+                    let saved_at = saved.as_ref().and_then(Value::as_object);
+                    let saved_at = saved_at.filter(|record| known_record(record)).and_then(rules.saved_at);
                     let saved_at = saved_at.ok_or_else(|| StorageDiagnosticError::message(rules.saved_invalid))?;
                     // A slower old check must not replace evidence from one that began more recently.
                     if saved_at >= self.checked_at {
@@ -183,11 +183,16 @@ pub(crate) fn proof_json<T: serde::Serialize>(proof: &T) -> Result<Value, Storag
     aiden_json::to_value(proof).map_err(|error| StorageDiagnosticError::message(error.to_string()))
 }
 
-/// A saved version 1 probe record's `checkedAt`, when its public fields are ones this build knows.
+/// Whether this build wrote the saved record, or could have: a newer one may keep more in it.
+fn known_record(record: &Object) -> bool {
+    const KEYS: [&str; 5] = ["version", "checkedAt", "status", "code", "privateProof"];
+    record.get("version").and_then(Value::as_i64) == Some(1)
+        && record.keys().all(|key| KEYS.contains(&key.as_str()))
+        && record.get("privateProof").is_none_or(Value::is_object)
+}
+
+/// A saved probe record's `checkedAt`, when its public fields are ones this build knows.
 pub(crate) fn saved_probe_at(record: &Object) -> Option<i64> {
-    if record.get("version")?.as_i64()? != 1 {
-        return None;
-    }
     let saved = ComposioWatchProbeResult {
         available: false,
         checked_at: record.get("checkedAt")?.as_i64()?,
@@ -198,24 +203,13 @@ pub(crate) fn saved_probe_at(record: &Object) -> Option<i64> {
     valid_diagnostic(&saved).then_some(saved.checked_at)
 }
 
-fn saved_bot_record_at(record: &Object) -> Option<i64> {
-    const KEYS: [&str; 5] = ["version", "checkedAt", "status", "code", "privateProof"];
-    if record.keys().any(|key| !KEYS.contains(&key.as_str()))
-        || record.get("privateProof").is_some_and(|proof| !proof.is_object())
-    {
-        return None;
-    }
-    saved_probe_at(record)
-}
-
 const BOT_RECORD: RecordRules = RecordRules {
-    canonical: true,
     folder_unavailable: "The Bot's private directory is unavailable.",
     folder_changed: "The Bot's private directory changed.",
     target_unsafe: "The inspection record is unsafe.",
     target_too_large: "The saved inspection diagnostic is invalid.",
     saved_invalid: "The saved inspection diagnostic is invalid or from a newer version.",
-    saved_at: saved_bot_record_at,
+    saved_at: saved_probe_at,
 };
 
 fn valid_diagnostic(record: &ComposioWatchProbeResult) -> bool {

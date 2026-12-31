@@ -63,7 +63,7 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
         Some(&source_text),
         Button::<H>::new(
             "sched-editor-find-sources",
-            if ed.finding_sources {
+            if ed.finding_sources.is_some() {
                 "Finding…"
             } else if chosen {
                 "Find a different source"
@@ -71,13 +71,10 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
                 "Find sources"
             },
         )
-        .disabled(ed.finding_sources)
+        .disabled(ed.finding_sources.is_some())
         .size(Size::Small)
         .variant(Variant::Filled)
-        .on_press(|h, _| {
-            h.scheduled_editor_action(EditorAction::FindingSources);
-            h.scheduled_start_find_connector_sources();
-        })
+        .on_press(|h, _| super::find_sources(h))
         .build(p, t),
         FieldLayout::Trailing,
         look,

@@ -767,3 +767,88 @@ fn a_page_skeleton_is_a_named_status_whose_bars_breathe_unless_motion_is_reduced
     h.advance(1000.0);
     assert!(strength(&h) > 0.95, "full strength again");
 }
+
+struct Fields {
+    account: TextEdit,
+    bio: TextEdit,
+    invalid: bool,
+}
+
+fn fields_view(s: &Fields, _: &mut rune::Cx<Fields>) -> El {
+    use settings::{FieldError, FieldLayout, field_with_error};
+    let (p, t) = kit();
+    let focus = || Focus { focused: false, set: |_: &mut Fields, _| {} };
+    let flags = (s.invalid, false);
+    let row = |key: &str, label: &str, description: Option<&str>, control_key: &str, message: &str, control: El| {
+        let error = s.invalid.then_some(FieldError { control: control_key, message });
+        field_with_error(key, label, None, description, error, control, FieldLayout::Vertical, Chrome::Settings, &p, &t)
+    };
+    let account = field::input("account", "Account ID", &s.account, |s| &mut s.account, "", flags, focus(), &p, &t);
+    let bio = field::textarea("bio", "Bio", &s.bio, |s| &mut s.bio, "", flags, Density::Default, focus(), &p, &t);
+    let bounds = rune::row()
+        .child(Button::<Fields>::new("min", "Min").build(&p, &t))
+        .child(Button::<Fields>::new("max", "Max").build(&p, &t));
+    root(vec![
+        row("account-row", "Account ID", Some("32 hex characters."), "account", "Must be 32 hex characters.", account),
+        row("bio-row", "Bio", None, "bio", "Bio is required.", bio),
+        row("bounds-row", "Bounds", Some("Min and max values."), "bounds-row", "Max must exceed min.", bounds),
+    ])
+}
+
+fn a11y_node(h: &Harness<Fields>, key: &str) -> serde_json::Value {
+    fn walk(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+        match v {
+            serde_json::Value::Object(map) => {
+                if map.get("key").and_then(serde_json::Value::as_str).is_some_and(|k| k.rsplit('/').next() == Some(key))
+                {
+                    return Some(v.clone());
+                }
+                map.values().find_map(|v| walk(v, key))
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(|v| walk(v, key)),
+            _ => None,
+        }
+    }
+    walk(&h.a11y(), key).unwrap_or_else(|| panic!("no accessible node {key}"))
+}
+
+fn invalid(node: &serde_json::Value) -> bool {
+    node["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "invalid"))
+}
+
+fn fields(invalid: bool) -> Harness<Fields> {
+    let state = Fields { account: TextEdit::new("bad"), bio: TextEdit::new(""), invalid };
+    Harness::mount(state, fields_view, (640.0, 480.0), false)
+}
+
+/// ts: Field wires error alerts, merges errorId before descriptionId, and defaults aria-invalid for single controls
+///
+/// A Rune element names one described-by target: the error is the field's own, and the row reads
+/// the error and then its description.
+#[test]
+fn field_wires_error_alerts_merges_error_id_before_description_id_and_defaults_aria_invalid_for_single_controls() {
+    let mut h = fields(true);
+    for (control, message) in [("account", "Must be 32 hex characters."), ("bio", "Bio is required.")] {
+        assert!(h.by_role("alert", message).is_some(), "{message} is read out");
+        let node = a11y_node(&h, control);
+        assert!(invalid(&node), "{control} is invalid: {node}");
+        assert_eq!(node["description"], message, "{control} is read with its error");
+    }
+    assert!(h.by_role("alert", "Max must exceed min.").is_some());
+    assert!(!invalid(&a11y_node(&h, "min")), "no control of a group is marked");
+
+    h.update(|s, _| s.invalid = false);
+    h.settle();
+    assert!(h.all_by_role("alert").is_empty());
+    assert!(!invalid(&a11y_node(&h, "account")));
+}
+
+/// ts: Field static markup attaches errorId before descriptionId on the outer group
+#[test]
+fn field_static_markup_attaches_error_id_before_description_id_on_the_outer_group() {
+    let h = fields(true);
+    let group = |key: &str| a11y_node(&h, key)["description"].clone();
+    assert_eq!(group("bounds-row"), "Max must exceed min. Min and max values.");
+    assert_eq!(group("account-row"), "Must be 32 hex characters. 32 hex characters.");
+    assert_eq!(group("bio-row"), "Bio is required.");
+}

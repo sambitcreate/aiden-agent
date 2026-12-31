@@ -2200,16 +2200,16 @@ impl BotChatPaneState {
         if self.composer_blocked() {
             return Err("Composer is blocked.".to_owned());
         }
+        if self.nothing_to_send() {
+            return Err("Empty message.".to_owned());
+        }
         if let Some(handoff) = self.handoff().cloned() {
             let draft = self.draft.clone();
             return self.answer_handoff_with_note(&handoff, &draft);
         }
-        if self.nothing_to_send() {
-            return Err("Empty message.".to_owned());
-        }
         // Without the space around it (composer.tsx:3343).
         let text = self.draft.trim().to_owned();
-        let identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
+        let identity = self.attachments_identity();
         let request_id = self.send_request_id(&text, &identity);
         self.sending_identity
             .insert(request_id.clone(), (identity, self.attached_photos, self.attachment_names.clone()));
@@ -3544,29 +3544,22 @@ impl BotChatPaneState {
                 });
             }
             BotChatPaneAction::OpenAttachmentPicker => {
-                if !self.composer_blocked() {
-                    effects.push(BotChatEffect::PickAttachments { bot_id: self.bot_id.clone() });
-                }
+                effects.push(BotChatEffect::PickAttachments { bot_id: self.bot_id.clone() });
             }
             BotChatPaneAction::RemoveAttachment { id } => {
                 self.remove_attachment(&id);
             }
-            BotChatPaneAction::ToggleVoiceInput => {
-                if self.composer_blocked() {
-                    return effects;
+            BotChatPaneAction::ToggleVoiceInput => match self.voice_state {
+                BotVoiceInputState::Idle => {
+                    self.voice_state = BotVoiceInputState::Recording;
+                    effects.push(BotChatEffect::StartVoiceInput { bot_id: self.bot_id.clone() });
                 }
-                match self.voice_state {
-                    BotVoiceInputState::Idle => {
-                        self.voice_state = BotVoiceInputState::Recording;
-                        effects.push(BotChatEffect::StartVoiceInput { bot_id: self.bot_id.clone() });
-                    }
-                    BotVoiceInputState::Recording => {
-                        self.voice_state = BotVoiceInputState::Transcribing;
-                        effects.push(BotChatEffect::StopVoiceInput { bot_id: self.bot_id.clone() });
-                    }
-                    BotVoiceInputState::Transcribing => {}
+                BotVoiceInputState::Recording => {
+                    self.voice_state = BotVoiceInputState::Transcribing;
+                    effects.push(BotChatEffect::StopVoiceInput { bot_id: self.bot_id.clone() });
                 }
-            }
+                BotVoiceInputState::Transcribing => {}
+            },
             BotChatPaneAction::InsertVoiceTranscript { text } => {
                 self.on_voice_transcript(&text);
             }

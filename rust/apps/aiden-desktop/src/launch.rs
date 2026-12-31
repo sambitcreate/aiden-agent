@@ -260,7 +260,7 @@ pub fn bootstrap(paths: &AppPaths) -> Result<(), String> {
 
 /// The launch environment for the running app.
 pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -> LaunchEnv {
-    let child_env = aiden_tools::bounded_shell::agent_run_command_env(env);
+    let child_env = aiden_tools::bounded_shell::agent_program_env(env);
     LaunchEnv {
         platform,
         env_snapshot: env.clone(),
@@ -298,7 +298,7 @@ impl LaunchEnv {
     /// Takes `child_env` from the person's whole environment.
     #[must_use]
     pub fn with_whole_environment(mut self, whole: &EnvSnapshot) -> Self {
-        self.child_env = aiden_tools::bounded_shell::agent_run_command_env(whole);
+        self.child_env = aiden_tools::bounded_shell::agent_program_env(whole);
         self
     }
 }

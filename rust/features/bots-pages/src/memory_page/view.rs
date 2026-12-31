@@ -7,7 +7,7 @@ use aiden_theme::generated::{RADII, SETTINGS};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, MenuItem, MenuTone, dialog};
 use aiden_ui::pal::Tone;
-use rune::{El, Tx, col, el, row, text, text_input};
+use rune::{El, InputBudget, Tx, col, el, row, text, text_input};
 
 use super::{
     BotMemoryAction, BotMemoryEntry, BotMemoryPageState, BotMemoryStoreView, BotMemoryTarget, MemoryPageEdits,
@@ -271,6 +271,8 @@ pub fn bot_memory_dialog<S: 'static>(
         .caret(p.text, p.list_selection)
         .autofocus()
         .disabled(busy)
+        // `maxLength` counts UTF-16 units.
+        .input_budget(InputBudget::utf16_user(ENTRY_CHARS))
         .on_edit(move |s: &mut S| &mut access(s).draft)
         .on_input_change(move |s: &mut S, _: &mut Tx| {
             let draft = access(s).draft.text.clone();

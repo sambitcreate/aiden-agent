@@ -855,6 +855,7 @@ pub fn aiden_live_settings_page<S: 'static>(
     let manage = {
         let on_action = on_action.clone();
         Button::new("aiden-live-manage-providers", "Manage")
+            .aria_label("Manage Google Live model")
             .variant(Variant::Filled)
             .size(Size::Small)
             .icon(&aiden_icons::lucide::SERVER)
@@ -913,6 +914,7 @@ pub fn aiden_live_settings_page<S: 'static>(
         let cu_manage = {
             let on_action = on_action.clone();
             Button::new("aiden-live-manage-computer-use", "Manage")
+                .aria_label("Manage Screen and Accessibility")
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::MOUSE_POINTER_2)
@@ -1080,6 +1082,7 @@ pub fn aiden_live_settings_page<S: 'static>(
     let shortcut_manage = {
         let on_action = on_action.clone();
         Button::new("aiden-live-manage-shortcut", "Manage")
+            .aria_label("Manage Global shortcut")
             .variant(Variant::Filled)
             .size(Size::Small)
             .on_press(move |s: &mut S, _tx| on_action(s, AidenLiveSettingsAction::Navigate("shortcut".to_owned())))

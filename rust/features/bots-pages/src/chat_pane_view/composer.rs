@@ -147,9 +147,9 @@ pub(super) fn message_box<S: 'static>(
         true
     });
 
-    let attach = attach_button("bcp-attach", blocked, press(on_action, BotChatPaneAction::OpenAttachmentPicker), p, t);
+    let attach = attach_button("bcp-attach", press(on_action, BotChatPaneAction::OpenAttachmentPicker), p, t);
     let listen = press(on_action, BotChatPaneAction::ToggleVoiceInput);
-    let voice = voice_button("bcp-voice", state.voice_state, blocked, listen, p, t);
+    let voice = voice_button("bcp-voice", state.voice_state, listen, p, t);
     let mut trailing = vec![voice];
     let stop = || stop_button("bcp-stop-generating", press(on_action, BotChatPaneAction::Stop), p, t);
     if running && !has_handoff {
@@ -164,9 +164,8 @@ pub(super) fn message_box<S: 'static>(
             trailing.push(stop());
         }
         if !stops || !state.nothing_to_send() {
-            let idle = state.nothing_to_send() && !has_handoff;
             let send = send_button("bcp-send")
-                .disabled(blocked || idle)
+                .disabled(blocked || state.nothing_to_send())
                 .on_press(press(on_action, BotChatPaneAction::Send))
                 .build(p, t);
             trailing.push(send);

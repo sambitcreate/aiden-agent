@@ -178,6 +178,7 @@ pub(super) fn proposal_card<H: SettingsHost + 'static>(
             .child(el().grow(1.0))
             .child(
                 Button::<H>::new(format!("hook-prop-reject-{}", proposal.id), "Reject")
+                    .aria_label(format!("Reject {}", definition.name))
                     .variant(Variant::Filled)
                     .size(Size::Small)
                     .on_press(move |h: &mut H, _| {
@@ -188,6 +189,11 @@ pub(super) fn proposal_card<H: SettingsHost + 'static>(
             )
             .child(
                 Button::<H>::new(format!("hook-prop-approve-{}", proposal.id), approve_label)
+                    .aria_label(format!(
+                        "{} {}",
+                        if deleting { "Approve delete for" } else { "Approve" },
+                        definition.name
+                    ))
                     .variant(if deleting { Variant::Destructive } else { Variant::Accent })
                     .size(Size::Small)
                     .on_press(move |h: &mut H, _| {

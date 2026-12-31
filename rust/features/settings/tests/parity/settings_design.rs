@@ -106,3 +106,80 @@ fn settings_descriptions_name_the_host_computer() {
         assert_eq!(settings_description(section, Platform::MacOs), settings_description(section, Platform::Linux));
     }
 }
+
+/// The sources of the settings pages and their dialogs, with where each is.
+fn settings_sources() -> Vec<(String, String)> {
+    let features = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut folders = ["settings/src", "providers/src", "devices/src"].map(|dir| features.join(dir)).to_vec();
+    let mut files = vec!["scheduled/src/settings_page.rs", "scheduled/src/mcp_apps_page.rs"]
+        .into_iter()
+        .map(|file| features.join(file))
+        .collect::<Vec<_>>();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files
+        .into_iter()
+        .map(|path| (path.display().to_string(), std::fs::read_to_string(&path).expect("source")))
+        .collect()
+}
+
+/// ts: every settings Dialog with confirmDisabled provides confirmDisabledReason or confirmDescribedBy
+#[test]
+fn every_settings_dialog_that_can_refuse_to_confirm_says_why() {
+    let mut silent = Vec::new();
+    let mut footers = 0;
+    for (file, source) in settings_sources() {
+        // `dialog_footer` can't say why; a form uses `dialog_footer_explained`. A confirm that is
+        // off only while something runs says so in its label.
+        let source = source.replace("dialog_footer::<H>(", "dialog_footer(");
+        for call in source.split("dialog_footer(").skip(1) {
+            let actions = call.split("on_cancel").next().unwrap_or_default();
+            let Some((_, rest)) = actions.split_once("confirm_disabled") else { continue };
+            let when = rest.split(",\n").next().unwrap_or_default().trim_start_matches(':').trim();
+            footers += 1;
+            if !["false", "busy", "saving", "preparing", "locked"].iter().any(|word| when.contains(word)) {
+                silent.push(format!("{file}: {when}"));
+            }
+        }
+    }
+    assert!(footers > 20, "the footers are found");
+    // `provider-key-dialog.tsx:49` gives no reason either, and is no settings dialog of its own.
+    silent.retain(|found| !found.ends_with("d.key.text.trim().is_empty()"));
+    assert!(silent.is_empty(), "{silent:#?}");
+}
+
+/// ts: async settings AlertDialogs stay open while settling and form modals avoid ad-hoc Enter handlers
+#[test]
+fn settings_questions_stay_open_while_they_run_and_forms_share_one_enter_rule() {
+    // A question whose action runs can be neither confirmed again nor left, in every such dialog:
+    // they all draw one state.
+    let mut h = crate::skills_settings::mount(|host| {
+        host.skills = vec![crate::skills_settings::own_skill()];
+        host.fail_skill_remove = Some("File busy".to_owned());
+    });
+    let open = h.by_role("button", "Delete Reviewer").expect("Delete Reviewer").key().to_owned();
+    h.click(&open);
+    let confirm = h.by_role("button", "Delete").expect("Delete").key().to_owned();
+    h.click(&confirm);
+    assert!(h.by_role("alertdialog", "Delete this skill?").is_some(), "a refused delete keeps the question");
+
+    // Enter in a form is the dialog's to hear, so no dialog of a provider or a paired computer
+    // listens for it by itself.
+    for (file, source) in settings_sources() {
+        if file.ends_with("providers/src/dialogs.rs") || file.ends_with("remote_access/peer_hosts.rs") {
+            assert!(source.contains("SubmitOnEnter"), "{file}");
+            assert!(!source.contains("Key::Enter"), "{file}");
+        }
+        if file.ends_with("settings/src/approval_rules.rs") {
+            assert!(!source.contains("SubmitOnEnter"), "a pattern field keeps its Enter: {file}");
+        }
+    }
+}

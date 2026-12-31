@@ -442,6 +442,7 @@ fn device_row<H: SettingsHost + 'static>(
         let dev = device.clone();
         r = r.child(
             Button::new(format!("remote-revoke-{}", device.id), "Remove access")
+                .aria_label(format!("Remove access for {}", device.name))
                 .size(Size::Small)
                 .variant(Variant::Transparent)
                 .on_press(move |s: &mut H, _tx: &mut Tx| {

@@ -1606,7 +1606,7 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     match s.route() {
         Route::Home | Route::Chat { .. } => {}
         Route::Settings { .. } if s.settings_ui.section == aiden_settings_core::SettingsSection::Simulator => {
-            return on_top(crate::devices::ssh_host_dialogs(s))
+            return on_top(crate::devices::ssh_dialogs::ssh_host_dialogs(s))
                 .chain(on_top(aiden_feature_devices::simulator_dialogs(s)))
                 .collect();
         }

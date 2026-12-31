@@ -1015,15 +1015,19 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                     .items_center()
                     .gap(4.0)
                     .child(text(format!("{} ·", view.note)).font(t.small).color(p.text3))
-                    .child(settings_link::<H>(
-                        &format!("workspace-connector-change-{}", server.id),
-                        "Change in Settings",
-                        look,
-                    ))
+                    .child(
+                        settings_link::<H>(
+                            &format!("workspace-connector-change-{}", server.id),
+                            "Change in Settings",
+                            look,
+                        )
+                        .label(format!("Change {name} in Settings")),
+                    )
             } else if failing {
                 let err = server.live_error.clone().unwrap_or_else(|| "Couldn't connect".to_owned());
                 row().items_center().gap(4.0).child(text(format!("{err} ·")).font(t.small).color(p.text3)).child(
-                    settings_link::<H>(&format!("workspace-connector-fix-{}", server.id), "Fix in Settings", look),
+                    settings_link::<H>(&format!("workspace-connector-fix-{}", server.id), "Fix in Settings", look)
+                        .label(format!("Fix {name} in Settings")),
                 )
             } else if view.on {
                 let label = server.live_label.clone().unwrap_or_else(|| "On".to_owned());

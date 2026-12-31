@@ -88,7 +88,8 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It
   looks again at the next chat, Bot turn or scheduled run, so no restart is needed.
-- `mcp login <id>` signs in one server entry. The sign-in counts only for that entry's address,
+- `mcp login <id>` signs in one server entry, as the desktop app does: with the scope and the resource
+  that the server names, and the scopes it had before. The sign-in counts only for that entry's address,
   authorization server and client id; after another of them changes, sign in again. Turns, Bots and
   scheduled runs use it and renew it. They read the entry and the sign-in again before each call, so one
   that `aiden mcp` removes, switches off, changes or signs out takes no more calls, also in a turn that

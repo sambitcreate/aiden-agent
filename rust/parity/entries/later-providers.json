@@ -1114,8 +1114,8 @@
     ],
     "reason": "All 3 cases ported on AppHarness. The Configure dialog's Model options (features/providers/src/model_options.rs, desktop providers/mod.rs save/load) and the composer thinking radiogroup (App::active_thinking_levels) are reached from Settings -> Providers -> Manage and New Agent. Tool calling off is read by ModelCatalog::tool_calling_off for every turn of a chat (desktop providers/book.rs, aiden-server runtime.rs).",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "1ddd688a402b1b50155220a5a8dd75900b43a4d450ae607ea6abe0a461ab9812"
+      "commit": "652f186cf9",
+      "sha256": "db81e54a3e0c40b1cfffc86b6ea2550cad1e71b9118e4ac317144ecc370bc38b"
     }
   },
   {

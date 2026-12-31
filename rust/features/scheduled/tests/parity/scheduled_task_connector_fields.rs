@@ -3,7 +3,8 @@
 //! `ConnectorTriggerFields` renders inside the editor's "When should it run?" set; Select options
 //! are the rows of a list box, `option`.
 
-use aiden_feature_scheduled::editor::{ConnectorSourceChoice, ConnectorSourceList};
+use aiden_feature_scheduled::editor::{ConnectorSourceChoice, ConnectorSourceList, EditorAction};
+use aiden_feature_scheduled::host::ScheduledViewHost as _;
 use aiden_feature_scheduled::task_view::{connector_trigger_ready, new_connector_trigger};
 use aiden_rune_test::Harness;
 use aiden_schedule::trigger::{ConnectorWatchCondition, ScheduledTaskConnectorSourceLabels, ScheduledTaskTrigger};
@@ -87,6 +88,33 @@ fn nothing_is_listed_until_find_sources_a_picked_mailbox_becomes_the_tasks_choic
     assert_eq!(source_choice_id.as_deref(), Some("4c9f5a3e-1d2b-4f6a-9b8c-7d6e5f4a3b2c"));
     assert_eq!(source.resource_label, "Inbox");
     assert!(connector_trigger_ready(&latest(&h), None));
+}
+
+/// `ConnectorFields` keeps what Find sources answers (renderer/components/scheduled-task-editor.tsx:905):
+/// an answer for an editor that was closed meanwhile does not land in the next one.
+#[test]
+fn an_answer_for_a_closed_editor_does_not_land_in_the_next_one() {
+    let mut h = mount(new_connector_trigger("email"), None);
+    let list = sources();
+    h.update(|s, _| s.sources = None);
+    click_named(&mut h, "button", "Find sources");
+    let other = mount(new_connector_trigger("email"), None).state().state.editor.clone();
+    h.update(|s, _| s.state.editor = other);
+    click_named(&mut h, "button", "Find sources");
+    let runs = h.state().source_runs.clone();
+    h.update(|s, _| {
+        s.scheduled_editor_action(EditorAction::SourcesFound {
+            run: runs[0],
+            result: Err("Mail is closed.".to_owned()),
+        });
+    });
+    h.settle();
+    assert!(!has_text(&h, "Mail is closed."));
+    assert!(h.by_role("button", "Finding…").is_some(), "its own run goes on");
+    h.update(|s, _| s.scheduled_editor_action(EditorAction::SourcesFound { run: runs[1], result: Ok(list) }));
+    h.settle();
+    assert!(h.by_role("button", "Find sources").is_some());
+    assert!(h.by_role("combobox", "Connected source").is_some());
 }
 
 /// ts: an edit keeps the saved source until the watch switches between mail and calendar

@@ -7,7 +7,9 @@
 
 #![allow(clippy::type_complexity, reason = "the flow cases record heterogeneous closures")]
 
+mod challenge;
 mod concurrent_sign_ins;
+mod entra_sign_in;
 mod late_renewals;
 mod sign_in_secrets;
 mod undescribed_server;
@@ -25,7 +27,7 @@ use aiden_mcp::http_transport::McpHttpTransport;
 use aiden_mcp::rpc::{CallOptions, McpClient, McpError, McpRequester};
 use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp_oauth::client::McpOAuthFailure;
-use aiden_mcp_oauth::hook::{McpHttpConnectionPorts, McpOAuthAuthProvider};
+use aiden_mcp_oauth::hook::{McpHttpConnectionPorts, McpOAuthAuthProvider, SignInChallenge};
 use aiden_mcp_oauth::http::{HttpClient, HttpResponse};
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server;
 use aiden_mcp_oauth::operation::McpOAuthOperationGate;
@@ -1678,7 +1680,7 @@ fn remote_https_mcp_oauth_blocks_www_authenticate_resource_metadata_ssrf_loopbac
 
     impl McpOAuthConnectionPorts for SignInPorts {
         fn probe(&self, _server: &McpServer) -> ProbeOutcome {
-            ProbeOutcome::SignInRequired
+            ProbeOutcome::SignInRequired(SignInChallenge::default())
         }
 
         fn verify(&self, _server: &McpServer, _tokens: &OAuthTokens) -> ProbeOutcome {

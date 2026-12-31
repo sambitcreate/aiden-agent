@@ -247,6 +247,7 @@ fn hook_row<H: SettingsHost + 'static>(hook: &HookListing, look: &Look) -> El {
         let shown = hook.clone();
         trailing = trailing.child(
             Button::<H>::new(format!("hook-approve-{}", hook.id), label)
+                .aria_label(format!("{label} {}", hook.name))
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _| {

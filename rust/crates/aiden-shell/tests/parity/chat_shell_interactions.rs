@@ -600,3 +600,44 @@ fn joined_editor_actions_keep_square_hover_seams_and_visible_keyboard_focus() {
     assert_eq!(h.state().menu_opened, 1);
     assert_eq!(h.state().opened, 0);
 }
+
+/// main: `sidebar-modals.tsx:84` and `:230`: a rename or a delete that fails stands inside its
+/// dialog, which stays open for another try (`useConfirmGuard`); Enter anywhere in the rename form
+/// but on Cancel saves it.
+#[test]
+fn a_rename_or_delete_that_fails_says_so_in_its_dialog_and_can_be_tried_again() {
+    let mut h = mount(one_workspace(&["First", "Second"]));
+    h.update(|s, tx| {
+        s.rename_error = Some("The chat store is busy".to_owned());
+        aiden_shell::dialogs::open_rename(s, "c2", "Second", false, Some("chat-c2"), tx);
+    });
+    h.settle();
+    h.type_text("Shipped");
+    h.press("Enter");
+    h.settle();
+    assert!(h.by_role("dialog", "Rename chat").is_some());
+    assert!(h.by_role("alert", "The chat store is busy").is_some());
+    assert!(h.state().ui.notice.is_none());
+    h.update(|s, _| s.rename_error = None);
+    h.press("Enter");
+    h.settle();
+    assert!(h.by_role("dialog", "Rename chat").is_none());
+    assert!(h.state().data.chats.iter().any(|c| c.title == "Shipped"));
+
+    h.update(|s, tx| {
+        s.failing_deletes = vec![("c2".to_owned(), "The chat is still running".to_owned())];
+        aiden_shell::dialogs::open_delete(s, vec![("c2".into(), "Shipped".into())], None, Some("chat-c2"), tx);
+    });
+    h.settle();
+    assert!(h.by_role("alert", "The chat store is busy").is_none(), "an old failure is gone");
+    assert!(h.click(&format!("{DELETE_KEY}-confirm")));
+    h.settle();
+    assert!(h.by_key(DELETE_KEY).is_some());
+    assert!(h.by_role("alert", "The chat is still running").is_some());
+    assert!(h.state().ui.notice.is_none());
+    h.update(|s, _| s.failing_deletes.clear());
+    assert!(h.click(&format!("{DELETE_KEY}-confirm")));
+    h.settle();
+    assert!(h.by_key(DELETE_KEY).is_none());
+    assert!(h.state().data.chats.iter().all(|c| c.id != "c2"));
+}

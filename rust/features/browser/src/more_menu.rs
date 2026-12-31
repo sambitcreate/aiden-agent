@@ -120,7 +120,7 @@ pub(crate) fn browser_more_menu<H: BrowserHost>(
             select: Rc::new(move |h: &mut H, id: &str, tx: &mut Tx| {
                 h.browser_ui_mut().more_menu_open = false;
                 if id == "settings" {
-                    h.browser_ui_mut().settings_open = true;
+                    h.browser_ui_mut().open_settings();
                     return;
                 }
                 let clears = match id {

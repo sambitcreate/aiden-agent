@@ -29,6 +29,7 @@ fn the_board_runs_without_the_model_providers_keys() {
         allow_board(&mut app);
         let seen = std::fs::read_to_string(&seen).expect("the board's environment");
         assert!(seen.contains("gh-e2e"), "a tool's own token stays");
+        assert!(seen.contains(r#""TERM":"dumb""#), "nobody types to the board");
         for key in ["or-e2e", "bedrock-e2e"] {
             assert!(!seen.contains(key), "{key} reached the board");
         }

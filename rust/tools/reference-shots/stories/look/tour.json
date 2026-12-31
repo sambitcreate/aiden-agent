@@ -115,7 +115,7 @@
     {"name": "scheduled-delete", "path": "/scheduled", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Actions for Morning mail"]}, {"click": ["menuitem", "Delete"]}]},
     {"name": "profile-save", "path": "/profile", "seed": "full", "size": "1280x900", "steps": [{"only": "react", "click": ["button", "Share profile snapshot"]}, {"only": "rust", "click": ["button", "Save profile snapshot"]}]},
     {"name": "chat-title-menu", "path": "/chat/look-launch", "seed": "full", "size": "1280x800", "steps": [{"click": ["button", "Hide sidebar"]}, {"click": ["button", "Plan the launch checklist"]}]},
-    {"name": "skill-edit", "path": "/settings?section=skills", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Edit"]}]},
+    {"name": "skill-edit", "path": "/settings?section=skills", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Edit Code Reviewer"]}]},
     {"name": "skill-delete", "path": "/settings?section=skills", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Delete Code Reviewer"]}]},
     {"name": "mcp-remove", "channels": {"mcp:dependents": {"schedules": [], "bots": []}}, "path": "/settings?section=mcp", "seed": "full", "size": "1280x900", "steps": [{"click": ["text", "Project Files"], "only": "react"}, {"click": ["button", "Project Files…*"], "only": "rust"}, {"click": ["button", "Remove…*"]}]},
     {"name": "about-reset", "path": "/settings?section=about", "seed": "full", "size": "1280x900", "steps": [{"click": ["button", "Reset and restart…"]}]},

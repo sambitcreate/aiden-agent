@@ -1468,7 +1468,7 @@ async fn workspace_uses_cli_ids_ask_full_none_tiers_and_validates_folders() {
 /// 10 schedule actions including `status`, `preview`, `runs`, `notifications`, `pause`, `resume`, `remove` (Findings 2 & 8).
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_starts_real_scheduler_and_supports_all_schedule_actions() {
-    let box_env = Sandbox::new("aiden-serve-sched-");
+    let box_env = Sandbox::new("aiden-serve-sched-").with_env(&[("PAGER", "less"), ("AIDEN_SAMPLE_TOKEN", "secret")]);
     let mut server = box_env.start_foreground(&["serve", "--no-remote"], None, "listening at").await;
 
     let project = box_env.root_path.join("sched-proj");
@@ -1476,7 +1476,7 @@ async fn serve_starts_real_scheduler_and_supports_all_schedule_actions() {
     fs::create_dir_all(&scripts_dir).unwrap();
     let marker = project.join("ran.txt");
     let script_path = scripts_dir.join("ping.sh");
-    fs::write(&script_path, format!("#!/bin/sh\necho pong > \"{}\"\necho ok-output\n", marker.display())).unwrap();
+    fs::write(&script_path, "#!/bin/sh\necho $PAGER ${AIDEN_SAMPLE_TOKEN-none} > ran.txt\necho ok-output\n").unwrap();
     fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
 
     let ws = remote_daemon_command(
@@ -1542,7 +1542,7 @@ async fn serve_starts_real_scheduler_and_supports_all_schedule_actions() {
         .await
         .unwrap();
     assert_eq!(run["result"], json!("success"), "run={run}");
-    assert!(marker.exists(), "script must have actually executed on disk");
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "cat none", "`agentShellCommandEnvironment`");
 
     let runs =
         remote_daemon_command(&box_env.agent_dir, "schedule", &["runs".to_owned(), task_id.clone()], &box_env.env)

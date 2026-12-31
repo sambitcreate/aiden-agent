@@ -159,9 +159,9 @@ pub(super) fn message_box<S: 'static>(
     });
 
     let pick = press(on_action, RemoteBotChatAction::PickAttachments);
-    let attach = attach_button("rb-attach", blocked, pick, p, t).label("Attach files");
+    let attach = attach_button("rb-attach", pick, p, t).label("Attach files");
     let listen = press(on_action, RemoteBotChatAction::ToggleVoiceInput);
-    let mut trailing = vec![voice_button("rb-voice", state.voice_state, blocked, listen, p, t)];
+    let mut trailing = vec![voice_button("rb-voice", state.voice_state, listen, p, t)];
     if running && !has_handoff {
         if offers_queue {
             let cb = on_action.clone();
@@ -170,9 +170,9 @@ pub(super) fn message_box<S: 'static>(
         }
         trailing.push(stop_button("rb-stop-generating", press(on_action, RemoteBotChatAction::Stop), p, t));
     } else {
-        let idle = state.nothing_to_send() && !has_handoff;
-        let send =
-            send_button("rb-send").disabled(blocked || idle).on_press(press(on_action, RemoteBotChatAction::Send));
+        let send = send_button("rb-send")
+            .disabled(blocked || state.nothing_to_send())
+            .on_press(press(on_action, RemoteBotChatAction::Send));
         trailing.push(send.build(p, t));
     }
     let status = state.composer_readiness_message().filter(|_| blocked).map(|message| {

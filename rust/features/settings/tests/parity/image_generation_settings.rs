@@ -395,6 +395,7 @@ fn adding_a_model_by_id_keeps_the_dialog_open_on_the_main_processs_error() {
     let reason = "Enter an OpenRouter model id such as vendor/model.";
     answer(&mut h, 0, refused(ImageGenerationErrorCode::InvalidRequest, reason));
     assert_eq!(alert(&h).as_deref(), Some(reason));
+    assert_eq!(super::described(&h, page::ADD_ID_KEY), reason);
     assert!(has_role(&h, "dialog", "Add model by ID"));
     assert!(under(&h, page::ADD_ID_KEY).contains("not-a-model"));
     assert_eq!(h.focused_node().expect("a focused field").name(), Some("Model ID"));
@@ -411,7 +412,17 @@ fn the_page_keeps_its_model_form_behind_the_button_until_asked_for() {
     assert!(has_role(&h, "button", "Add model by ID…"));
     assert!(!shown(&h, page::ADD_ID_KEY));
     open_add_model(&mut h);
-    assert!(is(&h, &format!("{}-confirm", page::ADD_DIALOG_KEY), "disabled"));
+    let confirm = format!("{}-confirm", page::ADD_DIALOG_KEY);
+    assert!(is(&h, &confirm, "disabled"));
+    assert_eq!(super::described(&h, &confirm), "Enter a model ID to add this model.");
+    // Enter in any of its fields adds the model once the ID is there.
+    h.click(page::ADD_NAME_KEY);
+    press(&mut h, "Enter");
+    assert!(requests(&h).is_empty());
+    fill(&mut h, page::ADD_ID_KEY, "vendor/model");
+    h.click(page::ADD_NAME_KEY);
+    press(&mut h, "Enter");
+    assert_eq!(requests(&h).len(), 1);
 }
 
 /// ts: each provider offers its own fields, and an added model closes the dialog

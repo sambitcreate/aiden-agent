@@ -33,6 +33,7 @@ use rune::{Cx, El, TextEdit, col};
 
 use crate::{has_text, is_checked, is_disabled, states, texts};
 
+mod confirm;
 mod connector_page;
 mod mac_app;
 
