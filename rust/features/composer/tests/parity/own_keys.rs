@@ -164,6 +164,7 @@ fn older_prompt(host: &mut FakeComposerHost) {
         attachment_count: None,
         fork_message_id: Some("u1".to_owned()),
         created_at: Some(1.0),
+        time_label: None,
     }];
 }
 

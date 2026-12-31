@@ -648,6 +648,7 @@ name = "aiden-chats"
 version = "0.1.0"
 dependencies = [
  "aiden-app-proposals",
+ "aiden-composer-core",
  "aiden-core",
  "aiden-fs",
  "aiden-generation-core",

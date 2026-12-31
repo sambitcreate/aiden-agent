@@ -15,7 +15,7 @@ fn drafts_file(app: &AppHarness) -> PathBuf {
 }
 
 /// Opens the chat or page at `path`, as a link does.
-fn open(app: &mut AppHarness, path: &str) {
+pub(super) fn open(app: &mut AppHarness, path: &str) {
     let route = match path.strip_prefix("/chat/") {
         Some(chat_id) => Route::Chat { chat_id: chat_id.to_owned() },
         None if path == "/" => Route::Home,
@@ -37,7 +37,7 @@ fn saved(app: &AppHarness) -> Vec<String> {
         .collect()
 }
 
-fn write(app: &mut AppHarness, text: &str) {
+pub(super) fn write(app: &mut AppHarness, text: &str) {
     app.h.focus(COMPOSER_INPUT_KEY);
     app.type_text(text);
     app.pump();

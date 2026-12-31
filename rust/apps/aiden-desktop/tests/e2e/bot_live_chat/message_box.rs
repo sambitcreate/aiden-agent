@@ -124,7 +124,7 @@ fn pictures_and_files_pasted_and_dropped_reach_the_bot() {
 /// rust-only (`chatId={"bot:" + id}` at renderer/main/bots/bot-chat-pane.tsx:1878 with
 /// renderer/lib/composer-draft-store.ts): each Bot keeps its own unsent words and files.
 #[test]
-fn each_bot_keeps_what_was_typed_and_attached_and_the_words_outlive_a_restart() {
+fn each_bot_keeps_what_was_typed_and_attached_over_a_restart_too() {
     let mut app = launch("Bot Drafts E2E");
     let first = new_bot(&mut app, "Meal Planner");
     let second = new_bot(&mut app, "Editor");
@@ -152,6 +152,7 @@ fn each_bot_keeps_what_was_typed_and_attached_and_the_words_outlive_a_restart() 
     assert_eq!(boxed(&app), "Tighten the intro");
     open(&mut app, &first);
     assert_eq!(boxed(&app), "Soup for six");
+    app.wait_until("the file comes back as well", |a| attached(a) == ["pantry.txt"]);
 
     // A message that was sent, and the words for a deleted Bot, do not come back.
     app.wait_until("the chat", |a| !a.state().bots_ui.chat_pane.entries().is_empty());

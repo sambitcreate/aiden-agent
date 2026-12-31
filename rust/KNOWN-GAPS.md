@@ -28,10 +28,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A formula with letters that the math fonts lack (Cyrillic, Chinese, €, µ, ²) shows its source. `crates/aiden-markdown/src/math.rs`
 - A very tall display formula (some 16 lines of fractions) shows its source; an inline formula wider than the reply neither wraps nor scrolls. `crates/aiden-markdown/src/math.rs`
 - The to-do list and helper chips take room above the message box; Electron floats them over the chat. `features/composer/src/views/shell.rs`
-- Message history of the message box shows no time beside its rows. `features/composer/src/views/history.rs`
-- Escape with only a skill chosen in the message box stops the reply; Electron lets it run. `features/composer/src/views/shell.rs`
-- Files of an unsent message are gone after a restart; only the words are kept. `D/composer/drafts.rs`
-- `/btw` side questions are missing in Usage and spending, and may start while the chat answers. `D/turns/btw.rs`
 - An outside edit of `~/.aiden/config.json` shows only after a restart (no edit is lost). `crates/aiden-config/src/watch.rs`
 - Profile offers Save where Electron opens the Mac's share sheet. `D/profile_page.rs`
 - The Bot's message box shows no preview of the words while you dictate, and has no Live button. `features/bots-pages/src/composer_extras.rs`
@@ -46,18 +42,11 @@ moment; they say so. Most were found by reading the two programs side by side an
 ## Chats and the message box
 
 - When you stop a run, a call that ended with an error stays "failed"; Electron shows it as cancelled. `crates/aiden-agent-runtime`
-- A `/worktree <branch>` that fails shows its reason and then "That app action is unavailable right now." `features/composer/src/views/commands.rs`
 - Session details show times in one fixed form, not the Mac's. `D/composer/session_dialogs.rs`
 - Chat 1 to Chat 9 stay enabled when there is no such chat, and do nothing. `D/commands.rs`
-- Queued messages, the message history, "Edit in fork" and Quick Chat show quotes as their raw framed text; chat titles and branch names start from it too (as in Electron, except Quick Chat). `crates/aiden-composer-core`, `D/quick_chat/view.rs`
-- An early Stop of a queued message gives back its quotes as chips, but its review comments as text. `crates/aiden-composer-core/src/draft_store.rs`
-- More than 10 quotes in several steers: only 10 come back after a Stop. `crates/aiden-composer-core/src/draft_store.rs`
-- "Continue in a new chat" carries words and files, but leaves quotes and review comments in the old chat. `D/workspace_folder.rs`
 - Text selected inside a fork's summary card can be quoted as if it were a reply. `features/transcript/src/fork_summary.rs`
 - The card of a grabbed element does not close on a click beside it. `features/composer`
 - A message with design comments, sent just before another chat is opened, also stays as a draft in its own chat. `features/composer/src/views/shell.rs`
-- A prompt given back after Stop is on disk only 0.4 s later; a crash in between loses it. `D/composer/drafts.rs`
-- Unsent words for a Bot on a paired computer are not kept on disk. `D/bots/message_boxes.rs`
 - Words typed for a Bot that another device deletes stay in the drafts file until the next start. `D/composer/drafts.rs`
 - Drafts of new chats that Electron never sent are not taken over. `D/launch/electron_data.rs`
 - A Temporary draft can be moved to a project, and is then refused when sent (as in Electron). `D/workspaces.rs`

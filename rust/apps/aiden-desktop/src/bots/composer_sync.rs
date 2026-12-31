@@ -172,7 +172,9 @@ fn entries(app: &App) -> Vec<HistoryEntry> {
             .unwrap_or_default(),
         _ => &[],
     };
-    composer_history_from_bot_entries(&shown.iter().map(history_entry).collect::<Vec<_>>())
+    let mut entries = composer_history_from_bot_entries(&shown.iter().map(history_entry).collect::<Vec<_>>());
+    crate::dock_badge::label_history_times(app, &mut entries);
+    entries
 }
 
 /// Puts a recalled message in the box. Only a message the person keeps is saved as their draft.

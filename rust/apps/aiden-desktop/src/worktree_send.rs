@@ -630,7 +630,7 @@ pub fn begin(s: &mut App, draft: &SubmittedDraft) -> Result<bool, String> {
 fn spawn_attempt(s: &mut App, key: &str) {
     let Some(send) = s.worktree_sends.sends.get(key) else { return };
     let request = send.request.clone();
-    let seed = send.text.clone();
+    let seed = aiden_composer_core::draft_store::words_or_chips(&send.text).into_owned();
     let Some(repository) = folder_of(s, &request.source_workspace_id) else {
         let error = WorktreeCommitError::Failed {
             reason: "Aiden couldn't prepare the new worktree.".to_owned(),

@@ -3969,10 +3969,11 @@ pub(super) fn save_remote_bot_words(
             drafts.mark_submission(&key, words).ok();
         }
         Some(_) => {}
-        None => drafts.settle_submission(&key, false, &state.draft),
+        None if drafts.load(&key).unresolved_text.is_some() => drafts.settle_submission(&key, false, &state.draft),
+        None => {}
     }
+    drafts.save_text(&key, &state.draft, now_ms as f64);
     if on_the_way.is_some() {
-        drafts.save_text(&key, &state.draft, now_ms as f64);
         drafts.flush(&key);
     }
 }
@@ -4123,6 +4124,7 @@ pub(super) fn close_remote_bot(app: &mut App) {
         &active.state,
         now_ms,
     );
+    app.bots_ui.remote_drafts.flush(&draft_key);
     app.bots_ui.remote_drafts.unmount(&draft_key);
     if let Some(left) = active.state.leave_sends() {
         app.bots_ui.left_sends.keep(draft_key, left);
@@ -4420,6 +4422,11 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
     show_remote_bot_notices(app);
 
     let now = app.now();
+    // Words that wait for a pause in typing (`COMPOSER_DRAFT_WRITE_DELAY_MS`).
+    app.bots_ui.remote_drafts.tick(now as f64);
+    if let Some(due) = app.bots_ui.remote_drafts.due_at() {
+        tx.wake_after(std::time::Duration::from_millis((due - now as f64).max(1.0) as u64));
+    }
     if let Some(active) = &mut app.bots_ui.remote_bot {
         let before = (active.state.pending_sends.len(), active.state.approval_status.is_some());
         let earlier = active.state.now_ms;

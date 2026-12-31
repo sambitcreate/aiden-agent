@@ -107,6 +107,15 @@ fn continue_in_a_new_chat_carries_a_chat_whose_folder_is_gone_and_the_unsent_mes
     app.h.update(move |s, _| aiden_feature_composer::ComposerHost::paste_image(s, &png));
     app.pump();
     assert!(app.button("Remove Pasted image.png").is_some(), "pasted image chip visible before send");
+    app.h.update(|s, _| {
+        s.composer.chips.quotes = vec![aiden_composer_core::text_quotes::TextQuote {
+            id: "q-1".to_owned(),
+            source: aiden_composer_core::text_quotes::QuoteSource::File { path: "notes.md".to_owned() },
+            text: "Page four".to_owned(),
+            truncated: false,
+        }];
+    });
+    app.pump();
 
     app.h.focus(aiden_desktop::view::COMPOSER_INPUT_KEY);
     app.press("Enter");
@@ -124,6 +133,7 @@ fn continue_in_a_new_chat_carries_a_chat_whose_folder_is_gone_and_the_unsent_mes
     // The unsent message arrives with its image.
     assert_eq!(app.state().composer.edit.text, question);
     assert!(app.button("Remove Pasted image.png").is_some(), "pasted image carried over");
+    assert_eq!(app.state().composer.chips.quotes.len(), 1, "the quote carried over");
     assert!(app.has_text_containing("Hello before the folder moves"));
     assert_eq!(reply_count(&app), 1);
 

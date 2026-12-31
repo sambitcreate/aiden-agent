@@ -1,7 +1,7 @@
 //! What the composer's slash commands do in the app (`attemptSlashCommandAction`'s handlers in
 //! `composer.tsx`), and what each of them can do right now (`slashActionContext`).
 
-use aiden_feature_composer::ComposerHost;
+use aiden_feature_composer::{CommandEnd, ComposerHost};
 use aiden_feature_models::ModelsHost;
 use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
 use aiden_generation_core::compaction::CompactionEngine;
@@ -20,12 +20,20 @@ use rune::Tx;
 use crate::app::App;
 use crate::environment_ui::ReviewSubtab;
 
-/// Runs `command`; false when the app could not, and the draft keeps it.
-pub(super) fn run(app: &mut App, command: &SlashCommandDefinition, argument: &str, tx: &mut Tx) -> bool {
+/// Runs `command`. The draft keeps it when the app could not.
+pub(super) fn run(app: &mut App, command: &SlashCommandDefinition, argument: &str, tx: &mut Tx) -> CommandEnd {
+    let newest = |app: &App| app.toasts.placements().iter().map(|toast| toast.id.0).max();
+    let before = newest(app);
     match attempt_slash_command_action(command, argument, &mut Actions { app, tx }) {
-        SlashCommandActionAttempt::Sync(done) => done.handled,
+        SlashCommandActionAttempt::Sync(done) if !done.handled => {
+            if newest(app) > before {
+                CommandEnd::Explained
+            } else {
+                CommandEnd::Unavailable
+            }
+        }
         // Work that takes time answers through the app's own events, so nothing waits here.
-        SlashCommandActionAttempt::Async(_) => true,
+        SlashCommandActionAttempt::Sync(_) | SlashCommandActionAttempt::Async(_) => CommandEnd::Ran,
     }
 }
 

@@ -675,6 +675,7 @@ pub fn deliver_draft(app: &mut App, delivery: DraftDelivery) {
         return;
     }
     aiden_feature_composer::deliver_draft(app, delivery);
+    crate::composer::drafts::save_soon(app);
 }
 
 /// Applies deliveries that waited for the in-flight send to settle.
@@ -685,6 +686,7 @@ pub fn flush_deferred_drafts(app: &mut App) {
     for delivery in std::mem::take(&mut app.queue.deferred_drafts) {
         aiden_feature_composer::deliver_draft(app, delivery);
     }
+    crate::composer::drafts::save_soon(app);
 }
 
 /// Registers the open composer with the screenshot-to-chat registry (`ImageAttachRegistry`).

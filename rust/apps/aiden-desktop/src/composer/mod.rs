@@ -2,5 +2,6 @@
 //! commands open.
 
 pub mod chips;
+mod draft_files;
 pub mod drafts;
 pub(crate) mod session_dialogs;

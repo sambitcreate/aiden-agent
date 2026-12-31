@@ -108,7 +108,10 @@ fn title_prompt(first_message: &Value) -> String {
     let attachments = first_message.get("attachments").and_then(Value::as_array).map(Vec::as_slice);
     let grabbed = first_message.get("grabbedElements").and_then(Value::as_array).map(Vec::as_slice);
     build_chat_title_prompt(TitlePromptInput {
-        content: str_field(first_message, "content").unwrap_or_default(),
+        // What the person wrote, and not how a quote is framed for the model.
+        content: &aiden_composer_core::draft_store::words_or_chips(
+            str_field(first_message, "content").unwrap_or_default(),
+        ),
         attachments,
         grabbed_elements: grabbed,
     })

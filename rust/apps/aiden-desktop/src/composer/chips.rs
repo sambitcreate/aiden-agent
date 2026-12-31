@@ -13,8 +13,8 @@ use rune::Tx;
 
 use crate::app::{App, ToastKind};
 
-/// The chips of the chats the person left, by the chat that owns the draft. Nothing draws from it,
-/// and it is never saved.
+/// The chips of the chats the person left, by the chat that owns the draft. Nothing draws from it.
+/// They are saved with the words of their chat ([`super::drafts`]).
 #[derive(Default)]
 pub(super) struct Aside(HashMap<String, DraftChips>);
 
@@ -85,13 +85,14 @@ pub(crate) fn box_holds_something(app: &App) -> bool {
     !composer.edit.text.trim().is_empty() || !composer.attachments.is_empty() || !composer.chips.is_empty()
 }
 
-/// Whether the chat `owner`, which the person left, has chips waiting for its next message.
-pub(crate) fn kept_for(app: &App, owner: &str) -> bool {
-    app.kernel.slots.peek(&ASIDE).is_some_and(|Aside(aside)| aside.contains_key(owner))
+/// The chips of the chat `owner`, which the person left, that wait for its next message.
+pub(crate) fn kept_for<'a>(app: &'a App, owner: &str) -> Option<&'a DraftChips> {
+    app.kernel.slots.peek(&ASIDE)?.0.get(owner)
 }
 
-/// Drops the chips of every chat the person left that is `gone`.
+/// Drops the chips, and files not read yet, of every chat the person left that is `gone`.
 pub(crate) fn forget(app: &mut App, gone: impl Fn(&str) -> bool) {
+    super::drafts::forget_waiting(app, &gone);
     if let Some(Aside(aside)) = app.kernel.slots.get_mut(&ASIDE) {
         aside.retain(|owner, _| !gone(owner));
     }

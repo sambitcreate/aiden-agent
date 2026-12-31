@@ -3,8 +3,9 @@
 use aiden_composer_core::review_comments::{
     MAX_REVIEW_COMMENT_EXCERPT_CHARS, MAX_REVIEW_COMMENTS_PER_MESSAGE, MAX_REVIEW_COMMENTS_TOTAL_BYTES, ReviewComment,
     ReviewCommentRefusal, ReviewCommentSource, add_review_comment, append_review_comments_to_prompt,
-    default_review_comment_instruction, format_review_comments_for_prompt, infer_fence_language, review_comment_fence,
-    review_comment_range_label, review_comments_representation_bytes, truncate_review_excerpt,
+    default_review_comment_instruction, extract_trailing_review_comments, format_review_comments_for_prompt,
+    infer_fence_language, review_comment_fence, review_comment_range_label, review_comments_representation_bytes,
+    truncate_review_excerpt,
 };
 use pretty_assertions::assert_eq;
 
@@ -154,4 +155,62 @@ fn lines_out_of_range_are_left_out_and_no_character_is_cut_in_half() {
     let (excerpt, truncated) = truncate_review_excerpt(&"🦀".repeat(MAX_REVIEW_COMMENT_EXCERPT_CHARS));
     assert!(truncated && excerpt.encode_utf16().count() <= MAX_REVIEW_COMMENT_EXCERPT_CHARS);
     assert!(excerpt.starts_with('🦀') && excerpt.ends_with("🦀\n... [excerpt truncated]"));
+}
+
+/// rust-only: Electron leaves the whole section in the words of a message that comes back
+#[test]
+fn a_message_gives_its_review_comments_back() {
+    let comments = [
+        ReviewComment::on_diff(
+            "a",
+            "src/a (old).rs",
+            "L3-L5",
+            "Why?\n```diff\n-mine\n```\nSee above",
+            &["+let x = 1;"],
+        ),
+        ReviewComment::on_file("b", "Dockerfile", "FROM scratch\n", 1, 1, ""),
+        ReviewComment::on_file("c", "notes.md", "```\nfenced\n```\n\n### Review comment 4: x (L1, file)", 1, 5, "Tidy"),
+        ReviewComment::on_file("d", "empty.txt", "", 1, 1, "Say something here"),
+    ];
+    let without_ids = |comments: &[ReviewComment]| -> Vec<ReviewComment> {
+        comments.iter().map(|comment| ReviewComment { id: String::new(), ..comment.clone() }).collect()
+    };
+    for words in ["Fix these", "", "Inline review comments attached by the user:\nmine"] {
+        let sent = append_review_comments_to_prompt(words, &comments);
+        let (back, rest) = extract_trailing_review_comments(&sent);
+        assert_eq!((without_ids(&back), rest), (without_ids(&comments), words));
+        let ids: std::collections::BTreeSet<&str> = back.iter().map(|comment| comment.id.as_str()).collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(extract_trailing_review_comments(&sent).0, back, "the same comments get the same ids");
+    }
+    // What Aiden did not write stays the person's text.
+    let edited = append_review_comments_to_prompt("Fix", &comments[..1]) + "\nAnd one more thing";
+    assert_eq!(extract_trailing_review_comments(&edited), (Vec::new(), edited.as_str()));
+}
+
+/// rust-only: a sent message is quotes, words and comments, and each comes back apart
+#[test]
+fn a_sent_message_comes_apart_into_words_quotes_and_comments() {
+    use aiden_composer_core::draft_store::{split_sent, with_other_words, words_or_chips};
+    use aiden_composer_core::text_quotes::{QuoteSource, TextQuote, format_text_quotes_for_prompt};
+    let quote = TextQuote {
+        id: "q".to_owned(),
+        source: QuoteSource::File { path: "a/b.md".to_owned() },
+        text: "Mind the gap".to_owned(),
+        truncated: false,
+    };
+    let comment = ReviewComment::on_file("c", "a.rs", "let x = 1;", 1, 1, "Why one?");
+    let send = |words: &str| {
+        let quoted = format_text_quotes_for_prompt(std::slice::from_ref(&quote), words);
+        append_review_comments_to_prompt(&quoted, std::slice::from_ref(&comment))
+    };
+    for words in ["What gap?", ""] {
+        let sent = send(words);
+        let (chips, rest) = split_sent(&sent);
+        assert_eq!((chips.quotes.len(), chips.review_comments.len(), rest), (1, 1, words));
+        assert_eq!(with_other_words(&sent, "Which gap?"), send("Which gap?"));
+    }
+    assert_eq!(words_or_chips(&send("What gap?")), "What gap?");
+    assert!(!words_or_chips(&send("")).contains("quoted-excerpts"));
+    assert_eq!(split_sent("plain words").1, "plain words");
 }

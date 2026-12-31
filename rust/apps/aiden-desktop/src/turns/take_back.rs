@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use aiden_composer_core::draft_store::{DraftChips, DraftDelivery, guidance_without_quotes};
+use aiden_composer_core::draft_store::{DraftChips, DraftDelivery, guidance_without_chips};
 use aiden_feature_composer::ComposerHost as _;
 use aiden_generation_core::contracts::{AgentCommand, CancelOrigin, GenerationEnd};
 use aiden_json::{Object, Value};
@@ -189,8 +189,8 @@ impl App {
         // A message was never a command, so what Send would run as one came from an app or a visual.
         let text = message.get("content").and_then(Value::as_str).unwrap_or_default();
         let (text, chips) = prompt.chips.unwrap_or_else(|| {
-            // A queued message is only text, which still says what its quotes were.
-            let (words, chips) = guidance_without_quotes(&[text.to_owned()]);
+            // A queued message is only text, which still says what its quotes and review comments were.
+            let (words, chips) = guidance_without_chips(&[text.to_owned()], &DraftChips::default());
             (words.concat(), chips)
         });
         let text = aiden_slash::core::quote_submitted_command(&text).into_owned();

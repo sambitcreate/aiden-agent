@@ -1,10 +1,11 @@
 //! Each Bot on this computer keeps its own unsent words and files (`<Composer chatId={"bot:" + id}>`
-//! in `bot-chat-pane.tsx`). The words are saved with those of every other chat
-//! ([`crate::composer::drafts`]) and outlive a restart; files stay in memory only, as there.
+//! in `bot-chat-pane.tsx`). They are saved with those of every other chat
+//! ([`crate::composer::drafts`]) and outlive a restart.
 
 use std::collections::HashMap;
 
 use aiden_composer_core::history::CLOSED_COMPOSER_HISTORY;
+use aiden_feature_bots_pages::chat_pane::BotChatAttachment;
 use aiden_feature_bots_pages::message_box::BotMessageBox;
 
 use super::composer_sync::open_box;
@@ -28,9 +29,13 @@ impl MessageBoxes {
         self.0.insert(draft_id.to_owned(), BotMessageBox::with_text(text));
     }
 
-    /// The words waiting in these boxes.
-    pub(crate) fn words(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0.iter().map(|(id, left)| (id.as_str(), left.unsent_words()))
+    pub(crate) fn holds(&self, draft_id: &str) -> bool {
+        self.0.contains_key(draft_id)
+    }
+
+    /// The words and files waiting in these boxes.
+    pub(crate) fn unsent(&self) -> impl Iterator<Item = (&str, &str, &[BotChatAttachment])> {
+        self.0.iter().map(|(id, left)| (id.as_str(), left.unsent_words(), left.unsent_files()))
     }
 
     /// The answer to a message sent to a Bot whose chat the person has left since.
@@ -81,14 +86,31 @@ impl BotsUiState {
     }
 }
 
-/// The unsent words of the Bot chat that was opened last, with their name in the saved drafts.
-pub(crate) fn open_words(s: &App) -> Option<(String, &str)> {
+/// Files read at launch, for the box that `draft_id` names in the saved drafts.
+pub(crate) fn receive_files(s: &mut App, draft_id: &str, mut files: Vec<BotChatAttachment>) {
+    let ui = &mut s.bots_ui;
+    if draft_id.strip_prefix(BOT_DRAFT) == Some(ui.chat_pane.bot_id.as_str()) {
+        let added = std::mem::take(&mut ui.chat_pane.attachments);
+        ui.chat_pane.clear_attachments();
+        for file in files.into_iter().chain(added) {
+            ui.chat_pane.add_attachment(file);
+        }
+        return;
+    }
+    let left = ui.message_boxes.0.entry(draft_id.to_owned()).or_default();
+    files.append(&mut left.attachments);
+    left.attachments = files;
+}
+
+/// The unsent words and files of the Bot chat that was opened last, with their name in the saved
+/// drafts.
+pub(crate) fn open_unsent(s: &App) -> Option<(String, &str, &[BotChatAttachment])> {
     let ui = &s.bots_ui;
     if ui.chat_pane.bot_id.is_empty() {
         return None;
     }
     let words = if ui.browses_history() { &ui.composer_history.state.saved_draft } else { ui.chat_pane.unsent_words() };
-    Some((draft_id(&ui.chat_pane.bot_id), words))
+    Some((draft_id(&ui.chat_pane.bot_id), words, ui.chat_pane.unsent_files()))
 }
 
 /// The person types to a Bot of this computer: its chat is on screen, not one with an own box.

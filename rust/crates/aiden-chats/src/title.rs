@@ -4,6 +4,7 @@
 //!
 //! The seed and replacement predicates live in [`crate::contracts`].
 
+use aiden_composer_core::draft_store::words_or_chips;
 use aiden_json::{JsString, Object, Value};
 use aiden_shared::js::{is_js_whitespace, trim};
 
@@ -128,7 +129,9 @@ fn without_grabbed_element_thumbnails(attachments: &[Value]) -> Vec<&Value> {
 /// `titleMessageExcerpt(message)`.
 fn title_message_excerpt(message: &Object) -> String {
     let label = if message.get("role").and_then(Value::as_str) == Some("assistant") { "Assistant" } else { "User" };
-    let content = compact(message.get("content").and_then(Value::as_str).unwrap_or_default());
+    let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
+    // What the person wrote, and not how a quote is framed for the model.
+    let content = compact(&if label == "User" { words_or_chips(content) } else { content.into() });
     let grabbed = message
         .get("grabbedElements")
         .and_then(Value::as_array)

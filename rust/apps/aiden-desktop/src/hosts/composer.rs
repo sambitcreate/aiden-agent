@@ -415,7 +415,7 @@ impl ComposerHost for App {
         command: &aiden_slash::catalog::SlashCommandDefinition,
         argument: &str,
         tx: &mut Tx,
-    ) -> bool {
+    ) -> aiden_feature_composer::CommandEnd {
         super::slash_commands::run(self, command, argument, tx)
     }
     /// The file whose edits hold the person here comes on screen, with its Save.
@@ -837,7 +837,9 @@ impl ComposerHost for App {
 
     fn history_entries(&self) -> Vec<HistoryEntry> {
         let forkable = crate::chat_copy_export::editable_in_fork(self);
-        composer_history_from_messages(&self.transcript.messages, forkable.as_ref())
+        let mut entries = composer_history_from_messages(&self.transcript.messages, forkable.as_ref());
+        crate::dock_badge::label_history_times(self, &mut entries);
+        entries
     }
 
     fn supports_history_fork(&self) -> bool {

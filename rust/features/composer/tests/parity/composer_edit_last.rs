@@ -281,6 +281,7 @@ fn bot_chats_and_unanswered_prompts_support_arrow_up_without_edit_in_fork() {
             reply_preview: Some("3 unread messages found.".into()),
             reply_status: ReplyStatus::Answered,
             created_at: None,
+            time_label: None,
             attachment_count: None,
             fork_message_id: None,
         },
@@ -291,6 +292,7 @@ fn bot_chats_and_unanswered_prompts_support_arrow_up_without_edit_in_fork() {
             reply_preview: None,
             reply_status: ReplyStatus::Pending,
             created_at: None,
+            time_label: None,
             attachment_count: None,
             fork_message_id: None,
         },
@@ -482,4 +484,35 @@ fn open_history_follows_the_messages_of_the_chat() {
     assert_eq!((h.state().draft(), saved_draft(&h).as_str()), ("", ""));
     h.type_text("Still typing");
     assert_eq!(h.state().draft(), "Still typing", "the box kept the keyboard");
+}
+
+/// rust-only: Electron puts the text the model got into the box, with the tags of its quotes
+#[test]
+fn a_recalled_message_brings_its_quotes_back_as_chips() {
+    use aiden_composer_core::text_quotes::{QuoteRole, QuoteSource, TextQuote, format_text_quotes_for_prompt};
+    let quote = TextQuote {
+        id: "q".to_owned(),
+        source: QuoteSource::Message { role: QuoteRole::Assistant, message_id: None },
+        text: "Retry forever.".to_owned(),
+        truncated: false,
+    };
+    let sent = format_text_quotes_for_prompt(&[quote.clone()], "Why forever?");
+    let only_quote = format_text_quotes_for_prompt(&[quote], "");
+    let mut h = mount_chat(&[message("u1", "user", &sent, 1), message("u2", "user", &only_quote, 2)], false);
+    h.press("ArrowUp");
+    assert_eq!(h.state().draft(), "");
+    assert!(selected(&h, "Retry forever."), "a message of a quote alone is named by it");
+    h.press("ArrowUp");
+    assert_eq!(h.state().draft(), "Why forever?");
+    assert!(h.state().state.chips.is_empty());
+
+    h.press("Escape");
+    assert!(h.state().state.chips.is_empty(), "nothing was taken");
+    h.press("ArrowUp");
+    h.press("ArrowUp");
+    h.press("Enter");
+    h.settle();
+    assert!(!history_open(&h));
+    let state = &h.state().state;
+    assert_eq!((state.edit.text.as_str(), state.chips.quotes.len()), ("Why forever?", 1));
 }

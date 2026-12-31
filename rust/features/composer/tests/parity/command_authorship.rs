@@ -213,6 +213,7 @@ fn a_recalled_prompt_is_words() {
                 attachment_count: None,
                 fork_message_id: None,
                 created_at: None,
+                time_label: None,
             }];
         });
         h.settle();

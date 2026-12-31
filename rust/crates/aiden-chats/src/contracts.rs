@@ -1,6 +1,7 @@
 //! Chat-record contracts the store validates (`renderer/shared/chat-visibility.ts`,
 //! `chat-started-by.ts`, `chat-copy-contract.ts`, `main/services/chat-title-policy.ts`).
 
+use aiden_composer_core::draft_store::words_or_chips;
 use aiden_json::{Object, Value};
 use aiden_shared::js::is_safe_integer;
 
@@ -206,7 +207,8 @@ fn is_grabbed_element_thumbnail(attachment: &Value) -> bool {
 
 /// `deriveChatTitleSeed(message)`.
 pub fn derive_chat_title_seed(message: &Value) -> String {
-    let content = compact(message.get("content").and_then(Value::as_str).unwrap_or_default());
+    // What the person wrote, and not how a quote is framed for the model.
+    let content = compact(&words_or_chips(message.get("content").and_then(Value::as_str).unwrap_or_default()));
     if !content.is_empty() {
         return truncate(&content);
     }

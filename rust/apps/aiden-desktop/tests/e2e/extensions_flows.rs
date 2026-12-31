@@ -395,10 +395,36 @@ fn btw_slash_command_streams_answer_into_btw_card_and_closes() {
     app.send("/btw What is the quick side answer?");
     app.wait_until("btw answer rendered in BtwCard", |a| a.has_text_containing("Here is the quick side answer."));
 
+    // It counts in Usage and spending, as a side question.
+    let usage = app.paths().user_data.join("usage.json");
+    app.wait_until("the side question is in the usage", |_| {
+        std::fs::read_to_string(&usage).is_ok_and(|text| text.contains("\"btw\""))
+    });
+
     app.click_key(aiden_feature_composer::BTW_CLOSE_KEY);
     app.pump();
     let chat_id = app.state().open_chat_id().expect("open chat").to_owned();
     assert!(app.state().turns.btw.view_for(&chat_id).is_none(), "Close button must dismiss BtwCard");
+}
+
+/// `btw-runtime`'s busy check: a chat that is still answering takes no side question.
+#[test]
+fn a_side_question_waits_until_the_chat_has_answered() {
+    let mut app = launched();
+    app.send("First message in chat");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    app.provider.hold_completions();
+    app.send("Second message in chat");
+    app.wait_until("the reply is running", |a| a.role("button", "Stop generating").is_some());
+
+    app.with_app(|s| aiden_desktop::turns::btw::start_btw_from_slash(s, "What is the quick side answer?"));
+    app.wait_until("the refusal", |a| {
+        a.has_text_containing("Finish the current response before asking a side question.")
+    });
+    assert_eq!(app.state().composer.edit.text, "/btw What is the quick side answer?");
+    let asked = |r: &aiden_fake_provider::CapturedRequest| format!("{:?}", r.body).contains("quick side answer");
+    assert!(!app.provider.requests().iter().any(asked), "nothing was asked");
+    app.provider.release_completions();
 }
 
 #[test]

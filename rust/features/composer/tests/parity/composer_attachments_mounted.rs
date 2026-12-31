@@ -1035,6 +1035,7 @@ fn with_only_chips_and_no_text_send_is_offered_return_sends_the_singular_sentenc
         attachment_count: None,
         fork_message_id: None,
         created_at: Some(1.0),
+        time_label: None,
     }];
     let mut h = mount(host);
     h.focus(COMPOSER_INPUT_KEY);

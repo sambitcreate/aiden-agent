@@ -479,6 +479,8 @@ struct UnsentDraft {
     text: String,
     typed: bool,
     attachments: Vec<aiden_protocol::Attachment>,
+    chips: aiden_composer_core::draft_store::DraftChips,
+    grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
 }
 
 impl UnsentDraft {
@@ -487,17 +489,21 @@ impl UnsentDraft {
             text: s.composer.edit.text.clone(),
             typed: s.composer.is_typed(),
             attachments: s.composer.attachments.clone(),
+            chips: s.composer.chips.clone(),
+            grabbed_elements: s.composer.grabbed_elements.clone(),
         }
     }
 
     fn put_in(self, s: &mut App) {
         s.composer.put_back(&self.text, self.typed);
         s.composer.attachments = self.attachments;
+        s.composer.chips = self.chips;
+        s.composer.grabbed_elements = self.grabbed_elements;
     }
 }
 
 /// "Continue in a new chat" menu item action: forks the current chat's messages into
-/// `dest_workspace_id` and carries over the unsent composer draft + attachments.
+/// `dest_workspace_id` and carries over the unsent message with its files, quotes and comments.
 pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
     if s.held_by_open_work() {
         return;

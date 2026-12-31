@@ -260,9 +260,11 @@ impl aiden_chats::fork::ChatForkCaller for DesktopForkCaller {
 }
 
 /// Puts the prompt of Edit in fork in the message box. It may be an app's or a visual's, and the chat
-/// does not say, so it comes back as words.
+/// does not say, so it comes back as words, with the quotes and review comments it was sent with.
 fn prefill_prompt_text(app: &mut App, prompt: &str) {
-    app.composer.put_back(&aiden_slash::core::quote_submitted_command(prompt), false);
+    let (chips, words) = aiden_composer_core::draft_store::split_sent(prompt);
+    app.composer.put_back(&aiden_slash::core::quote_submitted_command(words), false);
+    app.composer.chips = chips;
 }
 
 /// Settles a finished `copyVisibleHistory`: the copy is listed, and it opens only while the person

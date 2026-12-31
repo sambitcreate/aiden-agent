@@ -463,6 +463,16 @@ pub enum MentionFiles {
     Ready(Vec<MentionCandidate>),
 }
 
+/// What became of a command that does something in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandEnd {
+    Ran,
+    /// It did not run, and the person has been told why.
+    Explained,
+    /// It did not run, and nobody said anything yet.
+    Unavailable,
+}
+
 /// What the composer needs from the app.
 pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// The applied appearance (theme, accent, contrast, font sizes). `None` draws the built-in
@@ -618,15 +628,15 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// Runs a v0.1 slash command (`new`, `model`, `settings`, ...).
     fn run_slash_command(&mut self, name: &str, argument: &str);
     /// Runs a command that does something in the app (`attemptSlashCommandAction`): a page, a
-    /// dialog, a panel or the chat's own actions. False when nothing ran, which keeps the draft.
+    /// dialog, a panel or the chat's own actions. The draft keeps it unless it ran.
     fn run_command_action(
         &mut self,
         command: &aiden_slash::catalog::SlashCommandDefinition,
         argument: &str,
         _tx: &mut Tx,
-    ) -> bool {
+    ) -> CommandEnd {
         self.run_slash_command(command.name, argument);
-        true
+        CommandEnd::Ran
     }
     /// A command the person sent cannot run, and the composer says why with `reason`. The app may
     /// show what the reason speaks of.

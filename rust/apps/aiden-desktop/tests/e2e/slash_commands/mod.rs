@@ -1,6 +1,7 @@
 //! The composer's slash commands do what they say, through the running app
 //! (`renderer/shared/slash-commands.ts`, `selectSlashResult` in `renderer/components/composer.tsx`).
 
+mod draft_files;
 mod drafts;
 mod history_fork;
 mod sign_out;

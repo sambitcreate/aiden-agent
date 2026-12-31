@@ -3,7 +3,8 @@
 //! slots, Send / Queue / Steer / Stop, D9) and the docked rows above it.
 
 use aiden_composer_core::draft_store::{
-    DraftChips, DraftDelivery, guidance_without_quotes, merge_restored_guidance, merge_staged_composer_text,
+    DraftChips, DraftDelivery, guidance_without_chips, merge_restored_guidance, merge_staged_composer_text, split_sent,
+    with_other_words, words_or_chips,
 };
 use aiden_composer_core::mentions::message_with_mentions;
 use aiden_composer_core::placeholder::{PlaceholderInput, composer_placeholder};
@@ -192,7 +193,7 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
     let current = h.composer().edit.text.clone();
     let (text, notice) = match delivery {
         DraftDelivery::Guidance(guidance) => {
-            let (words, chips) = guidance_without_quotes(&guidance);
+            let (words, chips) = guidance_without_chips(&guidance, &h.composer().chips);
             h.composer_mut().chips.give_back(&chips);
             (merge_restored_guidance(&current, &words), None)
         }
@@ -337,7 +338,7 @@ pub fn deliver_composer_images<H: ComposerHost>(
 /// Mirrors the mounted `Composer`'s async `submitPayload` continuation (`composer.tsx:1877, 1882-1889,
 /// 1928-1930`): once the in-flight `onSend` resolves or rejects, calling [`Self::settle`] settles
 /// the chat's `DraftStore` record so a reopened composer loads the right draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DetachedSubmission {
     pub chat_id: String,
     pub submitted_text: String,
@@ -346,6 +347,8 @@ pub struct DetachedSubmission {
     pub current_text: String,
     /// The review comments and quotes that went with it.
     pub chips: DraftChips,
+    /// The person's own files that went with it.
+    pub attachments: Vec<aiden_protocol::Attachment>,
 }
 
 impl DetachedSubmission {
@@ -370,6 +373,9 @@ impl DetachedSubmission {
                 drafts.save_text(&self.chat_id, &restored, 0.0);
                 drafts.flush(&self.chat_id);
                 drafts.give_back_chips(&self.chat_id, &self.chips);
+                if !self.attachments.is_empty() {
+                    drafts.seed_attachments(&self.chat_id, &self.attachments);
+                }
             }
         }
     }
@@ -393,6 +399,7 @@ pub fn detach_pending_send(h: &mut dyn ComposerHost) -> Option<DetachedSubmissio
             was_command: prepared.command.is_some(),
             current_text: current_text.clone(),
             chips: prepared.draft.chips.clone(),
+            attachments: prepared.draft_attachments.clone(),
         };
         state.detached_comment_saves.push_back(prepared);
         return Some(pending_send.map_or(detached, |pending| detached_from(pending, current_text)));
@@ -407,6 +414,7 @@ fn detached_from(pending: crate::state::PendingSend, current_text: String) -> De
         was_command: pending.was_command,
         current_text,
         chips: pending.draft.chips,
+        attachments: pending.draft_attachments,
     }
 }
 
@@ -1137,6 +1145,7 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             && st.mentions.is_empty()
             && st.grabbed_elements.is_empty()
             && st.chips.is_empty()
+            && st.skill_selection.selected.is_none()
             && !has_active_design_comments(h)
             && !has_active_design_element_chips(h);
         if snap.is_generating && !snap.stopping && draft_empty {
@@ -1622,11 +1631,11 @@ fn queued_row<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
         let id_edit = message.id.clone();
         let id_steer = message.id.clone();
         let id_remove = message.id.clone();
-        let edit_initial = message.text.clone();
+        let edit_initial = split_sent(&message.text).1.to_owned();
         let shown = if message.text.is_empty() {
             message.attachments.iter().map(|a| a.name.as_str().to_owned()).collect::<Vec<_>>().join(", ")
         } else {
-            message.text.clone()
+            words_or_chips(&message.text).into_owned()
         };
         let mut item = row()
             .key(format!("queued-{}", message.id))
@@ -1788,7 +1797,10 @@ fn queued_edit_dialog<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
     let Some(pos) = queued.iter().position(|q| q.id == editing_id) else {
         return el();
     };
-    let can_save = !state.queued_edit_text.text.trim().is_empty() || !queued[pos].attachments.is_empty();
+    let sent = queued[pos].text.clone();
+    let can_save = !state.queued_edit_text.text.trim().is_empty()
+        || !queued[pos].attachments.is_empty()
+        || !split_sent(&sent).0.is_empty();
     let id_up = editing_id.to_owned();
     let id_down = editing_id.to_owned();
     let id_save = editing_id.to_owned();
@@ -1848,7 +1860,7 @@ fn queued_edit_dialog<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, tx: &mut Tx| close_queued_edit(h, tx)),
             on_confirm: Box::new(move |h: &mut H, tx: &mut Tx| {
-                let next = h.composer().queued_edit_text.text.clone();
+                let next = with_other_words(&sent, &h.composer().queued_edit_text.text);
                 h.edit_queued(&id_save, &next);
                 close_queued_edit(h, tx);
             }),

@@ -134,6 +134,20 @@ pub fn detect_system_clock_format(env: &aiden_core::EnvSnapshot) -> ClockFormat 
     })
 }
 
+/// `formatHistoryTime`: hour and minute of each sent message on this computer's clock, as it writes
+/// them.
+pub(crate) fn label_history_times(app: &App, entries: &mut [aiden_composer_core::history::HistoryEntry]) {
+    let zone = aiden_schedule::system_timezone();
+    for entry in entries {
+        let at = entry.created_at.filter(|at| at.is_finite() && *at > 0.0);
+        let local = at.and_then(|at| aiden_schedule::tz::to_local_datetime(&zone, (at / 1_000.0) as i64));
+        entry.time_label = local.map(|local| {
+            let (hour, minute) = (local.hour().into(), local.minute().into());
+            aiden_shell_core::inbox::format_clock_time(hour, minute, app.inbox.clock_format)
+        });
+    }
+}
+
 /// `navigator.language`: the Mac's language and region, or the shell's locale; `None` when neither
 /// says.
 pub fn detect_system_locale(env: &aiden_core::EnvSnapshot) -> Option<String> {

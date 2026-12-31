@@ -10,6 +10,7 @@ use aiden_shared::provider_failure::{parse_provider_failure_v1, provider_failure
 use aiden_shared::silent_reply::is_silent_reply;
 use regex::Regex;
 
+use crate::draft_store::words_or_chips;
 use crate::text::{bounded_unicode_prefix, clipped_unicode, collapse_whitespace, is_blank, trim};
 
 /// `BOT_FAILED_TURN_TEXT`.
@@ -52,6 +53,8 @@ pub struct HistoryEntry {
     pub reply_status: ReplyStatus,
     /// When it was sent.
     pub created_at: Option<f64>,
+    /// The time beside it, as this computer writes times (`formatHistoryTime`). The host fills it in.
+    pub time_label: Option<String>,
     /// Attachments and grabbed elements sent with it.
     pub attachment_count: Option<usize>,
     /// Set when this turn can be edited in a fork.
@@ -241,10 +244,11 @@ pub fn composer_history_from_messages(
         entries.push(HistoryEntry {
             id: message.id.clone(),
             prompt: message.content.as_str().to_owned(),
-            prompt_preview: format_history_prompt_preview(message.content.as_str()),
+            prompt_preview: format_history_prompt_preview(&words_or_chips(message.content.as_str())),
             reply_preview,
             reply_status,
             created_at: Some(message.created_at),
+            time_label: None,
             attachment_count: (attachment_count > 0).then_some(attachment_count),
             fork_message_id: forkable.filter(|ids| ids.contains(&message.id)).map(|_| message.id.clone()),
         });
@@ -436,6 +440,7 @@ pub fn composer_history_from_bot_entries(entries: &[BotEntry]) -> Vec<HistoryEnt
             reply_preview,
             reply_status,
             created_at: *at,
+            time_label: None,
             attachment_count: (*image_count > 0).then_some(*image_count),
             fork_message_id: None,
         });

@@ -73,7 +73,8 @@ pub enum ProfileFile {
     RemoteTlsLeaf,
     /// `aiden-rust.lock`.
     RustLock,
-    /// `rust-ui-state.json`, and `rust-composer-drafts.json` with the words nobody sent yet.
+    /// `rust-ui-state.json`, `rust-composer-drafts.json` with what nobody sent yet, and
+    /// `rust-composer-drafts-blobs/<hash>.json` with the files of those messages.
     RustUiState,
     /// `rust-runs/…`.
     RustRuns,
@@ -481,7 +482,7 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["aiden-remote-streams-v1.json" | "aiden-remote-streams-v1-live.json"] => F::RemoteStreamJournal,
         ["aiden-remote-tls" | "aiden-remote-identity", ..] => F::RemoteTlsLeaf,
         ["aiden-rust.lock"] => F::RustLock,
-        ["rust-ui-state.json" | "rust-composer-drafts.json"] => F::RustUiState,
+        ["rust-ui-state.json" | "rust-composer-drafts.json"] | ["rust-composer-drafts-blobs", _] => F::RustUiState,
         ["rust-runs", _, ..] => F::RustRuns,
         ["logs", "diagnostic-health.json"] => F::DiagnosticHealth,
         ["logs", name] if is_diagnostic_health_temporary(name) => F::DiagnosticHealth,
@@ -814,6 +815,8 @@ mod tests {
             (cfg.join("schedules.json"), Classified::UnknownProfileFile),
             (ud.join("SingletonLock"), Classified::UnknownProfileFile),
             (ud.join("rust-runs/r1/log.jsonl"), Classified::Known(F::RustRuns)),
+            (ud.join("rust-composer-drafts-blobs/0a.json"), Classified::Known(F::RustUiState)),
+            (ud.join("rust-composer-drafts-blobs/a/0a.json"), Classified::UnknownProfileFile),
             (ud.join("logs/aiden.log"), Classified::Known(F::DiagnosticLog)),
             (ud.join("logs/crash.dmp"), Classified::UnknownProfileFile),
             (ud.join("logs/aiden-dev.log.1"), Classified::Known(F::DiagnosticLog)),

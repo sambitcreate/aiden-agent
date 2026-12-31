@@ -8,6 +8,7 @@ description = "Chat store, image CAS, read markers, triage (read), summary revis
 
 [dependencies]
 aiden-app-proposals.workspace = true
+aiden-composer-core.workspace = true
 aiden-core.workspace = true
 aiden-fs.workspace = true
 # parseGenerationTimeline for appended assistant milestones.

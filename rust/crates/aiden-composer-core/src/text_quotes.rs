@@ -84,7 +84,7 @@ pub struct TextQuote {
 
 impl TextQuote {
     /// `textQuoteDedupKey`: the same text from the same place.
-    fn is_same_as(&self, other: &Self) -> bool {
+    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
         self.source == other.source && self.text == other.text
     }
 

@@ -9,9 +9,10 @@
 //! run on a [worker](Writer), one at a time. Until that file exists, the words come from the Electron
 //! app ([`crate::launch::electron_data`]).
 //!
-//! Attachments, skills, review comments, quotes and grabbed page elements stay in memory only, as in Electron. A new chat's
-//! words come back too, as the sidebar's draft row: Electron keeps them on disk but gives every
-//! launch a new draft, so nobody sees them again.
+//! The files that wait with the words are saved with them ([`super::draft_files`]); Electron forgets
+//! those. Review comments and quotes stay in memory only, so that no piece of code or of a page is
+//! written to disk unasked, and so do a chosen skill and grabbed page elements. A new chat's words come back too, as the sidebar's draft row: Electron keeps them on
+//! disk but gives every launch a new draft, so nobody sees them again.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -26,6 +27,7 @@ use aiden_kernel::{Feature, KernelBuilder, KernelError, Phase, Slot, Stage, Tear
 use aiden_shell_core::drafts::CreateDraftOptions;
 use rune::Tx;
 
+use super::draft_files::{self, Arrivals, BoxFiles, KeptFile};
 use crate::app::App;
 use crate::bots::message_boxes;
 use crate::remote_chat::background::{draft_owner, is_remote_owner};
@@ -35,7 +37,7 @@ pub const DRAFTS_FILE: &str = "rust-composer-drafts.json";
 /// How long after a save that failed the next one is tried.
 const RETRY_AFTER_MS: i64 = 5_000;
 
-/// One chat's saved words.
+/// What one chat's message box held.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Saved {
     text: String,
@@ -45,6 +47,13 @@ struct Saved {
     no_workspace: bool,
     /// It is sent as a Temporary chat.
     temporary: bool,
+    files: Vec<KeptFile>,
+}
+
+impl Saved {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.files.is_empty()
+    }
 }
 
 type Drafts = BTreeMap<String, Saved>;
@@ -59,7 +68,12 @@ struct Saves {
     timer: DraftTimer,
     /// A save failed: nothing is written before this time.
     retry_at: Option<i64>,
+    /// Aiden put something into the open box: it is saved at once.
+    now: bool,
     writer: Writer,
+    /// Files that are still being read since the launch, by the chat they wait for.
+    waiting: BTreeMap<String, Vec<KeptFile>>,
+    arrivals: Arrivals,
 }
 
 static SAVES: Slot<Saves> = Slot::new_untracked_mut();
@@ -112,14 +126,30 @@ impl Writer {
         next
     }
 
-    fn write(&self, path: &Path, drafts: Drafts) -> bool {
-        let result = crate::ui_state::write_at(path, to_json(&drafts));
+    /// The words go first: a large picture or a full disk never keeps them waiting. A file that can't
+    /// be written is left out, and tried again.
+    fn write(&self, path: &Path, mut drafts: Drafts) -> bool {
+        let mut result = crate::ui_state::write_at(path, to_json(&drafts));
+        let mut files = Ok(());
+        if result.is_ok() && drafts.values().flat_map(|saved| &saved.files).any(|file| !file.is_on_disk()) {
+            files = draft_files::write_new(path, drafts.values().flat_map(|saved| &saved.files));
+            result = crate::ui_state::write_at(path, to_json(&drafts));
+        }
+        if result.is_ok() {
+            draft_files::sweep(path, drafts.values().flat_map(|saved| &saved.files));
+        }
+        if let Err(error) = &files {
+            eprintln!("aiden: a file of an unsent message could not be saved on this computer: {error}");
+        }
         let mut writes = self.lock();
         match result {
             Ok(()) => {
+                for saved in drafts.values_mut() {
+                    saved.files.retain(KeptFile::is_on_disk);
+                }
                 writes.on_disk = drafts;
-                writes.failed = false;
-                true
+                writes.failed = files.is_err();
+                files.is_ok()
             }
             Err(error) => {
                 eprintln!("aiden: unsent text could not be saved on this computer: {error}");
@@ -164,10 +194,42 @@ impl Feature<App> for ComposerDrafts {
     }
 }
 
-/// The open chat's unsent words: what the box holds, or, while an earlier message is only being
-/// looked at or dictation shows words it may still change, what it held before; a message still on
-/// its way counts until it is taken.
-fn open_words(s: &App) -> &str {
+/// One message box, and what would be lost with the app.
+struct Unsent<'a> {
+    id: Cow<'a, str>,
+    words: &'a str,
+    files: BoxFiles<'a>,
+    /// Files of this box that are still being read since the launch.
+    waiting: &'a [KeptFile],
+}
+
+impl<'a> Unsent<'a> {
+    fn new(s: &'a App, id: impl Into<Cow<'a, str>>, words: &'a str, files: BoxFiles<'a>) -> Self {
+        let id = id.into();
+        let saves = s.kernel.slots.peek(&SAVES);
+        let waiting = saves.and_then(|saves| saves.waiting.get(&*id)).map_or(&[][..], Vec::as_slice);
+        Self { id, words, files, waiting }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.words.is_empty() && self.has_only_words()
+    }
+
+    fn has_only_words(&self) -> bool {
+        self.files.is_empty() && self.waiting.is_empty()
+    }
+
+    /// Whether `saved` holds the same files.
+    fn holds_what(&self, saved: Option<&Saved>) -> bool {
+        let Some(saved) = saved else { return self.has_only_words() };
+        self.files.are(self.waiting, &saved.files)
+    }
+}
+
+/// The open chat's message box: what it holds, or, while an earlier message is only being looked at
+/// or dictation shows words it may still change, what it held before; a message still on its way
+/// counts until it is taken.
+fn open_box(s: &App) -> Unsent<'_> {
     let composer = &s.composer;
     let typed = if composer.history.open {
         &composer.history.saved_draft
@@ -176,53 +238,75 @@ fn open_words(s: &App) -> &str {
     } else {
         &composer.edit.text
     };
+    let id = s.composer_owner.as_str();
+    let held = Unsent::new(s, id, typed, BoxFiles::Chat(&composer.attachments));
     if !typed.is_empty() {
-        return typed;
+        return held;
     }
-    let sending = composer.pending_send.as_ref().map(|sent| (&sent.chat_id, &sent.raw_text));
-    let saving = composer.pending_comment_save.as_ref().map(|sent| (&sent.chat_id, &sent.raw_text));
-    match sending.or(saving) {
+    let sending = composer.pending_send.as_ref().map(|sent| (&sent.chat_id, &sent.raw_text, &sent.draft_attachments));
+    let saving =
+        composer.pending_comment_save.as_ref().map(|sent| (&sent.chat_id, &sent.raw_text, &sent.draft_attachments));
+    let sent = match sending.or(saving) {
         // A message to another computer is known by this window's draft until its chat is left.
-        Some((chat_id, text)) if *chat_id == s.composer_owner || is_remote_owner(&s.composer_owner) => text,
-        _ => detached_words(s, &s.composer_owner),
-    }
-}
-
-/// Guidance sent from a chat the person has left, until its answer comes.
-fn detached_words<'a>(s: &'a App, chat_id: &str) -> &'a str {
-    s.detached_sends.get(chat_id).map_or("", |sent| &sent.submitted_text)
-}
-
-/// The box the person can type in now, and its unsent words: a Bot's while its chat is on screen.
-fn typed_box(s: &App) -> (Cow<'_, str>, &str) {
-    match message_boxes::open_words(s).filter(|_| message_boxes::on_screen(s)) {
-        Some((id, words)) => (id.into(), words),
-        None => (s.composer_owner.as_str().into(), open_words(s)),
-    }
-}
-
-/// The words waiting in every other box.
-fn other_words(s: &App) -> impl Iterator<Item = (Cow<'_, str>, &str)> {
-    let parked = s.composer_drafts.iter().map(|(id, (edit, _))| {
-        (id.as_str(), if edit.text.is_empty() { detached_words(s, id) } else { edit.text.as_str() })
-    });
-    let on_their_way = s
-        .detached_sends
-        .iter()
-        .filter(|(id, _)| !s.composer_drafts.contains_key(*id))
-        .map(|(id, sent)| (id.as_str(), sent.submitted_text.as_str()));
-    let chats = parked.chain(on_their_way).filter(|(id, _)| *id != s.composer_owner);
-    let bots = s.bots_ui.message_boxes.words();
-    let waiting = if message_boxes::on_screen(s) {
-        Some((s.composer_owner.as_str().into(), open_words(s)))
-    } else {
-        message_boxes::open_words(s).map(|(id, words)| (id.into(), words))
+        Some((chat_id, words, files)) if *chat_id == id || is_remote_owner(id) => {
+            Unsent::new(s, id, words, BoxFiles::Chat(files))
+        }
+        _ => detached(s, id),
     };
+    if held.has_only_words() { sent } else { Unsent { words: sent.words, ..held } }
+}
+
+/// A message sent from a chat the person has left, until its answer comes.
+fn detached<'a>(s: &'a App, chat_id: &'a str) -> Unsent<'a> {
+    match s.detached_sends.get(chat_id) {
+        Some(sent) => Unsent::new(s, chat_id, &sent.submitted_text, BoxFiles::Chat(&sent.attachments)),
+        None => Unsent::new(s, chat_id, "", BoxFiles::Chat(&[])),
+    }
+}
+
+/// The box the person can type in now: a Bot's while its chat is on screen.
+fn typed_box(s: &App) -> Unsent<'_> {
+    match message_boxes::open_unsent(s).filter(|_| message_boxes::on_screen(s)) {
+        Some((id, words, files)) => Unsent::new(s, id, words, BoxFiles::Bot(files)),
+        None => open_box(s),
+    }
+}
+
+/// Every other box that holds something.
+fn other_boxes(s: &App) -> impl Iterator<Item = Unsent<'_>> {
+    let parked = s.composer_drafts.iter().map(|(id, (edit, files))| {
+        let held = Unsent::new(s, id.as_str(), &edit.text, BoxFiles::Chat(files));
+        if !edit.text.is_empty() {
+            return held;
+        }
+        let sent = detached(s, id);
+        if held.has_only_words() { sent } else { Unsent { words: sent.words, ..held } }
+    });
+    let on_their_way =
+        s.detached_sends.keys().filter(|id| !s.composer_drafts.contains_key(*id)).map(|id| detached(s, id));
+    let chats = parked.chain(on_their_way).filter(|other| *other.id != *s.composer_owner);
+    let bots = s.bots_ui.message_boxes.unsent();
+    let bots = bots.map(|(id, words, files)| Unsent::new(s, id, words, BoxFiles::Bot(files)));
+    let behind = if message_boxes::on_screen(s) {
+        Some(open_box(s))
+    } else {
+        message_boxes::open_unsent(s).map(|(id, words, files)| Unsent::new(s, id, words, BoxFiles::Bot(files)))
+    };
+    // A box that was opened and left again before its files were read holds nothing else.
+    let saves = s.kernel.slots.peek(&SAVES);
+    let unread = saves.into_iter().flat_map(|saves| saves.waiting.keys()).filter(|id| {
+        !s.composer_drafts.contains_key(*id)
+            && !s.detached_sends.contains_key(*id)
+            && **id != s.composer_owner
+            && !s.bots_ui.message_boxes.holds(id)
+            && message_boxes::open_unsent(s).is_none_or(|(open, ..)| open != **id)
+    });
+    let unread = unread.map(|id| Unsent::new(s, id.as_str(), "", BoxFiles::Chat(&[])));
     chats
         .chain(bots)
-        .map(|(id, words)| (Cow::from(id), words))
-        .chain(waiting)
-        .filter(|(id, words)| !id.is_empty() && !words.is_empty() && !s.is_chat_deleted(id))
+        .chain(behind)
+        .chain(unread)
+        .filter(|other| !other.id.is_empty() && !other.is_empty() && !s.is_chat_deleted(&other.id))
 }
 
 /// The workspace of a chat that has no record yet.
@@ -233,16 +317,19 @@ fn draft_workspace(s: &App, id: &str) -> Option<String> {
     (id == s.draft_id).then(|| s.composer_snap.active_workspace_id.clone().unwrap_or_default())
 }
 
-/// Everything unsent now.
+/// Everything unsent now. A file that was handed to the writer before is not copied again.
 fn unsent(s: &App) -> Drafts {
+    let asked = s.kernel.slots.peek(&SAVES).map(|saves| &saves.asked);
     std::iter::once(typed_box(s))
-        .filter(|(id, text)| !id.is_empty() && !text.is_empty() && !s.is_chat_deleted(id))
-        .chain(other_words(s))
-        .map(|(id, text)| {
+        .filter(|open| !open.id.is_empty() && !open.is_empty() && !s.is_chat_deleted(&open.id))
+        .chain(other_boxes(s))
+        .map(|Unsent { id, words, files, waiting }| {
             let workspace = draft_workspace(s, &id);
             let no_workspace = s.workspaces.iter().any(|w| w.no_workspace && Some(&w.id) == workspace.as_ref());
             let temporary = s.draft_is_temporary(&id);
-            let saved = Saved { text: text.to_owned(), workspace, no_workspace, temporary };
+            let known = asked.and_then(|asked| asked.get(&*id)).map_or(&[][..], |saved| &saved.files);
+            let files = waiting.iter().cloned().chain(files.keep(known)).collect();
+            let saved = Saved { text: words.to_owned(), workspace, no_workspace, temporary, files };
             (id.into_owned(), saved)
         })
         .collect()
@@ -250,6 +337,7 @@ fn unsent(s: &App) -> Drafts {
 
 /// Saves the words that have waited long enough.
 fn tick(s: &mut App, tx: &mut Tx) -> bool {
+    let arrived = receive_files(s);
     let now = s.now();
     let Some(saves) = s.kernel.slots.peek(&SAVES) else { return false };
     if let Some(on_disk) = saves.writer.take_failure()
@@ -259,30 +347,33 @@ fn tick(s: &mut App, tx: &mut Tx) -> bool {
         saves.retry_at = Some(now + RETRY_AFTER_MS);
     }
     let Some(saves) = s.kernel.slots.peek(&SAVES) else { return false };
-    let (owner, words) = typed_box(s);
+    let open = typed_box(s);
+    let (owner, words) = (&open.id, open.words);
     let asked = |id: &str| saves.asked.get(id).map_or("", |saved| saved.text.as_str());
     let typed = saves.seen != words;
-    let open_differs = !owner.is_empty() && asked(&owner) != words;
-    // Other boxes' words change only when the person or Aiden puts them there, never by typing.
+    let words_differ = !owner.is_empty() && asked(owner) != words;
+    let open_differs = !owner.is_empty() && !open.holds_what(saves.asked.get(&**owner));
+    // Only words are typed. Everything else is put there by the person or by Aiden at once.
     let mut others_count = 0;
     let mut others_differ = false;
-    for (id, text) in other_words(s) {
+    for other in other_boxes(s) {
         others_count += 1;
-        others_differ |= asked(&id) != text;
+        others_differ |= asked(&other.id) != other.words || !other.holds_what(saves.asked.get(&*other.id));
     }
-    let asked_others = saves.asked.keys().filter(|id| **id != *owner).count();
+    let asked_others = saves.asked.keys().filter(|id| **id != **owner).count();
     others_differ |= others_count != asked_others;
 
-    if !open_differs && !others_differ {
+    if !words_differ && !open_differs && !others_differ {
         let words = typed.then(|| words.to_owned());
         if let Some(saves) = s.kernel.slots.get_mut(&SAVES) {
             saves.timer.clear();
             saves.retry_at = None;
+            saves.now = false;
             if let Some(words) = words {
                 saves.seen = words;
             }
         }
-        return false;
+        return arrived;
     }
     if let Some(retry_at) = saves.retry_at {
         if now < retry_at {
@@ -290,16 +381,16 @@ fn tick(s: &mut App, tx: &mut Tx) -> bool {
         } else {
             save(s);
         }
-        return false;
+        return arrived;
     }
     let now = now as f64;
     let mut timer = saves.timer;
-    if open_differs && (typed || timer.due_at().is_none()) {
+    if words_differ && (typed || timer.due_at().is_none()) {
         timer.typed(now);
     }
-    if others_differ || words.is_empty() || timer.is_due(now) {
+    if others_differ || open_differs || saves.now || words.is_empty() || timer.is_due(now) {
         save(s);
-        return false;
+        return arrived;
     }
     let wait = timer.due_at().map_or(0.0, |due| due - now).max(1.0);
     tx.wake_after(Duration::from_millis(wait as u64));
@@ -310,7 +401,44 @@ fn tick(s: &mut App, tx: &mut Tx) -> bool {
             saves.seen = words;
         }
     }
-    false
+    arrived
+}
+
+/// Something was put into the open box that nobody can type again: the next look saves it.
+pub(crate) fn save_soon(s: &mut App) {
+    if let Some(saves) = s.kernel.slots.get_mut(&SAVES) {
+        saves.now = true;
+    }
+}
+
+/// Drops the files that wait for a chat that is `gone`.
+pub(super) fn forget_waiting(s: &mut App, gone: impl Fn(&str) -> bool) {
+    if let Some(saves) = s.kernel.slots.get_mut(&SAVES) {
+        saves.waiting.retain(|owner, _| !gone(owner));
+    }
+}
+
+/// Gives the message boxes their files, once they are read. True when one came.
+fn receive_files(s: &mut App) -> bool {
+    let Some(arrived) = s.kernel.slots.peek(&SAVES).map(|saves| saves.arrivals.take()) else { return false };
+    let any = !arrived.is_empty();
+    for draft_files::Arrival { owner, files, unread } in arrived {
+        let Some(saves) = s.kernel.slots.get_mut(&SAVES) else { continue };
+        let was_waiting = saves.waiting.remove(&owner).is_some();
+        if was_waiting && !unread.is_empty() {
+            saves.waiting.insert(owner.clone(), unread);
+        }
+        if !was_waiting || s.is_chat_deleted(&owner) {
+            continue;
+        }
+        if owner.starts_with(message_boxes::BOT_DRAFT) {
+            message_boxes::receive_files(s, &owner, files.iter().filter_map(draft_files::bot_file).collect());
+            continue;
+        }
+        let files = files.into_iter().filter_map(|file| aiden_json::from_value(file).ok()).collect();
+        s.return_files(&owner, files);
+    }
+    any
 }
 
 fn drafts_path(s: &App) -> PathBuf {
@@ -322,12 +450,13 @@ fn drafts_path(s: &App) -> PathBuf {
 /// Hands every unsent draft to the writer.
 fn save(s: &mut App) {
     let unsent = unsent(s);
-    let seen = typed_box(s).1.to_owned();
+    let seen = typed_box(s).words.to_owned();
     let path = drafts_path(s);
     let ui = s.services.ui.clone();
     let Some(saves) = s.kernel.slots.get_mut(&SAVES) else { return };
     saves.timer.clear();
     saves.retry_at = None;
+    saves.now = false;
     saves.seen = seen;
     if saves.asked != unsent {
         saves.asked.clone_from(&unsent);
@@ -339,6 +468,7 @@ fn save(s: &mut App) {
 /// Quitting (`flushComposerDrafts`): the words nobody sent, and a last try at the ones that could
 /// not be saved before.
 pub(crate) fn save_on_quit(s: &mut App) -> Option<TeardownWork> {
+    s.bots_ui.remote_drafts.flush_all();
     let unsent = unsent(s);
     let path = drafts_path(s);
     let writer = s.kernel.slots.peek(&SAVES)?.writer.clone();
@@ -347,7 +477,7 @@ pub(crate) fn save_on_quit(s: &mut App) -> Option<TeardownWork> {
 
 fn to_json(drafts: &Drafts) -> Object {
     let mut out = Object::new();
-    for (id, Saved { text, workspace, no_workspace, temporary }) in drafts {
+    for (id, Saved { text, workspace, no_workspace, temporary, files }) in drafts {
         let mut draft = Object::new();
         draft.insert("text".to_owned(), Value::from(text.as_str()));
         if let Some(workspace) = workspace {
@@ -358,6 +488,10 @@ fn to_json(drafts: &Drafts) -> Object {
         }
         if *temporary {
             draft.insert("temporary".to_owned(), Value::Bool(true));
+        }
+        let files: Vec<Value> = files.iter().filter_map(KeptFile::to_json).collect();
+        if !files.is_empty() {
+            draft.insert("files".to_owned(), Value::Array(files));
         }
         out.insert(id.clone(), Value::Object(draft));
     }
@@ -370,6 +504,11 @@ fn from_json(drafts: &Object) -> Drafts {
         workspace: draft.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
         no_workspace: draft.get("noWorkspace").and_then(Value::as_bool) == Some(true),
         temporary: draft.get("temporary").and_then(Value::as_bool) == Some(true),
+        files: draft
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|files| files.iter().filter_map(KeptFile::from_json).collect())
+            .unwrap_or_default(),
     };
     drafts.iter().map(|(id, draft)| (id.clone(), saved(draft))).collect()
 }
@@ -408,11 +547,16 @@ pub(crate) fn restore(s: &mut App) {
 /// Gives each chat that is still there its words.
 fn put_back(s: &mut App, saved: &Drafts) {
     let workspaces_were_read = workspaces_were_read(s);
-    for (id, Saved { text, workspace, no_workspace, temporary }) in saved {
+    let mut waiting = BTreeMap::new();
+    for (id, saved) in saved.iter().filter(|(_, saved)| !saved.is_empty()) {
+        let Saved { text, workspace, no_workspace, temporary, files } = saved;
         if let Some(bot_id) = id.strip_prefix(message_boxes::BOT_DRAFT) {
             // Bots that can't be read now say nothing about which of them are gone.
-            if !text.is_empty() && !matches!(s.services.bots.runtime.bot_store.get(bot_id), Ok(None)) {
+            if !matches!(s.services.bots.runtime.bot_store.get(bot_id), Ok(None)) {
                 s.bots_ui.message_boxes.restore(id, text);
+                if !files.is_empty() {
+                    waiting.insert(id.clone(), files.clone());
+                }
             }
             continue;
         }
@@ -423,7 +567,6 @@ fn put_back(s: &mut App, saved: &Drafts) {
         let mut workspace = workspace.clone().filter(|_| !has_chat);
         if let Some(gone) = workspace.as_mut()
             && *no_workspace
-            && !text.is_empty()
             && workspaces_were_read
             && !known(s, gone)
             && let Ok(home) = crate::workspaces::no_workspace_home_or_new(s)
@@ -431,7 +574,7 @@ fn put_back(s: &mut App, saved: &Drafts) {
             *gone = home;
         }
         let kept = has_chat || workspace.as_ref().is_some_and(|workspace| !workspaces_were_read || known(s, workspace));
-        if text.is_empty() || !kept {
+        if !kept {
             continue;
         }
         if let Some(workspace) = workspace {
@@ -447,6 +590,17 @@ fn put_back(s: &mut App, saved: &Drafts) {
         let mut edit = rune::TextEdit::new(text);
         edit.set_caret(text.len());
         s.composer_drafts.insert(id.clone(), (edit, Vec::new()));
+        if !files.is_empty() {
+            waiting.insert(id.clone(), files.clone());
+        }
+    }
+    if waiting.is_empty() {
+        return;
+    }
+    let (drafts, ui) = (s.paths.user_data.join(DRAFTS_FILE), s.services.ui.clone());
+    if let Some(saves) = s.kernel.slots.get_mut(&SAVES) {
+        saves.waiting.clone_from(&waiting);
+        saves.arrivals.read(&drafts, waiting, move || ui.wake());
     }
 }
 
@@ -547,7 +701,22 @@ impl App {
         if refused {
             self.return_to_draft(chat_id, &sent.submitted_text, sent.was_command);
             super::chips::give_back(self, chat_id, &sent.chips);
+            self.return_files(chat_id, sent.attachments);
         }
+    }
+
+    /// Files that were sent and refused go before the ones added since.
+    fn return_files(&mut self, chat_id: &str, mut sent: Vec<aiden_protocol::Attachment>) {
+        if sent.is_empty() {
+            return;
+        }
+        let held = if self.composer_owner == chat_id {
+            &mut self.composer.attachments
+        } else {
+            &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().1
+        };
+        sent.append(held);
+        *held = sent;
     }
 
     /// Puts words that were sent and refused back in `chat_id`'s composer, above anything typed
@@ -570,6 +739,7 @@ impl App {
         if typed {
             self.composer.typed.keep(edit);
         }
+        save_soon(self);
     }
 
     /// `restoreUndeliveredGuidance(chatId, guidance)`: guidance the reply ended without reading
@@ -583,7 +753,8 @@ impl App {
             crate::turns::queue::deliver_draft(self, delivery);
             return;
         }
-        let (words, chips) = aiden_composer_core::draft_store::guidance_without_quotes(guidance);
+        let held = super::chips::kept_for(self, chat_id).cloned().unwrap_or_default();
+        let (words, chips) = aiden_composer_core::draft_store::guidance_without_chips(guidance, &held);
         super::chips::give_back(self, chat_id, &chips);
         let edit = &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0;
         let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, &words);

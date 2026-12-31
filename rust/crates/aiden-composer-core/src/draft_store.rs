@@ -7,15 +7,22 @@
 //! browser elements stay in memory only. A mounted composer receives restored or staged text as a
 //! [`DraftDelivery`] instead of storage.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aiden_json::{Value, json};
 use aiden_protocol::Attachment;
 use indexmap::IndexMap;
 
-use crate::review_comments::{ReviewComment, merge_failed_send_review_comments};
+use crate::review_comments::{
+    MAX_REVIEW_COMMENTS_PER_MESSAGE, MAX_REVIEW_COMMENTS_TOTAL_BYTES, ReviewComment, append_review_comments_to_prompt,
+    extract_trailing_review_comments, merge_failed_send_review_comments, review_comments_representation_bytes,
+};
 use crate::text::is_blank;
-use crate::text_quotes::{TextQuote, extract_leading_text_quotes, merge_failed_send_quotes};
+use crate::text_quotes::{
+    MAX_QUOTES_PER_MESSAGE, MAX_QUOTES_TOTAL_BYTES, TextQuote, extract_leading_text_quotes,
+    format_text_quotes_for_prompt, merge_failed_send_quotes, text_quotes_serialized_bytes,
+};
 
 /// How long a pause in typing is before the edits are written.
 pub const COMPOSER_DRAFT_WRITE_DELAY_MS: f64 = 400.0;
@@ -130,8 +137,8 @@ pub enum DraftDelivery {
     },
 }
 
-/// The review comments and quotes a draft shows as chips. They stay in memory: only the words of a
-/// draft are ever saved.
+/// The review comments and quotes a draft shows as chips. Electron forgets them on a restart; here
+/// they are saved with the draft's words.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DraftChips {
     /// The review comments, in the order they were added.
@@ -161,6 +168,27 @@ impl DraftChips {
         }
     }
 
+    /// Whether these and `others` are few and small enough for one message, so that none is dropped.
+    fn fit_beside(&self, given: &Self, held: &Self) -> bool {
+        let all = [given, self, held];
+        let mut quotes: Vec<TextQuote> = Vec::new();
+        for quote in all.iter().flat_map(|chips| &chips.quotes) {
+            if !quotes.iter().any(|kept| kept.is_same_as(quote)) {
+                quotes.push(quote.clone());
+            }
+        }
+        let mut comments: Vec<ReviewComment> = Vec::new();
+        for comment in all.iter().flat_map(|chips| &chips.review_comments) {
+            if !comments.iter().any(|kept| kept.id == comment.id) {
+                comments.push(comment.clone());
+            }
+        }
+        quotes.len() <= MAX_QUOTES_PER_MESSAGE
+            && text_quotes_serialized_bytes(&quotes) <= MAX_QUOTES_TOTAL_BYTES
+            && comments.len() <= MAX_REVIEW_COMMENTS_PER_MESSAGE
+            && review_comments_representation_bytes(&comments) <= MAX_REVIEW_COMMENTS_TOTAL_BYTES
+    }
+
     /// Drops the chips that go with a message, and keeps the ones added while it was prepared.
     pub fn remove_sent(&mut self, sent: &Self) {
         self.review_comments.retain(|kept| !sent.review_comments.iter().any(|gone| gone.id == kept.id));
@@ -168,15 +196,48 @@ impl DraftChips {
     }
 }
 
-/// Undelivered guidance as the person wrote it: the quotes it carries, and their own words. Electron
-/// puts the whole text into the message box, tags and all.
-pub fn guidance_without_quotes(guidance: &[String]) -> (Vec<String>, DraftChips) {
+/// A message as it was sent, taken apart: its quotes and review comments, and the person's own words.
+pub fn split_sent(sent: &str) -> (DraftChips, &str) {
+    let (review_comments, words) = extract_trailing_review_comments(sent);
+    let (quotes, words) = extract_leading_text_quotes(words);
+    (DraftChips { review_comments, quotes }, words)
+}
+
+/// `sent` with `words` in place of the person's own; its quotes and review comments stay.
+pub fn with_other_words(sent: &str, words: &str) -> String {
+    let (chips, _) = split_sent(sent);
+    append_review_comments_to_prompt(&format_text_quotes_for_prompt(&chips.quotes, words), &chips.review_comments)
+}
+
+/// A sent message as one line of a list shows it: the person's words, or what its quotes and review
+/// comments say when there are none. Electron shows the text the model got, tags and all.
+pub fn words_or_chips(sent: &str) -> Cow<'_, str> {
+    let (chips, words) = split_sent(sent);
+    if !is_blank(words) {
+        return Cow::Borrowed(words);
+    }
+    let quoted = chips.quotes.iter().map(TextQuote::preview_line);
+    let said: Vec<String> = quoted
+        .chain(chips.review_comments.into_iter().map(|comment| comment.comment))
+        .filter(|line| !is_blank(line))
+        .collect();
+    if said.is_empty() { Cow::Borrowed(sent) } else { Cow::Owned(said.join(" ")) }
+}
+
+/// Undelivered guidance as the person wrote it: their own words, and the quotes and review comments
+/// it carries. Those of a text that do not all fit beside the ones the message box holds stay in the
+/// text, so none is lost. Electron puts the whole text into the message box, tags and all.
+pub fn guidance_without_chips(guidance: &[String], held: &DraftChips) -> (Vec<String>, DraftChips) {
     let mut chips = DraftChips::default();
     let mut texts = Vec::new();
     for text in guidance {
-        let (quotes, words) = extract_leading_text_quotes(text);
-        chips.give_back(&DraftChips { quotes, ..DraftChips::default() });
-        texts.push(words.to_owned());
+        let (mut with, words) = split_sent(text);
+        let fits = with.fit_beside(&chips, held);
+        if fits {
+            with.give_back(&chips);
+            chips = with;
+        }
+        texts.push(if fits { words } else { text }.to_owned());
     }
     (texts, chips)
 }
@@ -425,7 +486,7 @@ impl<S: DraftStorage> DraftStore<S> {
         if self.mounted.contains(chat_id) {
             return Some(DraftDelivery::Guidance(guidance.to_vec()));
         }
-        let (words, chips) = guidance_without_quotes(guidance);
+        let (words, chips) = guidance_without_chips(guidance, &self.chips(chat_id));
         self.merge_into_draft(chat_id, |current| merge_restored_guidance(current, &words));
         self.give_back_chips(chat_id, &chips);
         None

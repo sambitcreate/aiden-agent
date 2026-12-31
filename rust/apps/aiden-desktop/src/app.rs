@@ -1066,8 +1066,13 @@ impl Services {
             let extensions = Arc::clone(&extensions);
             Arc::new(move |chat_id: &str| extensions.progress_todo_snapshot(chat_id))
         };
-        let btw =
-            crate::turns::btw::DesktopBtwService::new(Arc::clone(&chats), provider_book.clone(), None, ui.clone());
+        let btw = crate::turns::btw::DesktopBtwService::new(
+            Arc::clone(&chats),
+            provider_book.clone(),
+            limits.clone(),
+            env.clock.clone(),
+            ui.clone(),
+        );
         let mcp = crate::mcp_apps::manager(&stores, paths, env);
         // `emitNotification("mcp:statusChanged")`: every pushed live status reaches Settings →
         // Connectors (a background connect after a save lands without another interaction). The
@@ -2082,7 +2087,7 @@ impl App {
             remote_mirror: Some(remote_runtime.mirror()),
         });
         s.extensions.set_pi_runtime(pi_runtime.clone());
-        s.btw.set_pi_runtime(pi_runtime.clone());
+        s.btw.set_pi_runtime(pi_runtime.clone(), &self.goals.engine.links);
         s.subagents.set_pi_runtime(pi_runtime.clone());
         s.bots.set_pi_runtime(pi_runtime.clone());
         s.bots.runtime.attach_quit_fence(s.quit.clone());
@@ -3594,7 +3599,7 @@ impl App {
             self.composer_drafts
                 .get(&self.draft_id)
                 .is_some_and(|(edit, attachments)| !edit.text.trim().is_empty() || !attachments.is_empty())
-                || crate::composer::chips::kept_for(self, &self.draft_id)
+                || crate::composer::chips::kept_for(self, &self.draft_id).is_some()
         };
         if on_draft || typed {
             self.shell_cores.drafts.set_has_content(&self.draft_id, typed);

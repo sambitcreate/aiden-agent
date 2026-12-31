@@ -40,6 +40,14 @@ impl BotMessageBox {
         }
     }
 
+    /// The files that would be lost with the app, told like [`Self::unsent_words`].
+    pub fn unsent_files(&self) -> &[BotChatAttachment] {
+        match self.on_their_way.last() {
+            Some(sent) if self.text.is_empty() && self.attachments.is_empty() => &sent.attachments,
+            _ => &self.attachments,
+        }
+    }
+
     /// The answer to a message sent before the person left. A refused one comes back, before
     /// anything already waiting in the box. False for a message this box does not know.
     pub fn settle(&mut self, request_id: &str, refused: bool) -> bool {
@@ -62,6 +70,15 @@ impl BotChatPaneState {
         match self.pending_sends.iter().rfind(|send| !send.accepted) {
             Some(sent) if self.draft.is_empty() => &sent.text,
             _ => &self.draft,
+        }
+    }
+
+    /// [`BotMessageBox::unsent_files`] of the open chat.
+    pub fn unsent_files(&self) -> &[BotChatAttachment] {
+        let sent = self.pending_sends.iter().rfind(|send| !send.accepted);
+        match sent.and_then(|send| self.sending_attachments.get(&send.request_id)) {
+            Some(files) if self.draft.is_empty() && self.attachments.is_empty() => files,
+            _ => &self.attachments,
         }
     }
 

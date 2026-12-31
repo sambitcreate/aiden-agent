@@ -1,6 +1,6 @@
 //! port-of: renderer/lib/text-quote.test.ts
 
-use aiden_composer_core::draft_store::{DraftChips, guidance_without_quotes};
+use aiden_composer_core::draft_store::{DraftChips, guidance_without_chips};
 use aiden_composer_core::text_quotes::{
     MAX_QUOTE_EXCERPT_CHARS, MAX_QUOTES_PER_MESSAGE, MAX_QUOTES_TOTAL_BYTES, QuoteAdded, QuoteRefusal, QuoteRole,
     QuoteSource, TEXT_QUOTE_TRUNCATION_MARKER, TextQuote, TextQuoteInput, add_text_quote, extract_leading_text_quotes,
@@ -137,7 +137,7 @@ fn undelivered_guidance_gives_its_quotes_back() {
         "No quote here".to_owned(),
         format_text_quotes_for_prompt(&[second], ""),
     ];
-    let (words, mut chips) = guidance_without_quotes(&guidance);
+    let (words, mut chips) = guidance_without_chips(&guidance, &DraftChips::default());
     assert_eq!(words, ["Shorter", "No quote here", ""]);
     chips.give_back(&DraftChips {
         quotes: vec![quote("transcript-quote-0", message(QuoteRole::User, None), "Three")],
@@ -145,4 +145,20 @@ fn undelivered_guidance_gives_its_quotes_back() {
     });
     let ids: std::collections::BTreeSet<&str> = chips.quotes.iter().map(|quote| quote.id.as_str()).collect();
     assert_eq!((chips.quotes.len(), ids.len()), (3, 3));
+}
+
+/// rust-only: a message takes ten quotes. The ones for which there is no room stay in the words.
+#[test]
+fn quotes_that_do_not_fit_stay_in_the_text() {
+    let steer = |from: usize| {
+        let quotes: Vec<_> =
+            (from..from + 4).map(|i| quote(&format!("q{i}"), file("notes.md"), &format!("Line {i}"))).collect();
+        format_text_quotes_for_prompt(&quotes, &format!("Steer {from}"))
+    };
+    let held = DraftChips { quotes: vec![quote("h", file("a.md"), "Held")], ..DraftChips::default() };
+    let guidance = [steer(0), steer(4), steer(8)];
+    let (words, chips) = guidance_without_chips(&guidance, &held);
+    assert_eq!(words, ["Steer 0", "Steer 4", guidance[2].as_str()]);
+    let texts: Vec<_> = chips.quotes.iter().map(|quote| quote.text.as_str()).collect();
+    assert_eq!(texts, ["Line 0", "Line 1", "Line 2", "Line 3", "Line 4", "Line 5", "Line 6", "Line 7"]);
 }

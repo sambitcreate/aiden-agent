@@ -462,6 +462,7 @@ fn selector_menus_use_opaque_theme_surfaces() {
         reply_preview: Some("Ok".into()),
         reply_status: ReplyStatus::Answered,
         created_at: Some(1.0),
+        time_label: None,
         attachment_count: None,
         fork_message_id: None,
     }];

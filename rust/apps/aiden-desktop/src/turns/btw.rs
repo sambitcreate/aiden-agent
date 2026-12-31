@@ -9,12 +9,14 @@
 //!   cannot overwrite the new chat's card or draft (`chat-transition.test.tsx`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::CancelSignal;
 use aiden_agent_runtime::{CompletionRequest, ContinuationRequest, ModelRuntimePort};
 use aiden_chat_orchestration::ModelCatalog as _;
+use aiden_chat_orchestration::usage::{ResponseCostStatus, ResponseUsage};
 use aiden_chats::store::ChatStore;
+use aiden_core::Clock;
 use aiden_extensions::btw_shared::{BtwEventV1, BtwStartReceiptV1};
 use aiden_extensions::rpiv_btw::{
     BtwChatMessage, BtwChatSnapshot, BtwOperationRegistry, BtwOwner, BtwReplyIdentity, BtwRequest, BtwRequestFn,
@@ -33,6 +35,8 @@ use crate::app::{App, UiEvent, UiSender};
 use crate::turns::Event;
 use crate::turns::extensions::DESKTOP_OWNER_DOCUMENT_ID;
 use crate::turns::generation::{PiRuntime, ProviderBook};
+use crate::turns::goal_engine::GoalLinks;
+use crate::turns::limits::Limits;
 
 struct DesktopBtwOwner {
     ui: UiSender,
@@ -62,6 +66,10 @@ struct DesktopBtwDeps {
     providers: ProviderBook,
     pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
     registry: Arc<BtwOperationRegistry>,
+    limits: Limits,
+    /// Which chats answer now, once the app runs.
+    chats_at_work: Arc<OnceLock<Arc<GoalLinks>>>,
+    clock: Arc<dyn Clock>,
 }
 
 fn parse_stop_reason(raw: Option<&str>) -> Option<StopReason> {
@@ -241,11 +249,29 @@ impl BtwServiceDependencies for DesktopBtwDeps {
         })
     }
 
-    fn is_chat_busy(&self, _chat_id: &str) -> bool {
-        false
+    fn is_chat_busy(&self, chat_id: &str) -> bool {
+        self.chats_at_work.get().is_some_and(|links| links.is_chat_busy(chat_id))
     }
 
-    async fn record_usage(&self, _record: BtwUsageRecord) -> Result<(), String> {
+    /// `usageStore.record`: how many tokens and what price, never the words.
+    async fn record_usage(&self, record: BtwUsageRecord) -> Result<(), String> {
+        let reported = record.reply.is_some();
+        let now = self.clock.now_ms() as f64;
+        let reply = record.reply.unwrap_or_else(|| {
+            let mut message = aiden_pi_ai::AssistantMessage::pending(&record.model, now);
+            message.stop_reason = if record.status == "cancelled" { StopReason::Aborted } else { StopReason::Error };
+            message
+        });
+        // The recorder knows which providers are local.
+        let mut usage = ResponseUsage::from_assistant(&reply, &record.model, false, record.source, now);
+        usage.provider_id = record.provider_id;
+        if !reported {
+            // `unreportedUsageRecord`
+            usage.tokens = None;
+            usage.cost_usd = None;
+            usage.cost_status = ResponseCostStatus::Unavailable;
+        }
+        self.limits.usage_recorder(self.providers.clone()).record(&usage);
         Ok(())
     }
 
@@ -290,6 +316,7 @@ pub struct DesktopBtwService {
     owner: Arc<dyn BtwOwner>,
     ui: UiSender,
     pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
+    chats_at_work: Arc<OnceLock<Arc<GoalLinks>>>,
 }
 
 impl DesktopBtwService {
@@ -297,20 +324,31 @@ impl DesktopBtwService {
     pub fn new(
         chats: Arc<ChatStore>,
         providers: ProviderBook,
-        pi_runtime: Option<PiRuntime>,
+        limits: Limits,
+        clock: Arc<dyn Clock>,
         ui: UiSender,
     ) -> Arc<Self> {
         let registry = BtwOperationRegistry::new(aiden_extensions::btw_shared::BTW_CONCURRENT_CHATS);
-        let pi_runtime = Arc::new(Mutex::new(pi_runtime));
-        let deps: Arc<dyn BtwServiceDependencies> =
-            Arc::new(DesktopBtwDeps { chats, providers, pi_runtime: Arc::clone(&pi_runtime), registry });
+        let pi_runtime = Arc::new(Mutex::new(None));
+        let chats_at_work = Arc::new(OnceLock::new());
+        let deps: Arc<dyn BtwServiceDependencies> = Arc::new(DesktopBtwDeps {
+            chats,
+            providers,
+            pi_runtime: Arc::clone(&pi_runtime),
+            registry,
+            limits,
+            chats_at_work: Arc::clone(&chats_at_work),
+            clock,
+        });
         let service = Arc::new(BtwService::new(deps));
         let owner: Arc<dyn BtwOwner> = Arc::new(DesktopBtwOwner { ui: ui.clone() });
-        Arc::new(Self { service, owner, ui, pi_runtime })
+        Arc::new(Self { service, owner, ui, pi_runtime, chats_at_work })
     }
 
-    /// Attaches the live [`PiRuntime`] once [`App::start`](crate::app::App::start) builds it.
-    pub fn set_pi_runtime(&self, runtime: PiRuntime) {
+    /// Attaches the live [`PiRuntime`] once [`App::start`](crate::app::App::start) builds it, and
+    /// what knows which chats are answering (`configureBtwChatBusyCheck`).
+    pub(crate) fn set_pi_runtime(&self, runtime: PiRuntime, chats_at_work: &Arc<GoalLinks>) {
+        self.chats_at_work.get_or_init(|| Arc::clone(chats_at_work));
         *self.pi_runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(runtime);
     }
 

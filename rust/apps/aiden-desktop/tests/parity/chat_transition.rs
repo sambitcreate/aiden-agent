@@ -1380,6 +1380,15 @@ fn session_navigation_seeds_caches_respects_route_intent_and_restores_destinatio
     app.pump();
     let files = chat_files(&app);
     app.h.focus(COMPOSER_INPUT_KEY);
+    // A name Git refuses: it says why, once, and the words stay.
+    app.type_text("/worktree not..a name");
+    app.press("Enter");
+    app.pump();
+    let said = app.state().live_toasts();
+    assert_eq!(said[0], "Enter a valid Git branch name, such as feature/my-change.");
+    assert!(said.iter().all(|line| line != "That app action is unavailable right now."), "{said:?}");
+    assert_eq!(composer_text(&app), "/worktree not..a name");
+    app.fill(COMPOSER_INPUT_KEY, "");
     app.type_text("/worktree");
     app.press("Enter");
     app.press("Enter");

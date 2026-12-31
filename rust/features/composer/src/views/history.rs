@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use aiden_composer_core::draft_store::{DraftChips, guidance_without_chips};
 use aiden_composer_core::history::{
     CLOSED_COMPOSER_HISTORY, HistoryEntry, HistoryMove, HistoryState, ReplyStatus, detach_composer_history,
     dismiss_composer_history, follow_composer_history, open_composer_history, resolve_composer_history_index,
@@ -55,9 +56,28 @@ pub fn reply_status_label(status: ReplyStatus) -> &'static str {
     }
 }
 
+/// The text a move shows, and the quotes and review comments that were sent with it. The history does
+/// not say whether the person or an app wrote a prompt, so none is a command.
+fn recalled(h: &dyn ComposerHost, mv: &HistoryMove) -> (String, DraftChips) {
+    let (words, chips) = guidance_without_chips(std::slice::from_ref(&mv.text), &h.composer().chips);
+    (quote_submitted_command(&words.concat()).into_owned(), chips)
+}
+
+/// The chips of the prompt that is looked at, once it becomes the draft.
+fn keep_recalled_chips(h: &mut dyn ComposerHost) {
+    let entries = h.history_entries();
+    let active = resolve_composer_history_index(&entries, &h.composer().history).and_then(|at| entries.get(at));
+    let Some(prompt) = active.map(|entry| entry.prompt.clone()) else { return };
+    let chips = guidance_without_chips(&[prompt], &h.composer().chips).1;
+    h.composer_mut().chips.give_back(&chips);
+}
+
 fn apply_history_move(h: &mut dyn ComposerHost, mv: HistoryMove, persist: bool, tx: &mut Tx) {
-    // The history does not say whether the person or an app wrote a prompt, so none is a command.
-    let text = quote_submitted_command(&mv.text).into_owned();
+    let (text, chips) = if mv.state.open || persist {
+        recalled(h, &mv)
+    } else {
+        (quote_submitted_command(&mv.text).into_owned(), DraftChips::default())
+    };
     let suppressed = if text.is_empty() { None } else { Some(text.clone()) };
     {
         let state = h.composer_mut();
@@ -65,6 +85,9 @@ fn apply_history_move(h: &mut dyn ComposerHost, mv: HistoryMove, persist: bool, 
         state.history_palette_suppress = suppressed;
         state.put_back(&text, false);
         state.send_error = None;
+        if persist {
+            state.chips.give_back(&chips);
+        }
     }
     if persist {
         h.persist_draft(&text);
@@ -139,6 +162,7 @@ pub fn commit_history(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
     if !h.composer().history.open {
         return false;
     }
+    keep_recalled_chips(h);
     let caret = text.len();
     let suppressed = if text.is_empty() { None } else { Some(text.clone()) };
     {
@@ -179,6 +203,7 @@ pub fn detach_history(h: &mut dyn ComposerHost) {
     if !h.composer().history.open {
         return;
     }
+    keep_recalled_chips(h);
     let text = h.composer().edit.text.clone();
     let suppressed = if text.is_empty() { None } else { Some(text.clone()) };
     {
@@ -227,7 +252,7 @@ pub fn settle_history(h: &mut dyn ComposerHost) -> bool {
 /// Puts a move's text in the box without touching the focus or the saved draft. A sent message is
 /// words, as in [`apply_history_move`].
 fn show_history_move(h: &mut dyn ComposerHost, mv: HistoryMove) {
-    let text = if mv.state.open { quote_submitted_command(&mv.text).into_owned() } else { mv.text };
+    let text = if mv.state.open { recalled(h, &mv).0 } else { mv.text };
     let state = h.composer_mut();
     state.history_palette_suppress = (mv.state.open && !text.is_empty()).then(|| text.clone());
     state.history = mv.state;
@@ -340,6 +365,9 @@ pub fn history_list_popover<S: 'static>(
                     .child(icon(&lucide::PAPERCLIP, 12.0).color(p.text3))
                     .child(text(count.to_string()).font(t.mini).color(p.text3)),
             );
+        }
+        if let Some(time) = &entry.time_label {
+            row_el = row_el.child(text(time.as_str()).font(t.mini).color(p.text3));
         }
         list = list.child(row_el);
     }

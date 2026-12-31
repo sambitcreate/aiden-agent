@@ -192,3 +192,23 @@ fn words_typed_while_a_message_goes_stay_the_draft() {
     assert_eq!(in_the_box(&h).0, "And then?");
     assert_eq!(after_a_restart(&h), "And then?");
 }
+
+/// rust-only: words nobody sent are on disk after a pause in typing, and at once when Aiden quits
+#[test]
+fn unsent_words_for_a_paired_bot_outlive_the_app() {
+    for quits in [false, true] {
+        let (_dir, mut h) = opened("idle");
+        let clock = std::sync::Arc::new(aiden_core::FakeClock::new(1_000_000));
+        h.update(|s, _| s.env.clock = clock.clone());
+        h.focus(crate::bots::composer_sync::REMOTE_BOX);
+        h.type_text("Not yet sent");
+        assert_eq!(after_a_restart(&h), "", "typing alone writes nothing");
+        if quits {
+            h.update(|s, _| drop(crate::composer::drafts::save_on_quit(s)));
+        } else {
+            clock.advance(400);
+            h.update(|s, tx| drop(poll_remote_bot(s, tx)));
+        }
+        assert_eq!(after_a_restart(&h), "Not yet sent");
+    }
+}

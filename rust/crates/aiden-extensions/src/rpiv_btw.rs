@@ -564,7 +564,7 @@ pub struct BtwChatSnapshot {
 }
 
 /// Content-free usage record emitted by [`BtwService`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BtwUsageRecord {
     /// Always `"btw"`.
     pub source: &'static str,
@@ -576,6 +576,10 @@ pub struct BtwUsageRecord {
     pub status: &'static str,
     /// Total tokens when reported.
     pub total_tokens: Option<u64>,
+    /// The model that was asked.
+    pub model: Model,
+    /// The reply without its words, when one arrived.
+    pub reply: Option<AssistantMessage>,
 }
 
 /// Stream producer for a single BTW call.
@@ -964,6 +968,8 @@ async fn run_btw_task(
             model_id: runtime.model.id.clone(),
             status,
             total_tokens: None,
+            model: runtime.model.clone(),
+            reply: None,
         };
 
         let mut final_response: Option<AssistantMessage> = None;
@@ -1106,6 +1112,8 @@ async fn run_btw_task(
                     _ => "completed",
                 },
                 total_tokens: Some(resp.usage.total_tokens as u64),
+                model: runtime.model.clone(),
+                reply: Some(AssistantMessage { content: Vec::new(), ..resp.clone() }),
             })
             .await
             .ok();

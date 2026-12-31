@@ -8,6 +8,7 @@ use aiden_chats::title::{
     TitlePromptInput, assert_rename_allowed_from_chat, build_chat_rename_prompt, build_chat_title_prompt,
     sanitize_generated_chat_title,
 };
+use aiden_composer_core::text_quotes::{QuoteRole, QuoteSource, TextQuote, format_text_quotes_for_prompt};
 use aiden_json::{Object, Value, json};
 
 fn attachment(kind: &str, name: &str) -> Value {
@@ -143,4 +144,22 @@ fn renderer_renames_refuse_a_design_owned_chat_only_when_asked_to() {
     // The owning feature renames through the shared service without the option.
     assert_rename_allowed_from_chat(&design_chat, false).unwrap();
     assert_rename_allowed_from_chat(&Object::new(), true).unwrap();
+}
+
+/// rust-only: Electron names such a chat `<quoted-excerpts>`
+#[test]
+fn a_title_starts_from_the_words_and_not_from_how_a_quote_is_framed() {
+    let quote = TextQuote {
+        id: "q".to_owned(),
+        source: QuoteSource::Message { role: QuoteRole::Assistant, message_id: None },
+        text: "Retry forever.".to_owned(),
+        truncated: false,
+    };
+    let with_words = format_text_quotes_for_prompt(std::slice::from_ref(&quote), "Why forever?");
+    let with_words = json!({ "role": "user", "content": with_words });
+    assert_eq!(derive_chat_title_seed(&with_words), "Why forever?");
+    let alone = format_text_quotes_for_prompt(&[quote], "");
+    assert_eq!(derive_chat_title_seed(&json!({ "content": alone })), "Retry forever.");
+    let prompt = build_chat_rename_prompt(&[with_words]);
+    assert!(prompt.contains("User: Why forever?"), "{prompt}");
 }

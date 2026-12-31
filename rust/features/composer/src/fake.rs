@@ -554,12 +554,12 @@ impl ComposerHost for FakeComposerHost {
         command: &aiden_slash::catalog::SlashCommandDefinition,
         argument: &str,
         _tx: &mut rune::Tx,
-    ) -> bool {
+    ) -> crate::CommandEnd {
         if self.refused_slash_commands.iter().any(|name| name == command.name) {
-            return false;
+            return crate::CommandEnd::Unavailable;
         }
         self.run_slash_command(command.name, argument);
-        true
+        crate::CommandEnd::Ran
     }
     fn slash_palette_blocked(&self) -> bool {
         self.slash_palette_blocked

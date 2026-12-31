@@ -469,6 +469,11 @@ fn tab_takes_a_skill_only_when_no_other_could_be_meant() {
     h.press("Tab");
     h.settle();
     assert!(h.state().state.skill_selection.selected.is_some());
+
+    // The skill is a message that waits: Escape does not stop the reply over it.
+    h.update(|s, _| s.snap.is_generating = true);
+    h.press("Escape");
+    assert_eq!(h.state().stops, 0);
 }
 
 /// `pageSlashSelectionId`: Page Down and Page Up move by a page and stop at the ends.

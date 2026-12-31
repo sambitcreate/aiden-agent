@@ -18,7 +18,7 @@ use super::shell::{
     COMPOSER_INPUT_KEY, SLASH_KEY, active_design_controls, active_skill_catalog, skill_option_key, skill_rows,
     slash_option_key, slash_rows, submit_with_alternate,
 };
-use crate::{ComposerHost, DesignModeSource, SendCommand};
+use crate::{CommandEnd, ComposerHost, DesignModeSource, SendCommand};
 
 /// What the composer says when the app could not run a command it offered.
 const ACTION_UNAVAILABLE: &str = "That app action is unavailable right now.";
@@ -350,17 +350,19 @@ fn run_action(
     state.send_error = None;
     state.client_send_blocked_reason = None;
     h.persist_draft(&after);
-    let ran = h.run_command_action(command, argument, tx);
+    let end = h.run_command_action(command, argument, tx);
     // The person types on here, unless the command moved the keyboard to a dialog or a page.
     tx.return_focus(COMPOSER_INPUT_KEY, false);
-    if ran {
+    if end == CommandEnd::Ran {
         return;
     }
     if h.snapshot().chat_id == chat_id {
         h.persist_draft(&before.text);
         h.composer_mut().edit = before;
     }
-    h.toast(ACTION_UNAVAILABLE, None);
+    if end == CommandEnd::Unavailable {
+        h.toast(ACTION_UNAVAILABLE, None);
+    }
 }
 
 /// Runs a command that reads the text after its name (`selectSlashResult` with a submitted

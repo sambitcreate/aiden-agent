@@ -338,6 +338,12 @@ impl ClockFormat {
     }
 }
 
+/// `toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })`.
+#[must_use]
+pub fn format_clock_time(hour: u32, minute: u32, clock: ClockFormat) -> String {
+    format_time(hour, minute, clock, false)
+}
+
 fn format_time(hour: u32, minute: u32, clock: ClockFormat, compact_on_hour: bool) -> String {
     match clock {
         ClockFormat::Hour24 => format!("{hour:02}:{minute:02}"),
