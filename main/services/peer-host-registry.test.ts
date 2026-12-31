@@ -1747,13 +1747,17 @@ test("connect batches all advertised grants into one POST and coalesces storage 
     });
     const view = await store.connect("host_a");
     assert.deepEqual(posts, [allNegotiated]);
-    assert.equal(saves, 1, "verify() must coalesce refreshGrants into a single storage save");
+    assert.equal(
+      saves,
+      2,
+      "verify() saves once for /server feature refresh and once after batched negotiation (down from 10)",
+    );
     assert.deepEqual([...view.capabilities].sort(), [...baseCaps, ...allNegotiated].sort());
     assert.deepEqual([...hosts[0]!.features].sort(), [...allFeatures].sort());
     store.close();
   }
 
-  // 2. Older host omitting serverCapabilities: legacy batch-only probing, never asks own_call grants, 1 save.
+  // 2. Older host omitting serverCapabilities: legacy batch-only probing, never asks own_call grants.
   {
     let hosts: StoredPeerHost[] = [{ ...saved(), capabilities: [...baseCaps], features: [] }];
     let saves = 0;
@@ -1795,14 +1799,16 @@ test("connect batches all advertised grants into one POST and coalesces storage 
     const view = await store.connect("host_a");
     const legacyBatch = allNegotiated.slice(0, 8);
     assert.deepEqual(posts, [legacyBatch]);
-    assert.equal(saves, 1);
+    assert.equal(saves, 2);
     assert.deepEqual([...view.capabilities].sort(), [...baseCaps, ...legacyBatch].sort());
     store.close();
   }
 
-  // 3. Buggy/strict host returning HTTP 400 on combined batch: falls back cleanly, gets all supported grants, 1 save.
+  // 3. Buggy/strict host returning HTTP 400 on combined batch: falls back cleanly, gets all supported grants, coalesces negotiation saves into 1 final write.
   {
-    let hosts: StoredPeerHost[] = [{ ...saved(), capabilities: [...baseCaps], features: [] }];
+    let hosts: StoredPeerHost[] = [
+      { ...saved(), capabilities: [...baseCaps], features: allFeatures },
+    ];
     let saves = 0;
     const held = new Set(baseCaps);
     const posts: string[][] = [];
@@ -1849,7 +1855,11 @@ test("connect batches all advertised grants into one POST and coalesces storage 
     const view = await store.connect("host_a");
     assert.equal(posts.length, 10, "1 combined batch attempt + 1 legacy batch + 8 own_call probes");
     assert.deepEqual(posts[0], allNegotiated);
-    assert.equal(saves, 1, "fallback negotiation still persists once at the end");
+    assert.equal(
+      saves,
+      1,
+      "fallback negotiation coalesces all intermediate grant updates into 1 save",
+    );
     const expected = [
       ...baseCaps,
       ...allNegotiated.filter((g) => g !== "bot:plans" && g !== "attachments:raw"),
@@ -1907,9 +1917,11 @@ test("connect batches all advertised grants into one POST and coalesces storage 
     store.close();
   }
 
-  // 5. Dropped connection / timeout mid-fallback: preserves partial grants in 1 save, stops hammering dead socket, retries cleanly on next connect.
+  // 5. Dropped connection / timeout mid-fallback: preserves partial grants in 1 coalesced save, stops hammering dead socket, retries cleanly on next connect.
   {
-    let hosts: StoredPeerHost[] = [{ ...saved(), capabilities: [...baseCaps], features: [] }];
+    let hosts: StoredPeerHost[] = [
+      { ...saved(), capabilities: [...baseCaps], features: allFeatures },
+    ];
     let saves = 0;
     let phase: "flaky" | "healthy" = "flaky";
     const held = new Set(baseCaps);
@@ -1977,6 +1989,223 @@ test("connect batches all advertised grants into one POST and coalesces storage 
     assert.deepEqual(posts[0], allNegotiated.slice(9));
     assert.equal(saves, 2);
     assert.deepEqual([...second.capabilities].sort(), [...baseCaps, ...allNegotiated].sort());
+    store.close();
+  }
+});
+
+test("interrupted negotiation never leaves revoked wider permissions persisted from an earlier session", async () => {
+  const widerCaps = [
+    "server:read",
+    "chat:read",
+    "bot:read",
+    "bot:write",
+    "bot:activity",
+    "bot:handoffs",
+  ];
+  const narrowedCaps = ["server:read", "chat:read", "bot:read", "bot:write"];
+  let hosts: StoredPeerHost[] = [
+    {
+      ...saved(),
+      capabilities: [...widerCaps],
+      features: ["bot-durable-session-v1", "bot-activity-v1"],
+    },
+  ];
+  const held = new Set(narrowedCaps);
+  const posts: string[][] = [];
+  const abortController = new AbortController();
+  let enteredCapabilitiesPost!: () => void;
+  const capabilitiesPostStarted = new Promise<void>((resolve) => {
+    enteredCapabilitiesPost = resolve;
+  });
+
+  const store = new PeerHostRegistry({
+    storage: {
+      load: async () => structuredClone(hosts),
+      save: async (next) => {
+        hosts = structuredClone(next);
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: () => ({
+      json: async (input) => {
+        if (input.path === "/server") {
+          return {
+            protocolVersion: 1,
+            instanceId: "host_a",
+            capabilities: [...held],
+            features: ["bot-durable-session-v1", "bot-activity-v1"],
+            // Host revoked bot:handoffs and bot:activity, and only advertises bot:activity now.
+            serverCapabilities: [...narrowedCaps, "bot:activity"],
+          };
+        }
+        if (input.path === "/device/capabilities") {
+          const accepts = (input.body as { accepts: string[] }).accepts;
+          posts.push(accepts);
+          if (posts.length === 1) {
+            enteredCapabilitiesPost();
+            await new Promise<void>((_, reject) => {
+              input.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              });
+            });
+          }
+          for (const grant of accepts) held.add(grant);
+          return { capabilities: [...held] };
+        }
+        throw new Error(`Unexpected path: ${input.path}`);
+      },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+
+  const firstAttempt = store.connect("host_a", abortController.signal);
+  await capabilitiesPostStarted;
+  // Even before POST /device/capabilities settles, the narrowed grants from GET /server are already persisted.
+  assert.deepEqual([...hosts[0]!.capabilities].sort(), [...narrowedCaps].sort());
+  abortController.abort();
+  await assert.rejects(firstAttempt, /superseded/);
+  assert.deepEqual(
+    [...hosts[0]!.capabilities].sort(),
+    [...narrowedCaps].sort(),
+    "interrupted negotiation must not retain old wider permissions",
+  );
+
+  // Because the interrupted negotiation did not complete, the next connect still negotiates missing advertised grants.
+  const second = await store.connect("host_a");
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1], ["bot:activity"]);
+  assert.deepEqual([...second.capabilities].sort(), [...narrowedCaps, "bot:activity"].sort());
+  store.close();
+});
+
+test("failed capability persistence does not mark a host permanently negotiated when new grants are later advertised", async () => {
+  // Case A: final coalesced save after POST /device/capabilities rejects -> next connect retries and picks up newly advertised grants.
+  {
+    const baseCaps = ["server:read", "chat:read", "bot:read", "bot:write"];
+    const features = ["bot-durable-session-v1", "bot-activity-v1"];
+    let hosts: StoredPeerHost[] = [
+      { ...saved(), capabilities: [...baseCaps], features: [...features] },
+    ];
+    const held = new Set(baseCaps);
+    let failSave = true;
+    let advertised = [...baseCaps, "bot:activity"];
+    const posts: string[][] = [];
+
+    const store = new PeerHostRegistry({
+      storage: {
+        load: async () => structuredClone(hosts),
+        save: async (next) => {
+          if (failSave) throw new Error("disk full");
+          hosts = structuredClone(next);
+        },
+      },
+      localInstanceId: async () => "self",
+      deviceName: "Desktop",
+      clientVersion: "1",
+      platform: "mac",
+      client: () => ({
+        json: async (input) => {
+          if (input.path === "/server") {
+            return {
+              protocolVersion: 1,
+              instanceId: "host_a",
+              capabilities: [...held],
+              features,
+              serverCapabilities: advertised,
+            };
+          }
+          if (input.path === "/device/capabilities") {
+            const accepts = (input.body as { accepts: string[] }).accepts;
+            posts.push(accepts);
+            for (const grant of accepts) held.add(grant);
+            return { capabilities: [...held] };
+          }
+          throw new Error(`Unexpected path: ${input.path}`);
+        },
+        events: async () => ({ reason: "eof" as const }),
+      }),
+    });
+
+    await assert.rejects(store.connect("host_a"), /disk full/);
+    assert.deepEqual(posts, [["bot:activity"]]);
+    assert.deepEqual([...hosts[0]!.capabilities].sort(), [...baseCaps].sort());
+
+    // Persistence recovers and the host now also advertises a newly eligible grant (bot:handoffs).
+    failSave = false;
+    advertised = [...baseCaps, "bot:activity", "bot:handoffs"];
+    const view = await store.connect("host_a");
+    assert.equal(
+      posts.length,
+      2,
+      "subsequent connect must still negotiate after a failed final save",
+    );
+    assert.deepEqual(posts[1], ["bot:handoffs"]);
+    assert.deepEqual(
+      [...view.capabilities].sort(),
+      [...baseCaps, "bot:activity", "bot:handoffs"].sort(),
+    );
+    assert.deepEqual([...hosts[0]!.capabilities].sort(), [...view.capabilities].sort());
+    store.close();
+  }
+
+  // Case B: save rejects on a connect where no grant POST ran yet -> next connect with a newly advertised grant sends POST /device/capabilities.
+  {
+    const baseCaps = ["server:read", "chat:read", "bot:read", "bot:write"];
+    let hosts: StoredPeerHost[] = [{ ...saved(), capabilities: [...baseCaps], features: [] }];
+    const held = new Set(baseCaps);
+    let failSave = true;
+    let advertised = [...baseCaps];
+    const posts: string[][] = [];
+
+    const store = new PeerHostRegistry({
+      storage: {
+        load: async () => structuredClone(hosts),
+        save: async (next) => {
+          if (failSave) throw new Error("storage locked");
+          hosts = structuredClone(next);
+        },
+      },
+      localInstanceId: async () => "self",
+      deviceName: "Desktop",
+      clientVersion: "1",
+      platform: "mac",
+      client: () => ({
+        json: async (input) => {
+          if (input.path === "/server") {
+            return {
+              protocolVersion: 1,
+              instanceId: "host_a",
+              capabilities: [...held],
+              features: ["bot-durable-session-v1", "bot-activity-v1"],
+              serverCapabilities: advertised,
+            };
+          }
+          if (input.path === "/device/capabilities") {
+            const accepts = (input.body as { accepts: string[] }).accepts;
+            posts.push(accepts);
+            for (const grant of accepts) held.add(grant);
+            return { capabilities: [...held] };
+          }
+          throw new Error(`Unexpected path: ${input.path}`);
+        },
+        events: async () => ({ reason: "eof" as const }),
+      }),
+    });
+
+    await assert.rejects(store.connect("host_a"), /storage locked/);
+    assert.equal(posts.length, 0);
+
+    failSave = false;
+    advertised = [...baseCaps, "bot:activity", "bot:handoffs"];
+    const view = await store.connect("host_a");
+    assert.deepEqual(posts, [["bot:activity", "bot:handoffs"]]);
+    assert.deepEqual(
+      [...view.capabilities].sort(),
+      [...baseCaps, "bot:activity", "bot:handoffs"].sort(),
+    );
     store.close();
   }
 });
