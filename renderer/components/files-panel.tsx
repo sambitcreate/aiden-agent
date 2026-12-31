@@ -105,11 +105,12 @@ const GUTTER_LINE_HEIGHT = 20;
 const GUTTER_OVERSCAN = 12;
 const GUTTER_VERTICAL_PADDING = 12;
 const DEFAULT_GUTTER_VIEWPORT_HEIGHT = 600;
+const MAX_INTERACTIVE_GUTTER_LINES = 5_000;
 const MAX_LINE_NUMBER_CACHE_ENTRIES = 64;
 const lineNumbersCache = new Map<number, string>();
 
 const GUTTER_BUTTON_BASE_CLASS =
-  "block h-5 w-full cursor-pointer border-0 bg-transparent px-2 text-right font-mono leading-5 outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring";
+  "absolute inset-x-0 block h-5 w-full cursor-pointer border-0 bg-transparent px-2 text-right font-mono leading-5 outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring";
 const GUTTER_BUTTON_SELECTED_CLASS = cn(
   GUTTER_BUTTON_BASE_CLASS,
   "bg-status-accent-surface font-medium text-status-accent",
@@ -129,6 +130,18 @@ export interface FileEditorGutterHandle {
 }
 
 const EMPTY_COMMENTED_RANGES: ReadonlyArray<FileEditorCommentRange> = [];
+
+function readGutterLine(eventTarget: EventTarget | null): number | null {
+  const target =
+    eventTarget instanceof Element
+      ? eventTarget.closest<HTMLButtonElement>("button[data-file-gutter-line]")
+      : null;
+  if (!target) return null;
+  const rawLine = target.dataset.fileGutterLine;
+  if (!rawLine) return null;
+  const lineNumber = Number.parseInt(rawLine, 10);
+  return Number.isFinite(lineNumber) && lineNumber >= 1 ? lineNumber : null;
+}
 
 export function isMarkdownPath(path: string | null): boolean {
   return Boolean(path && /\.(?:md|mdx|markdown)$/iu.test(path));
@@ -535,6 +548,21 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
   const lastScrollTopRef = React.useRef(0);
   const [scrollTop, setScrollTop] = React.useState(0);
   const [viewportHeight, setViewportHeight] = React.useState(0);
+  const [focusedLine, setFocusedLine] = React.useState<number | null>(null);
+
+  const safeLineCount = Math.max(1, lineCount);
+  const isInteractive = safeLineCount <= MAX_INTERACTIVE_GUTTER_LINES;
+  const plainLineNumbers = React.useMemo(
+    () => (isInteractive ? null : formatLineNumbers(safeLineCount)),
+    [isInteractive, safeLineCount],
+  );
+  const effectiveViewportHeight =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_GUTTER_VIEWPORT_HEIGHT;
+  const totalLinesHeight = safeLineCount * GUTTER_LINE_HEIGHT;
+  const maxScrollTop = Math.max(
+    0,
+    totalLinesHeight + GUTTER_VERTICAL_PADDING * 2 - effectiveViewportHeight,
+  );
 
   React.useEffect(() => {
     const container = containerRef.current;
@@ -546,6 +574,23 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
     updateHeight();
     return observeResize(container, updateHeight);
   }, [hidden]);
+
+  // check-aiden-rules: allow no-unreasoned-state-sync clamp virtualized scroll window and focused line pin to shrunk DOM scrollHeight
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (lastScrollTopRef.current > maxScrollTop) {
+      lastScrollTopRef.current = maxScrollTop;
+    }
+    if (container && container.scrollTop > maxScrollTop) {
+      container.scrollTop = maxScrollTop;
+    }
+    if (scrollTop > maxScrollTop) {
+      setScrollTop((current) => (current > maxScrollTop ? maxScrollTop : current));
+    }
+    if (focusedLine !== null && (!isInteractive || focusedLine > safeLineCount)) {
+      setFocusedLine(null);
+    }
+  }, [focusedLine, isInteractive, maxScrollTop, safeLineCount, scrollTop]);
 
   React.useImperativeHandle(
     handleRef,
@@ -568,28 +613,28 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
 
   const handleClick = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      const target =
-        event.target instanceof Element
-          ? event.target.closest<HTMLButtonElement>("button[data-file-gutter-line]")
-          : null;
-      if (!target) return;
-      const rawLine = target.dataset.fileGutterLine;
-      if (!rawLine) return;
-      const lineNumber = Number.parseInt(rawLine, 10);
-      if (!Number.isFinite(lineNumber) || lineNumber < 1) return;
+      const lineNumber = readGutterLine(event.target);
+      if (lineNumber === null) return;
       onLineClick(lineNumber, event.shiftKey);
     },
     [onLineClick],
   );
 
-  const safeLineCount = Math.max(1, lineCount);
-  const effectiveViewportHeight =
-    viewportHeight > 0 ? viewportHeight : DEFAULT_GUTTER_VIEWPORT_HEIGHT;
-  const totalLinesHeight = safeLineCount * GUTTER_LINE_HEIGHT;
-  const maxScrollTop = Math.max(
-    0,
-    totalLinesHeight + GUTTER_VERTICAL_PADDING * 2 - effectiveViewportHeight,
-  );
+  const handleFocus = React.useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+    const lineNumber = readGutterLine(event.target);
+    if (lineNumber !== null) {
+      setFocusedLine(lineNumber);
+    }
+  }, []);
+
+  const handleBlur = React.useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+    const nextFocused = event.relatedTarget;
+    if (nextFocused instanceof Node && event.currentTarget.contains(nextFocused)) {
+      return;
+    }
+    setFocusedLine(null);
+  }, []);
+
   const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
   const firstVisibleRow = Math.floor(effectiveScrollTop / GUTTER_LINE_HEIGHT);
   const lastVisibleRow = Math.ceil(
@@ -599,9 +644,7 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
   const endIndex = Math.min(safeLineCount, lastVisibleRow + GUTTER_OVERSCAN);
   const hasCommentedRanges = commentedRanges.length > 0;
 
-  const buttons: React.ReactNode[] = [];
-  for (let index = startIndex; index < endIndex; index += 1) {
-    const lineNumber = index + 1;
+  const renderLineButton = (lineNumber: number) => {
     const isSelected =
       selectedStartLine !== null &&
       selectedEndLine !== null &&
@@ -610,7 +653,7 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
     const isCommented =
       hasCommentedRanges &&
       commentedRanges.some((range) => lineNumber >= range.startLine && lineNumber <= range.endLine);
-    buttons.push(
+    return (
       <button
         key={lineNumber}
         type="button"
@@ -618,6 +661,7 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
         data-file-gutter-selected={isSelected ? "true" : undefined}
         data-file-gutter-commented={isCommented ? "true" : undefined}
         aria-label={`Select line ${lineNumber}`}
+        style={{ top: (lineNumber - 1) * GUTTER_LINE_HEIGHT }}
         className={
           isSelected
             ? GUTTER_BUTTON_SELECTED_CLASS
@@ -627,36 +671,52 @@ export const FileEditorGutter = React.memo(function FileEditorGutter({
         }
       >
         {lineNumber}
-      </button>,
+      </button>
     );
+  };
+
+  const buttons: React.ReactNode[] = [];
+  if (isInteractive) {
+    const pinnedFocusedLine =
+      focusedLine !== null && focusedLine >= 1 && focusedLine <= safeLineCount ? focusedLine : null;
+    if (pinnedFocusedLine !== null && pinnedFocusedLine - 1 < startIndex) {
+      buttons.push(renderLineButton(pinnedFocusedLine));
+    }
+    for (let index = startIndex; index < endIndex; index += 1) {
+      buttons.push(renderLineButton(index + 1));
+    }
+    if (pinnedFocusedLine !== null && pinnedFocusedLine - 1 >= endIndex) {
+      buttons.push(renderLineButton(pinnedFocusedLine));
+    }
   }
 
   return (
     <div
       ref={containerRef}
       data-file-editor-gutter=""
-      onClick={handleClick}
+      onClick={isInteractive ? handleClick : undefined}
+      onFocus={isInteractive ? handleFocus : undefined}
+      onBlur={isInteractive ? handleBlur : undefined}
       className={cn(
         "min-w-10 overflow-hidden border-r border-separator bg-well py-3 text-right tabular-nums text-tertiary select-none",
         hidden && "hidden",
       )}
     >
-      <div aria-hidden="true" className="invisible h-0 overflow-hidden px-2 font-mono tabular-nums">
-        {safeLineCount}
-      </div>
-      <div style={{ height: totalLinesHeight, position: "relative" }}>
-        <div
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            transform: `translateY(${startIndex * GUTTER_LINE_HEIGHT}px)`,
-          }}
-        >
-          {buttons}
-        </div>
-      </div>
+      {isInteractive ? (
+        <>
+          <div
+            aria-hidden="true"
+            className="invisible h-0 overflow-hidden px-2 font-mono tabular-nums"
+          >
+            {safeLineCount}
+          </div>
+          <div style={{ height: totalLinesHeight, position: "relative" }}>{buttons}</div>
+        </>
+      ) : (
+        <pre aria-hidden="true" className="m-0 px-2">
+          {plainLineNumbers}
+        </pre>
+      )}
     </div>
   );
 });

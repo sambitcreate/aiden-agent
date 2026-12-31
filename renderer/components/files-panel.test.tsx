@@ -559,18 +559,32 @@ test("FilesPanel virtualizes 4,800-line gutter to bounded DOM nodes, supports de
     assert.equal(line2405.getAttribute("data-file-gutter-commented"), "true");
     assert.equal(line2407.getAttribute("data-file-gutter-commented"), "true");
 
-    // 5. Shrinking the scrolled file to 3 lines clamps the gutter window immediately.
+    // 5. Shrinking the scrolled file to 3 lines clamps stored scroll state immediately so a
+    // subsequent grow back to 4,800 lines stays aligned at line 1 instead of snapping to 48,000px.
     fireEvent.change(editor, { target: { value: "one\ntwo\nthree" } });
     const shrunkButtons = container.querySelectorAll<HTMLButtonElement>("[data-file-gutter-line]");
     assert.equal(shrunkButtons.length, 3);
     assert.ok(screen.getByRole("button", { name: "Select line 1" }));
     assert.ok(screen.getByRole("button", { name: "Select line 3" }));
+
+    const gutter = container.querySelector<HTMLDivElement>("[data-file-editor-gutter]")!;
+    assert.equal(gutter.scrollTop, 0);
+
+    fireEvent.change(editor, { target: { value: content } });
+    assert.ok(screen.getByRole("button", { name: "Select line 1" }));
+    assert.equal(screen.queryByRole("button", { name: "Select line 2405" }), null);
+
+    // Toggling line wrap off after shrink-then-grow must not restore the stale 48,000px offset.
+    fireEvent.click(screen.getByRole("button", { name: "Wrap long lines" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off line wrapping" }));
+    assert.equal(gutter.scrollTop, 0);
+    assert.ok(screen.getByRole("button", { name: "Select line 1" }));
   } finally {
     unregister();
   }
 });
 
-test("FilesPanel keeps gutter interactive and bounded for files over 5,000 lines and in syntax preview mode", async () => {
+test("FilesPanel preserves the plain-text line-number gutter for files over 5,000 lines", async () => {
   const content = Array.from({ length: 5_500 }, (_, i) => `const n${i + 1} = ${i + 1};`).join("\n");
   installBotTestIpc({
     "workspaces:files": () => index(entry("src/huge.ts", "file")),
@@ -586,17 +600,101 @@ test("FilesPanel keeps gutter interactive and bounded for files over 5,000 lines
   const { container } = render(panel({ requestedPath: "src/huge.ts", requestedPathKey: 1 }));
   await screen.findByRole("textbox", { name: "Edit src/huge.ts" });
 
+  assert.equal(container.querySelectorAll("[data-file-gutter-line]").length, 0);
+  const plainGutter = container.querySelector<HTMLPreElement>(
+    '[data-file-editor-gutter] pre[aria-hidden="true"]',
+  );
+  assert.ok(plainGutter, "expected plain <pre> line-number gutter above 5,000 lines");
+  assert.ok(plainGutter.textContent?.startsWith("1\n2\n3\n"));
+  assert.ok(plainGutter.textContent?.endsWith("\n5500"));
+});
+
+test("FilesPanel keeps focused gutter line-number buttons mounted and focused when scrolled away", async () => {
+  const content = Array.from({ length: 4_800 }, (_, i) => `const n${i + 1} = ${i + 1};`).join("\n");
+  installBotTestIpc({
+    "workspaces:files": () => index(entry("src/focus.ts", "file")),
+    "workspaces:readFile": (_wsId, path) => ({
+      path,
+      content,
+      size: content.length,
+      modifiedAt: 0,
+      version: "v1",
+    }),
+  });
+
+  render(panel({ requestedPath: "src/focus.ts", requestedPathKey: 1 }));
+  const editor = (await screen.findByRole("textbox", {
+    name: "Edit src/focus.ts",
+  })) as HTMLTextAreaElement;
+
+  const line5 = screen.getByRole("button", { name: "Select line 5" });
+  act(() => {
+    line5.focus();
+  });
+  assert.equal(document.activeElement, line5);
+
+  // Scroll deeply so line 5 is far above the visible window; line 5 stays mounted & focused.
+  editor.scrollTop = 48_000;
+  fireEvent.scroll(editor);
+  assert.equal(screen.getByRole("button", { name: "Select line 5" }), line5);
+  assert.equal(document.activeElement, line5);
+  assert.ok(screen.getByRole("button", { name: "Select line 2405" }));
+
+  // Scroll back to top: line 5 stays the exact same focused DOM node.
+  editor.scrollTop = 0;
+  fireEvent.scroll(editor);
+  assert.equal(screen.getByRole("button", { name: "Select line 5" }), line5);
+  assert.equal(document.activeElement, line5);
+
+  // Focus a deep line (2405), scroll back to top: line 2405 stays pinned & focused.
+  editor.scrollTop = 48_000;
+  fireEvent.scroll(editor);
+  const line2405 = screen.getByRole("button", { name: "Select line 2405" });
+  act(() => {
+    line2405.focus();
+  });
+  assert.equal(document.activeElement, line2405);
+
+  editor.scrollTop = 0;
+  fireEvent.scroll(editor);
+  assert.equal(screen.getByRole("button", { name: "Select line 2405" }), line2405);
+  assert.equal(document.activeElement, line2405);
+
+  // Once focus leaves the gutter, the off-screen pinned line unmounts.
+  act(() => {
+    editor.focus();
+  });
+  assert.equal(screen.queryByRole("button", { name: "Select line 2405" }), null);
+});
+
+test("FilesPanel syncs virtualized gutter scrolling and delegated clicks in read-only syntax preview mode", async () => {
+  const content = Array.from({ length: 4_800 }, (_, i) => `const n${i + 1} = ${i + 1};`).join("\n");
+  installBotTestIpc({
+    "workspaces:files": () => index(entry("src/preview-large.ts", "file")),
+    "workspaces:readFile": (_wsId, path) => ({
+      path,
+      content,
+      size: content.length,
+      modifiedAt: 0,
+      version: "v1",
+    }),
+  });
+
+  const { container } = render(
+    panel({ requestedPath: "src/preview-large.ts", requestedPathKey: 1 }),
+  );
+  await screen.findByRole("textbox", { name: "Edit src/preview-large.ts" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Preview syntax highlighting" }));
+  const preview = await screen.findByRole("region", { name: "Preview src/preview-large.ts" });
+  preview.scrollTop = 60_000;
+  fireEvent.scroll(preview);
+
   const gutterButtons = container.querySelectorAll<HTMLButtonElement>("[data-file-gutter-line]");
   assert.ok(gutterButtons.length >= 30 && gutterButtons.length <= 80);
 
-  // Switch to read-only syntax preview, scroll <pre>, and click a scrolled gutter line.
-  fireEvent.click(screen.getByRole("button", { name: "Preview syntax highlighting" }));
-  const preview = await screen.findByRole("region", { name: "Preview src/huge.ts" });
-  preview.scrollTop = 104_000;
-  fireEvent.scroll(preview);
-
-  const line5205 = screen.getByRole("button", { name: "Select line 5205" });
-  fireEvent.click(line5205);
-  assert.ok(screen.getByText("L5205"));
-  assert.equal(line5205.getAttribute("data-file-gutter-selected"), "true");
+  const line3005 = screen.getByRole("button", { name: "Select line 3005" });
+  fireEvent.click(line3005);
+  assert.ok(screen.getByText("L3005"));
+  assert.equal(line3005.getAttribute("data-file-gutter-selected"), "true");
 });
