@@ -10,14 +10,14 @@ Written 2026-12-24, rewritten 2026-12-31. The history of the work until then is 
 4. **It is not released.** No build was signed with the Developer ID, notarized or updated (section 6).
 5. **Don't open a real Aiden profile with it yet.** It would share its data with the Electron app. Use the trial copy, or `--profile-dir` with a throwaway folder ([docs/electron-cutover.md](docs/electron-cutover.md), sections 2, 6 and 7).
 
-Last complete test run, 2026-12-31, on `a7b04eb533` (five merges before the end; each later merge ran the tests of what it changed):
+Last complete test run, 2026-12-31, on `25c918ae28`:
 
 | Part | Passed | Failed |
 |---|---|---|
-| Desktop app: library, end to end, parity, pictures | 2,868 | 1 |
-| Every other crate, `aiden-server` included | 27,240 | 7 |
+| Desktop app: library, end to end, parity | 2,873 | 1 |
+| Every other crate, `aiden-server`, the browser and the pictures included | 27,273 | 4 |
 
-Of the eight, one was a real fault (an old name of a Settings page in a hint) and is fixed. Three were tests that ran out of time on a loaded machine and pass alone. Four need Node or a macOS file mark that the test machine lacks, and pass where it is there. The parity ledger has 2,123 entries and no errors: 23,433 of 25,388 TypeScript cases are ported.
+The one in the desktop app is Aiden Live with a chosen microphone (`live_voice::echo`); it passes alone, three times of three. The four need Node or a macOS file mark (`com.apple.provenance`) that the test machine lacks. After that commit only documents and the packaging tool changed. The parity ledger has 2,123 entries and no errors: 23,433 of 25,388 TypeScript cases are ported.
 
 What the app lacks is in [rust/KNOWN-GAPS.md](rust/KNOWN-GAPS.md), one line each, the ones a person meets first on top. What turned out to be wrong in Electron is in [electron-defects.md](docs/plans/rust-rune-port/electron-defects.md); by the owner's rule such faults are fixed in the Rust app and Electron is left alone.
 
