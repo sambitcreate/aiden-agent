@@ -44,6 +44,7 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
         "floating_player::floating_player",
         "the floating picture of a Simulator or a Bot's computer, with its owner's place and size",
     ),
+    ("field::scrolling_field", "the scroller around a tall text entry; it draws nothing of its own"),
     ("field::select_trigger_with_mark", "the select's trigger, with a mark before its value; Design mode shows it"),
     ("field::text_entry_shell", "the box the input and the textarea already show"),
     ("marks::custom_provider_artwork", "a picture the person chose; it has no artwork of its own"),
