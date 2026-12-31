@@ -182,7 +182,7 @@ cd rust && cargo xtask package macos \
   --distribution \
   --enable-auto-updates \
   --archives \
-  --sign-identity "Developer ID Application: Sambit Biswas (5WP229CBB8)" \
+  --sign-identity "Developer ID Application: <name on the certificate> (5WP229CBB8)" \
   --notarize-keychain-profile "aiden-notary"
 ```
 Supported notarization flags (configure **exactly one** strategy; matches `scripts/check-macos-release.mjs`):

@@ -267,7 +267,7 @@ Workspace placement: `rust/crates/aiden-keymap`, `rust/crates/aiden-shell-core`,
 copies opencode-rune's `rune` dependency line and the `[patch.crates-io]` block
 (wgpu-hal, winit, sctk-adwaita, accesskit_windows, accesskit_macos, parley_engine,
 naga, accesskit_atspi_common, all at rev `15041b21d7f9728c9c9284be4871d6c0924f11b9`)
-verbatim (`/Users/sambitbiswas/projects/opp/opencode-rune/Cargo.toml:91-140`);
+verbatim (`opencode-rune/Cargo.toml:91-140`);
 the shell needs `rune` with `accessibility`, `dbus`, `metal-backend`, `svg`.
 
 ### 3.2 `aiden-keymap` key types

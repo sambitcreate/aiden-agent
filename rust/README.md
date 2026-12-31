@@ -1,8 +1,10 @@
 # Aiden on Rust and Rune
 
 A port of the Aiden desktop app and server to Rust, with a Rune (GPU-native Rust UI) front end.
-The UX matches the Electron app exactly; the TS test suite is ported 1:1 and tracked in a
-parity ledger. Plan: [docs/plans/rust-rune-port-plan.md](../docs/plans/rust-rune-port-plan.md).
+It follows Electron v0.75.0 in look and behaviour; that app's tests are ported 1:1 and tracked in a
+parity ledger. Mac first: Linux builds, but is paused and has no package. What is missing or different:
+[KNOWN-GAPS.md](KNOWN-GAPS.md). A copy to try beside the installed Aiden: [TRY-IT.md](TRY-IT.md). State and
+next steps: [HANDOFF.md](../HANDOFF.md). Plan: [docs/plans/rust-rune-port-plan.md](../docs/plans/rust-rune-port-plan.md).
 Shape of the workspace: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Setup
@@ -32,9 +34,10 @@ CARGO_TARGET_DIR=target/warm cargo build --workspace --all-targets --locked
 
 ## Run
 
-The desktop app and the server both work on an existing Aiden profile on **macOS and Linux**
-(Windows is unsupported and out of scope for v1.0; see
-[docs/electron-cutover.md](../docs/electron-cutover.md)). A debug build resolves the `Aiden Agent
+The desktop app and the server work on an existing Aiden profile on **macOS**. Both compile for Linux and
+pass their headless tests there, but nobody has used the app on a Linux desktop (`KNOWN-GAPS.md`, last
+section). Windows is out of scope for v1.0. No packaged build was accepted on a real profile yet, so keep to
+`--profile-dir` or the trial copy ([docs/electron-cutover.md](../docs/electron-cutover.md)). A debug build resolves the `Aiden Agent
 Dev` (`~/.aiden-dev`) profile and a release build resolves `Aiden Agent` (`~/.aiden`), as Electron
 does. `AIDEN_RUNTIME_PROFILE`, `AIDEN_CONFIG_DIR`, and `AIDEN_DEV_GLOBAL_SHORTCUTS` are honoured
 (`rust/crates/aiden-profile/src/runtime.rs`). `--profile-dir <dir>` puts the whole profile under

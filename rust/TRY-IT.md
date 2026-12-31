@@ -22,18 +22,31 @@ If macOS says the app can't be checked, it was copied from another Mac. This cop
 2. **Chat:** ask something, and while it answers scroll up, type the next message and switch chats.
 3. **File edit:** open a small project, ask for a change, and look at the approval card and the changed lines.
 4. **Terminal:** open one in the side panel, run `ls` and something that keeps printing, and resize the panel.
-5. **Browser:** open one in the side panel, visit a page, and ask Aiden what is on it.
-6. **Bot:** make one, send it a message, and ask it to remind you in two minutes.
-7. **Design:** turn on Design mode in a chat, ask for a small page, then move and edit it on the canvas.
-8. **Banner:** start a longer task and switch to another app. macOS asks once about notifications; click the banner and you should land in that chat.
-9. **Phone:** Settings, Connections, turn on Remote Access and pair your phone. It appears as a second computer.
-10. **Live:** Settings, Voice & Speech, Aiden Live, add a Google key. Talk with the sound on the loudspeakers: Aiden should not answer itself, and you can interrupt it.
+5. **Bot:** open Bots and press Templates. Make one from a template: it should introduce itself. Send it a message and ask it to remind you in two minutes.
+6. **Design:** turn on Design mode in a chat, ask for a small page, then move and edit it on the canvas.
+7. **Banner:** start a longer task and switch to another app. macOS asks once about notifications; click the banner and you should land in that chat.
+8. **Phone:** Settings, Connections, turn on Remote Access and pair your phone. It appears as a second computer.
+9. **Live:** Settings, Voice & Speech, Aiden Live, add a Google key. Talk with the sound on the loudspeakers: Aiden should not answer itself, and you can interrupt it.
 
-Write down anything that looks wrong, feels slow, or is not where you expect it. Quit with Command-Q and open it again: everything should still be there.
+## The browser, five minutes
+
+Tests can't click in a window, so nobody has seen these yet:
+
+1. Open the browser in the side panel, visit a page, and ask Aiden what is on it.
+2. Go to a site with "Sign in with Google" and press it. A small window should come up in front of Aiden.
+3. Click into it, type your address, paste something with Command-V, and finish. The window should close and the page behind it should be signed in.
+4. Press "Sign in with Google" again and close the browser tab: the small window should go too.
+5. Once more, and quit Aiden with Command-Q in the main window. Both should be gone, and Activity Monitor should show no "Aiden Browser Engine".
+6. In the browser's menu choose Open DevTools, then click around and type in its console.
+
+While the small window is in front, Command-Q does nothing yet; click Aiden first. If the window gets lost behind Aiden, move Aiden aside.
+
+Write down anything that looks wrong, feels slow, or is not where you expect it. Quit and open it again: everything should still be there. What is known already is in [KNOWN-GAPS.md](KNOWN-GAPS.md).
 
 ## Not in this copy
 
-- **Computer use** and **Bot computers:** their programs (CuaDriver, lume and the Linux driver) were not on the Mac that built it.
+- **Computer use:** its program, CuaDriver, was not on the Mac that built the copy in the right version.
+- **Bot computers:** Set up stays off in every copy until one was tried on a real Mac.
 - **Terminals that outlive the app:** they need the real signature, so here they end when you quit.
 - **Updates, global shortcuts and usage data** are off.
 

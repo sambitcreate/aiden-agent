@@ -6,7 +6,7 @@ Status: draft for v0.1 (planner-integrations, 2026-12-05). Part of the master pl
 Line references are to this worktree at `bdb4b26c6` (desktop `v0.72.0`). Rune references are to the
 local checkout `~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/0d2cad2`, which is **not** the pinned rev
 `15041b21d7f9728c9c9284be4871d6c0924f11b9` (see risk R1, shared with every sibling spec). opencode-rune
-references are to `/Users/sambitbiswas/projects/opp/opencode-rune`.
+references are to `opencode-rune`.
 
 This area is the widest in the app. About 954 of the repository's ~2,025 TS test files sit in it
 (section 4), and most of it is **not** on the v0.1 path. The spec therefore gives a full inventory and

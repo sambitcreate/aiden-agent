@@ -14,7 +14,7 @@ a quarantine or a "changed outside the app" rejection.
 
 This differs from the reference port. `opencode-rune` replaced the Electron files with one
 SQLite database and imports-then-deletes the legacy files
-(`/Users/sambitbiswas/projects/opp/opencode-rune/crates/opencode-storage/src/native/import/mod.rs:1-5`).
+(`opencode-rune/crates/opencode-storage/src/native/import/mod.rs:1-5`).
 Aiden cannot do that: both apps stay live on one profile.
 
 ## 1. Inventory

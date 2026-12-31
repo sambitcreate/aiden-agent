@@ -199,18 +199,26 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
 **Reference since 2026-12-30: `main` at the tag `v0.75.0` (`c99113fb02`)**, with Pi 1.10.0 and Remote API
 revision 77. The tag is merged into this branch: outside `rust/` it carries v0.75.0's own files, and the
 parity ledger, the fixtures and the checks read those. Cases of v0.75.0 that no Rust test holds are
-excluded with the milestone `later` and the reason "New in v0.75.0"; they are the list to go through next.
+excluded with the milestone `later` and the reason "New in v0.75.0". What they check was compared by reading on
+2026-12-31; the differences are fixed or in `rust/KNOWN-GAPS.md`.
 
-**State on 2026-12-30; resume here first.** The port was measured again against `main` at v0.74.1 and then
-at v0.75.0. All 64 packages of the first and all 28 of the second are merged on
-`claude/aiden-rust-rune-handoff-6ad7ea` (local, not pushed), the security fixes among them. Still open are
-V75-REPEATED-FAILURES (tests that fail under load) and four packages that compare the screens with
-`main`'s: V75-BOT-CHAT-LOOK, V75-BOT-PANEL-LOOK, V75-LOOK-WORKBENCH and V75-LOOK-REST. After them: what was
-set aside in `.orch/LATER.md` (untracked, in that branch's worktree), the final gates, `main`'s changes
-after v0.75.0, and the rollout items below. Run the Rust app only with `--profile-dir` and a throwaway folder until a
-packaged build has been accepted ([cutover plan](../electron-cutover.md)). `HANDOFF.md` has the details.
+**State on 2026-12-31; resume here first.** The port follows Electron v0.75.0, macOS first. Every package for it
+is merged on `claude/aiden-rust-rune-handoff-6ad7ea`, the comparison of the screens with `main`'s included. The ledger
+has 2,123 entries: 1,965 ported, 151 not applicable, 6 pending (new in v0.75.0, milestone `later`), 1 removed in
+`main`; 23,433 of 25,388 TypeScript cases are ported.
 
-**Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
+- [`HANDOFF.md`](../../HANDOFF.md): how to build, test and package with plain Cargo, what no person has tried, what is left.
+- [`rust/KNOWN-GAPS.md`](../../rust/KNOWN-GAPS.md): what the app lacks, one line each. Delete a line when you fix it.
+- [`electron-defects.md`](rust-rune-port/electron-defects.md): faults of Electron the port found; fixed in Rust only.
+- [`rust/TRY-IT.md`](../../rust/TRY-IT.md): the trial copy for a Mac, with its own profile.
+
+Next, in this order: a person tries the trial copy; the Developer ID signature, notarization and one real update; the
+vendor apps and one real Set up of a Bot computer; `main`'s changes after v0.75.0; then the
+[cutover plan](../electron-cutover.md). Linux is paused since 2026-12-30 with 47 known gaps, three of them severe;
+unfinished work is on the local branches `claude/rust-port-lane-20` to `-22`. Run the app only as the trial copy or
+with `--profile-dir` and a throwaway folder until a packaged build has been accepted.
+
+**The v1.0 wave (2026-12-20, history).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
 (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.7` (`0 errors, 0 warnings`;
 v0.1–v0.7 all met). The v0.7 row closed every remaining ledger entry (Images Studio/Create Images,
 remaining desktop parity rows, policy scripts and deferred cases); wave V9 (2026-12-20) closed the
@@ -260,8 +268,7 @@ Remaining v1.0 rollout/integration items (not worker-implementable offline; plan
   on real packaged macOS/Linux builds before Phase 2 dual-publish; real packaged-build
   acceptance/signing/notarization/Linux packaging/pkexec and Linux-only test execution (Docker/CI
   container); existing upstream Rune/rune-kit and load-sensitive golden/flake residuals listed in
-  §8.10 (`GATE_MILESTONE` stays `v0.7`; on 2026-12-30 the ledger has 2,059 entries: 1,896 ported,
-  29 ahead of this checkout, 134 not applicable).
+  §8.10 (`GATE_MILESTONE` stays `v0.7`; the ledger's current numbers are above).
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -288,7 +295,7 @@ Section 13 records every finding and how it was applied or why it was rejected.
 Port the Aiden desktop app and its server to Rust, with every UI element drawn by
 [Rune](https://github.com/anomalyco/rune) and every backend service in Rust. The person using
 Aiden must see the same UX: the same layout, copy, keyboard behaviour, motion, states and data.
-Ports follow opencode-rune (`/Users/sambitbiswas/projects/opp/opencode-rune`): progressive
+Ports follow opencode-rune: progressive
 disclosure layout, explicit state machines, object-safe feature hosts, offscreen `--snap`
 renders. They do not follow its "no tests" rule. Every TS test file gets a 1:1 Rust port or a
 recorded reason why it does not apply.
@@ -1013,7 +1020,7 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   that ordinary tools print and on several lines (`credential/extra.rs`), whole cookie and authorization
   headers, and more encodings of a registered secret. These rules read settings, flags and headers, not
   source code. Logs keep the kind of a provider's failure, not its words. The full list is in
-  `.orch/ELECTRON-DEFECTS.md`.
+  [`electron-defects.md`](rust-rune-port/electron-defects.md).
 - **Helpers, intended differences:** the open approval card of a background helper stays, in the
   window and on paired phones, for as long as the helper waits (30 minutes at most), also when it
   outlives its chat's turn or is first shown after it; Electron cancels it with the turn. A
