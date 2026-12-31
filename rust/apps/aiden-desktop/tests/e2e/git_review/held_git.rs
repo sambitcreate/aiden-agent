@@ -10,7 +10,7 @@ use aiden_e2e::AppHarness;
 
 use super::{launched, open_review_panel};
 
-/// Holds Git's answers until it is opened, at most 10 seconds.
+/// Holds Git’s answers until it is opened, at most a minute: a slow Mac must not open it, only the test.
 #[derive(Default)]
 pub(super) struct Gate {
     open: Mutex<bool>,
@@ -29,7 +29,7 @@ impl Gate {
 
     fn wait(&self) {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(self.changed.wait_timeout_while(open, Duration::from_secs(10), |open| !*open));
+        drop(self.changed.wait_timeout_while(open, Duration::from_secs(60), |open| !*open));
     }
 }
 
