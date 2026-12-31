@@ -56,18 +56,18 @@ pub struct SubmitOnEnter<S> {
     /// The focused text fields that keep a plain Enter: multi-line text, and a field that picks
     /// from a list. Cmd or Ctrl+Enter submits from those too.
     pub keeps_enter: fn(&str) -> bool,
-    pub run: fn(&mut S, &mut Tx),
+    pub run: Box<dyn Fn(&mut S, &mut Tx)>,
 }
 
 impl<S: 'static> SubmitOnEnter<S> {
     /// Every text field of the dialog has one line.
-    pub fn new(run: fn(&mut S, &mut Tx)) -> Self {
-        Self { keeps_enter: |_| false, run }
+    pub fn new(run: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
+        Self { keeps_enter: |_| false, run: Box::new(run) }
     }
 
     /// The text fields for which `keeps_enter` holds keep a plain Enter.
-    pub fn except(run: fn(&mut S, &mut Tx), keeps_enter: fn(&str) -> bool) -> Self {
-        Self { keeps_enter, run }
+    pub fn except(run: impl Fn(&mut S, &mut Tx) + 'static, keeps_enter: fn(&str) -> bool) -> Self {
+        Self { keeps_enter, run: Box::new(run) }
     }
 
     /// Hears Enter before the field or button that has focus, by `shouldSubmitDialogOnEnter`. An

@@ -6,7 +6,7 @@
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
-use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::field::{Focus, field_error, input_submitting};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, field_with};
 use aiden_ui::components::text::{Ink, Step, badge, styled};
 use rune::{El, TextEdit, Tx, col, el, icon, row};
@@ -41,6 +41,39 @@ pub fn sync_web_page_ui(ui: &mut crate::web_search::model::WebPageUi, snapshot: 
         snapshot.extract.has_account_id || snapshot.extract.key_count > 0 || snapshot.settings.extract.enabled;
     if configured && !ui.setup_open {
         ui.setup_open = true;
+    }
+}
+
+/// The account ID form's submit: Enter in the field, or its button.
+fn save_account_id<H: SettingsHost + 'static>(s: &mut H) {
+    let Some(now) = s.settings_ui().web_search.web_fetch_snapshot.clone().or_else(|| s.web_fetch_snapshot()) else {
+        return;
+    };
+    if s.settings_ui().web_search.web_page.account_draft.text.trim()
+        == now.settings.extract.account_id.as_deref().unwrap_or_default()
+    {
+        return;
+    }
+    let raw = s.settings_ui().web_search.web_page.account_draft.text.trim().to_owned();
+    let next_arg = if raw.is_empty() { None } else { Some(raw) };
+    if let Some(ref v) = next_arg
+        && normalize_web_extract_account_id(v).is_none()
+    {
+        return;
+    }
+    let saved_msg = if next_arg.is_some() { "Account ID saved." } else { "Account ID removed." };
+    match s.web_fetch_set_extract_account_id(next_arg.as_deref()) {
+        Ok(next) => {
+            sync_web_page_ui(&mut s.settings_ui_mut().web_search.web_page, &next);
+            s.settings_ui_mut().web_search.web_page.notice = Some(saved_msg.to_owned());
+            s.settings_ui_mut().web_search.web_page.error = None;
+            s.settings_ui_mut().web_search.web_fetch_snapshot = Some(next);
+        }
+        Err(e) => {
+            s.settings_ui_mut().web_search.web_page.notice = None;
+            s.settings_ui_mut().web_search.web_page.error =
+                Some(if e.is_empty() { "Couldn’t save the account ID.".to_owned() } else { e });
+        }
     }
 }
 
@@ -190,7 +223,7 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
             } else {
                 TextEdit::new(saved_account_id)
             };
-            let account_input = input(
+            let account_input = input_submitting(
                 WEB_PAGE_ACCOUNT_INPUT_KEY,
                 model.account_id_label,
                 &account_edit,
@@ -203,6 +236,7 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
                         s.settings_ui_mut().web_search.web_page.account_focused = on;
                     },
                 },
+                Some(|s: &mut H, _: &mut Tx| save_account_id(s)),
                 p,
                 t,
             );
@@ -212,29 +246,7 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
                 .size(Size::Small)
                 .disabled(!draft_valid || !draft_changed)
                 .reduced(look.m.reduced)
-                .on_press(move |s: &mut H, _tx: &mut Tx| {
-                    let raw = s.settings_ui().web_search.web_page.account_draft.text.trim().to_owned();
-                    let next_arg = if raw.is_empty() { None } else { Some(raw) };
-                    if let Some(ref v) = next_arg
-                        && normalize_web_extract_account_id(v).is_none()
-                    {
-                        return;
-                    }
-                    let saved_msg = if next_arg.is_some() { "Account ID saved." } else { "Account ID removed." };
-                    match s.web_fetch_set_extract_account_id(next_arg.as_deref()) {
-                        Ok(next) => {
-                            sync_web_page_ui(&mut s.settings_ui_mut().web_search.web_page, &next);
-                            s.settings_ui_mut().web_search.web_page.notice = Some(saved_msg.to_owned());
-                            s.settings_ui_mut().web_search.web_page.error = None;
-                            s.settings_ui_mut().web_search.web_fetch_snapshot = Some(next);
-                        }
-                        Err(e) => {
-                            s.settings_ui_mut().web_search.web_page.notice = None;
-                            s.settings_ui_mut().web_search.web_page.error =
-                                Some(if e.is_empty() { "Couldn’t save the account ID.".to_owned() } else { e });
-                        }
-                    }
-                })
+                .on_press(|s: &mut H, _tx: &mut Tx| save_account_id(s))
                 .build(p, t);
 
             let mut form_row =
@@ -258,10 +270,9 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
 
             let mut account_col = col().w_full().gap(6.0).child(form_row);
             if !draft_valid {
-                account_col = account_col.child(styled(
+                account_col = account_col.child(field_error(
+                    WEB_PAGE_ACCOUNT_INPUT_KEY,
                     "An account ID is 32 letters and digits (0–9, a–f).",
-                    Step::Small,
-                    Ink::Red,
                     p,
                     t,
                 ));

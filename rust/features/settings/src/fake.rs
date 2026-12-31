@@ -106,6 +106,8 @@ pub struct FakeSettingsHost {
     pub discovered: Vec<crate::skills::DiscoveredSkillView>,
     /// `skills:save` rejects with this message.
     pub fail_skill_save: Option<String>,
+    /// `skills:remove` rejects with this message.
+    pub fail_skill_remove: Option<String>,
     /// Workspaces with their memory switches (`MemorySettings`' Workspaces group).
     pub memory_switches: Vec<MemoryWorkspaceSwitchView>,
     /// Accepted `workspacesApi.update(id, { memoryEnabled })` calls.
@@ -304,6 +306,7 @@ impl FakeSettingsHost {
             skills: Vec::new(),
             discovered: Vec::new(),
             fail_skill_save: None,
+            fail_skill_remove: None,
             memory_switches: Vec::new(),
             workspace_memory_updates: Vec::new(),
             approval_model_choices: Vec::new(),
@@ -520,6 +523,9 @@ impl SettingsHost for FakeSettingsHost {
         Ok(())
     }
     fn remove_skill(&mut self, id: &str) -> Result<(), String> {
+        if let Some(message) = &self.fail_skill_remove {
+            return Err(message.clone());
+        }
         self.skills.retain(|s| s.id != id);
         Ok(())
     }

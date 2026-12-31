@@ -21,7 +21,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::Choice;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, menu,
+    alert_dialog, dialog, dialog_footer, dialog_footer_explained, menu,
 };
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field_set_with,
@@ -1134,7 +1134,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
         }
 
         let chosen_for_confirm = ui.add_chosen.clone();
-        let footer = dialog_footer(
+        let footer = dialog_footer_explained(
             DialogActions {
                 key: ADD_DIALOG_KEY,
                 cancel_label: Some("Cancel"),
@@ -1176,6 +1176,7 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32
                     }
                 }),
             },
+            ui.add_chosen.is_none().then_some("Choose a tool, app, site, or description to add this rule."),
             &ui.add_state,
             p,
             t,

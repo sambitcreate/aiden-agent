@@ -39,8 +39,8 @@ impl<S: 'static> Focus<S> {
     }
 }
 
-/// The key of the text that says what is wrong with the text field `key`. [`input`] and
-/// [`textarea`] name it while they are invalid, so it is read with the field.
+/// The key of the text that says what is wrong with the text field `key`, or how its last save went.
+/// [`input`] and [`textarea`] name it, so whatever text has this key is read with the field.
 pub fn field_error_key(key: &str) -> String {
     format!("{key}-error")
 }
@@ -146,8 +146,9 @@ fn input_aligned<S: 'static>(
         .color(p.text)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
+        .described_by(field_error_key(key))
         .on_edit(access);
-    let field = if invalid { field.invalid(true).described_by(field_error_key(key)) } else { field };
+    let field = if invalid { field.invalid(true) } else { field };
     let field = match submit {
         Some(submit) if !disabled => field.on_submit(move |s: &mut S, tx: &mut rune::Tx| submit(s, tx)),
         _ => field,
@@ -227,7 +228,7 @@ pub enum Density {
 }
 
 /// `Textarea`: as `Input` (placeholder secondary, focus → `control` fill, `aria-invalid` → red
-/// surface, disabled .45), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
+/// surface, disabled .45; Enter starts a line), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn textarea<S: 'static>(
     key: &str,
@@ -256,10 +257,13 @@ pub fn textarea<S: 'static>(
         .caret(p.text, p.list_selection)
         .color(p.text)
         .spellcheck(true)
+        // Without this Rune gives a plain Return to the window's default button.
+        .return_inserts_newline(true)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
+        .described_by(field_error_key(key))
         .on_edit(access);
-    let field = if invalid { field.invalid(true).described_by(field_error_key(key)) } else { field };
+    let field = if invalid { field.invalid(true) } else { field };
     let mut shell = row()
         .key(format!("{key}-shell"))
         .min_h(if density == Density::Compact { 28.0 } else { 64.0 })
