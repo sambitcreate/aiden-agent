@@ -630,8 +630,7 @@ fn authority_records_are_deeply_immutable_and_budgets_only_narrow() {
     assert!(create_subagent_authority_v2(bad_self).unwrap_err().contains("own parent"));
 }
 
-/// ts: authority creation rejects every malformed or unknown thinking level
-// rust-only: the store's own tests hold main's `parseSubagentAuthorityV2` to this.
+/// rust-only: the store's own tests hold main's `parseSubagentAuthorityV2` to this.
 #[test]
 fn a_stored_authority_of_another_version_or_with_unknown_keys_is_refused() {
     let authority = create_subagent_authority_v2(authority_input()).unwrap();
@@ -653,6 +652,7 @@ fn a_stored_authority_of_another_version_or_with_unknown_keys_is_refused() {
     }
 }
 
+/// ts: authority creation rejects every malformed or unknown thinking level
 #[test]
 fn authority_creation_rejects_every_malformed_or_unknown_thinking_level() {
     for bad in ["", "ultra", "HIGH", "none"] {

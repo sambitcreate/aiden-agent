@@ -49,6 +49,7 @@ use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_p
 
 mod computer_use_access;
 mod device_declarations;
+mod goal_proposal;
 
 pub use computer_use_access::{computer_use_access_need, computer_use_run_mode};
 use device_declarations::{
@@ -723,23 +724,6 @@ impl WorkspaceTools {
         .then_some(view)
     }
 
-    /// Whether the chat may be told to suggest a keep-going goal (`createProposeGoalTool`,
-    /// llm-client.ts:3718). Goal rounds and a paired device's turns have the tool too, so the list
-    /// stays the same in every turn; `turnArgsRefusal` answers their calls.
-    fn offers_goal_proposal(&self, chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> bool {
-        let this_turn = self.turn_audiences.of(chat_id);
-        let meta = self.chats.get_meta(chat_id).ok().flatten();
-        let temporary = meta.as_ref().and_then(|m| m.get("ephemeral")).and_then(Value::as_bool) == Some(true);
-        let provider = turn.and_then(|turn| turn.model).map(|(id, _)| id);
-        !temporary
-            && !this_turn.bot
-            && !this_turn.assistant
-            && matches!(this_turn.usage_source.as_deref(), None | Some("chat"))
-            && !provider.is_some_and(aiden_goals::core::is_acp_harness_provider)
-            && aiden_goals::goal_loop_enabled()
-            && !this_turn.excludes(aiden_chat_orchestration::goal::PROPOSE_GOAL_TOOL_NAME)
-    }
-
     fn turn_tools(&self, chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> Vec<Arc<dyn AgentTool>> {
         let folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
         let workspace_id =
@@ -879,7 +863,10 @@ impl WorkspaceTools {
         // `DesktopExtensions::turn_extensions`.)
         if let Some(ui) = self.ui.clone() {
             if self.offers_goal_proposal(chat_id, turn) {
-                specs.push(Arc::new(build_propose_goal_tool(chat_id.to_owned(), Arc::clone(&self.chats))));
+                specs.push(Arc::new(goal_proposal::build_propose_goal_tool(
+                    chat_id.to_owned(),
+                    Arc::clone(&self.chats),
+                )));
             }
             let (app_workspace, app_access) =
                 self.app_tools_workspace(chat_id, settings_doc.as_ref(), local_doc.as_ref(), workspace_id.clone());
@@ -1720,7 +1707,9 @@ impl WorkspaceTools {
                     })
                 })
                 .collect();
-            let attended = window_attends(&self.turn_audiences, chat_id, Some(turn));
+            // A turn without a window (a goal round off screen, an owed turn) has owner 0 in main.
+            let attended = window_attends(&self.turn_audiences, chat_id, Some(turn))
+                && !self.turn_audiences.of(chat_id).windowless();
             aiden_memory::memory_provenance_for_generation(chat_id, &messages, turn.turn_id, attended, None)
         });
         // `enabled: () => memoryEnabledForChat(configStore, chat)`: a tool kept by a running turn
@@ -1740,8 +1729,6 @@ impl WorkspaceTools {
     }
 }
 
-// NOTE S-final2: `createProposeGoalTool` (`propose-goal-tool.ts`): the suggestion goes through
-// the chat's `goalProposals.propose` (refused while a goal is at work or for an ineligible chat).
 /// Aiden's settings tools (`createAidenAppTools`: `aiden_help`, `aiden_get_state`,
 /// `aiden_show_controls`, `aiden_open`, `aiden_set_preference`).
 const AIDEN_APP_TOOL_NAMES: [&str; 5] =
@@ -1753,34 +1740,6 @@ fn window_only_tool_name(name: &str) -> bool {
         || crate::app_proposals::DESKTOP_ONLY_TOOL_NAMES.contains(&name)
         || aiden_devices::device_tools::DEVICE_TOOL_NAMES.contains(&name)
         || AIDEN_APP_TOOL_NAMES.contains(&name)
-}
-
-fn build_propose_goal_tool(chat_id: String, chats: Arc<aiden_chats::ChatStore>) -> ToolSpec {
-    let schema = aiden_json::json!({
-        "type": "object",
-        "properties": {
-            "objective": {
-                "type": "string",
-                "description": format!(
-                    "What \"done\" means, as one line the person would recognise (up to {} characters), e.g. \"Get the test suite passing and write up what changed\".",
-                    aiden_goals::MAX_GOAL_PROPOSAL_CHARS
-                ),
-            }
-        },
-        "required": ["objective"],
-        "additionalProperties": false
-    });
-    let mut spec = ToolSpec::new(
-        aiden_chat_orchestration::goal::PROPOSE_GOAL_TOOL_NAME,
-        Arc::new(move |call, _signal| {
-            let raw = call.arguments.get("objective").and_then(Value::as_str).unwrap_or_default();
-            Ok(aiden_tools::seam::ToolResult::text(crate::turns::goal_engine::propose_goal_now(&chats, &chat_id, raw)))
-        }),
-    );
-    spec.label = "Suggest a goal".to_owned();
-    spec.description = aiden_goals::PROPOSE_GOAL_DESCRIPTION.to_owned();
-    spec.parameters = schema;
-    spec
 }
 
 /// What the model hears when a Block rule in Settings → Approvals stops a call (`llm-client.ts`).
@@ -2422,6 +2381,15 @@ mod tests {
             TurnToolContext { turn_id: Some("turn-1"), owner: &window, supports_images: None, model: None, stop: None };
         let tools = catalog.tools_for_turn("c1", &attended);
         assert_eq!(names(&tools), vec!["recall_memory", "remember_fact", "forget_fact"]);
+        // A goal round off screen has nobody to ask (`attendedTurnOwner`, llm-client.ts:11385).
+        let off_screen = aiden_chat_orchestration::unattended_turn::UnattendedTurn {
+            goal_round: true,
+            off_screen: true,
+            ..Default::default()
+        };
+        catalog.turn_audiences.record("c1", &off_screen);
+        assert_eq!(names(&catalog.tools_for_turn("c1", &attended)), vec!["recall_memory"]);
+        catalog.turn_audiences.record("c1", &Default::default());
         let remember = tools.iter().find(|tool| tool.name() == "remember_fact").unwrap();
         let saved = call_tool(remember, aiden_json::json!({ "fact": "The release branch is called stable." })).unwrap();
         assert!(saved.contains("Saved approved fact"), "{saved}");

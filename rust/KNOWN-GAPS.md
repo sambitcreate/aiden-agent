@@ -103,8 +103,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 - `share_image` is offered only to Bots, not in ordinary chats with a folder. `D/bots/agent_tools.rs`
 - Files an Antigravity reply writes do not refresh the panels at once, and its design pages are not placed on the canvas. `D/turns/acp.rs`
-- A goal round without a window is still offered to save and forget facts; the card is always shown. `D/turns/tools.rs`
-- A helper that waits for an approval looks like one that works in the lists. `crates/aiden-transcript-core/src/subagent_helper_chat.rs`
 - Helpers with the chat's context never reuse its warm prompt cache, which costs a little more. `D/subagent_background_host.rs`
 - A connector that does not answer can delay a reply by up to 3 s, though no helper asked for it. `D/subagents_ui.rs`
 - If the web and connector access of a background helper can't be made, it works without and nothing says so. `D/subagent_supervisor_bridge.rs`

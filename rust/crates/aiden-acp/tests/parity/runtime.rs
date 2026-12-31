@@ -183,13 +183,12 @@ impl GenerationApprovalPort for SequenceApprovals {
     }
 }
 
-/// ts: 300 growing diff updates keep timeline and Remote journal publications bounded and finish with the last line counts
-/// `hostInstructions` (runtime.test.ts:89-98): the fake agent takes HTTP MCP servers, so the bridge's
-/// naming note comes before the system prompt.
+/// `hostInstructions` (runtime.test.ts:89-98): the fake agent has the bridge, so its naming note leads.
 fn host_instructions(system_prompt: &str) -> String {
     format!("# Instructions from Aiden\n\n{}\n\n{system_prompt}", aiden_acp::mcp_bridge::BRIDGE_TOOL_NAMING_NOTE)
 }
 
+/// ts: 300 growing diff updates keep timeline and Remote journal publications bounded and finish with the last line counts
 #[tokio::test]
 async fn growing_diff_updates_keep_timeline_and_remote_journal_publications_bounded_and_finish_with_the_last_line_counts()
  {
