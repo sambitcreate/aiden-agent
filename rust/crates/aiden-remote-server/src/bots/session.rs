@@ -504,6 +504,10 @@ pub struct ConversationView {
 pub trait RuntimeConversationWatch: Send + Sync {
     /// Latest frame.
     fn value(&self) -> ConversationView;
+    /// Whether the conversation has gone on since the last frame the listener dealt with.
+    fn is_behind(&self) -> bool {
+        false
+    }
     /// Install the frame listener once.
     fn start(&self, listener: Arc<dyn Fn(ConversationView) -> BoxFut<'static, ()> + Send + Sync>);
     /// Stop the watch.
@@ -3213,6 +3217,10 @@ pub fn live_run_key(docs: &HashMap<String, SjValue>) -> Option<String> {
     Some(js_string_of(first))
 }
 
+fn is_state(view: &Value, state: &str) -> bool {
+    view.get("state").and_then(Value::as_str) == Some(state)
+}
+
 /// `liveQueuedInputIds`.
 fn live_queued_input_ids(docs: &HashMap<String, SjValue>) -> Vec<String> {
     let Some(items) = docs.get("pi.inbox").and_then(|i| i.get("items")).and_then(SjValue::as_array) else {
@@ -3786,8 +3794,26 @@ impl BotLiveProjector {
         self.publish(view, false).await
     }
 
+    fn is_behind(&self) -> bool {
+        let watch = self.watch_stop.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        watch.is_some_and(|watch| watch.is_behind())
+    }
+
+    /// Waits, for up to a second, until the frame of what the conversation did last is here. The state is
+    /// read from the conversation itself, so without that frame it could say idle while the last answer
+    /// is still missing from the entries.
+    async fn catch_up(&self) {
+        for _ in 0..100 {
+            if self.is_closed() || !self.is_behind() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Re-project the latest view and re-read the state. What it finds is told at once.
     pub async fn refresh(self: &Arc<Self>) -> HostResult<()> {
+        self.catch_up().await;
         let _lane = self.lane.lock().await;
         let view = self.lock().view.clone();
         if let Some(view) = view {
@@ -4172,6 +4198,10 @@ impl BotLiveProjector {
         let (projected_entries, unchanged) = self.project_entries_for_view(view.entries.clone()).await?;
         let partial = project_bot_session_partial(&view.docs);
         let state = match (self.deps.read_state)().await {
+            // The turn ended after this frame was made: its last entries come with the next one.
+            Ok(state) if live_run_key(&view.docs).is_some() && is_state(&state, "idle") && self.is_behind() => {
+                json!({ "state": "running", "interrupted": false })
+            }
             Ok(state) => state,
             Err(_) => self.lock().state.clone(),
         };
@@ -7835,6 +7865,10 @@ struct RealConversationWatch {
 impl RuntimeConversationWatch for RealConversationWatch {
     fn value(&self) -> ConversationView {
         durable_view_to_runtime(&self.active.value())
+    }
+
+    fn is_behind(&self) -> bool {
+        self.active.is_behind()
     }
 
     fn start(&self, listener: Arc<dyn Fn(ConversationView) -> BoxFut<'static, ()> + Send + Sync>) {

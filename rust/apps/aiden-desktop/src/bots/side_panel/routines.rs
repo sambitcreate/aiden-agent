@@ -116,6 +116,7 @@ pub(super) fn view(s: &App, p: &Pal, t: &Type) -> El {
             bot_name,
             state: &bots.connector_watches,
             pending: bots.pending_connector_watch.as_ref(),
+            busy: bots.connector_watch_change.is_some(),
             loading: bots.connector_watches.now_ms.is_none(),
             platform,
             edits: (&bots.connector_watch_edits, |app: &mut App| &mut app.bots_ui.connector_watch_edits),

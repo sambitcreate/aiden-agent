@@ -347,7 +347,8 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let result = bots.call(channel, input).await;
-            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, result });
+            let at = bots.next_read();
+            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, part, at, result });
             bots.report_part(&bot_id, part).await;
         });
     }
@@ -368,7 +369,8 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let result = bots.send_saved_change(channel, input, &sent).await;
-            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, result });
+            let at = bots.next_read();
+            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, part, at, result });
             bots.report_part(&bot_id, part).await;
         });
     }

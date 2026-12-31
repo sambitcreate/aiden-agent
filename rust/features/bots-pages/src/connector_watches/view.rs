@@ -25,6 +25,8 @@ pub struct ConnectorWatchesProps<'a, S> {
     pub state: &'a BotConnectorWatchesState,
     /// A change whose outcome isn't known yet; nothing else can be asked for.
     pub pending: Option<&'a PendingConnectorWatchOp>,
+    /// A change is being saved, or the list after it isn't read yet: what is shown is out of date.
+    pub busy: bool,
     pub loading: bool,
     /// `darwin`, `linux` or `win32`.
     pub platform: Option<&'a str>,
@@ -46,7 +48,7 @@ pub fn bot_connector_watches_view<S: 'static>(
 ) -> El {
     let PanelLook { p, t, .. } = look;
     let view = View { props, handlers, look };
-    let (state, frozen) = (props.state, props.pending.is_some());
+    let state = props.state;
     let computer = local_computer_noun_str(props.platform);
     let about = format!(
         "Checks continue away from the Bots screen while this {computer} is awake. Connect and grant the app in this Bot’s Access settings first."
@@ -66,10 +68,12 @@ pub fn bot_connector_watches_view<S: 'static>(
     if let Some(notice) = &state.notice {
         rows.push(words("cw-notice", notice, None, p, t).role("status"));
     }
-    if frozen {
+    if props.pending.is_some() {
         let about = "The original request is saved on this device. Retry it to confirm the outcome before making another change.";
-        let retry =
-            view.button("cw-retry-pending", "Retry same request", ConnectorWatchAction::RetryPending).build(p, t);
+        let retry = view
+            .button("cw-retry-pending", "Retry same request", ConnectorWatchAction::RetryPending)
+            .disabled(props.busy)
+            .build(p, t);
         rows.push(filled("cw-pending", "Change waiting for confirmation", Some(about), row().child(retry), p, t));
     }
     if let Some(conflict) = state.draft.as_ref().and_then(|draft| draft.conflict_watch.as_ref()) {
@@ -101,7 +105,7 @@ pub fn bot_connector_watches_view<S: 'static>(
     }
     if ready && state.draft.is_none() {
         let add = view.button("cw-open-add", "Add watch", ConnectorWatchAction::OpenAdd);
-        let add = add.icon(&lucide::PLUS).disabled(frozen).build(p, t);
+        let add = add.icon(&lucide::PLUS).disabled(view.frozen()).build(p, t);
         rows.push(stacked("cw-add-row", "Add a connected-app watch", None, add, p, t));
     }
     group("bot-connector-watches", "Connected-app watches", None, rows, p, t)
@@ -124,8 +128,9 @@ struct Field {
 }
 
 impl<S: 'static> View<'_, S> {
+    /// `disabled` (`bot-connector-watches.tsx:345`).
     fn frozen(&self) -> bool {
-        self.props.pending.is_some()
+        self.props.busy || self.props.pending.is_some()
     }
 
     fn button(&self, key: impl Into<String>, label: &str, action: ConnectorWatchAction) -> Button<S> {

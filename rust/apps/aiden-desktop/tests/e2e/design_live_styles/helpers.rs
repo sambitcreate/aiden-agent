@@ -289,9 +289,11 @@ pub(crate) fn wait_page_text(app: &mut AppHarness, frame_id: &str, selector: &st
         }
         assert!(
             !watch.passed(Duration::from_secs(seconds)),
-            "{selector} should read {text:?}, reads {shown:?}; the page: {:?}; host: {:?}",
+            "{selector} should read {text:?}, reads {shown:?}; the page: {:?}; host: {:?}; missing: {:?}",
             ask_page(app, frame_id, "location.href + ' ' + document.body.innerText.slice(0, 400)"),
             app.state().design_pane.pages,
+            // A page that does not report within 2 s of its load event is taken for a missing file.
+            app.state().design_pane.shell.file_nodes.get(frame_id).map(|node| node.is_missing()),
         );
         watch.round(app);
     }

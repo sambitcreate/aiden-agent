@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::durable_harness::{
-    ActiveContext, ConversationView, DurableConversation, DurableConversationWatch, DurableError, EntryRecord, WatchEnd,
+    ActiveContext, ConversationView, DurableConversation, DurableConversationWatch, DurableError, EntryRecord,
+    LIVE_DOC_KEY, WatchEnd,
 };
 
 /// One frame: the conversation's documents and its whole active transcript, head marker first.
@@ -113,15 +114,36 @@ impl ActiveTranscript {
 
 /// Active-transcript watch returned by [`watch_active_conversation`].
 pub struct ActiveConversationWatch {
+    conversation: DurableConversation,
     watch: DurableConversationWatch,
     transcript: Arc<tokio::sync::Mutex<ActiveTranscript>>,
     value: Arc<Mutex<ActiveConversationView>>,
+    /// The end of the last frame the listener has dealt with.
+    dealt_with: Arc<Mutex<FrameEnd>>,
+}
+
+/// The newest entry of a frame, and the inputs of the turn it shows as running.
+#[derive(Debug, Clone, PartialEq)]
+struct FrameEnd(Option<u64>, Option<Value>);
+
+impl FrameEnd {
+    fn of(view: &ConversationView) -> Self {
+        let run = view.docs.get(LIVE_DOC_KEY).and_then(|live| live.get("run")).cloned();
+        Self(view.entries.last().map(|entry| entry.id), run)
+    }
 }
 
 impl ActiveConversationWatch {
     /// Newest active-transcript frame.
     pub fn value(&self) -> ActiveConversationView {
         self.value.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether the conversation has gone on, in an entry or a turn that began or ended, since the last
+    /// frame the listener dealt with. What is read elsewhere about the conversation can be newer then.
+    pub fn is_behind(&self) -> bool {
+        let now = self.conversation.snapshot_view();
+        now.is_ok_and(|view| FrameEnd::of(&view) != *self.dealt_with.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Install the listener receiving full active-transcript frames.
@@ -132,22 +154,23 @@ impl ActiveConversationWatch {
     {
         let transcript = Arc::clone(&self.transcript);
         let value_slot = Arc::clone(&self.value);
+        let dealt_with = Arc::clone(&self.dealt_with);
         let listener = Arc::new(listener);
         self.watch.start(move |view| {
             let transcript = Arc::clone(&transcript);
             let value_slot = Arc::clone(&value_slot);
+            let dealt_with = Arc::clone(&dealt_with);
             let listener = Arc::clone(&listener);
             async move {
-                let entries = {
-                    let mut tr = transcript.lock().await;
-                    match tr.advance(&view).await {
-                        Ok(entries) => entries,
-                        Err(_) => return,
-                    }
-                };
-                let frame = ActiveConversationView { conversation_id: view.conversation_id, docs: view.docs, entries };
-                *value_slot.lock().unwrap_or_else(|e| e.into_inner()) = frame.clone();
-                listener(frame).await;
+                let end = FrameEnd::of(&view);
+                let entries = transcript.lock().await.advance(&view).await;
+                if let Ok(entries) = entries {
+                    let frame =
+                        ActiveConversationView { conversation_id: view.conversation_id, docs: view.docs, entries };
+                    *value_slot.lock().unwrap_or_else(|e| e.into_inner()) = frame.clone();
+                    listener(frame).await;
+                }
+                *dealt_with.lock().unwrap_or_else(|e| e.into_inner()) = end;
             }
         });
     }
@@ -164,7 +187,7 @@ pub async fn watch_active_conversation(
 ) -> Result<ActiveConversationWatch, DurableError> {
     let watch = conversation.watch()?;
     let initial_view = watch.value();
-    let mut transcript = ActiveTranscript::new(Arc::new(conversation));
+    let mut transcript = ActiveTranscript::new(Arc::new(conversation.clone()));
     let entries = match transcript.start(&initial_view).await {
         Ok(entries) => entries,
         Err(err) => {
@@ -172,11 +195,14 @@ pub async fn watch_active_conversation(
             return Err(err);
         }
     };
+    let dealt_with = Arc::new(Mutex::new(FrameEnd::of(&initial_view)));
     let initial =
         ActiveConversationView { conversation_id: initial_view.conversation_id, docs: initial_view.docs, entries };
     Ok(ActiveConversationWatch {
+        conversation,
         watch,
         transcript: Arc::new(tokio::sync::Mutex::new(transcript)),
         value: Arc::new(Mutex::new(initial)),
+        dealt_with,
     })
 }

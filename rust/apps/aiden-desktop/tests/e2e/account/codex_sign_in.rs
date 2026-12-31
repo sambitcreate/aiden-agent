@@ -34,8 +34,7 @@ fn a_sign_in_asks_for_its_method_and_can_be_cancelled() {
     app.click_key(aiden_feature_providers::codex::SIGN_IN_KEY);
     app.wait_until("the methods", |a| a.h.by_key(&aiden_feature_providers::codex::option_key(1)).is_some());
     app.click_button("Cancel sign-in");
-    app.wait_until("the cancellation", |a| a.has_text("ChatGPT sign-in cancelled."));
-    assert!(app.has_text("Sign in needed"));
+    app.wait_until("the cancellation", |a| a.has_text("ChatGPT sign-in cancelled.") && a.has_text("Sign in needed"));
     assert!(!lists_codex(&app));
 }
 

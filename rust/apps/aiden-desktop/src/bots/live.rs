@@ -104,6 +104,9 @@ pub enum BotUiOutcome {
     Change {
         bot_id: String,
         channel: &'static str,
+        /// What is read again after it, and its place among the panel's reads.
+        part: BotPanelPart,
+        at: u64,
         result: Result<Value, String>,
     },
     /// What the Bot lists show for one Bot.
@@ -538,8 +541,12 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
         BotUiOutcome::Proposal { bot_id, proposal_id, decision, reason, result } => {
             super::ui::land_proposal(app, bot_id == open, &proposal_id, &decision, reason.as_deref(), result);
         }
-        BotUiOutcome::Change { bot_id, channel, result } => {
-            let shown = app.bots_ui.active_bot_id.as_deref() == Some(bot_id.as_str());
+        BotUiOutcome::Change { bot_id, channel, part, at, result } => {
+            let shown = shows(app, &bot_id);
+            if shown {
+                // What was read before the change isn't true any more.
+                app.bots_ui.side_panel.advance(part, at);
+            }
             super::ui::land_change(app, shown, channel, result);
         }
         BotUiOutcome::RoutineDeleted { bot_id, id, at, result } => {
@@ -557,6 +564,11 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
         }
         BotUiOutcome::Panel { bot_id, part, asked, result } => {
             if shows(app, &bot_id) && app.bots_ui.side_panel.advance(part, asked) {
+                if part == BotPanelPart::Watches
+                    && app.bots_ui.connector_watch_change == Some(super::ui::ListChange::Answered)
+                {
+                    app.bots_ui.connector_watch_change = None;
+                }
                 super::panel::land(app, part, result);
             }
         }

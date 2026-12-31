@@ -247,13 +247,14 @@ fn a_turn_shortened_while_it_works_still_knows_who_asked() {
         std::fs::write(folder.join(page(number)), "Roses and pears.\n".repeat(1_400)).expect("a page");
     }
     let read = |number| call("read_file", json!({ "path": page(number) }));
-    let send = json!({ "action": "send", "peerId": pair, "kind": "request", "title": "Pages", "text": "Keep these." });
+    let request =
+        json!({ "action": "send", "peerId": pair, "kind": "request", "title": "Pages", "text": "Keep these." });
     // The model answers what it reads last: the summary, once the chat was shortened. First, because the
     // language reminder behind the summary (bot-runtime/bot-extension.ts:2102) holds the message too.
     let passing_on = ToolScenario {
         prompt: GO_ON.to_owned(),
         calls: vec![
-            call("message_peer", send),
+            call("message_peer", request),
             call("open_work", json!({ "action": "add", "title": "Sort the pages" })),
         ],
         final_text: "Passed on.".to_owned(),
@@ -265,7 +266,13 @@ fn a_turn_shortened_while_it_works_still_knows_who_asked() {
         final_text: "All read.".to_owned(),
     };
     let reading = app.provider.enqueue_tool_scenario(reading).expect("scripted reads");
-    send_and_finish(&mut app, PROMPT, "Passed on.");
+    send(&mut app, PROMPT);
+    // Twelve answers of the model in one turn, too many for a single wait on a busy Mac.
+    app.wait_until("the summary's request", |a| summary_requests(a) > 0);
+    app.wait_until("what comes after the summary", |_| !passing_on.state().results.is_empty());
+    app.wait_until("the Bot's reply", |a| {
+        a.has_text_containing("Passed on.") && !a.state().bots_ui.chat_pane.is_running()
+    });
 
     assert_eq!(summary_requests(&app), 1, "{:?}", reading.state().issued_tool_names);
     let reminder = format!("Latest user message sample: {PROMPT}");

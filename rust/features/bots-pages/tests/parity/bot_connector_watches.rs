@@ -295,6 +295,7 @@ fn view(f: &CwFixture, _: &mut Cx<CwFixture>) -> El {
         bot_name: "Scout",
         state: &f.state,
         pending: pending.as_ref(),
+        busy: false,
         loading: false,
         platform: Some("darwin"),
         edits: (&f.edits, |f: &mut CwFixture| &mut f.edits),

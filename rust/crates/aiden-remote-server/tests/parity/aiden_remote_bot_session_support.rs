@@ -351,6 +351,8 @@ struct ConversationState {
     view: ConversationView,
     listener: Option<Arc<dyn Fn(ConversationView) -> BoxFut<'static, ()> + Send + Sync>>,
     closed: bool,
+    /// The conversation has gone on, and its frame is not here yet.
+    behind: bool,
 }
 
 struct TestConversationInner {
@@ -376,6 +378,7 @@ impl TestConversation {
                     view: ConversationView { entries, docs },
                     listener: None,
                     closed: false,
+                    behind: false,
                 }),
                 closed_notify: Arc::new(tokio::sync::Notify::new()),
             }),
@@ -384,6 +387,11 @@ impl TestConversation {
 
     pub fn from_entries(entries: Vec<SjValue>) -> Self {
         Self::new(entries, HashMap::new())
+    }
+
+    /// The conversation goes on. [`Self::emit_view`] brings the frame of it.
+    pub fn go_on(&self) {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).behind = true;
     }
 
     pub async fn emit_view(&self, entries: Vec<SjValue>, docs: HashMap<String, SjValue>) {
@@ -395,6 +403,7 @@ impl TestConversation {
         if let Some(listener) = listener {
             listener(ConversationView { entries, docs }).await;
         }
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).behind = false;
     }
 
     pub async fn emit(&self, entries: Vec<SjValue>) {
@@ -426,6 +435,10 @@ impl RuntimeConversation for TestConversation {
 impl RuntimeConversationWatch for TestWatch {
     fn value(&self) -> ConversationView {
         self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).view.clone()
+    }
+
+    fn is_behind(&self) -> bool {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).behind
     }
 
     fn start(&self, listener: Arc<dyn Fn(ConversationView) -> BoxFut<'static, ()> + Send + Sync>) {

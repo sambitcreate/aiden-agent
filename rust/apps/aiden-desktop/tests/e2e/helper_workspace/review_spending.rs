@@ -116,7 +116,9 @@ fn a_review_counts_toward_the_chats_limit_and_a_chat_at_its_limit_gets_none() {
     let mut app = launch();
     let paid = paid_reviewer(&mut app, VERDICT);
     let child = start_scout(&mut app, "first");
-    assert_eq!(finish(&mut app, &child, "first"), Some(SubagentWatchdogStatus::Passed));
+    let first = finish(&mut app, &child, "first");
+    // Only the journal says why a review gave no verdict.
+    assert_eq!((first, journal(&app)), (Some(SubagentWatchdogStatus::Passed), Vec::new()));
     assert_eq!(paid.requests().len(), 1, "{:?}", paid.requests());
 
     limit_chats(&mut app, 1.0);

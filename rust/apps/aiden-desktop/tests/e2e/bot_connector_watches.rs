@@ -846,7 +846,7 @@ fn open_watches(app: &mut AppHarness, bot_id: &str) {
         s.bots_ui.panel_tab = "routines".to_owned();
     });
     read_watches(app, bot_id);
-    app.wait_until("the watches are read", |a| a.state().bots_ui.connector_watches.supported);
+    app.wait_until("the watches are read", |a| a.state().bots_ui.connector_watches.now_ms.is_some());
 }
 
 fn read_watches(app: &AppHarness, bot_id: &str) {
@@ -1182,6 +1182,12 @@ fn a_chat_with_less_access_watches_only_the_connectors_it_still_has() {
         let revision = store.get_chat_policy(&chat).expect("chat policy").revision;
         service.update_chat_access(DESKTOP_AUDIENCE_ID, BOT_MAIL, &chat, &revision, &access).expect("less access");
     };
+    // A connector that isn't up can't be chosen. One that was too slow is asked again after 30 s.
+    let offered = |_: &AppHarness| {
+        let catalog = service.capability_catalog(DESKTOP_AUDIENCE_ID, Some(BOT_MAIL)).expect("the catalog");
+        catalog.connections.iter().any(|option| option.label == "Fixture" && option.available)
+    };
+    assert!(app.try_wait_until(45_000, &offered), "the connector is offered");
     let mounted = mount_real_connector_host(&app, false, "work@example.test");
     let handlers = Arc::clone(&app.state().services.bots.handlers);
     let discover = || {

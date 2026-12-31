@@ -189,3 +189,30 @@ async fn a_frame_whose_read_waits_behind_a_reset_still_gets_its_own_active_trans
     assert_eq!(notes(&conv.context(None).unwrap().entries), vec![120, 121]);
     harness.close().await.unwrap();
 }
+
+/// rust-only: a reader learns that the frame of what the conversation did last is still on its way
+#[tokio::test]
+async fn a_watch_is_behind_until_its_listener_has_dealt_with_the_newest_frame() {
+    let (harness, conv) = open_conversation();
+    append_notes(&conv, 0, 1);
+    let watch = watch_active_conversation(conv.clone()).await.unwrap();
+    let let_go = Arc::new(Notify::new());
+    let held = Arc::clone(&let_go);
+    watch.start(move |_| {
+        let held = Arc::clone(&held);
+        async move { held.notified().await }
+    });
+    assert!(!watch.is_behind(), "nothing happened since the first frame");
+    append_notes(&conv, 1, 1);
+    assert!(watch.is_behind());
+    while watch.value().entries.len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert!(watch.is_behind(), "the listener still works on it");
+    let_go.notify_one();
+    while watch.is_behind() {
+        tokio::task::yield_now().await;
+    }
+    watch.stop().await;
+    harness.close().await.unwrap();
+}

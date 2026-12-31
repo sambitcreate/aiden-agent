@@ -850,3 +850,49 @@ async fn a_host_without_botactivityv1_refuses_whenbusy_instead_of_guessing() {
     service.close().await;
     ungated.close().await;
 }
+
+fn state_and_entries(session: &Value) -> (String, usize) {
+    let state = session.get("state").and_then(Value::as_str).unwrap_or_default().to_owned();
+    (state, session.get("entries").and_then(Value::as_array).map_or(0, Vec::len))
+}
+
+/// rust-only: a turn that ended before its last frame is here still reads as running, so no phone shows a
+/// Bot that is done without its answer. In main the frame and the state change in the same tick
+/// (aiden-remote-bot-session.ts:2130-2137).
+#[tokio::test]
+async fn a_turn_whose_last_entries_are_on_their_way_still_reads_as_running() {
+    let driven = TestConversation::from_entries(vec![user(1, "Plan dinners")]);
+    let fake = fake_runtime(BotSessionState::Running { submission_id: "sub_1".to_owned() });
+    let service = running_on(driven.clone(), &fake, |options| options);
+    let _ = service.session(BOT_ID, activity_options()).await.unwrap();
+
+    fake.set_state(BotSessionState::Idle);
+    driven.emit_view(vec![user(1, "Plan dinners")], docs(&[("pi.live", sjson!({ "run": { "inputs": [1] } }))])).await;
+    driven.go_on();
+    let session = service.session(BOT_ID, activity_options()).await.unwrap();
+    assert_eq!(state_and_entries(&session), ("running".to_owned(), 1), "{session:?}");
+
+    driven.emit_view(vec![user(1, "Plan dinners"), assistant(2, "Here is a start.")], HashMap::new()).await;
+    let session = service.session(BOT_ID, activity_options()).await.unwrap();
+    assert_eq!(state_and_entries(&session), ("idle".to_owned(), 2), "{session:?}");
+    service.close().await;
+}
+
+/// rust-only: a phone that asks while the newest frame is on its way gets that frame
+#[tokio::test]
+async fn a_phones_reading_waits_for_the_newest_frame() {
+    let driven = TestConversation::from_entries(vec![user(1, "Plan dinners")]);
+    let fake = fake_runtime(BotSessionState::Idle);
+    let service = running_on(driven.clone(), &fake, |options| options);
+    let _ = service.session(BOT_ID, activity_options()).await.unwrap();
+
+    driven.go_on();
+    let late = async {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        driven.emit_view(vec![user(1, "Plan dinners"), assistant(2, "Here is a start.")], HashMap::new()).await;
+    };
+    let (session, ()) = tokio::join!(service.session(BOT_ID, activity_options()), late);
+    let session = session.unwrap();
+    assert_eq!(state_and_entries(&session), ("idle".to_owned(), 2), "{session:?}");
+    service.close().await;
+}
