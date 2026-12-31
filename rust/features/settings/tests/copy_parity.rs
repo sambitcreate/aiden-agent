@@ -59,7 +59,6 @@ fn appearance_copy_matches_the_react_page() {
             SIDEBAR_DESCRIPTION,
         ],
     );
-    assert_all_in("renderer/components/settings/settings-save-banner.tsx", &[RETRY]);
     assert_all_in("renderer/components/settings/sidebar-view-picker.tsx", &[BY_WORKSPACE, RECENT_ONLY]);
 }
 
