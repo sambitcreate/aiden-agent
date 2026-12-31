@@ -105,7 +105,7 @@ test("sweeping keeps referenced, recent and protected images and removes the res
   const old = new Date(Date.now() - 2 * DAY);
   await fs.utimes(staging, old, old);
 
-  const result = await images.sweep(new Set([kept]), {
+  const result = await images.sweep(async () => new Set([kept]), {
     graceMs: DAY,
     isProtected: (sha) => sha === guarded,
   });
@@ -353,7 +353,9 @@ test("storing bytes that are already on disk renews them, so a sweep keeps them"
   const sha = await images.put(PNG_BYTES);
   await ageImageFiles(directory, 2 * DAY);
   await images.put(PNG_BYTES);
-  const { removed, deferred, nextDueInMs } = await images.sweep(new Set(), { graceMs: DAY });
+  const { removed, deferred, nextDueInMs } = await images.sweep(async () => new Set(), {
+    graceMs: DAY,
+  });
   assert.deepEqual({ removed, deferred }, { removed: 0, deferred: 1 });
   assert.ok(nextDueInMs! > DAY - 60_000 && nextDueInMs! <= DAY, "due again about a day from now");
   assert.deepEqual(await imageFiles(directory), [sha]);
@@ -425,7 +427,7 @@ test("a put after a failed sync syncs the existing file again before it succeeds
 
   // A swept image written again starts over: its new file is synced again
   // after another failed sync, not trusted from before.
-  await images.sweep(new Set(), { graceMs: 0 });
+  await images.sweep(async () => new Set(), { graceMs: 0 });
   assert.deepEqual(await imageFiles(directory), []);
   failShard = true;
   await assert.rejects(images.put(PNG_BYTES), /I\/O error/);
@@ -989,4 +991,140 @@ test("sweep handles many text-only chats across cold and warm passes accurately"
   await ageImageFiles(directory, 2 * DAY);
   assert.deepEqual(await sweeper.sweepUnusedImages(), { removed: 5 });
   assert.deepEqual(await imageFiles(directory), [kept]);
+});
+
+test("sweepUnusedImages fails closed when a chat file from readdir becomes a directory or symlink before lstat", async (t) => {
+  const directory = await tempDir(t);
+  const writer = createChatStore(async () => directory);
+  const chatA = await writer.create({});
+  const chatB = await writer.create({});
+  const imgABytes = Buffer.from("concurrent-dir-img");
+  const imgBBytes = Buffer.from("concurrent-symlink-img");
+  const orphanBytes = Buffer.from("concurrent-orphan-img");
+
+  await writer.appendMessage(chatA.id, {
+    role: "user",
+    content: "Chat A",
+    attachments: [image("a", imgABytes.toString("base64"))],
+  });
+  await writer.appendMessage(chatB.id, {
+    role: "user",
+    content: "Chat B",
+    attachments: [image("b", imgBBytes.toString("base64"))],
+  });
+  const rawImages = createChatImageStore(async () => directory);
+  const imgA = imageSha256(imgABytes);
+  const imgB = imageSha256(imgBBytes);
+  const orphan = await rawImages.put(orphanBytes);
+  await ageImageFiles(directory, 2 * DAY);
+
+  const chatAPath = path.join(directory, `${chatA.id}.json`);
+  const chatBPath = path.join(directory, `${chatB.id}.json`);
+  const chatAContent = await fs.readFile(chatAPath, "utf-8");
+  const chatBContent = await fs.readFile(chatBPath, "utf-8");
+  const marker = path.join(directory, CHAT_IMAGES_DIRECTORY, ".sweep-needed");
+
+  // 1. Concurrent replacement with a directory before lstat must fail closed without removing anything.
+  let replaceChatAWithDir = true;
+  const dirRaceStore = createChatStore(async () => directory, undefined, {
+    lstatChatFile: async (target) => {
+      if (replaceChatAWithDir && target === chatAPath) {
+        replaceChatAWithDir = false;
+        await fs.rm(chatAPath);
+        await fs.mkdir(chatAPath);
+      }
+      return fs.lstat(target, { bigint: true });
+    },
+  });
+  await fs.writeFile(marker, "mark-dir-race");
+  const dirRaceResult = await dirRaceStore.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(dirRaceResult, { removed: 0, incomplete: true });
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [imgA, imgB, orphan].sort());
+
+  // Restore Chat A as a regular file and warm the cache on a fresh store.
+  await fs.rm(chatAPath, { recursive: true });
+  await fs.writeFile(chatAPath, chatAContent);
+
+  let replaceChatBWithSymlink = false;
+  const symlinkTarget = path.join(directory, "..", `symlink-target-${randomUUID()}.json`);
+  await fs.writeFile(symlinkTarget, JSON.stringify({ id: "external", messages: [] }));
+  t.after(async () => {
+    await fs.rm(symlinkTarget, { force: true }).catch(() => undefined);
+  });
+  const symlinkRaceStore = createChatStore(async () => directory, undefined, {
+    lstatChatFile: async (target) => {
+      if (replaceChatBWithSymlink && target === chatBPath) {
+        replaceChatBWithSymlink = false;
+        await fs.rm(chatBPath);
+        await fs.symlink(symlinkTarget, chatBPath);
+      }
+      return fs.lstat(target, { bigint: true });
+    },
+  });
+
+  // Cold sweep warms referencedImageHashCache and cleans the initial orphan.
+  assert.deepEqual(await symlinkRaceStore.sweepUnusedImages(), { removed: 1 });
+  assert.deepEqual(await imageFiles(directory), [imgA, imgB].sort());
+
+  // 2. Concurrent replacement of a cached chat file with a symlink before lstat must fail closed
+  //    and invalidate its cached entry.
+  const orphan2 = await rawImages.put(Buffer.from("concurrent-orphan-2"));
+  await ageImageFiles(directory, 2 * DAY);
+  await fs.writeFile(marker, "mark-symlink-race");
+  replaceChatBWithSymlink = true;
+  const symlinkRaceResult = await symlinkRaceStore.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(symlinkRaceResult, { removed: 0, incomplete: true });
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [imgA, imgB, orphan2].sort());
+
+  // Restore Chat B without its image reference: next sweep must re-read Chat B (not stale cache),
+  // remove both orphan2 and imgB, keep imgA, and clear .sweep-needed.
+  await fs.rm(chatBPath);
+  await fs.writeFile(chatBPath, JSON.stringify({ id: chatB.id, messages: [] }));
+  assert.equal(chatBContent.includes(imgB), true);
+  const recoveryResult = await symlinkRaceStore.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(recoveryResult, { removed: 2 });
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  assert.deepEqual(await imageFiles(directory), [imgA]);
+});
+
+test("sweepUnusedImages defers recent referenced images without scanning chats and clears the marker once past grace", async (t) => {
+  const directory = await tempDir(t);
+  const { chatId } = await chatWithImage(directory);
+  const kept = imageSha256(PNG_BYTES);
+  const marker = path.join(directory, CHAT_IMAGES_DIRECTORY, ".sweep-needed");
+  await fs.writeFile(marker, "mark-recent-referenced");
+
+  let chatStats = 0;
+  const sweeper = createChatStore(async () => directory, undefined, {
+    lstatChatFile: async (target) => {
+      chatStats += 1;
+      return fs.lstat(target, { bigint: true });
+    },
+  });
+
+  // While the referenced image is inside grace, chats are not scanned and the marker stays
+  // with nextDueInMs scheduled for when the image leaves grace.
+  const first = await sweeper.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.equal(chatStats, 0);
+  assert.equal(first.removed, 0);
+  assert.equal(first.incomplete, undefined);
+  assert.ok(first.nextDueInMs! > DAY - 60_000 && first.nextDueInMs! <= DAY);
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [kept]);
+
+  // Once the image is past grace, one follow-up sweep scans chats, sees it is still referenced,
+  // deletes nothing, and clears .sweep-needed so subsequent sweeps do no work.
+  await ageImageFiles(directory, 2 * DAY);
+  const second = await sweeper.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(second, { removed: 0 });
+  assert.ok(chatStats > 0);
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  assert.deepEqual(await imageFiles(directory), [kept]);
+  assert.ok(await sweeper.get(chatId));
+
+  const statsAfterClear = chatStats;
+  assert.deepEqual(await sweeper.sweepUnusedImages({ onlyWhenNeeded: true }), { removed: 0 });
+  assert.equal(chatStats, statsAfterClear);
 });

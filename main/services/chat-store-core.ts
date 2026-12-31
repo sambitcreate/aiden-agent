@@ -117,6 +117,8 @@ async function syncPath(target: string): Promise<void> {
 
 export interface ChatStoreDurability {
   readFile?: (target: string) => Promise<string>;
+  /** Test seam: stat a chat file during referenced-image scans. */
+  lstatChatFile?: (target: string) => Promise<import("node:fs").BigIntStats>;
   syncDirectory?: (target: string) => Promise<void>;
   syncFile?: (target: string) => Promise<void>;
   /** Told once per unreadable payload that was moved aside with its bytes intact. */
@@ -312,6 +314,8 @@ export function createChatStore(
   const syncDirectory = durability.syncDirectory ?? syncPath;
   const syncFile = durability.syncFile ?? syncPath;
   const readFile = durability.readFile ?? ((target: string) => fs.readFile(target, "utf-8"));
+  const lstatChatFile =
+    durability.lstatChatFile ?? ((target: string) => fs.lstat(target, { bigint: true }));
   const images =
     durability.images ??
     createChatImageStore(resolveChatsDir, {
@@ -1603,7 +1607,7 @@ export function createChatStore(
         liveFiles.add(file);
         let stat: import("node:fs").BigIntStats;
         try {
-          stat = await fs.lstat(file, { bigint: true });
+          stat = await lstatChatFile(file);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") {
             referencedImageHashCache.delete(file);
@@ -1613,7 +1617,11 @@ export function createChatStore(
           failed = true;
           return;
         }
-        if (!stat.isFile()) return;
+        if (!stat.isFile()) {
+          referencedImageHashCache.delete(file);
+          failed = true;
+          return;
+        }
         const stamp = `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
         const cached = referencedImageHashCache.get(file);
         if (cached && cached.stamp === stamp) {
@@ -1698,7 +1706,9 @@ export function createChatStore(
     for (const [sha256, at] of imageReferencedAt) {
       if (startedAt - at >= imageSweepGraceMs) imageReferencedAt.delete(sha256);
     }
-    // Keep the marker while unused files wait out their grace, or when a
+    // Keep the marker while potentially unused files wait out their grace
+    // (including recent or protected images skipped before scanning chats,
+    // which clear on the follow-up sweep once they leave grace), or when a
     // delete marked it again during this sweep.
     if (mark !== undefined && result.deferred === 0) {
       const current = await fs.readFile(marker, "utf-8").catch(() => undefined);

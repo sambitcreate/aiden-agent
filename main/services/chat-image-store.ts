@@ -209,14 +209,19 @@ export function createChatImageStore(
     },
 
     /**
-     * Remove image files no chat refers to. `referenced` may be a set from a
-     * scan of every chat that started before this call, or a lazy loader that
-     * is called only when at least one image file is past its grace window and
-     * unprotected; files written since are kept by the grace window and
-     * `isProtected`.
+     * Remove image files no chat refers to. `referenced` is called lazily only
+     * when at least one image file is past its grace window and unprotected;
+     * files written since are kept by the grace window and `isProtected`.
+     *
+     * When no image file is past grace and unprotected, `referenced` is skipped
+     * so chat transcripts are not read; any young or protected image files are
+     * conservatively reported as `deferred` (with `nextDueInMs`) because we did
+     * not check whether a chat still references them, so callers keep their
+     * cleanup marker until those images leave the grace window and one
+     * follow-up sweep can confirm or remove them.
      */
     async sweep(
-      referenced: ReadonlySet<string> | (() => Promise<ReadonlySet<string> | undefined>),
+      referenced: () => Promise<ReadonlySet<string> | undefined>,
       options: ChatImageSweepOptions,
     ): Promise<{ removed: number; deferred: number; nextDueInMs?: number; incomplete?: true }> {
       const now = options.now ?? Date.now;
@@ -229,8 +234,8 @@ export function createChatImageStore(
         throw error;
       }
       let removed = 0;
-      // Unused images kept for now because they are recent or protected, and
-      // how soon the first of them may be removable.
+      // Potentially unused files kept for now because they are recent or
+      // protected, and how soon the first of them may be removable.
       let deferred = 0;
       let nextDueInMs: number | undefined;
       const defer = (inMs: number) => {
@@ -264,54 +269,6 @@ export function createChatImageStore(
         if (image) removed += 1;
       };
 
-      if (typeof referenced !== "function") {
-        const changedDirs = new Set<string>();
-        for (const shard of validShards) {
-          const directory = path.join(images, shard);
-          let entries: import("node:fs").Dirent[];
-          try {
-            entries = await fs.readdir(directory, { withFileTypes: true });
-          } catch {
-            continue;
-          }
-          for (const entry of entries) {
-            if (!entry.isFile()) continue;
-            const name = entry.name;
-            const image = SHA256_HEX.test(name) && name.startsWith(shard);
-            if (!image && !STAGING.test(name)) continue;
-            if (image && referenced.has(name)) continue;
-            if (image && options.isProtected?.(name)) {
-              defer(options.graceMs);
-              continue;
-            }
-            const target = path.join(directory, name);
-            let stat: import("node:fs").Stats;
-            try {
-              stat = await fs.lstat(target);
-            } catch {
-              continue;
-            }
-            // Re-check right before removing: a write may have started using it.
-            const age = now() - stat.mtimeMs;
-            if (
-              age < options.graceMs ||
-              (image && (putsInFlight.has(name) || options.isProtected?.(name)))
-            ) {
-              // A young staging file is kept too, and still needs a later pass.
-              defer(age < options.graceMs ? options.graceMs - age : options.graceMs);
-              continue;
-            }
-            await removeEntry(directory, name, target, image, changedDirs);
-          }
-        }
-        for (const directory of changedDirs) {
-          await syncDirectory(directory).catch(() => undefined);
-        }
-        return nextDueInMs === undefined
-          ? { removed, deferred }
-          : { removed, deferred, nextDueInMs };
-      }
-
       // Inspect image shards first so we never read chat transcripts when zero
       // image files are eligible for deletion yet.
       type Candidate = { directory: string; name: string; target: string };
@@ -343,6 +300,7 @@ export function createChatImageStore(
           } catch {
             continue;
           }
+          if (!stat.isFile()) continue;
           const age = now() - stat.mtimeMs;
           if (age < options.graceMs) {
             const dueInMs = options.graceMs - age;
@@ -359,29 +317,19 @@ export function createChatImageStore(
         }
       });
 
-      const changedDirs = new Set<string>();
-      if (oldImages.length === 0) {
-        for (const entry of oldStaging) {
-          await removeEntry(entry.directory, entry.name, entry.target, false, changedDirs);
-        }
-        for (const directory of changedDirs) {
-          await syncDirectory(directory).catch(() => undefined);
-        }
-        for (const entry of deferredImages) defer(entry.dueInMs);
-        return nextDueInMs === undefined
-          ? { removed: 0, deferred }
-          : { removed: 0, deferred, nextDueInMs };
-      }
-
-      const resolved = await referenced();
-      if (!resolved) {
+      const resolved = oldImages.length === 0 ? undefined : await referenced();
+      if (oldImages.length > 0 && !resolved) {
         return { removed: 0, deferred: 0, incomplete: true };
       }
 
+      // Without a chat scan (`resolved === undefined`), young/protected images
+      // are conservatively deferred because we did not check whether they are
+      // still referenced; with a scan, referenced ones are excluded.
       for (const entry of deferredImages) {
-        if (!resolved.has(entry.name)) defer(entry.dueInMs);
+        if (!resolved?.has(entry.name)) defer(entry.dueInMs);
       }
 
+      const changedDirs = new Set<string>();
       for (const entry of oldStaging) {
         let stat: import("node:fs").Stats;
         try {
@@ -389,6 +337,7 @@ export function createChatImageStore(
         } catch {
           continue;
         }
+        if (!stat.isFile()) continue;
         const age = now() - stat.mtimeMs;
         if (age < options.graceMs) {
           defer(options.graceMs - age);
@@ -398,7 +347,7 @@ export function createChatImageStore(
       }
 
       for (const entry of oldImages) {
-        if (resolved.has(entry.name)) continue;
+        if (resolved!.has(entry.name)) continue;
         if (options.isProtected?.(entry.name)) {
           defer(options.graceMs);
           continue;
@@ -409,6 +358,7 @@ export function createChatImageStore(
         } catch {
           continue;
         }
+        if (!stat.isFile()) continue;
         // Re-check right before removing: a write may have started using it
         // while the chat scan was running.
         const age = now() - stat.mtimeMs;
