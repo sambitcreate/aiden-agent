@@ -3,7 +3,10 @@
 use aiden_desktop::providers::services::install_memory_keyring_for_test;
 use aiden_e2e::{AppHarness, E2E_PROFILE_NAME, Options};
 use aiden_feature_approvals::{Decision, PendingApproval, ReplyState};
+use aiden_feature_onboarding::Step;
+use aiden_feature_onboarding::machine::heading_key;
 use aiden_feature_onboarding::view::NAME_KEY;
+use aiden_feature_providers::dialogs::{EDITOR_NAME, EDITOR_URL};
 
 /// ts: onboarding applies live theme on Step 1, organizes 4 provider groups on Step 2, and validates custom setup
 /// rust-only: a case main had until v0.75.0, "onboarding groups connection methods and validates custom setup"
@@ -12,6 +15,10 @@ fn onboarding_groups_connection_methods_and_validates_custom_setup() {
     install_memory_keyring_for_test();
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    // The first step opens on its title, as every step does.
+    app.wait_until("focus on the title", |a| {
+        a.h.focused().is_some_and(|key| key.ends_with(&heading_key(Step::Profile)))
+    });
     app.fill(NAME_KEY, E2E_PROFILE_NAME);
     app.click_starting("button", "Continue");
     app.wait_until("Connect your AI heading", |a| a.role("heading", "Connect your AI").is_some());
@@ -37,6 +44,18 @@ fn onboarding_groups_connection_methods_and_validates_custom_setup() {
     app.click_button("Cancel");
     app.wait_until("dialog closed", |a| a.role("dialog", custom_dialog).is_none());
     assert!(app.role("heading", "Connect your AI").is_some(), "returned to Connect your AI");
+
+    // Saving a working endpoint goes on to the last step by itself (`completeProviderStep`).
+    app.click_key("onboarding-choice-custom");
+    app.wait_until("Configure Custom Provider dialog", |a| a.role("dialog", custom_dialog).is_some());
+    app.fill(EDITOR_NAME, "My endpoint");
+    app.fill(EDITOR_URL, &app.provider.base_url());
+    app.click_button("Discover models");
+    app.wait_until("the models", |a| a.role("status", "1 model found. Save to use them.").is_some());
+    app.click_button("Save");
+    app.wait_until("the last step", |a| {
+        a.role("dialog", custom_dialog).is_none() && a.button("Start using Aiden").is_some()
+    });
 }
 
 /// ts: skipping provider setup configures starter approvals, persists Get started dismissal, and leaves a route to Providers

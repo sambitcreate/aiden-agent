@@ -253,19 +253,13 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 ## Settings and first start
 
-- "Other Custom Provider" in the first start needs Continue after Save. `features/onboarding/src/machine.rs`
-- The first start puts the keyboard in the name field, not on the heading. `D/hosts/onboarding.rs`
 - Storage counts copies of some chat stores as "Other". `crates/aiden-storage-usage/src/inventory.rs`
 - The export of diagnostics does not warn that memory dumps can hold prompts, and there is no export with dumps. `features/settings/src`
-- With a damaged `settings.json`, Notifications shows previews as on while banners show only phrases. `features/settings/src/notifications.rs`
 - Skills: a description that Electron refuses is accepted here, and one odd way to close a list is refused. `crates/aiden-skills/src/discovery.rs`
-- The remove button of the last web search destination gives no reason. `features/settings/src`
 - The setup page of a Mac app connector names neither the version needed nor the Homebrew command. `features/settings/src/mcp/mac_app_setup.rs`
 - A shared fact can leave Settings, Memory until a chat recalls it when two workspaces are joined. `crates/aiden-memory/src/writer.rs`
 - Many lists treat a click on the chosen option as a change; the memory label of Workspace settings has no icon. `features/providers`, `features/models`, `features/onboarding`
 - An info hint opens by itself when a dialog gives the focus back. `crates/aiden-ui/src/components/overlay.rs`
-- The hook's digest hint can lie under the text below it. `features/settings/src/hooks/detail.rs`
-- The folder path in Workspace settings wraps instead of being cut. `features/settings/src/workspace_settings.rs`
 - Time fields of routines show 22:00, not 10:00 PM. `features/bots-pages/src/routines/editor.rs`
 
 ## Look
@@ -275,7 +269,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Some numbers have no equal digit width: context meter, model details, Review's line numbers. `features/composer`, `features/models`
 - Longer texts break greedily; Electron evens out the lines. `crates/aiden-ui`
 - Some small labels are slightly bolder; "Done" and "Out of date" badges are stretched; the return arrow of a shortcut is smaller. `features`
-- The side panel button keeps its "open" icon while the panel is open. `crates/aiden-shell/src/top_bar.rs`
 - A menu option for a provider without a logo shows no letter. `crates/aiden-ui/src/components/overlay.rs`
 - A refused undo has the small shared buttons; the shared Bot card has round instead of squircle corners. `features/transcript/src/turn_checkpoint.rs`, `features/bots/src/shared_cards.rs`
 - The dictation pill shows all words in one colour, does not rise in, and draws its wave from one level. `features/voice/src/pill.rs`

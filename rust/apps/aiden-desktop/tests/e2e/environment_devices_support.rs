@@ -1288,7 +1288,7 @@ fn handle_fake_hub_connection(mut stream: TcpStream, shared: &Arc<FakeHubShared>
             || raw_path == "/vendor/serve-emu/api/logcat")
     {
         let refuse = &shared.refuse_logs;
-        if refuse.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+        if refuse.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
             drop(
                 stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
             );

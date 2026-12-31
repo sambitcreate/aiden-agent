@@ -449,6 +449,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     // `settings:get` / `settings:set`.
     /// The saved settings; `None` while they load.
     fn app_settings(&self) -> Option<&AppSettings>;
+    /// Whether banners show message text (`areNotificationPreviewsEnabled`): on unless it was turned
+    /// off. The app also counts a damaged settings file as off, as its banners do.
+    fn notification_previews(&self) -> bool {
+        self.app_settings().and_then(|s| s.extra.get("notificationPreviews")).and_then(|v| v.as_bool()) != Some(false)
+    }
     /// `settings:set`: saves a patch (validated by the service); the error is its message.
     fn save_settings(&mut self, patch: &Value) -> Result<(), String>;
 
