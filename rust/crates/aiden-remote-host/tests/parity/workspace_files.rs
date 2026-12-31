@@ -17,7 +17,8 @@ use aiden_remote_host::workspace_files::{
     WorkspaceFileError, WorkspaceFileErrorCode, WorkspaceFileIndex, WorkspaceFileIndexOptions, WorkspaceFileKind,
     WorkspaceFileReadHooks, WorkspaceFileWriteHooks, WorkspaceFileWriteOptions, WorkspaceFileWriteTarget,
     has_workspace_git_segment, list_workspace_directory, list_workspace_files, list_workspace_files_with,
-    read_workspace_file, read_workspace_file_observed, write_workspace_file_installing,
+    read_workspace_file, read_workspace_file_observed, resolve_workspace_file_for_reveal,
+    write_workspace_file_installing,
 };
 use aiden_tools::coding::is_protected_agent_config_path;
 use aiden_worktrees::file_io::capture_managed_worktree_root_identity;
@@ -809,4 +810,24 @@ fn identity_bound_writes_fail_closed_across_target_ancestor_hardlink_and_symlink
     assert_eq!(error.code, WorkspaceFileErrorCode::TargetDenied);
     untouched();
     assert_eq!(text(&root.join("target.json")), "{\"ok\":2}\n");
+}
+
+/// ts: resolveWorkspaceFileForReveal confines paths to regular files inside the workspace root
+#[test]
+fn a_file_to_show_in_its_folder_is_a_regular_file_inside_the_workspace() {
+    let (_dir, root) = workspace();
+    let (_other, outside) = workspace();
+    write(&root, "src/index.ts", "export {};\n");
+    write(&outside, "secret.txt", "secret\n");
+    let secret = outside.join("secret.txt");
+    symlink(&secret, root.join("escape.txt")).expect("a link");
+
+    let shown = resolve_workspace_file_for_reveal(&root, "src/index.ts").expect("a file inside");
+    assert_eq!(shown, fs::canonicalize(root.join("src/index.ts")).expect("its real path"));
+    let refused = |path: &str| resolve_workspace_file_for_reveal(&root, path).expect_err(path).to_string();
+    assert!(refused("../secret.txt").contains("outside the workspace"));
+    assert!(refused(&secret.to_string_lossy()).contains("inside the workspace"));
+    assert!(refused("escape.txt").contains("outside the workspace"));
+    assert!(refused("src").contains("is not a file"));
+    refused("missing.ts");
 }

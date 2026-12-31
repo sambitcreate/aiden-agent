@@ -255,6 +255,8 @@ pub struct TranscriptUi {
     /// Per-HTML-artifact error callout (`media_id -> (kind, message)`), e.g. previous-version
     /// load fallback or export failure.
     pub visual_html_errors: BTreeMap<String, (String, String)>,
+    /// The open "Actions for …" menu of an activity row that names a file.
+    pub file_menu: aiden_ui::components::file_actions::FileMenuUi,
     /// Native visual id whose caption "Actions for <title>" menu is open.
     pub visual_menu_open: Option<String>,
     /// The lit row of that menu.
@@ -429,6 +431,7 @@ impl Default for TranscriptUi {
             html_frames: crate::html_frame::HtmlFrames::default(),
             mcp_apps: crate::mcp_app_frame::McpAppFrames::default(),
             visual_html_errors: BTreeMap::new(),
+            file_menu: aiden_ui::components::file_actions::FileMenuUi::default(),
             visual_menu_open: None,
             visual_menu_highlighted: None,
             visual_keep_status: BTreeMap::new(),
@@ -603,6 +606,7 @@ impl TranscriptUi {
     ) -> crate::sticky::StickyCollapseOutcome {
         let outcome = self.sticky_sections.entry(key.to_owned()).or_default().sync_open(open, geom);
         if !open {
+            self.file_menu.close_under(&format!("{key}-file-"));
             self.sticky_lives.borrow_mut().remove(key);
         }
         if outcome.restore_scroll

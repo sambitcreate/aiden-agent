@@ -10,6 +10,7 @@ pub mod controls;
 pub mod data;
 pub mod date_time;
 pub mod field;
+pub mod file_actions;
 pub mod floating_player;
 pub mod marks;
 pub mod notice_card;

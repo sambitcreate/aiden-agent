@@ -452,6 +452,21 @@ pub fn resolve_existing_path(root: &Path, supplied_path: &str) -> Result<Resolve
     Ok(ResolvedPath { root: real_root, full_path: full, relative_path: portable })
 }
 
+/// `resolveWorkspaceFileForReveal`: the real path of a file to show in its folder. Only a regular
+/// file inside the workspace: no folder, and no link or `..` that leads out.
+pub fn resolve_workspace_file_for_reveal(root: &Path, supplied_path: &str) -> Result<PathBuf, WorkspaceFileError> {
+    let ResolvedPath { full_path, relative_path, .. } = resolve_existing_path(root, supplied_path)?;
+    let metadata = std::fs::metadata(&full_path)
+        .map_err(|error| io_error(&format!("Path \"{supplied_path}\" cannot be read"), error))?;
+    if !metadata.is_file() {
+        return Err(WorkspaceFileError::new(
+            WorkspaceFileErrorCode::IoError,
+            format!("{relative_path} is not a file."),
+        ));
+    }
+    Ok(full_path)
+}
+
 /// One `readdir` entry (`withFileTypes`).
 #[derive(Debug, Clone)]
 struct DirectoryChild {

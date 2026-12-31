@@ -9,6 +9,10 @@ use crate::pal::Pal;
 pub const RING_WIDTH: f32 = 2.0;
 /// The default ring offset.
 pub const RING_OFFSET: f32 = 2.0;
+/// How far the ring reaches past its control. A box that scrolls or clips cuts off what lies past
+/// its edge, so a strip or list whose controls can sit at its edge keeps this much padding there,
+/// with the same negative margin so nothing moves.
+pub const RING_REACH: f32 = RING_WIDTH + RING_OFFSET;
 
 /// Focus treatments on `El`.
 pub trait FocusExt: Sized {

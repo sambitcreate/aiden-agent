@@ -246,6 +246,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The coloured preview of a file whose text changes underneath can stay old until the next frame; the same path in two workspaces keeps the preview and Review's comments. `D/environment_ui/files/preview.rs`, `D/git_review_diff/mod.rs`
 - A long Markdown file in Files is drawn as one piece (not measured). `D/environment_ui/files/markdown_preview.rs`
 - Terminal: its saved history is not written again after another program emptied the file, and on a very busy Mac a terminal ends at an update. `crates/aiden-terminal/src/history.rs`
+- Terminal: with many or long tab names the row of tabs does not scroll sideways; the last tabs run under the buttons. `features/terminal/src/view.rs`
 - A saved page: changes made just before switching to another workspace's chat are not on disk after a restart. `features/transcript/src/artifacts_panel.rs`
 - An older version of a saved page does not read its sources again until Refresh. `features/transcript/src/artifacts_panel.rs`
 - A saved page's Refresh does not turn, a result stands as a line instead of a toast, and a workspace file of more than 20,000 lines is refused (Electron: 50,000). `features/transcript/src/artifacts_panel/view.rs`, `crates/aiden-artifacts/src/file_policy.rs`
