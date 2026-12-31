@@ -170,7 +170,7 @@ fn theme_tiles_select_a_preset_for_both_schemes_persist_it_and_reflow_to_the_con
     assert_eq!(icons_inside(&app, &format!("{MODE_GROUP_KEY}-system")), 0, "the mode glyphs hide");
 }
 
-/// ts: all Settings pages fit narrow and wide windows; Telegram toggles stay on the right
+/// rust-only: a case main had until v0.75.0, "all Settings pages fit narrow and wide windows; Telegram toggles stay on the right"
 ///
 /// The Telegram half is 8.2 (Bots); every ported page is exercised at all three widths.
 #[test]
@@ -1118,7 +1118,7 @@ fn a_merged_settings_page_switches_tabs_in_place_and_back_to_app_leaves_in_one_s
     app.wait_until("Settings closed in one step", |a| a.role("navigation", "Settings").is_none());
 }
 
-/// ts: settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals
+/// ts: settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Bots
 #[test]
 fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bot_messaging_on_approvals() {
     let mut app = launched();

@@ -1122,7 +1122,7 @@ async fn without_a_way_to_tell_bots_a_bots_ending_stays_owed() {
     assert_eq!(links.get("b1").unwrap().owed.unwrap().run_id, "run-b1");
 }
 
-/// rust-only: v0.75.0 "a schema-bound child chat that submits its result during a wake-up turn delivers the JSON result once to lead chat and Bot"
+/// ts: a schema-bound child chat that submits its result during a wake-up turn delivers the JSON result once to lead chat and Bot
 #[tokio::test]
 async fn a_result_submitted_in_a_woken_turn_is_delivered_once_with_that_turns_end() {
     let done = |lead: &str, chat: &str, run: &str| ChildChatRunEnded {

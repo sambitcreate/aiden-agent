@@ -10,8 +10,8 @@
       "rust/crates/aiden-secrets/tests/parity/legacy_pi_credential_migration_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "25629083741588322b51234851d51f474e18bf57584c3d9088655cc530b88127"
+      "commit": "c99113fb02",
+      "sha256": "25b82ca5d385b7375bb75126c8cc580dd1d8851f444f485e6b1176792e9694d1"
     },
     "reason": "All behaviour cases ported; the one source-grep case has no Rust equivalent.",
     "excludedCases": [
@@ -20,6 +20,12 @@
         "reason": "Greps the Electron sources for their migration call sites; the Rust store has one migration entry point by construction.",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "migration gate latches once complete, skips listProviders when omitted, and resets cleanly",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
       }
     ]
   },
@@ -35,10 +41,22 @@
       "rust/crates/aiden-providers/tests/parity/pi_credential_store_oauth.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "695b04339080d659082a07ae239555b11ccbe6404bcd29220f7eb3e217838b15"
+      "commit": "c99113fb02",
+      "sha256": "6c91b1c6257299ed186d3b3c0488c9b14e0e850f526940f4d4ba87af58095e97"
     },
-    "reason": "Every case ported. The two Models.getAuth cases run aiden_providers::pi_auth (PiModelsRegistry::get_auth: Pi resolveProviderAuth / refreshStoredOAuthCredential, the refresh finishing and persisting after the caller aborts) over EncryptedPiCredentials, the adapter the desktop's pi.dev catalog refresh now uses (OAuth rotation under the store lock via refresh_stored_oauth_credential). The Bot lease is the same test stand-in the aiden-internal-slot case uses (BotRuntimeInventoryLeaseRegistry is Bots, v0.5); the asserted behaviour is the store's grantChanged fence. A turn reaches get_auth once v0.2 OAuth sign-in registers Pi OAuth providers (desktop pi_registry has oauth: None today)."
+    "reason": "Every case ported. The two Models.getAuth cases run aiden_providers::pi_auth (PiModelsRegistry::get_auth: Pi resolveProviderAuth / refreshStoredOAuthCredential, the refresh finishing and persisting after the caller aborts) over EncryptedPiCredentials, the adapter the desktop's pi.dev catalog refresh now uses (OAuth rotation under the store lock via refresh_stored_oauth_credential). The Bot lease is the same test stand-in the aiden-internal-slot case uses (BotRuntimeInventoryLeaseRegistry is Bots, v0.5); the asserted behaviour is the store's grantChanged fence. A turn reaches get_auth once v0.2 OAuth sign-in registers Pi OAuth providers (desktop pi_registry has oauth: None today).",
+    "excludedCases": [
+      {
+        "title": "read('azure') and list() avoid duplicate reads when legacy azure-openai-responses is absent",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "stat-stamped decrypt cache reuses decrypted entries, isolates mutations, and invalidates on writes or clearCache",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/pi-credential-store.test.ts",
@@ -51,8 +69,8 @@
       "rust/crates/aiden-secrets/tests/parity/pi_credential_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "332e30ef7def623cc8df6fc32d185c8c73486781267167722521184e0c1c45fe"
+      "commit": "c99113fb02",
+      "sha256": "4cd9e43f13756178acbab44064432ff390c85d3b4aefc7aaa8c79d1cc92d3d16"
     },
     "reason": "All 4 cases ported and passing in aiden-secrets (EncryptedPiCredentialStore + ImageCredentialView namespaced under aiden-internal:image-gen:); desktop ProviderServices uses EncryptedPiCredentialStore."
   },
@@ -67,8 +85,8 @@
       "rust/crates/aiden-secrets/tests/parity/secret_map_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "1547af9128e94eb643cb8c9f82c208cf27ca4dc7771186f7407d77f8d68f8770"
+      "commit": "c99113fb02",
+      "sha256": "99ce83821f51c4c9d1bbd625f75ab875e8dc9c3b492b3ed49ebbcb9f1e71122e"
     }
   },
   {
@@ -82,8 +100,8 @@
       "rust/crates/aiden-secrets/tests/parity/secrets.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a5835596f64a3e4111c662530e590bc18dcab1085586a66bc6fad9cc6b72ff15"
+      "commit": "c99113fb02",
+      "sha256": "ceafe21d13bad8288c2d33511cffd47b3c0c3d6a7a17fbc555e80bbf114ced5a"
     }
   },
   {
@@ -97,8 +115,8 @@
       "rust/crates/aiden-secrets/tests/parity/secure_storage_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d02aceab5a8e913bdaf981052c26669cd98c41df4b30c6435aa72644fa24b3e2"
+      "commit": "c99113fb02",
+      "sha256": "108a4b33b554e8a3d4ac402a653ae453a032c9e07a3c21e1575dfb43c9cb67dc"
     }
   },
   {
@@ -112,8 +130,8 @@
       "rust/crates/aiden-provider-prefs/tests/parity/agent_slider_view.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "425d80e6e758512d3b3e6000571842f7108ebb1c6c06a14e9988194df411bbd7"
+      "commit": "c99113fb02",
+      "sha256": "71a0bca50cf78363960b1235712eaf8cba3a06c1c5babe61a41a66d627eddec5"
     }
   },
   {
@@ -143,8 +161,8 @@
       "rust/crates/aiden-providers/tests/parity/model_picker_data_artwork.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "7c00089b41209e23bd83dda01e22e10b109870df652c58fbf99ce26534849620"
+      "commit": "c99113fb02",
+      "sha256": "acacc0c49f739dc84198c1429bcabad65841e5e6e12102f6fff30d9d69315c4c"
     },
     "reason": "Picker data carries provider artwork and aiden_providers::artwork::normalize_provider_artwork enforces the bounded normalized PNG payload."
   },
@@ -159,8 +177,8 @@
       "rust/crates/aiden-provider-prefs/tests/parity/model_preferences_lib.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ec60e5546b850b2db88e84d9283216dd66541c02a38f02df0a37dfc76fd597eb"
+      "commit": "c99113fb02",
+      "sha256": "dcb9133f8d37134c28bd28e86f8818b4c559e046a12209cc7ddbfe28a5b5cd82"
     }
   },
   {
@@ -174,8 +192,8 @@
       "rust/crates/aiden-provider-prefs/tests/parity/pi_provider_display.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "7fbefdc8f2feb5a249263391a062b8fef515dec20a7eb01dc713d9bf27e7d3b3"
+      "commit": "c99113fb02",
+      "sha256": "9d1fd0dcdd47a717c7757dbe6069b54de630481e8fbb625f0d1f12cce986252a"
     },
     "reason": "Display data ported; the one CSS source-grep case has no Rust equivalent.",
     "excludedCases": [
@@ -184,6 +202,20 @@
         "reason": "Greps renderer CSS/TSX for theme-aware icon wells; Rune styling is covered by the UI shard.",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "onboarding reveals every other Pi provider in stable product order and respects Gemini chat scope",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_provider_prefs::parity::pi_provider_display::keeps_the_selected_pi_providers_first_in_product_order_and_puts_every_other_provider_under_more"
+        ]
+      },
+      {
+        "title": "ChatGPT onboarding resumes current OpenAI without reconnecting or switching to legacy, and respects hidden models",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ]
   },
@@ -213,8 +245,8 @@
       "rust/crates/aiden-provider-prefs/tests/parity/use_model_selection.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "bc2d6b70d35f03ff455e636cef864caeb92167810bc9287c619587d0f463648b"
+      "commit": "c99113fb02",
+      "sha256": "750012a26cfd35c2c52b1c4d134720dc0e1595575aac6e57dbf0b888ee5e3cdc"
     }
   },
   {
@@ -288,8 +320,15 @@
       "rust/crates/aiden-provider-prefs/tests/parity/provider_thinking.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "29e38a162ca8f6b8547d59e33f6b741cbc9b540a50feabc3a8aad076d3a7548a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "1660b9f2dcc2613882b7acd59add9a20124b41868651b56abb10170e979f1923"
+    },
+    "excludedCases": [
+      {
+        "title": "provider thinking preferences cap distinct providers and total models",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   }
 ]

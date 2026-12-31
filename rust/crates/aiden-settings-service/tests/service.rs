@@ -1,5 +1,7 @@
 //! Rust-only behavior tests for `SettingsService`, `OnboardingService` and `ProfileService` over
 //! real stores in a temp profile.
+//!
+//! port-of: main/services/portable-config-core.test.ts
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on unexpected values")]
 
@@ -51,6 +53,7 @@ fn unknown_keys_survive_a_write() {
     assert_eq!(keys, ["futureKey", "lastModel", "exaEnabled"], "keys stay in place, new ones last");
 }
 
+/// ts: leftover Telegram settings load cleanly, never reach the app and are gone after the next save
 #[test]
 fn leftover_telegram_settings_load_cleanly_never_reach_runtime_and_are_gone_after_save() {
     let profile = Profile::new();

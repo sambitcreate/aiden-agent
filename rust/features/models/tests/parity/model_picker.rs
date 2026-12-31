@@ -1,4 +1,4 @@
-//! port-of: renderer/components/model-picker.test.tsx
+//! port-of: renderer/components/model-list-panel.test.tsx
 //!
 //! A Bot's chat model picker: the searchable list, with the detail card beside it. The TS
 //! settings server is [`FakeModelsHost`]: it records every `settings:set` write.
@@ -280,7 +280,7 @@ fn the_current_model_stays_listed_selected_and_choosable_when_it_falls_past_the_
     assert_eq!(h.state().recent_writes(), vec![vec!["acme::current-model".to_owned()]]);
 }
 
-/// ts: the list filter is cleared when the picker reopens
+/// rust-only: a case main had until v0.75.0, "the list filter is cleared when the picker reopens"
 #[test]
 fn the_list_filter_is_cleared_when_the_picker_reopens() {
     let mut h = open_list(server(&[], &[]));

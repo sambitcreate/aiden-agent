@@ -668,6 +668,7 @@ fn home_and_end_jump_to_oldest_and_newest_edges_in_a_long_transcript() {
     assert!(h.state().ui.is_following(), "End resumes tail follow");
 }
 
+/// ts: ChatFindBar with localSearch jumps to an unloaded older turn in TurnDeck via messageId
 /// rust-only (`#1158` UI-27): Find in chat scans the entire long virtualized transcript
 /// including off-screen oldest rows and steps cleanly between distant matches.
 #[test]

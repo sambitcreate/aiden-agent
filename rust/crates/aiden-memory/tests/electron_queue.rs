@@ -2,6 +2,8 @@
 //! through a queue (`main/services/memory-store.ts`, `memory-fts-indexer-worker.ts` at 2edd2fadf5).
 //! Electron's side runs its own SQL. Every test ends with Electron opening the file, emptying its
 //! queue and SQLite comparing the whole index with the documents.
+//!
+//! port-of: main/services/memory-store.test.ts
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
@@ -146,6 +148,7 @@ fn direct_triggers() -> BTreeSet<String> {
     BTreeSet::from(["memory_documents_ad".to_owned(), "memory_documents_ai".to_owned()])
 }
 
+/// ts: deferred FTS5 worker indexes queued document inserts, updates, and deletes with clean FTS5 integrity
 #[test]
 fn a_chat_added_and_a_small_one_deleted_here_leave_electrons_index_sound() {
     let dir = tempfile::tempdir().unwrap();
@@ -179,6 +182,7 @@ fn deleting_the_largest_chat_here_does_not_stop_electrons_indexer() {
     electron_goes_on(dir.path());
 }
 
+/// ts: reopening after an unclean shutdown resumes draining pending FTS5 queue rows
 #[test]
 fn text_electron_had_not_indexed_yet_is_found_here_and_its_chat_can_be_deleted() {
     let dir = tempfile::tempdir().unwrap();
@@ -228,6 +232,7 @@ fn an_index_damaged_by_both_sets_of_triggers_is_repaired() {
     }
 }
 
+/// ts: concurrent desktop and CLI writes with background FTS5 indexing complete without SQLITE_BUSY and drain cleanly on close
 /// Electron, or the npm server, starts while this app has the file open: its next document change
 /// here takes the index back, whichever kind of change it is and however late Electron comes.
 #[test]

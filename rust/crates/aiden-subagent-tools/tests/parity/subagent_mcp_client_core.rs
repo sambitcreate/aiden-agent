@@ -567,6 +567,7 @@ async fn abort_reaches_in_flight_requests_and_triggers_eager_plus_final_client_c
     assert!(h.events().iter().filter(|event| *event == "close").count() >= 1);
 }
 
+/// ts: final client close is bounded when a closing client never settles
 /// Main #1117: a client that never finishes closing delays its child by the grace period only.
 #[tokio::test(start_paused = true)]
 async fn final_client_close_is_bounded_when_a_closing_client_never_settles() {

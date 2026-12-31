@@ -1,8 +1,7 @@
 //! port-of: main/services/bot-runtime/bot-session-service.test.ts
 //!
 //! A routine runs in a conversation of its own (#1204, main/services/bot-runtime/bot-session-service.ts and
-//! harness-host.ts of v0.75.0). Titles of main that the TypeScript in this tree does not have yet carry
-//! `rust-only`.
+//! harness-host.ts of v0.75.0).
 
 use std::path::{Path, PathBuf};
 
@@ -90,7 +89,7 @@ async fn every_routine_has_its_own_file_that_closes_when_idle_and_goes_with_the_
     host.shutdown().await.unwrap();
 }
 
-/// rust-only: v0.75.0 "isolated routine runs concurrently with main chat, keeps [SILENT] out of main, and supports stopRoutine and pause"
+/// ts: isolated routine runs concurrently with main chat, keeps [SILENT] out of main, and supports stopRoutine and pause
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_routine_runs_beside_the_chat_and_stays_out_of_it() {
     let profile = tempfile::tempdir().unwrap();

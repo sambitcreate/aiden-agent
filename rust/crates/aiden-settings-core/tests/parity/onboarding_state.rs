@@ -36,7 +36,7 @@ fn shown_until_marker_set() {
     assert!(!should_show_onboarding(&values));
 }
 
-/// ts: the compatibility marker can be removed for non-destructive re-entry
+/// ts: the compatibility marker can be removed for non-destructive re-entry and restores get started
 #[test]
 fn marker_can_be_removed() {
     let mut values = storage(Some("true"));

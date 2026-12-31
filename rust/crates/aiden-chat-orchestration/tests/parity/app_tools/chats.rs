@@ -1,4 +1,6 @@
 //! `main/services/chat-manage-tool.test.ts`.
+//!
+//! port-of: main/services/chat-manage-tool.test.ts
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -124,6 +126,7 @@ fn a_model_and_its_provider_change_together() {
     assert_eq!((setup.chat_id.as_str(), setup.thinking_level.as_deref()), ("chat-ask", Some("high")));
 }
 
+/// ts: a search arriving as another finishes never makes three run at once
 /// Two searches run at once, a waiting one gets the freed place before a newer one, and stopping a
 /// waiting search ends it without using a place.
 #[test]

@@ -1,4 +1,6 @@
 //! `deriveTurnOutcomes` (`renderer/lib/turn-outcomes.ts:214-439`) over whole turns.
+//!
+//! port-of: renderer/lib/turn-outcomes.test.ts
 
 use serde_json::{Value, json};
 
@@ -55,6 +57,7 @@ fn reference(ids: &[&str], labels: &[&str]) -> SubagentMessageReferenceV1 {
     .expect("a reference")
 }
 
+/// ts: records unexpected cancellations in issue.stepIds while ignoring user-stopped runs
 #[test]
 fn a_doubtful_claim_and_an_unexpected_cancel_are_issues() {
     let cancelled = step("s1", "run_command", "cancelled", json!({}));

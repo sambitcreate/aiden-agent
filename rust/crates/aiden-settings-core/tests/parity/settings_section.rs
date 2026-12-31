@@ -266,7 +266,7 @@ fn every_section_on_one_page() {
     }
 }
 
-/// ts: every sidebar group holds a page
+/// rust-only: a case main had until v0.75.0, "every sidebar group holds a page"
 #[test]
 fn every_group_holds_a_page() {
     for group in SETTINGS_GROUPS {
@@ -284,7 +284,7 @@ fn old_deep_links_reach_merged_page() {
     assert_eq!(page_for(S::RemoteAccess).title, "Connections");
 }
 
-/// ts: links opens Appearance as a spot on the page, not a tab
+/// ts: links opens Preferences as a spot on the page, not a tab
 #[test]
 fn links_is_a_spot_on_appearance() {
     assert_eq!(page_for(S::Links).id, SettingsPageId::Preferences);
@@ -294,7 +294,7 @@ fn links_is_a_spot_on_appearance() {
     assert_eq!(resolve_settings_section(Some(S::Links), &LINUX), S::Links);
 }
 
-/// ts: Bot messaging is a spot on Approvals, which shows its Approvals tab
+/// rust-only: a case main had until v0.75.0, "Bot messaging is a spot on Approvals, which shows its Approvals tab"
 #[test]
 fn bot_messaging_is_a_spot_on_approvals() {
     // Moved in #1140: Bots is a tab on Devices & Bots, and BotBubbles is an anchor on the Bots tab.
@@ -317,7 +317,7 @@ fn connections_tab_labels() {
     assert_eq!(labels, ["Control this device", "Control other devices", "Apps using Aiden"]);
 }
 
-/// ts: Computers & VMs follows the host
+/// rust-only: a case main had until v0.75.0, "Computers & VMs follows the host"
 #[test]
 fn computers_follows_host() {
     let page = |c: &SettingsCapabilities| page_of(c, SettingsPageId::DevicesBots);
@@ -394,7 +394,7 @@ fn sidebar_search_prefers_named_tab() {
     assert_eq!(search_sidebar("connections other devices", &APPLE_SILICON), [(P::Connections, S::PeerHosts)]);
 }
 
-/// ts: sidebar search opens the links row from Appearance
+/// ts: sidebar search opens the links row from Preferences
 #[test]
 fn sidebar_search_opens_links_row() {
     assert!(search_sidebar("open links", &APPLE_SILICON).contains(&(SettingsPageId::Preferences, S::Links)));
@@ -415,7 +415,7 @@ fn sidebar_search_cant_open_hidden_tab() {
     assert!(search_sidebar("lume", &INTEL_MAC).is_empty());
 }
 
-/// ts: sleep words find the keep-awake row on Scheduled tasks
+/// ts: sleep words find the keep-awake row on Approvals & Automation
 #[test]
 fn sleep_words_find_scheduled_tasks() {
     for term in ["awake", "sleep", "caffeinate", "keep awake"] {
@@ -423,7 +423,7 @@ fn sleep_words_find_scheduled_tasks() {
     }
 }
 
-/// ts: Bots → Bubbles is its own page under Autonomy & Devices, found by bubble words, and only where Bots run
+/// rust-only: a case main had until v0.75.0, "Bots → Bubbles is its own page under Autonomy & Devices, found by bubble words, and only where Bots run"
 #[test]
 fn bot_bubbles_page() {
     // On main (#1140), Bots lives on Devices & Bots (which collapses to "Bots" on Linux) with BotBubbles as its anchor.
@@ -473,7 +473,7 @@ fn experiments_section_and_palette_title() {
     assert_eq!(settings_tab_label(S::Bots), "Bots");
 }
 
-/// rust-only: settings search keeps the load, chats and reads terms from the shared descriptions
+/// ts: settings search keeps the load, chats and reads terms from the shared descriptions
 #[test]
 fn settings_search_keeps_the_load_chats_and_reads_terms() {
     assert!(search_ids("load").contains(&S::Skills));
@@ -481,7 +481,7 @@ fn settings_search_keeps_the_load_chats_and_reads_terms() {
     assert!(search_ids("reads").contains(&S::Websearch));
 }
 
-/// rust-only: SETTINGS_PAGES consolidates all 33 sections into 13 pages across 4 groups
+/// ts: SETTINGS_PAGES consolidates all 33 sections into 13 pages across 4 groups
 #[test]
 fn settings_pages_consolidate_33_sections_into_13_pages_across_4_groups() {
     assert_eq!(
@@ -502,7 +502,7 @@ fn settings_pages_consolidate_33_sections_into_13_pages_across_4_groups() {
     }
 }
 
-/// rust-only: Bots lives under Automation & Devices, collapses to Bots on Linux, and hides when Bots are off
+/// ts: Bots lives under Automation & Devices, collapses to Bots on Linux, and hides when Bots are off
 #[test]
 fn bots_words_find_bots_and_none_of_it_shows_when_bots_are_off() {
     for term in ["experimental", "turn cards"] {
@@ -523,7 +523,7 @@ fn bots_words_find_bots_and_none_of_it_shows_when_bots_are_off() {
     assert!(!joined(&assistant_settings_pages(&no_bots)).contains("Bot"));
 }
 
-/// rust-only: matchingSettingsSections returns all matching tabs and anchors in priority order
+/// ts: matchingSettingsSections returns all matching tabs and anchors in priority order
 #[test]
 fn matching_settings_sections_returns_every_match_in_priority_order() {
     let matching = |caps: &SettingsCapabilities, id: SettingsPageId, query: &str| {
@@ -556,7 +556,7 @@ fn matching_settings_sections_returns_every_match_in_priority_order() {
     }
 }
 
-/// rust-only: v0.75.0 "settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and subpages"
+/// ts: settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and subpages
 #[test]
 fn settings_path_label_formats_single_tab_pages_multi_tab_pages_anchors_and_subpages() {
     // Every section, as `settingsPathLabel` of 949c8031c2 answers it.

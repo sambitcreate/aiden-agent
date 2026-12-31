@@ -10,9 +10,21 @@
       "rust/features/models/tests/parity/agent_model_popover.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "262b85b99212d7ce43df343eb0f7896b6b0ae8169348213e2f2338fdc052fa63"
-    }
+      "commit": "c99113fb02",
+      "sha256": "6a379f4a11235da732ff04e69377305a022b3d98c412fecc2b8d79b0b1b6f960"
+    },
+    "excludedCases": [
+      {
+        "title": "reopening the popover resets to the slider and clears the list filter",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_models::parity::agent_model_popover::typing_on_the_slider_opens_the_model_list_filtered_by_that_key",
+          "aiden_feature_models::parity::agent_model_popover::back_from_the_list_returns_to_the_slider"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/model-list-panel.test.tsx",
@@ -20,29 +32,15 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
+      "rust/features/models/tests/parity/model_picker.rs",
       "rust/features/models/tests/parity/list_panel.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. It replaces model-picker.test.tsx, whose cases stay ported in model_picker.rs under the old file's entry; this one adds the pageKey case.",
+    "reason": "v0.75.0 renamed model-picker.test.tsx to this file; list_panel.rs adds the pageKey case.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "21a841028e529fae5c2ba68b18893fe64996dd904f3bb50f1dc059bbf3fe30cb"
-    }
-  },
-  {
-    "ts": "renderer/components/model-picker.test.tsx",
-    "area": "providers",
-    "spec": "docs/plans/rust-rune-port/providers.md",
-    "kind": "view",
-    "milestone": "v0.1",
-    "status": "ported",
-    "rust": [
-      "rust/features/models/tests/parity/model_picker.rs"
-    ],
-    "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "267e0b3dfb6e5c05142f784b54a49effb81b294e25f0e5287aa39cbb5849f174"
     }
   },
   {
@@ -56,8 +54,8 @@
       "rust/features/providers/tests/parity/providers_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "0058bf7b4014d3f32b2f5fd0b606a0c6c5c78a0e4f458a1a26d5f989b93a1002"
+      "commit": "c99113fb02",
+      "sha256": "5796a49f92a0d80caa3cb315cc4957b740c4685bdc0d00958acd89d31eea0ee0"
     }
   },
   {

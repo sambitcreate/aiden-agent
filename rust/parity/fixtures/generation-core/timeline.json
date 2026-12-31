@@ -1,7 +1,7 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/generation-core/timeline.mjs",
-    "tsCommit": "bdb4b26c6",
+    "tsCommit": "c99113fb0",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures generation-core`."
   },

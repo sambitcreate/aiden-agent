@@ -18,6 +18,7 @@ fn background_oauth_cannot_mutate_pkce_while_interactive_authorization_owns_the_
     gate.assert_mutation_allowed("linear", &gate.snapshot("linear")).unwrap();
 }
 
+/// ts: concurrent interactive authorizations for the same server are tracked together and claimCommit settles siblings
 /// Main #1148: concurrent sign-ins for one server run together until one of them claims the commit.
 #[test]
 fn claiming_the_commit_settles_the_other_sign_ins_of_the_server() {
@@ -42,7 +43,7 @@ fn claiming_the_commit_settles_the_other_sign_ins_of_the_server() {
     assert!(gate.is_current(&gate.snapshot("linear")));
 }
 
-/// ts: cleanup invalidates the old generation without letting its end clear a newer flow
+/// ts: cleanup invalidates every concurrent attempt without letting their end clear a newer flow
 #[test]
 fn cleanup_invalidates_the_old_generation_without_letting_its_end_clear_a_newer_flow() {
     let gate = McpOAuthOperationGate::new();
@@ -90,7 +91,7 @@ fn cleanup_suspension_blocks_new_oauth_operations_and_every_stale_writer_until_r
     assert_eq!(gate.is_current_operation(&next), true);
 }
 
-/// ts: cancelling a waiting sign-in aborts it as cancelled and lets a new sign-in start at once
+/// ts: cancelling a waiting sign-in aborts every active attempt as cancelled and lets new sign-ins start at once
 #[test]
 fn cancelling_a_waiting_sign_in_aborts_it_as_cancelled_and_lets_a_new_sign_in_start_at_once() {
     let gate = McpOAuthOperationGate::new();

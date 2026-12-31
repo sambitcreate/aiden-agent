@@ -927,7 +927,7 @@ async fn a_bot_with_its_own_computer_and_no_browser_signs_in_on_the_computer_ope
     harness.close().await.unwrap();
 }
 
-/// ts: sign-in is offered only with the Browser in the Bot's access, and refused at call time on routine or Telegram turns
+/// ts: sign-in is offered only with the Browser in the Bot's access, and refused at call time on routine turns
 #[tokio::test]
 async fn sign_in_is_offered_only_with_the_browser_in_the_bots_access_and_refused_at_call_time_on_routine_or_telegram_turns()
  {

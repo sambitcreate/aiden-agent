@@ -12,8 +12,8 @@
     ],
     "reason": "PostHogTransport ports posthog-node's batching/retry/abort engine the app relies on: flushAt 20/30s, maxQueueSize 500, before_send validation, 400 dropped vs 408/429/5xx+network retried, revocation aborting in-flight retries, the separate opt-out request and the immediate crash send. The desktop's distribution build constructs it through analytics_wiring::transport_factory; source builds have no key and never construct it.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "8e67ca051bf664a4645ac6e6e6fe67e082bff0e7c24eee3fa3940995549da687"
+      "commit": "c99113fb02",
+      "sha256": "398fd04f485c26dfc7ea8033eb05aeeb3b95627ba52f8f11bf076185f8c35911"
     }
   },
   {
@@ -28,8 +28,8 @@
     ],
     "reason": "AnalyticsService::handle_diagnostic_event, report_fatal, persist_early_fatal and pending-crash replay run the real capture path over fake transports and real files.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "b57425172aa41a3955e90021d81075b67eb7d9b02a0dd166e3d0264d953ffaee"
+      "commit": "c99113fb02",
+      "sha256": "cf69066599cf6e2f993c647d9e4fdf0458ca87c986a680a416b9d9e20730d887"
     }
   },
   {
@@ -44,8 +44,8 @@
     ],
     "reason": "aiden-analytics::crash persists/validates the pending record and maps journal events; AnalyticsService replays and acknowledges it.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "512cd8e203f923764ee20631dcea0295bf23984c1f58e718f184d2be5790389c"
+      "commit": "c99113fb02",
+      "sha256": "47c004c2d80ce38eb28b1cf1f290b99c7902e9dd96623db4fefdd60c15a4c1c6"
     }
   },
   {
@@ -62,8 +62,8 @@
     ],
     "reason": "All cases ported and green (registry-filtered props through pick_valid_props): provider/model ids, workspace kind, run trigger, chat_message_sent with delayed metadata and slider stops (aiden-composer-core::agent_slider::analytics_slider_stop), custom provider, connector, design_comments_sent (wired to aiden-design-core::comments::attached_design_comment_count), and design_* registry filters. The desktop installs the reporter seam (analytics_wiring::install_reporter) and reports chat_message_sent from the turn start (turns::report_chat_message_sent).",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "610b47972aa715481812cf8188afcd3b64f37e5db6981b9c7034248845343b2d"
+      "commit": "c99113fb02",
+      "sha256": "82332713db83f86e97e8e149d398abb771d1cb4effaedb79eeb9f7343f992a86"
     }
   },
   {
@@ -78,8 +78,8 @@
     ],
     "reason": "aiden-analytics::sanitize rebuilds every exception before it leaves the device; AnalyticsCore::capture_exception and the pending-crash record use it.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "84a20d7c9ec5137ad65fe98ee6ad0802b6e75c2f0dbe5e12a3e2248607582584"
+      "commit": "c99113fb02",
+      "sha256": "5ebb221fabf0ed7b8b500c9e9af7c30ac845435795de5353d5dcd517d3a420ca"
     }
   },
   {
@@ -96,8 +96,8 @@
       "rust/apps/aiden-desktop/tests/e2e/analytics_save_events.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "afa6958fb8180b1e939716fc04432060b0507c0916d9a8b4c7cf809120ef16c6"
+      "commit": "c99113fb02",
+      "sha256": "3a2345b504ef803a647a456426c4117c809c0f99b75ea471515695d428f53a71"
     }
   },
   {
@@ -112,8 +112,8 @@
     ],
     "reason": "Engine port: all 27 TS cases ported 1:1 in aiden-updater against the real AppUpdateController and AppUpdateService (lazy backend loading, coalesced manual/background dialogs, disposal cancellation/suppression, protected shutdown ordering, Squirrel.Mac loopback port hold, sender-scoped retry) driven by an in-memory UpdaterBackend, as the TS test drives a fake electron-updater. R-misc3: the desktop still builds UpdaterService with is_packaged: false (source build: unavailable, zero update traffic) and does not construct AppUpdateService; no updater SDK backend, packaged build or staged Linux package exists before v1.0 (plan §10: \"Signed packaging and updates for macOS and Linux\"), so the pkexec restart branch is unreachable from the app until then. The sidebar banner keeps React's 10 s Restarting latch (update_banner::RESTART_TIMEOUT_MS, woken by the desktop poll).",
     "portedAgainst": {
-      "commit": "c72afd766ad9",
-      "sha256": "ee704d243734ad66c823c4aa7f34e42f707e49a9afaeb22e651bfb5958369e4a"
+      "commit": "c99113fb02",
+      "sha256": "b0f22ccbd9cdb0fcda3f35fe50fcbc7330442d7b20b02a6213735015a7bd081a"
     }
   },
   {
@@ -129,8 +129,8 @@
       "rust/crates/aiden-updater/tests/parity/app_updater_linux_package.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "12cecc0a38ec2a084ae25bcce5deee1af70c1a845ddd52090102474576f02c45"
+      "commit": "c99113fb02",
+      "sha256": "307ef8899fa825850f3b499c49705bc93494fca19fc07511076c86723b5edfe0"
     }
   },
   {
@@ -146,8 +146,8 @@
     ],
     "reason": "aiden-updater::linux ports AppImage eligibility, the ELF type-2 header, mountinfo ownership, identity and the verified atomic replacement; its 5 cases pass.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "6bb7a23d926f99f71d8bdf23bf8eb8537b1404a2b2de597e45afa0dbf0722993"
+      "commit": "c99113fb02",
+      "sha256": "307367753c0ea7f6eaa7b446429102985167f47c5c0ad5e57043d6a20afdcb2c"
     }
   },
   {
@@ -162,8 +162,8 @@
     ],
     "reason": "aiden-analytics diagnostic_contract is the journal's admission/redaction path (diagnostic_journal write_event), the legacy adapter (legacy_text/project_error), the About export (exportable_fields) and the desktop report_ui_error (renderer_classification).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "771805fffe11b216469c57964d7a839190cf0e128b6318c4047c8803a64cff6b"
+      "commit": "c99113fb02",
+      "sha256": "375b42431c87127fe4880d6cb57cd5de175603def15329121ed38f9502427a82"
     }
   },
   {
@@ -177,8 +177,8 @@
       "rust/crates/aiden-keep-awake/tests/parity/keep_awake_core.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "57086cd4e7a44a30dabd0bb6592c043a164caf3fc53980a7a174a437ff95a096"
+      "commit": "c99113fb02",
+      "sha256": "bbe00df4e435954ae0393697e77f390e887ac1ed665f12836c5e3b77c25fd99d"
     },
     "reason": "All 15 cases ported 1:1 by title against aiden_keep_awake::KeepAwakeController with a fake clock and an injectable blocker; App::start creates the real controller (caffeinate/systemd-inhibit blocker, real inputs) and the Settings switch and Remote keep-awake both drive it."
   },
@@ -193,8 +193,8 @@
       "rust/crates/aiden-keep-awake/tests/parity/keep_awake_inputs.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "bc6596e2cb8ffc576fd6eb9e8a1c344351b98f7255a998b5824687d4041d68c6"
+      "commit": "c99113fb02",
+      "sha256": "f7024a2f606ecf13b18789a905b2f9ea9006479905a4d770da987f7e3e238e51"
     },
     "reason": "All 9 cases ported 1:1 by title (host run, usage limit, background job, done-when, due-soon, controller recheck). The desktop wires host runs, usage-limit waits, goal looks, running /until checks and check-backs; the background-job input is ported and tested but not wired yet (the Rust job record has no origin/ports seam, see report)."
   },
@@ -210,8 +210,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "a83232981be1ec8549af470c4be70f387f533cfa57992fd431ae0e10cfd6fa77"
+      "commit": "c99113fb02",
+      "sha256": "a791ed3c91048980fcc95e4ce0f1665141e1b0d84cbf90ee2000242554015866"
     }
   },
   {
@@ -226,8 +226,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2bdeffe3fe137ad9d55745b525b8d032107a749d30fa5effea6611cce78c4976"
+      "commit": "c99113fb02",
+      "sha256": "bd40b799712d3b45daa3a6abb3cf27e364781e26d96e97dcc89092aad70fc7d9"
     }
   },
   {
@@ -298,8 +298,8 @@
     ],
     "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "774ec2fd55abe62f9e486048c45fb919cc659e321ca363b634a6e3f7ebceadff"
+      "commit": "c99113fb02",
+      "sha256": "72c19b2023d5563649e337c8a98772cc1c1b52cc1df264ce9a6e8338a585bd59"
     }
   },
   {
@@ -329,10 +329,21 @@
       "rust/crates/aiden-schedule/tests/parity/scheduled_settings_core.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "b4f781544610aa4ede8f54e0b5625212dc44e722f802ab9317b88dc6829fd139"
+      "commit": "c99113fb02",
+      "sha256": "482e769689bb5f45c6017d96ce9e25baaf41c245fcc0e0f7b7fc42f5c7ec410b"
     },
-    "reason": "DS-sched: all 4 cases ported. Reached by the desktop: remote_schedules::DesktopRemoteScheduleApp::update_settings parses the phone patch with scheduled_settings_patch (wired from remote_access.rs extensions.schedules), and ScheduledTaskApplicationService::update_settings applies it."
+    "reason": "DS-sched: all 4 cases ported. Reached by the desktop: remote_schedules::DesktopRemoteScheduleApp::update_settings parses the phone patch with scheduled_settings_patch (wired from remote_access.rs extensions.schedules), and ScheduledTaskApplicationService::update_settings applies it.",
+    "excludedCases": [
+      {
+        "title": "keepAwakeForBotRoutines is accepted only as an explicit boolean",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_scheduled::parity::scheduled_tasks_settings::keep_awake_for_bot_routines_shows_only_while_keep_awake_is_on"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/browser-settings.test.tsx",
@@ -342,8 +353,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "b9d129a9e80d3fddeffa037d00c0178af2efeb63d0a4e67a59037f0db12f9694"
+      "commit": "c99113fb02",
+      "sha256": "8d213e1db176ee478eda3e4125d597faae16540627552f6ca3ba9e60f30c0dc7"
     },
     "rust": [
       "rust/features/browser/tests/parity/browser_settings.rs"
@@ -361,8 +372,8 @@
       "rust/apps/aiden-desktop/tests/e2e/chat_preferences_sticky.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "d75534c24a897e29aceaa49767188c0b45cede005ecef4a0c583df6524139b66"
+      "commit": "c99113fb02",
+      "sha256": "ddc462ba56ecdb8d41b6bf2db62847e9c5ddc9df967047e5f5a078f814307c31"
     }
   },
   {
@@ -376,8 +387,8 @@
       "rust/features/devices/tests/parity/device_host_diagnostics.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "db3dfa8c1f06ba12b83419f19d07745ccec8431b62be6331d0c2b4c359be681d"
+      "commit": "c99113fb02",
+      "sha256": "77e92aa2c44d90a7f0da3e3f842ebc31df5b18ac6fa6f41b433536a224250b09"
     },
     "reason": "All 4 cases pass 1:1 on the real diagnostics views; aiden-desktop publishes local and per-SSH-host helper maintenance (ui.maintenance, each row's maintenance, ui.updates) from the service state and tool updates."
   },
@@ -387,14 +398,15 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "ported",
+    "status": "ts-removed",
     "rust": [
       "rust/features/onboarding/tests/parity/onboarding_bots_step.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "deb5c202d64be5496b3da47ce3f8daeda421d671a0b42fb72ffd2b0f0c045d96"
-    }
+    },
+    "reason": "v0.75.0 made the setup three steps and deleted this file with the Bots step; the Rust tests still hold what making the first Bot during setup does."
   },
   {
     "ts": "renderer/components/onboarding-feature-gallery.test.tsx",
@@ -408,8 +420,97 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "41f19dbb82e1347a76843826273a166126a9f6d622134c4d3db350ec7bfe0888"
+      "commit": "c99113fb02",
+      "sha256": "dd32b0f940dfc7c04bf05b5eee0f50fe29850d872943eaab82f24dd4e8d7b86f"
+    },
+    "excludedCases": [
+      {
+        "title": "OnboardingFeatureGallery omits empty group sections and shows an empty state when nothing matches",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "every feature tile renders both its illustration stage and always-visible title and description at rest",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "filterOnboardingFeatures matches title and description case-insensitively and scopes by group",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/onboarding-get-started.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/onboarding_reset.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "confirming Reset & restart in AboutSettings clears get started dismissal before restarting",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::onboarding_reset::show_onboarding_from_settings_about_reopens_ready_with_saved_name_and_restores_get_started"
+        ]
+      },
+      {
+        "title": "Get started strip renders Open folder, Try a Bot when supported, Explore capabilities, and Dismiss",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::get_started_strip_actions_capabilities_dialog_and_dismissal"
+        ]
+      },
+      {
+        "title": "Get started strip omits Try a Bot when the Bots capability is off",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::get_started_strip_actions_capabilities_dialog_and_dismissal"
+        ]
+      },
+      {
+        "title": "Explore capabilities opens the searchable, filterable Capability Studio dialog with platform-accurate shortcuts",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::get_started_strip_actions_capabilities_dialog_and_dismissal"
+        ]
+      },
+      {
+        "title": "ChatPane shows Get started only on empty new drafts after onboarding is completed or deferred, and wires Open folder",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::get_started_strip_actions_capabilities_dialog_and_dismissal"
+        ]
+      },
+      {
+        "title": "Try a Bot opens BotTemplatesDialog and creating or opening a template closes the dialog without returning focus to the trigger",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "BotTemplatesDialog opened from Try a Bot deduplicates rapid Create bot clicks and stays open on failure so the user can retry",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "6efb05bd662f5a0204480a5c840db78f72c50986e6ddd3c52dd689404e887e64"
     }
   },
   {
@@ -424,8 +525,8 @@
     ],
     "reason": "All 17 TS cases on the FakeModelsHost (Settings → Agent Slider in aiden-feature-models slider_settings.rs, registered by the desktop for SettingsPageId::AgentSlider). The TS IPC server's settleSave is the fake's save_plan (keep, refuse, or hold until the test answers); the 500 ms name pause runs on the fake clock through tick (the host's poll); the sonner action toast is the host's one action toast with its Undo.",
     "portedAgainst": {
-      "commit": "224ae7598",
-      "sha256": "4a5a69f51f9a6ff6e3e5e22057319f4f08b52438785e34d7c9afbf39628eb083"
+      "commit": "c99113fb02",
+      "sha256": "31cfb14082ffc15ffc9d781e4d82d2d9738eba6b698ad684cb23f2cdc375d41c"
     }
   },
   {
@@ -440,9 +541,16 @@
       "rust/features/settings/tests/parity/app_control_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "d79ad87613b19ea5d06a8ec9b16575e5dd1a70b4b718e4f0537f0515e6cf7c13"
-    }
+      "commit": "c99113fb02",
+      "sha256": "2d1ca7c11019a66048f38c99ccf5d6c1b901ee387251c6518b41db8deb9a270e"
+    },
+    "excludedCases": [
+      {
+        "title": "a failed load shows an inline alert and Retry reloads the controls",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/approval-rules-settings.test.tsx",
@@ -456,8 +564,8 @@
     ],
     "reason": "aiden_feature_settings::approval_rules mounted in Settings -> Approvals (approvals.rs) and shell overlays (shell.rs); wired to desktop ApprovalRulesPage/ApprovalRuleBook (hosts/approval_rules.rs + hosts/settings.rs + app.rs); all 13 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "6df6d33c09dcc0e5334638369138af2f6bf8328f53c9eaea1c3e438afd163ead"
+      "commit": "c99113fb02",
+      "sha256": "f15fa0d59d1a27d954dec6432ba183b88cc6c02790e26cf0dfdfd7c2096d0865"
     }
   },
   {
@@ -471,9 +579,20 @@
       "rust/features/settings/tests/parity/bot_bubbles_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "8e2714ec03344eb88bd4bfe759dd827ffd154edcaa7a3aa10d965b973981a0cc"
-    }
+      "commit": "c99113fb02",
+      "sha256": "337ad2dab80d9950380815815ed4654841cf051336f1080c4b32ad86c465c2fc"
+    },
+    "excludedCases": [
+      {
+        "title": "opening Settings at botBubbles glides the Bubbles card into view",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::approval_mode_settings::bot_bubbles_anchor_glides_bubbles_group_into_view"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/bot-computers-settings.test.tsx",
@@ -486,83 +605,9 @@
       "rust/features/settings/tests/parity/bot_computers_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "cd2ef68a9a00548f1cca450fbeff5ad39d1005e4e2536e093f4e97dbabc11251"
-    },
-    "excludedCases": [
-      {
-        "title": "Remove everything asks first, then empties the page back to Set up",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::bot_computers_settings::remove_everything_asks_first_then_empties_the_page"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "a Mac older than macOS 26 says why and offers nothing to set up",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::bot_computers_settings::a_mac_older_than_macos_14_says_why_and_offers_nothing"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "a newer pinned base offers Update base",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::bot_computers_settings::a_newer_pinned_base_offers_update_base"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "before Set up the page says what is downloaded, from where and how big, and downloads nothing",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::bot_computers_settings::before_set_up_says_what_debian_image_is_downloaded_and_downloads_nothing"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "changing a setting saves only that choice, and a refused save shows the old choice again",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::bot_computers_settings::changing_a_setting_saves_only_it_and_a_refused_save_keeps_the_old_choice"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the running limit shows the memory cost and explains what happens at the limit in a hint",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_settings::parity::bot_computers_settings::the_running_limit_shows_the_memory_cost_and_explains_the_limit"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "a base the lent screen can't reach says so and offers Try again",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      },
-      {
-        "title": "a ready base without element control says why and offers to set it up",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      },
-      {
-        "title": "while setup waits for the grants, the page shows the base computer, what is allowed so far, Check again and Skip",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "8feeaf4d9e03570799bf3bb9ddbe5fd3bebbb22bd084e2450a85af26bdff13d0"
+    }
   },
   {
     "ts": "renderer/components/settings/chat-check-backs-settings.test.tsx",
@@ -575,8 +620,8 @@
       "rust/apps/aiden-desktop/tests/e2e/github_and_check_backs.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "7aef263ca858453dcc9a76e5a216f231709454eee78866f10b600a71eaeae5f5"
+      "commit": "c99113fb02",
+      "sha256": "5aa8754f55beaf4477abe5e07115b42a5dab71a59d660337b81eba8bbaf4f5ce"
     },
     "reason": "Both cases ported 1:1 by title as desktop e2e over the real Settings → Scheduled tasks page (tree order for DOCUMENT_POSITION_FOLLOWING; settings.json chatCheckBacks false / cleared as TS scheduledSettingsPatch)."
   },
@@ -592,8 +637,8 @@
     ],
     "reason": "aiden_feature_settings::limits::compaction_budget_group is the desktop Context & Limits budget editor (hosts/settings.rs limits_page; saves through ConfigStore::set_compaction_model_budget; disclosure auto-open synced on page open and save); all 8 TS cases ported.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "59e7d1a9a681303f719d5e5a1dbf0c45675a4bf365c3e35b069b807d68c05a4e"
+      "commit": "c99113fb02",
+      "sha256": "240c5990978a8b7889090fca69fa63b3f1eaa379308840fcd0e40cff842c2a6d"
     }
   },
   {
@@ -608,9 +653,16 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings::computer_use and mounted at Settings -> Computers & VMs in aiden-desktop.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "e68a3385c12e55b42cef03a26478ec60b4c304f3a914be3787ff6bc850f59594"
-    }
+      "commit": "c99113fb02",
+      "sha256": "04d6f0711ffac56b8bce644aa192b0d1c910c322bf00e09d6161e0a4eb68d998"
+    },
+    "excludedCases": [
+      {
+        "title": "the refresh button uses Tooltip instead of a native title attribute and keeps its aria-label",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/connections-settings.test.tsx",
@@ -624,8 +676,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "0844df57c442b8645174881bade1a906b0315aa932291a76c86af91d64d75c64"
+      "commit": "c99113fb02",
+      "sha256": "29a4befafadc648337aba6de719897b0745220a9419bc96d26b5fc27080e0f74"
     }
   },
   {
@@ -640,9 +692,20 @@
       "rust/apps/aiden-desktop/tests/e2e/diagnostics_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "574619adf54da11f5f32ec4d2b6fce82a124971cb912290bf61cb46867ddfa56"
-    }
+      "commit": "c99113fb02",
+      "sha256": "396dcfdf1c1d314fcf1c7ba8017573a4ca712a01b31d5e48f9a04969beecc42b"
+    },
+    "excludedCases": [
+      {
+        "title": "Diagnostics opens automatically when crash capture is active or storage inspection fails",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::about_settings::diagnostics_opens_automatically_when_crash_capture_is_active_or_storage_inspection_fails"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/dictation-dictionary-settings.test.tsx",
@@ -655,8 +718,8 @@
       "rust/features/voice/tests/parity/dictation_dictionary_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "c922834ac20b785ba232aeb62fe500506e51b3c69fef32aa9849f709ee69de9b"
+      "commit": "c99113fb02",
+      "sha256": "93e2ad003a72a5aa85624a51b26cf1cb4d4caedc948f11a5fa36fee8e9ed1cda"
     },
     "reason": "Ported in aiden_feature_voice::dictionary and wired into aiden-desktop Settings -> Voice & Speech."
   },
@@ -671,8 +734,8 @@
       "rust/features/voice/tests/parity/dictation_history_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "f7361fafde4258fdc4250d0f37fb5ed1ae45280c107f0486310c45e2122f26ce"
+      "commit": "c99113fb02",
+      "sha256": "265c842eb0381f485f87b1ddb82902fb71c912eb8c95b58115ab40b79d199df0"
     },
     "reason": "Ported in aiden_feature_voice::history and wired into aiden-desktop Settings -> Voice & Speech."
   },
@@ -687,20 +750,9 @@
       "rust/features/voice/tests/parity/dictation_shortcut_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "8f9ec55b7004344eadb65bae163c9df7bc48dffdfca3a8f305407b3d3e7c4d12"
-    },
-    "excludedCases": [
-      {
-        "title": "while a behavior saves, focus stays on the selector and a second choice waits",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_voice::parity::dictation_shortcut_settings::while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_queues_after_it"
-        ],
-        "reason": "main v0.74 (f50cd3847e, dictation-shortcut-settings.test.tsx) saves the second choice after the first instead of refusing it. The replacement case runs under its new title."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "2302c9268d12d54495a5afe54eeed52f239f3a68ab98935fc4ec0148305d9fdd"
+    }
   },
   {
     "ts": "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
@@ -713,10 +765,47 @@
       "rust/features/voice/tests/parity/dictation_vocabulary_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "88031e145db7bd5ebb30f38539d4f677ddbfb3060637a0d93bc39217e344281a"
+      "commit": "c99113fb02",
+      "sha256": "a8b6cf7ec0476810fd5a4c65650a519b35245af7f405e1a65cfaa78bb6e39e1c"
     },
     "reason": "Ported in aiden_feature_voice::vocabulary and wired into aiden-desktop Settings -> Voice & Speech."
+  },
+  {
+    "ts": "renderer/components/settings/experiments-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/src/experiments.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Chat bubbles experiment blocks toggles until hydrated so persisted AppearanceConfig is never clobbered",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Chat bubbles experiment preserves native dark mode and high contrast when toggled",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Chat bubbles experiment recovers via Retry when initial appearance hydration rejects",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Chat bubbles experiment falls back safely when nativeTheme.getInfo rejects during hydration",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "969eb17a6912d7e8a9552c8c8e13ac8881c6590d1f68b447285fcab76b684098"
+    }
   },
   {
     "ts": "renderer/components/settings/gemini-live-settings.test.tsx",
@@ -729,8 +818,8 @@
       "rust/features/settings/tests/parity/gemini_live_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "5aa7a49bb82a9dcf6a4fdecb2f12a66c9c8e9dab7d3560609701176653ae6458"
+      "commit": "c99113fb02",
+      "sha256": "ca08e40b3fdd2581fa791a850a81f2a1c58cc8a22803583391840bfacb07620c"
     }
   },
   {
@@ -746,8 +835,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "0239e738ce36533727edfaf25cd93306ad02075f92987935f598fa5c1c396ca7"
+      "commit": "c99113fb02",
+      "sha256": "c3b6eee41936a70750db70b0a55d6296b588b665dbd4dc602400feae8981ba9f"
     }
   },
   {
@@ -762,8 +851,8 @@
     ],
     "reason": "1:1 Rust port (rust/features/providers/tests/parity/harness_runtime_section.rs) wired into aiden-desktop non-test runtime.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "1c741f61a7a6aa9082480a3a50abef9cb37b1d43cf700c1ec22a7cdf267550a3"
+      "commit": "c99113fb02",
+      "sha256": "0fec55cabc808550d99f3ce6f8bd9e960db0daa8ebf1689d3c80043269405a5b"
     }
   },
   {
@@ -778,8 +867,8 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings",
     "portedAgainst": {
-      "commit": "c72afd766ad9",
-      "sha256": "35a67ff44056421b25d99b323cd8ef7876e8a27625e7f79836654defea8028e0"
+      "commit": "c99113fb02",
+      "sha256": "fc6a151da29bc4c26f1c768d974b3ee1d76dfbc92ba793e48070692b43bb3d09"
     }
   },
   {
@@ -793,8 +882,8 @@
       "rust/features/settings/tests/parity/image_generation_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "43094177baa3261f48b2954bf66bbd80316abab5c039acf76be6ffaccab02c6e"
+      "commit": "c99113fb02",
+      "sha256": "1f0db08e3abedece79ea0d808c6ddae6d7b9d20f2ca6206f8e7048e64700e639"
     }
   },
   {
@@ -805,8 +894,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "69e9ebdff25a383e4f2ba079d10a50596b6febc5cbc1f42aa441f1ddcd86b4da"
+      "commit": "c99113fb02",
+      "sha256": "e5d7298178670295db0b898c33f323ca297233686bb595d48460a805745884d2"
     },
     "rust": [
       "rust/features/browser/tests/parity/links_settings.rs"
@@ -823,8 +912,8 @@
       "rust/features/live/tests/parity/live_chat_access_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "30dd89d2c2a3122b818c5dc12a104f510068ff6a1f11a9a8c9d9dde6260e4cf9"
+      "commit": "c99113fb02",
+      "sha256": "043a0fd7f965c9759a4456861a0809376cdfbd28d274adc56e66c209d5d039e5"
     }
   },
   {
@@ -838,20 +927,9 @@
       "rust/features/live/tests/parity/live_voice_approval_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "aee51d9a6323f15d01dfd725b2a3eb6c0a71560c463e1b33e321e1ef09e386d5"
-    },
-    "excludedCases": [
-      {
-        "title": "turning it off saves the setting and hides the phrase list",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_feature_live::parity::live_voice_approval_settings::turning_it_off_saves_the_setting"
-        ],
-        "reason": "main v0.74 (f50cd3847e, live-voice-approval-settings.test.tsx) no longer lists the phrases on the page; the switch and its save stay. The replacement case runs under its new title."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "7d67189184a3957eb6bbdb962b7842c0556a58f6cfb240b9411264c04193571f"
+    }
   },
   {
     "ts": "renderer/components/settings/local-voice-settings.test.tsx",
@@ -861,11 +939,12 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/settings_unification/save_banners.rs",
       "rust/features/voice/tests/parity/local_voice_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "8d146c7c58aa01456b86ef6ae756ffcf3b2ed1319285b1cfd56bf9f2c149cdf3"
+      "commit": "c99113fb02",
+      "sha256": "164833b3eae37b48d64199fad7787dae6a4c76bdefb6f56064f22c3d01348066"
     },
     "reason": "Ported in aiden_feature_voice::local_voice and wired into aiden-desktop Settings -> Voice & Speech."
   },
@@ -880,8 +959,8 @@
       "rust/features/settings/tests/parity/mcp_preset_icons.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "0885aea64f8d8141a6862f67682224d208adf08609f64b55d268317dc2aafa04"
+      "commit": "c99113fb02",
+      "sha256": "85e43dc8942739d9d5627c69395839e24853790b55aa79245793ec92b8393786"
     },
     "reason": "All 3 v0.2 cases ported and pass in rust/features/settings/src/mcp/icons.rs (brand SVG paths, initial fallback, Figma Desktop mark sharing)."
   },
@@ -898,10 +977,137 @@
       "rust/features/settings/tests/parity/mcp_settings/connector_page.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "b362290b0b26e5952e17a14fb729bace41d06b226603b3a4eab5e435fc7c04fd"
+      "commit": "c99113fb02",
+      "sha256": "1b9446627d00fa9608722e1d2e2e5c791f6cf0675c0b656284e49d46d7c7a0d4"
     },
-    "reason": "All 60 v0.2 cases ported and pass in rust/features/settings/src/mcp/{mod,fields,view}.rs (Connectors directory, configured rows, live status, launch approvals, exposure controls, Composio service/watch checks, custom connector editor, preset & iMCP setup dialogs, OAuth/provider-key/secret fields, remove & disable confirmations)."
+    "reason": "All 60 v0.2 cases ported and pass in rust/features/settings/src/mcp/{mod,fields,view}.rs (Connectors directory, configured rows, live status, launch approvals, exposure controls, Composio service/watch checks, custom connector editor, preset & iMCP setup dialogs, OAuth/provider-key/secret fields, remove & disable confirmations).",
+    "excludedCases": [
+      {
+        "title": "Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare self-hosted URLs",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::umami_preset_setup_supports_cloud_and_self_hosted_modes_and_rebinds_api_key_on_address_change"
+        ]
+      },
+      {
+        "title": "managing a saved self-hosted Umami connector opens directly in Self-hosted mode",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::umami_preset_setup_supports_cloud_and_self_hosted_modes_and_rebinds_api_key_on_address_change"
+        ]
+      },
+      {
+        "title": "switching a saved Umami Cloud connector to Self-hosted requires a key for the new endpoint",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::umami_preset_setup_supports_cloud_and_self_hosted_modes_and_rebinds_api_key_on_address_change"
+        ]
+      },
+      {
+        "title": "a connector that needs sign-in offers Fix beside its status, which opens its setup",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connector_detail_offers_fix_for_attention_status_and_search_offers_open_for_owned_connectors"
+        ]
+      },
+      {
+        "title": "searching finds a connector you already have, with its alias hint and Open instead of Set Up",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connector_detail_offers_fix_for_attention_status_and_search_offers_open_for_owned_connectors"
+        ]
+      },
+      {
+        "title": "a tile opens its connector's page, and going back returns focus to that tile",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connector_detail_groups_read_only_and_change_tools_caps_at_five_and_returns_focus_to_tile_on_back"
+        ]
+      },
+      {
+        "title": "removing a connector from its page returns to the overview without its tile",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connector_detail_groups_read_only_and_change_tools_caps_at_five_and_returns_focus_to_tile_on_back"
+        ]
+      },
+      {
+        "title": "tools are grouped by whether they only look things up, and a group switch hides the whole group",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connector_detail_groups_read_only_and_change_tools_caps_at_five_and_returns_focus_to_tile_on_back"
+        ]
+      },
+      {
+        "title": "choosing Connectors again in the sidebar returns from a connector's page to the overview",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connectors_detail_resets_on_navigation_stale_id_clears_and_umami_shows_hosting_and_links"
+        ]
+      },
+      {
+        "title": "a connector removed while its page is open returns to the overview with focus on its heading",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::mcp_preset_icons::connectors_detail_resets_on_navigation_stale_id_clears_and_umami_shows_hosting_and_links"
+        ]
+      },
+      {
+        "title": "Enable and Manage wait while model access saves, and turning the connector off keeps that change",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Use the alternative opens its page when you already have it",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a tool switch waits while a model-access change saves, and its own save keeps that change",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "cancelling a new connector's setup returns focus to its Set Up button",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "leaving and reopening a connector while model access saves keeps its controls waiting",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "preset setup dialogs never trap initial focus inside collapsed Connection details and keep edited Name mounted",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "provider key auth keeps its InfoHint out of a native Field label",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/memory-settings.test.tsx",
@@ -915,8 +1121,8 @@
       "rust/features/settings/tests/parity/memory_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "09ea567495ea51ced8a8564a659dc588e4bff9001fae42929ff0f5f32170acf1"
+      "commit": "c99113fb02",
+      "sha256": "bbc98aa399556efb8a480289559f13caab09646f3476913e155efdc59ecf0035"
     }
   },
   {
@@ -925,11 +1131,11 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/features/settings/tests/parity/notifications_settings.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: Settings > Notifications.",
+    "reason": "#1197: Settings > Notifications.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "5626c07e8661e50c25904abb58d60b24924bcf4dbfe3a4f4516423885d98e1a3"
@@ -947,8 +1153,8 @@
     ],
     "reason": "Rendered in Settings -> Appearance via aiden_feature_settings::quick_chat::section and persisted through SettingsHost::save_settings.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "ffa033a784656a7d520539b89a945b58c2c5e830fd1dff815681c010fa3f8ee3"
+      "commit": "c99113fb02",
+      "sha256": "b34649a17132e07fa2057634cc0873c9430cbf53a204a27bf1126a175103e104"
     }
   },
   {
@@ -962,8 +1168,8 @@
       "rust/features/scheduled/tests/parity/scheduled_tasks_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "1be8ecbee1a24da6ad117e2885b5fc04bbc0561e63812470f39e66bbe18b17ae"
+      "commit": "c99113fb02",
+      "sha256": "aa7ee8883b9c5e3aa9c2518178fa70949bdc9f3c93d9fb14c6400cb8c1a7613c"
     }
   },
   {
@@ -987,8 +1193,8 @@
     ],
     "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "479beb3c25748d4de6e4609db43706c73149f4c4a0a4e1c71ac1906209e36d7b"
+      "commit": "c99113fb02",
+      "sha256": "321bd5f60298e2f70ce913c5d0d9b6bb4901215b8a6228e33e10b203e1f94052"
     }
   },
   {
@@ -1003,8 +1209,8 @@
       "rust/apps/aiden-desktop/tests/e2e/simulator_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "65813dc1d224d4240e6d81e3e093d4e107384edb1c28c694031592f75c28fda8"
+      "commit": "c99113fb02",
+      "sha256": "25d2172664247cfc818bb30c07b000b64e395a5feada2b5bbd71b49b29ecb203"
     },
     "reason": "All 10 cases pass 1:1: 8 in features/devices/tests/parity/simulator_settings.rs and the 2 joined desktop destination/missing-Node Retry cases in apps/aiden-desktop/tests/e2e/simulator_settings.rs."
   },
@@ -1019,8 +1225,8 @@
       "rust/features/devices/tests/parity/simulator_ssh_hosts.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ed309ce8c2047412276cd3ccf7ef15e2d9c7f7bb08c606034f87f1acc69203a2"
+      "commit": "c99113fb02",
+      "sha256": "510adb60e93aa71b1e074435ac5f6a495cdd99ebdc258d94c3dd1a5f0007bf50"
     },
     "reason": "All 7 cases pass 1:1 on the real section and editor form; aiden-desktop mounts ssh_host_editor_form in its dialog, sets save_attempted, stores per-host DeviceHostCheck results in ssh_editor.checks, uses the shared More menu for Test/Edit/Remove and passes tests/e2e/settings_simulator_ssh_hosts.rs."
   },
@@ -1037,8 +1243,8 @@
     ],
     "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "5ac8ffd9e249427af459cb18e38658fba3021ae545e7b816979947eb1d0e599b"
+      "commit": "c99113fb02",
+      "sha256": "d17b45c0997134529260a7962509dc57a560c0f7b2cf44e735a0e8746677a26a"
     },
     "excludedCases": [
       {
@@ -1060,8 +1266,8 @@
       "rust/features/scheduled/tests/parity/storage_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "28e0805534ebc7c694d41ad2fa8b2881a3fe44e268cf3e0f92dd306d5722b834"
+      "commit": "c99113fb02",
+      "sha256": "49aaaadef7ce95ff48bf59868b75b6304c6062b6cac2a6ac89563437a781ba52"
     }
   },
   {
@@ -1091,8 +1297,8 @@
       "rust/features/settings/tests/parity/subagent_agents_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "9d652cecde9a97af3155d73bde2b4915efa788352bc82ca6d8b50c146d458a7d"
+      "commit": "c99113fb02",
+      "sha256": "eb0ff59d5ba5cf47c110824db5e589a7261810eacef8d0ffb5152e5c5994c44c"
     }
   },
   {
@@ -1107,8 +1313,8 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings::subagents, wired into desktop SettingsHost.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "894e17322ef6a4e430af93bd07d8e74bde57af72d72aec0627cefb65fe3d17ca"
+      "commit": "c99113fb02",
+      "sha256": "6418585d2952213f9f3680fee57d23c55d0410851c41a7ee644c586d12f1eb79"
     }
   },
   {
@@ -1123,19 +1329,21 @@
     ],
     "reason": "Ported 1:1 in aiden-feature-settings::subagents, wired into desktop SettingsHost.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "adc5eb4d0e450034cca1d788fa2d2e94659dd723c689859be210c4a39cf0cbdb"
-    }
-  },
-  {
-    "ts": "renderer/components/settings/telegram-settings.test.tsx",
-    "area": "settings",
-    "spec": "docs/plans/rust-rune-port/settings.md",
-    "kind": "view",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+      "commit": "c99113fb02",
+      "sha256": "f60ac5feb793f37cf5a5036d44b6f833e9b78263a75e15f50ba166c7ffb54452"
+    },
+    "excludedCases": [
+      {
+        "title": "shows an error with retry instead of an off watchdog when settings fail to load",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "shows loading and error copy instead of 'No workspace files found' for the guidance list",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/tts-settings.test.tsx",
@@ -1148,8 +1356,8 @@
       "rust/features/voice/tests/parity/tts_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "46ac4b576ee4b4adab41c7a132dd7e4208b36953f584f5d515b7fe33b6d04bcb"
+      "commit": "c99113fb02",
+      "sha256": "d3bb915ade640ffbcf17df4c6720231efd0e2babf86486215ddd85e8bc80afe0"
     }
   },
   {
@@ -1164,9 +1372,20 @@
       "rust/apps/aiden-desktop/tests/e2e/voice_settings_gemini_setup.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "2e8c0e19cc944097e730cdb1aa449bc24403951c35e968cdcffb3bc4d288557d"
-    }
+      "commit": "c99113fb02",
+      "sha256": "c1d427ee0aaa493358f8b1cf1a5e5802a8ae77dd86ab82bb5b46602f831c3521"
+    },
+    "excludedCases": [
+      {
+        "title": "opening Manage Models hides parent tabs and sibling Voice groups, focuses h1, restores focus on back, and resets on sidebar re-select",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::settings_unification::subpages::the_transcription_models_take_the_place_of_voice_and_speech"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/web-page-settings.test.tsx",
@@ -1180,8 +1399,8 @@
     ],
     "reason": "aiden_feature_settings::web_search::web_page::web_page_settings mounted in Settings -> Web Search overview and wired to desktop SettingsHost web_fetch_* methods; all 9 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "9eba99c3108d7cdbec79ee742934a4c8be9f86de84396dc0c3ed4ce2a5dd225a"
+      "commit": "c99113fb02",
+      "sha256": "e8da33326af808216cec0ee5e230f4567b9845e043c8d654957f59239ee2aeee"
     }
   },
   {
@@ -1196,9 +1415,20 @@
     ],
     "reason": "aiden_feature_settings::web_search::key_pool (web_search_key_pool_list + web_search_key_pool_editor) mounted in ProviderSetupDialog and WebPageSettings, wired to desktop WebSearchCredentialAccess + KeyPoolTracker::shared; all 4 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "98889b6d5cbfd320eda377c5b5b4cc5b78fd3685e6cbe4b4f2644b44a0a2d55b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "281149c735588a5682e53f7fc6fcf721f27a690e7bc1a203a849fdd8bfe0887b"
+    },
+    "excludedCases": [
+      {
+        "title": "disabled key pool actions keep their accessible names and retry explanation",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::parity::web_search_key_pool::key_pool_actions_say_what_they_do_and_keep_their_own_names"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/web-search-settings.test.tsx",
@@ -1212,8 +1442,8 @@
     ],
     "reason": "aiden_feature_settings::web_search::view::page mounted in Settings shell (SettingsPageId::Websearch) and wired to desktop SettingsHost in hosts/web_search.rs + hosts/settings.rs; all 20 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "65c52f8fc2354d360129ca90303cddef42e9e4e4b6c5c6afc20dc552b73dbd13"
+      "commit": "c99113fb02",
+      "sha256": "38edd60b6f2da2fae54195aa767ef12d8f2ef287f68fa765006bf208a52915c9"
     }
   },
   {
@@ -1228,9 +1458,40 @@
     ],
     "reason": "aiden_feature_settings::workspace_settings::workspace_memory_field mounted in desktop Workspace settings dialog (environment_ui.rs); both TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "f576ae5d204a3aec4bc66b81ff85e9b68e32b0bc3a681d3201ec83b128dbf2e2"
-    }
+      "commit": "c99113fb02",
+      "sha256": "c9a87e89ce494be279f5d0560aee7b84a92e36851ae7bed0d370deeafcdcbb8b"
+    },
+    "excludedCases": [
+      {
+        "title": "opening Memory, Skills, or Connectors settings from WorkspaceSettingsDialog shows Back to <workspace> and restores workspace and tab",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::workspace_settings::workspace_settings_dialog_memory_switch_and_open_memory_settings"
+        ]
+      },
+      {
+        "title": "General tab groups fields under Workspace, Permissions, and Memory with inline approval radio cards",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "leaving Settings through a command-palette jump clears the return context so a later visit shows Back to app",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "leaving Settings through the navigate.back shortcut clears the return context so a later visit shows Back to app",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "leaving Settings through the sidebar Go back clears the return context so a later visit shows Back to app",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/profile-share-data.test.ts",
@@ -1281,6 +1542,61 @@
     }
   },
   {
+    "ts": "renderer/lib/use-settings-save.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/src/save_banner.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a stale full response from one sibling controller never reverts another controller's newer save",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::save_banner::unrelated_success_preserves_earlier_key_failure_and_retry_replays_only_current"
+        ]
+      },
+      {
+        "title": "a failed write rolls back with a sibling queued, and a later sibling success keeps its error retryable",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_settings::save_banner::unrelated_success_preserves_earlier_key_failure_and_retry_replays_only_current"
+        ]
+      },
+      {
+        "title": "useSettingsSave debounced revision tracking supersedes earlier pending writes and supports cancelPending",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "two failures queued in one batch are both kept, rolled back, and retried together",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Retry during a newer debounce keeps the newer choice, revision and error state",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "Retry with a newer queued save does not rewind the revision or overwrite the newer value",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "e6c51a8477f64fbcd03985a44d407aad59a07c809945b7a1236da06ac855bb4c"
+    }
+  },
+  {
     "ts": "renderer/lib/workspace-settings-view.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
@@ -1292,9 +1608,23 @@
     ],
     "reason": "5/5 cases pass on aiden_feature_settings::workspace_settings helpers, now called directly by workspace_settings_dialog_body rendered by aiden-desktop environment_ui::workspace_settings_dialog (Skills and Connectors tabs).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "88e4f43668ad843cbbf6ca6502b51c0c59ae7e852eed4695d2c43711fcabe80c"
+      "commit": "c99113fb02",
+      "sha256": "a6f49a93b0836a2038ac65140bcd6f81297409c0d2b05b9211da742cd63a0a2b"
     }
+  },
+  {
+    "ts": "renderer/main/settings-view.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"on Linux where Devices & Bots collapses to Bots, searching 'message each other' keeps Bots clickable as a button and surfaces Bot messaging\"; \"pressing Escape clears the query, resets selection, blurs input, and restores browse mode\".",
+    "coveredBy": [
+      "aiden_feature_settings::parity::settings_unification::settings_search_opens_matched_tab",
+      "aiden_feature_settings::parity::settings_unification::settings_search_shows_nested_tabs_and_anchors_with_keyboard_listbox_and_live_count"
+    ]
   },
   {
     "ts": "renderer/shared/aiden-live-settings.test.ts",
@@ -1307,8 +1637,8 @@
       "rust/crates/aiden-live/tests/parity/aiden_live_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "97adeb59e4c66e4fc8c74fd9ae291b1836762332bdebb9479d064b6c59208632"
+      "commit": "c99113fb02",
+      "sha256": "ce0e1cca2026495428bc99642bcb3b93d75c80d014dc821e137c1fb3b8e0a22c"
     }
   },
   {
@@ -1323,8 +1653,8 @@
     ],
     "reason": "Ported 1:1 in aiden-hooks",
     "portedAgainst": {
-      "commit": "c72afd766ad9",
-      "sha256": "08e266c20e2220408c1a6fcfc34c2a816a915580d133a258c5be87bec10b4095"
+      "commit": "c99113fb02",
+      "sha256": "bf185c8c67d6426ae6df8ce97ad3f1ee77f8a5a2edfb70061aa85f477ae505f9"
     }
   },
   {
@@ -1338,8 +1668,8 @@
       "rust/crates/aiden-keep-awake/tests/parity/keep_awake_status.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "ce440b60ba649a180df1fd7974f7970809545b95253d792c93b6b26af36b4124"
+      "commit": "c99113fb02",
+      "sha256": "400c73ac9696a607ad6b2913032a36634ca3ced847d3b8e403a167edf3b40ee4"
     },
     "reason": "Both cases ported 1:1 by title (status line labels/plurals/order, malformed parse and bad counts). Settings -> Scheduled tasks keeps its KeepAwakeStatusView but its live line now delegates to aiden_keep_awake::keep_awake_status_line."
   },
@@ -1355,8 +1685,8 @@
     ],
     "reason": "aiden_settings_service::runtime_settings default_web_fetch_settings/parse_web_fetch_settings/normalize_web_extract_account_id/web_fetch_renderer_snapshot are the same strict parser and renderer snapshot; config_store.get/update_web_fetch_settings and Settings -> Web Pages read them.",
     "portedAgainst": {
-      "commit": "ea7a26c34",
-      "sha256": "7e78fa96774b4319c466612484d920fcdf234d20f90f83caae6d553761327c33"
+      "commit": "c99113fb02",
+      "sha256": "75536a4c5c84a7817897caa434abd71fc91e76887f227c9f29faff5f935c568d"
     }
   },
   {
@@ -1401,8 +1731,8 @@
     ],
     "reason": "The one TS case on AppHarness. The second ready model comes from the fake LM Studio catalog (Options.catalog) rather than providers:save + reload; onboarding's provider step seeds Fast / Balanced / Smart (seedAgentSliderForModel, ported with this row). The model trigger's aria-label is read by key under the open popover, as Playwright reads the attribute.",
     "portedAgainst": {
-      "commit": "224ae7598",
-      "sha256": "99092c70b60961fe690ab89c0d579084931110e5a1277e1757638ebe9529172c"
+      "commit": "c99113fb02",
+      "sha256": "d68fb953ef51a5110f198b92641af438c7a544ec66a0e45ef1a93efa14e06fea"
     }
   },
   {
@@ -1416,8 +1746,8 @@
       "rust/apps/aiden-desktop/tests/e2e/aiden_mcp_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "2b0e9a5afc4c41b2828953508e1c0a1b9b084a595eb21e4cce2a066c38f93213"
+      "commit": "c99113fb02",
+      "sha256": "c1175efbb7b9fac4098d5c12ba5e9ccd48ebbe17f3c2d488b8075a7e630b4d1f"
     }
   },
   {
@@ -1432,8 +1762,8 @@
       "rust/apps/aiden-desktop/tests/e2e/crash_reporting.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766ad9",
-      "sha256": "f2bfc56960e9411a7fad7459615b3116dc44be54e319da4a97135a621ce9586f"
+      "commit": "c99113fb02",
+      "sha256": "be88cd99118573e4069a5c4ad73aa56a1213c146955072f762dd6b4487265745"
     }
   },
   {
@@ -1448,8 +1778,8 @@
     ],
     "reason": "Production profile writes <userData>/logs/aiden.log through aiden-analytics diagnostic_journal; Settings → About exports (gzip bundle, 0600, manifest runtimeProfile). Deleting removes only diagnostics and preserves settings.json in the same folder. Deviation: the TS skip becomes a production-env harness run, and the renderer ErrorEvent is App::report_ui_error (the Rune UI boundary analog).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "d3e6471211d591d8a78bb07756583f5b09ea149b152bc2b042ecc2db76ceb845"
+      "commit": "c99113fb02",
+      "sha256": "58def891921da49a0b874c7963b47e05911d63809e922d098b8ac41a3f8e07df"
     }
   },
   {
@@ -1464,8 +1794,8 @@
     ],
     "reason": "2/2 v0.2 cases drive Settings -> Connectors: Add custom connector editor filled and saved through the UI (mcp_save -> McpSettingsControls::save, then the TS prewarm connects in the background and mcp:statusChanged updates the row). Deviation: no separate native launch-review box (the editor is the review, EditorShownLaunch); the Rust stdio fixture serves 1 tool where the TS fake serves 2. Composio case excluded to v0.3 per Plan §10.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "2abe743cad423c4e6915ef8a4a85374fc594e057d3cf39160c5e6c730c315886"
+      "commit": "c99113fb02",
+      "sha256": "6a191c2b413add4da66a76c612fe19088f85f0a4b824f5fa07483228fe7fc28f"
     }
   },
   {
@@ -1480,8 +1810,8 @@
     ],
     "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "924bf19c4e2fad2988c5f9842eb6f0131a897659da78c1a670b904e3d22ed86e"
+      "commit": "c99113fb02",
+      "sha256": "2c77907c2cadf0d62a2c24c48cdae29473c1d090886c82ed7244efd794fcb905"
     }
   },
   {
@@ -1495,8 +1825,8 @@
       "rust/apps/aiden-desktop/tests/e2e/settings_simulator_ssh_hosts.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d0a173fbc41bef4d2b5f200492936cf949341784da5db3ef25328dc72b432f78"
+      "commit": "c99113fb02",
+      "sha256": "d8dcc0ce1950953ec1dd4b9ccfe3071f983ce951ba0177e5aa0f6f7988ac574a"
     }
   },
   {
@@ -1511,8 +1841,8 @@
       "rust/apps/aiden-desktop/tests/e2e/workspace_settings.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "e6d9a3c15896a196450995a899b2e5b2651a60e73256317eeb51003cce0f4688"
+      "commit": "c99113fb02",
+      "sha256": "3521dcc637715cb614cb9c9174d13c87e6222cc49d609e63b6b36543c3bfbd29"
     }
   }
 ]

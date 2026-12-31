@@ -1,8 +1,10 @@
-//! rust-only: main #1159 (main/services/terminal.test.ts), which this branch does not have yet.
+//! Written from main #1159 (main/services/terminal.test.ts).
 //!
 //! The service cases about shells that outlive their pane: another workspace on screen, an
 //! update's restart, a quit, and a build whose helper does not run. Real shells in the real
 //! helper, as `aiden-desktop` runs them.
+//!
+//! port-of: main/services/terminal.test.ts
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,7 +149,7 @@ fn wait_for(pane: &LocalPty, text: &str) {
     });
 }
 
-/// rust-only: main #1159 "renderer reload or crash detaches daemon PTY without killing it, and reattaches with VT checkpoint"
+/// ts: renderer reload or crash detaches daemon PTY without killing it, and reattaches with VT checkpoint
 #[test]
 fn a_shell_keeps_running_while_another_workspace_is_on_screen() {
     let temp = tempfile::tempdir().unwrap();
@@ -191,7 +193,7 @@ fn what_a_hidden_shell_printed_can_be_read_as_text() {
     app.quit(vec![pane], false);
 }
 
-/// rust-only: main #1159 "reattach merges persisted scrollback ahead of checkpoint without duplicating overlap or wiping scrollback"
+/// ts: reattach merges persisted scrollback ahead of checkpoint without duplicating overlap or wiping scrollback
 #[test]
 fn terminals_come_back_after_an_update_restarts_the_app() {
     let temp = tempfile::tempdir().unwrap();
@@ -255,7 +257,7 @@ fn a_quit_ends_the_shells_it_does_not_hand_over() {
     assert!(next.take("ws").is_empty());
 }
 
-/// rust-only: main #1159 "closeForWorkspaceAndWait terminates detached daemon PTYs, while prepareRestartHandoff preserves them and shutdown stops daemon"
+/// ts: closeForWorkspaceAndWait terminates detached daemon PTYs, while prepareRestartHandoff preserves them and shutdown stops daemon
 #[test]
 fn a_removed_workspace_ends_its_hidden_shells() {
     let temp = tempfile::tempdir().unwrap();
@@ -331,7 +333,7 @@ fn a_shell_whose_pane_closes_as_it_comes_back_ends() {
     app.quit(Vec::new(), false);
 }
 
-/// rust-only: main #1159 "daemon session IDs include daemon instance_id so a restarted daemon never collides with stale IDs"
+/// ts: daemon session IDs include daemon instance_id so a restarted daemon never collides with stale IDs
 #[test]
 fn a_shell_lost_with_its_helper_never_comes_back_as_the_next_helper_s() {
     let temp = tempfile::tempdir().unwrap();
@@ -386,7 +388,7 @@ fn a_shell_in_a_tab_nobody_has_opened_yet_is_live_at_its_own_size() {
     app.quit(vec![pane], false);
 }
 
-/// rust-only: main #1159 "daemon startup or protocol failure falls back cleanly to in-process node-pty with diagnostics"
+/// ts: daemon startup or protocol failure falls back cleanly to in-process node-pty with diagnostics
 #[test]
 fn a_terminal_works_without_a_helper() {
     let temp = tempfile::tempdir().unwrap();
@@ -398,7 +400,7 @@ fn a_terminal_works_without_a_helper() {
     assert!(!pane.take_opened(), "it opened once");
 }
 
-/// rust-only: main #1159 "detach closes node-pty fallback sessions and detaches daemon sessions without exhausting the 8-session cap across workspaces"
+/// ts: detach closes node-pty fallback sessions and detaches daemon sessions without exhausting the 8-session cap across workspaces
 #[test]
 fn a_shell_started_without_the_helper_ends_with_its_pane() {
     let temp = tempfile::tempdir().unwrap();
@@ -426,7 +428,7 @@ fn a_shell_that_cannot_start_says_why() {
     app.quit(vec![pane], false);
 }
 
-/// rust-only: main #1159 "daemon helpers behave cleanly without a daemon and when reattaching or closing a workspace"
+/// ts: daemon helpers behave cleanly without a daemon and when reattaching or closing a workspace
 #[test]
 fn an_app_without_a_helper_has_nothing_to_hand_over() {
     let mut hosting = Hosting::default();
@@ -438,7 +440,7 @@ fn an_app_without_a_helper_has_nothing_to_hand_over() {
     hosting.shut_down(Vec::new(), true, &sessions)();
 }
 
-/// rust-only: main #1159 "createDaemonSession forwards non-empty pre-subscribe replay before live output"
+/// ts: createDaemonSession forwards non-empty pre-subscribe replay before live output
 #[test]
 fn what_a_shell_prints_as_it_starts_is_shown_and_saved_once() {
     let temp = tempfile::tempdir().unwrap();
@@ -451,7 +453,7 @@ fn what_a_shell_prints_as_it_starts_is_shown_and_saved_once() {
     app.quit(vec![pane], false);
 }
 
-/// rust-only: main #1159 "daemon-backed terminal creates, streams output, handles foreground events, resizes, and closes cleanly"
+/// ts: daemon-backed terminal creates, streams output, handles foreground events, resizes, and closes cleanly
 #[test]
 fn a_hosted_terminal_runs_sizes_and_closes_like_any_other() {
     let temp = tempfile::tempdir().unwrap();

@@ -150,7 +150,7 @@ fn rows_land_in_their_group_with_who_they_answer_for_and_the_mac_s_grants_read_a
     assert!(remove.info.path.starts_with(&format!("{}/", mac.info.path)));
 }
 
-/// rust-only: workspace Ask and Block rows say they also answer in its worktrees, while Allow stays scoped to the workspace
+/// ts: workspace Ask and Block rows say they also answer in its worktrees, while Allow stays scoped to the workspace
 #[test]
 fn workspace_ask_and_block_rows_say_they_also_answer_in_its_worktrees_while_allow_stays_scoped_to_the_workspace() {
     let mut host = base_host();
@@ -225,7 +225,7 @@ fn the_segmented_control_and_remove_report_the_row_they_belong_to() {
     assert_eq!(labels, vec!["Ask", "Block"]);
 }
 
-/// ts: in Never ask only Block rules apply: the page says so and the other rows read as dimmed
+/// rust-only: a case main had until v0.75.0, "in Never ask only Block rules apply: the page says so and the other rows read as dimmed"
 #[test]
 fn in_never_ask_only_block_rules_apply_the_page_says_so_and_the_other_rows_read_as_dimmed() {
     let mut host = base_host();
@@ -296,7 +296,7 @@ fn loading_and_a_failed_read_offer_no_rule_actions_try_again_reads_again() {
     assert_eq!(h_err.state().approval_rules_calls, vec!["retry"]);
 }
 
-/// ts: the trust links open their pages, and the locked note is always there
+/// rust-only: a case main had until v0.75.0, "the trust links open their pages, and the locked note is always there"
 #[test]
 fn the_trust_links_open_their_pages_and_the_locked_note_is_always_there() {
     let mut host = base_host();
@@ -509,7 +509,7 @@ fn dimmed(h: &Harness<FakeSettingsHost>, title: &str) -> bool {
     h.elements().into_iter().find(|e| e.path == row.info.path).is_some_and(|e| e.opacity < 0.9)
 }
 
-/// rust-only: in Never ask only Block rules apply: Blocked stays expanded while inert groups fold and dim their rows
+/// ts: in Never ask only Block rules apply: Blocked stays expanded while inert groups fold and dim their rows
 #[test]
 fn in_never_ask_only_block_rules_apply_blocked_stays_expanded_while_inert_groups_fold_and_dim_their_rows() {
     let mut host = base_host();
@@ -531,7 +531,7 @@ fn in_never_ask_only_block_rules_apply_blocked_stays_expanded_while_inert_groups
     assert!(!dimmed(&h, "Run commands"));
 }
 
-/// rust-only: in Never ask an empty Blocked group stays visible while populated inert groups fold
+/// ts: in Never ask an empty Blocked group stays visible while populated inert groups fold
 #[test]
 fn in_never_ask_an_empty_blocked_group_stays_visible_while_populated_inert_groups_fold() {
     let never = aiden_json::Value::from(json!({ "approvalMode": "never" }));
@@ -550,7 +550,7 @@ fn in_never_ask_an_empty_blocked_group_stays_visible_while_populated_inert_group
     assert_eq!(h.state().approval_rules_calls, ["add block"]);
 }
 
-/// rust-only: with zero standing rules, Rules and Also decides what runs start collapsed while the locked note stays visible
+/// ts: with zero standing rules, Rules and Also decides what runs start collapsed while the locked note stays visible
 #[test]
 fn with_zero_standing_rules_rules_and_also_decides_what_runs_start_collapsed_while_the_locked_note_stays_visible() {
     let mut host = base_host();
@@ -583,7 +583,7 @@ fn with_zero_standing_rules_rules_and_also_decides_what_runs_start_collapsed_whi
     assert_eq!(h.state().approval_rules_calls, ["add ask", "open hooks", "open bots", "open remoteAccess"]);
 }
 
-/// rust-only: when some rule groups are populated, populated groups stay expanded and empty groups fold behind a compact disclosure
+/// ts: when some rule groups are populated, populated groups stay expanded and empty groups fold behind a compact disclosure
 #[test]
 fn when_some_rule_groups_are_populated_populated_groups_stay_expanded_and_empty_groups_fold_behind_a_compact_disclosure()
  {
@@ -602,7 +602,7 @@ fn when_some_rule_groups_are_populated_populated_groups_stay_expanded_and_empty_
     assert_eq!(h.state().approval_rules_calls, ["add block"]);
 }
 
-/// rust-only: the Bot messaging trust link is hidden where Bots are unavailable
+/// ts: the Bot messaging trust link is hidden where Bots are unavailable
 #[test]
 fn the_bot_messaging_trust_link_is_hidden_where_bots_are_unavailable() {
     let mut host = base_host();
@@ -615,7 +615,7 @@ fn the_bot_messaging_trust_link_is_hidden_where_bots_are_unavailable() {
     assert!(h.by_role("button", "Open Bot messaging").is_none());
 }
 
-/// rust-only: adding the first rule from the header defaults to Ask and returns focus to the new group's Add rule trigger
+/// ts: adding the first rule from the header defaults to Ask and returns focus to the new group's Add rule trigger
 #[test]
 fn adding_the_first_rule_from_the_header_defaults_to_ask_and_returns_focus_to_the_new_group_s_add_rule_trigger() {
     let mut host = base_host();

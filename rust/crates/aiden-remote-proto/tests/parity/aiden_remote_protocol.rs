@@ -856,7 +856,7 @@ fn with_fields(value: &Value, fields: &[(&str, Value)]) -> Value {
     changed
 }
 
-/// ts: SSE framing resumes by id, ignores duplicates and unknown nonterminal events, and reconciles gaps
+/// rust-only: a case main had until v0.75.0 (93dc4a5be9 removed its unused TypeScript helper), "SSE framing resumes by id, ignores duplicates and unknown nonterminal events, and reconciles gaps"
 #[test]
 fn sse_framing_resumes_by_id_ignores_duplicates_and_unknown_nonterminal_events_and_reconciles_gaps() {
     let fixture = parse_contract_core(&contract()).unwrap();

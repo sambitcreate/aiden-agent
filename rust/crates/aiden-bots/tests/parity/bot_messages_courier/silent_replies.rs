@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// rust-only: v0.75.0 "marker-shaped silent lookalikes resolve as silent while genuine short replies deliver"
+/// ts: marker-shaped silent lookalikes resolve as silent while genuine short replies deliver
 #[test]
 fn marker_shaped_silent_lookalikes_resolve_as_silent_while_genuine_short_replies_deliver() {
     let f = Harness::setup();

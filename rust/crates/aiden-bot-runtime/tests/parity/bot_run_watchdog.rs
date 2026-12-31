@@ -195,7 +195,8 @@ async fn progress_resets_the_timer() {
     assert!(h.stopped.lock().unwrap().is_empty());
 }
 
-/// ts: a stall mark is consumed once
+/// ts: a stall mark is scoped to (botId, submissionId) and consumed once
+/// rust-only: a case main had until v0.75.0, "a stall mark is consumed once"
 ///
 /// #1145 also scopes it: a stall mark is scoped to (botId, submissionId) and consumed once
 #[tokio::test]
@@ -208,7 +209,7 @@ async fn a_stall_mark_is_scoped_to_bot_and_submission_and_consumed_once() {
     assert!(!stalls.consume("bot-1", "sub-1").await, "a taken mark cannot be used again");
 }
 
-/// rust-only: #1145: a stall stop keeps its mark only when it stopped the exact submission
+/// ts: a stall stop keeps its mark only when it stopped the exact submission
 #[tokio::test]
 async fn a_stall_stop_keeps_its_mark_only_when_it_stopped_the_exact_submission() {
     let stalls = create_bot_run_stalls();
@@ -229,7 +230,7 @@ async fn a_stall_stop_keeps_its_mark_only_when_it_stopped_the_exact_submission()
     assert!(!stalls.consume("bot-1", "sub-1").await, "a failed stop clears its mark");
 }
 
-/// rust-only: #1145: a pending stall mark settles false when the person wins the stop race
+/// ts: a pending stall mark settles false when the person wins the stop race
 #[tokio::test]
 async fn a_pending_stall_mark_settles_false_when_the_person_wins_the_stop_race() {
     let stalls = create_bot_run_stalls();
@@ -272,7 +273,7 @@ async fn poll_once<T>(mut future: std::pin::Pin<&mut impl Future<Output = T>>) -
     .await
 }
 
-/// rust-only: #1145: a refused stall stop is not retried for the same run, but a newer run is checked again
+/// ts: a refused stall stop is not retried for the same run, but a newer run is checked again
 #[tokio::test]
 async fn a_refused_stall_stop_is_not_retried_for_the_same_run_but_a_newer_run_is_checked_again() {
     let bench = Bench::default();
@@ -325,7 +326,7 @@ async fn a_long_gap_between_checks_counts_as_sleep_even_when_the_system_reports_
     assert_eq!(*routine.stopped.lock().unwrap(), vec!["bot-1"]);
 }
 
-/// rust-only: #1146: a late check within the two-interval sleep gap is not mistaken for a wake
+/// ts: a late check within the two-interval sleep gap is not mistaken for a wake
 #[tokio::test]
 async fn a_late_check_within_the_two_interval_sleep_gap_is_not_mistaken_for_a_wake() {
     let h = Setup::new(BotWatchdogRunKind::Routine, false);
@@ -336,7 +337,7 @@ async fn a_late_check_within_the_two_interval_sleep_gap_is_not_mistaken_for_a_wa
     assert_eq!(*h.stopped.lock().unwrap(), ["bot-1"]);
 }
 
-/// rust-only: #1146: watchdog arms setInterval only while runs are active and resets sleep tracking on disarm
+/// ts: watchdog arms setInterval only while runs are active and resets sleep tracking on disarm
 #[tokio::test]
 async fn the_interval_runs_only_while_a_bot_does_and_forgets_the_last_check_when_it_stops() {
     let bench = Bench::default();
@@ -366,7 +367,7 @@ async fn the_interval_runs_only_while_a_bot_does_and_forgets_the_last_check_when
     assert_eq!(*bench.armed.lock().unwrap(), (2, 2), "a disposed watchdog stays off");
 }
 
-/// rust-only: #1146: sleep before the first 60-second tick triggers resume without powerMonitor and does not stopForStall
+/// ts: sleep before the first 60-second tick triggers resume without powerMonitor and does not stopForStall
 #[tokio::test]
 async fn sleep_before_the_first_tick_gives_a_fresh_window_without_a_wake_event() {
     let routine = Setup::new(BotWatchdogRunKind::Routine, false);

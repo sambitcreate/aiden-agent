@@ -1,4 +1,6 @@
 //! The persisted MCP tool catalog (main #1155, `mcp-tool-catalog-cache-core.ts`).
+//!
+//! port-of: main/services/mcp-tool-catalog-cache.test.ts
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -87,6 +89,7 @@ fn files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// ts: persists fingerprinted catalogs with 0o600 compact JSON and never writes raw secrets
 #[test]
 fn a_catalog_survives_a_restart_in_an_owner_only_file_without_raw_secrets() {
     let dir = tempfile::tempdir().unwrap();
@@ -113,6 +116,7 @@ fn a_catalog_survives_a_restart_in_an_owner_only_file_without_raw_secrets() {
     assert_eq!(restarted.get(&docs, None).as_deref(), Some(&kept));
 }
 
+/// ts: fingerprint changes invalidate persisted entries on URL, command, args, headers, env, hiddenTools, and OAuth grant changes
 #[test]
 fn any_connection_hidden_tool_or_grant_change_misses_the_catalog() {
     let base = McpServer {
@@ -163,6 +167,7 @@ fn any_connection_hidden_tool_or_grant_change_misses_the_catalog() {
     assert_ne!(grant("grant-1"), grant("grant-2"));
 }
 
+/// ts: prunes persisted entries older than 30 days on startup load and after writes
 #[test]
 fn entries_older_than_thirty_days_are_pruned_at_startup_and_by_later_writes() {
     let dir = tempfile::tempdir().unwrap();
@@ -185,6 +190,7 @@ fn entries_older_than_thirty_days_are_pruned_at_startup_and_by_later_writes() {
     assert_eq!(reloaded.get(&fresh, None).unwrap().tools[0].get("name").unwrap().as_str(), Some("fresh"));
 }
 
+/// ts: corrupt or oversized cache files fall back silently without leaving rescue files on disk
 #[test]
 fn an_unreadable_file_reads_as_empty_and_is_replaced_without_a_rescue_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,6 +208,7 @@ fn an_unreadable_file_reads_as_empty_and_is_replaced_without_a_rescue_copy() {
     }
 }
 
+/// ts: sanitizes tools fail-closed: rejects invalid inputSchema, duplicates, oversized fields, and > MCP_TOOL_INVENTORY_MAX_TOOLS without presenting a dropped subset
 #[test]
 fn a_listing_with_any_unusable_tool_is_refused_whole() {
     let names = |tools: &[Value]| {
@@ -233,6 +240,7 @@ fn a_listing_with_any_unusable_tool_is_refused_whole() {
     assert_eq!(names(&many[1..]).map(|names| names.len()), Some(MCP_TOOL_INVENTORY_MAX_TOOLS));
 }
 
+/// ts: evicts oldest entries to stay under maxBytes instead of freezing, and surfaces errors via onError
 #[test]
 fn a_full_file_drops_its_oldest_entries_and_refuses_one_that_never_fits() {
     let dir = tempfile::tempdir().unwrap();
@@ -256,6 +264,7 @@ fn a_full_file_drops_its_oldest_entries_and_refuses_one_that_never_fits() {
     assert!(store.get(&c, None).is_some(), "a refused write leaves the others");
 }
 
+/// ts: skips redundant disk rewrites when catalog content is unchanged within refreshIntervalMs
 #[test]
 fn an_unchanged_catalog_is_rewritten_at_most_once_a_day() {
     let dir = tempfile::tempdir().unwrap();
@@ -276,6 +285,7 @@ fn an_unchanged_catalog_is_rewritten_at_most_once_a_day() {
     assert_eq!(store.get(&docs, None).unwrap().updated_at, refreshed_at);
 }
 
+/// ts: evict removes persisted entries and prevents stale in-flight writes from resurrecting them
 #[test]
 fn an_eviction_deletes_the_entry_and_refuses_writes_admitted_before_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,6 +310,7 @@ fn an_eviction_deletes_the_entry_and_refuses_writes_admitted_before_it() {
     assert!(clock.errors.lock().unwrap().is_empty(), "a refused stale write is not an error");
 }
 
+/// ts: retained catalog survives unexpected close, idle expiry, and 45s McpRecentFailures window until fingerprint change, TTL expiry, or explicit eviction
 #[test]
 fn a_retained_catalog_ends_with_its_configuration_its_age_or_an_eviction() {
     let docs = server("docs");
@@ -317,6 +328,7 @@ fn a_retained_catalog_ends_with_its_configuration_its_age_or_an_eviction() {
     assert_eq!(retained.peek(&docs.id, NOW), None);
 }
 
+/// ts: lazy reconnect executes unchanged cached tool and fails closed on live schema or annotation drift
 /// Main #1155: a call from a kept listing fails closed once `_meta` visibility or an MCP App resource
 /// drifts.
 #[tokio::test]

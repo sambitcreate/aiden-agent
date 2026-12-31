@@ -1,6 +1,8 @@
-//! rust-only: main #1159 (renderer/components/workspace-terminal-provider.test.tsx), which this branch does not have yet.
+//! Written from main #1159 (renderer/components/workspace-terminal-provider.test.tsx).
 //!
 //! `prepareRestartHandoff` (main/index.ts:1188): Restart to update keeps the terminals.
+//!
+//! port-of: renderer/components/workspace-terminal-provider.test.tsx
 
 use super::restart_asks::with_an_update_for;
 use super::*;
@@ -82,7 +84,7 @@ fn a_terminal_ends_when_the_update_does_not_start() {
     assert!(app.state().terminal.panes.is_empty());
 }
 
-/// rust-only: main #1159 "reattach surfaces real attach errors (e.g. 8-session cap) while skipping benign unavailable races and detaching cancelled attaches"
+/// ts: reattach surfaces real attach errors (e.g. 8-session cap) while skipping benign unavailable races and detaching cancelled attaches
 #[test]
 fn terminals_past_the_window_limit_say_why_they_are_missing() {
     let (mut app, _fixture) = with_an_update_ready();

@@ -86,7 +86,7 @@ fn create_planner(app: &AppHarness) {
     app.state().services.bots.runtime.app_service.create_bot(input).unwrap();
 }
 
-/// main: Settings shows Linux Bot computer sizes, 1-4 running choices, and no macOS permissions step when Linux mode is reported
+/// ts: Settings shows Linux Bot computer sizes, 1-4 running choices, and no macOS permissions step when Linux mode is reported
 #[test]
 fn settings_offers_linux_sizes_and_choices_and_only_set_up_downloads() {
     let mut app = mac_app();

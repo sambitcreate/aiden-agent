@@ -1,5 +1,7 @@
 //! rust-only: the live command output cases of `renderer/components/activity-feed.test.tsx` as of main
 //! #1157 (the others are in `activity_feed.rs`), plus what Rust has to check itself: panels close with their row, and only a panel's own row draws again.
+//!
+//! port-of: renderer/components/activity-feed.test.tsx
 
 use aiden_feature_transcript::activity_feed::{self, FeedModel, FeedSlots};
 use aiden_feature_transcript::command_output_panel::{panel_key, scroll_key, text_key, toggle_key};
@@ -77,7 +79,7 @@ fn says(h: &Harness<Feeds>, words: &str) -> bool {
     h.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| clean(t) == words))
 }
 
-// rust-only: main's "run_command rows stay collapsed by default with a non-details output toggle for valid call-N ids only"
+/// ts: run_command rows stay collapsed by default with a non-details output toggle for valid call-N ids only
 #[test]
 fn only_a_command_with_a_public_id_offers_its_output() {
     let toggles = |timeline: GenerationTimeline| {
@@ -95,7 +97,7 @@ fn only_a_command_with_a_public_id_offers_its_output() {
     assert_eq!(toggles(read), (0, 0));
 }
 
-// rust-only: main's "expanding a run_command row subscribes with a unique subscriptionId, caps appended output at 64 KiB, and unsubscribes on collapse"
+/// ts: expanding a run_command row subscribes with a unique subscriptionId, caps appended output at 64 KiB, and unsubscribes on collapse
 #[test]
 fn a_panel_follows_its_command_until_it_closes() {
     let mut h = mount(answering(CommandOutputStatus::Live, "initial\n"), command("running", json!({})));
@@ -128,7 +130,7 @@ fn a_panel_follows_its_command_until_it_closes() {
     assert_eq!(shown(&h, "feed-a"), None);
 }
 
-// rust-only: main's "two expanded panels for the same command receive distinct subscriptionIds and demux frames without clobbering"
+/// ts: two expanded panels for the same command receive distinct subscriptionIds and demux frames without clobbering
 #[test]
 fn two_panels_of_one_command_keep_their_own_frames() {
     let mut h = mount(answering(CommandOutputStatus::Live, "hello\n"), command("running", json!({})));
@@ -143,7 +145,7 @@ fn two_panels_of_one_command_keep_their_own_frames() {
     assert_eq!(shown(&h, "feed-b").as_deref(), Some("hello\nonly-b"));
 }
 
-// rust-only: main's "command output panel distinguishes unavailable, finished-empty, and live-empty states"
+/// ts: command output panel distinguishes unavailable, finished-empty, and live-empty states
 #[test]
 fn an_empty_panel_says_why() {
     for (status, words) in [

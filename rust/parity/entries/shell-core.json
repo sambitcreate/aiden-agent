@@ -10,8 +10,8 @@
       "rust/crates/aiden-shell-core/tests/parity/application_lifecycle_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "0cb577705a5dd9f0d0a4e857d0224eddd14a74f40ec2b51ac434eb7c54fc5230"
+      "commit": "c99113fb02",
+      "sha256": "6370e928d11f736f9a6b1906c267cf3be5b1494cc2f12a69d2964ed61a6ba861"
     },
     "reason": "Wired: the Rune spec installs App::handle_close_request (lib.rs on_close_request), which runs LifecycleCheck + CloseFlow and quits only where should_quit_after_all_windows_close says so (Linux), while macOS keeps running (keep_running + on_reopen). Covered by tests/e2e/desktop_flows.rs e2e_lifecycle_mac_keeps_running_and_linux_quits_on_last_window_close."
   },
@@ -26,8 +26,8 @@
       "rust/crates/aiden-shell-core/tests/parity/window_controls.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "62b83d20f67b912514a4b9a353c45ea23192d3f5d3aeec8c9ef894ebdac689d7"
+      "commit": "c99113fb02",
+      "sha256": "2a27539723887bba2106e60c8310c58948a581152cba13a0b3e039922404e075"
     },
     "reason": "Wired: WindowControlsTracker follows the native window (poll and set_viewport call App::sync_window_controls on maximize/unmaximize/resize, broadcasting app:window-state through native_ipc). The app:window:* command handler (App::window_control -> handle_window_control, show-menu -> menu::open_popup) is reached only from Aiden's own Linux frame (window-controls.tsx and ui.tsx WindowMenuButton), which v0.1 does not show (D23: system title bar; the frame and its controls are v0.2). Covered by tests/e2e/desktop_flows.rs e2e_window_controls_track_and_broadcast_state."
   },
@@ -42,8 +42,8 @@
       "rust/crates/aiden-shell-core/tests/parity/aiden_app_navigation.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3793b52457d40029a4cf191f7a2fe3ce782adc497f45bde372587cb69b475ed2"
+      "commit": "c99113fb02",
+      "sha256": "9b0c74341b5f41b72e05e0156e00c601166c850ac09b0e0c3c0436a5d6c3028b"
     },
     "reason": "Wired: App::request_app_navigation runs AidenAppNavigation open/acknowledge against the window document owner and opens the destination through App::navigate (blocked while a modal is open); poll ticks its request deadlines and close/reload invalidate the owner. Its callers are the aiden_open tool and Live app control, which share the 31 destinations of aiden_shared::app_destinations. Covered by tests/e2e/desktop_flows.rs e2e_app_navigation_routes_through_aiden_app_navigation."
   },
@@ -58,8 +58,8 @@
       "rust/crates/aiden-keymap/tests/parity/application_menu_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "767f95a883b431bef7ea19744c9234ddce662d7a3c198169e8e8100e3455372b"
+      "commit": "c99113fb02",
+      "sha256": "9f2ea4a644871dc08798191cfaf1c78713f00a0cb27100270202eef04dab6c6e"
     }
   },
   {
@@ -122,8 +122,8 @@
       }
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3d4512efe1b778ba46acc248d9cbe6a5ad0de6faaf8466422cf415f5a930855f"
+      "commit": "c99113fb02",
+      "sha256": "9fbc8fadafe59ca3243d258e28e63f20a6beb04b45c5c4281420e2919cf43812"
     }
   },
   {
@@ -161,8 +161,8 @@
       "rust/crates/aiden-shell-core/tests/parity/startup_ipc_admission.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3f1808b9f8bdf6e896a774bab90fea87838aeac7e9bce81382e2375f821c463a"
+      "commit": "c99113fb02",
+      "sha256": "5612aa66f8bc56ec7718d0d82192beacf8d487518db072e467a50674a5fb8f6b"
     }
   },
   {
@@ -185,11 +185,16 @@
         "coveredBy": [
           "aiden_design_canvas::guard_export_contents_cancels_bluetooth_chooser"
         ]
+      },
+      {
+        "title": "an MCP App frame showing its document never navigates anywhere else",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f3da581967618412d5e20730a75b07bdd30fd485a889003223138502d28828ad"
+      "commit": "c99113fb02",
+      "sha256": "656b5a934c58f0b45899cc1bf0ab2e7d7676726e9f680e5b30184b2d75bd791e"
     }
   },
   {
@@ -203,8 +208,8 @@
       "rust/crates/aiden-shell-core/tests/parity/app_capabilities.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "01b24906c8c56ec80b1c27ab13c2dcc4170e288cb1ab177e4354dfbde29272ae"
+      "commit": "c99113fb02",
+      "sha256": "d7bece54f94b131d4c427dc6cf2530f50e9aceab4296b1da242bd7fdbadfdc7e"
     }
   },
   {
@@ -218,8 +223,8 @@
       "rust/crates/aiden-shell-core/tests/parity/chat_draft_git_mode.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "59674409cadd5f8d3388fbb6881031f29e370df04d93baa68be18c503431db31"
+      "commit": "c99113fb02",
+      "sha256": "08b1dea9ad046228e97eb25d167546579f0c7e46a3e18cb03cf37646abb9c8b8"
     },
     "reason": "Wired: the desktop draft lives in aiden_shell_core::drafts::ChatDrafts (App::sync_current_draft on launch, New chat and workspace changes; commit_draft_send when the first message creates the chat), so drafts inherit and remember the per-workspace git mode. Choosing worktree mode (draft-work-in.tsx, git-branch-picker) is the managed-worktrees UI, a v0.3 capability (plan section 10), so v0.1 only reaches it through App::set_draft_git_mode. Covered by tests/e2e/desktop_flows.rs e2e_chat_draft_git_mode_persists_per_workspace."
   },
@@ -234,8 +239,8 @@
       "rust/crates/aiden-shell-core/tests/parity/chat_draft.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "53b8b491cc79feac470e15254a9c0110d1ad7e7cbcf0bd76acdd7ef119c0612a"
+      "commit": "c99113fb02",
+      "sha256": "edffb61053594097981992d7e932a2132abe697e66c631821b8ebd5630cd1419"
     }
   },
   {
@@ -249,8 +254,8 @@
       "rust/crates/aiden-shell-core/tests/parity/chat_row_context.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "8d5447ce99daafb142534d1de1cb2af6c5af767a0e236afad27c758fca90edf6"
+      "commit": "c99113fb02",
+      "sha256": "678d0a1c7bb2fd6cef02ee8cdbaf559c9ed8e756ecf03a5245137c9704986392"
     }
   },
   {
@@ -280,8 +285,8 @@
       "rust/crates/aiden-keymap/tests/parity/command_system_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "1fc2681aeeb4356fb5affd1451b04f2d3b56407c222156b7cc7f47de0e8ce81c"
+      "commit": "c99113fb02",
+      "sha256": "ea9f84f6e7cecf064bdc1316ec9752184ea8c3b6c498c04bc588d70838fb9f2a"
     }
   },
   {
@@ -311,8 +316,8 @@
       "rust/crates/aiden-keymap/tests/parity/sidebar_chat_shortcuts.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3ba6e879ebe84ad67c82f98d8eadec29b35bd4d23f551642575a6c555cc7f685"
+      "commit": "c99113fb02",
+      "sha256": "551ada35c45a64639967bb360f06f391ca5ccc5a5256e238dce5d6b9a57dbe15"
     }
   },
   {
@@ -326,9 +331,16 @@
       "rust/crates/aiden-shell-core/tests/parity/sidebar_organization.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "893403879ffcd8aa99c4fce1d9162a0c96f52f93b9ab7df7d1c9164a4ff3fecf"
-    }
+      "commit": "c99113fb02",
+      "sha256": "76b55a2d7d7f93af94e92eae79d85557057e855843746714c0f575fec789bb08"
+    },
+    "excludedCases": [
+      {
+        "title": "organizeSidebar skips project grouping when includeProjectGroups is false in inbox or recent view",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/sidebar-workspace-groups.test.ts",
@@ -341,8 +353,8 @@
       "rust/crates/aiden-shell-core/tests/parity/sidebar_workspace_groups.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "297fff9f8fd160a4c525379f0d41dedf08b40ef94fb58bb62f638f33073d63af"
+      "commit": "c99113fb02",
+      "sha256": "c6d39a1d7f0f9a603b3ec8fa1339e47d53ac38f99a98c2d73bd6dd5c7c84155a"
     }
   },
   {
@@ -356,8 +368,8 @@
       "rust/crates/aiden-shell-core/tests/parity/use_sidebar_view.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ec06baeb51ea3ce4f1d442cf97f50d21cff30ca820e0e290373b134cbe2e5d50"
+      "commit": "c99113fb02",
+      "sha256": "e570f49ba5fac0baaf9521581406fa1aa823e1d25e3f1532b557faa23d2fab98"
     }
   },
   {
@@ -371,8 +383,8 @@
       "rust/crates/aiden-shell-core/tests/parity/studio_capability_route.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "28e597d90e0336bfc23acc2cd2908d1ec972987bad5e87f7a39c01277d65f6d5"
+      "commit": "c99113fb02",
+      "sha256": "87d20a38cf0e029723684037f4200c9517b082836f910a7efa502fd255ce9f70"
     }
   },
   {
@@ -386,8 +398,8 @@
       "rust/crates/aiden-keymap/tests/parity/keybindings.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "923d5d33da0eabfa7f6b120535dcae3afedf2a4bb7d47fb012868e3394e92d7f"
+      "commit": "c99113fb02",
+      "sha256": "069ff65e68d4e6780f02311f7f8676eacecbbf5730fe84aec05e68f451296abd"
     }
   },
   {
@@ -401,8 +413,8 @@
       "rust/crates/aiden-shell-core/tests/parity/studio_routes.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "387a9b1c519b86a02d2710622c220184db0d75765f49916605f3557f8938692d"
+      "commit": "c99113fb02",
+      "sha256": "ce0e955b04bc44a2d969587fc253e0248f079503446c8f2906f15d606002a301"
     }
   }
 ]

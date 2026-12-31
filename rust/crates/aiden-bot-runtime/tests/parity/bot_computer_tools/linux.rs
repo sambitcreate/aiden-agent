@@ -1,5 +1,7 @@
 //! What the rules read from a Linux computer's accessibility tree: which elements take typing, so
 //! Backspace there edits text instead of deleting what is selected.
+//!
+//! port-of: main/services/bot-runtime/bot-computer-tools.test.ts
 
 use super::*;
 use aiden_bot_computers::computer_tool::{BotComputerDriverFacts, BotComputerElement};
@@ -25,7 +27,7 @@ fn press(keys: &str, facts: Option<&BotComputerDriverFacts>) -> (String, bool, b
     (name, classes.has_class(BotActionClass::Delete), classes.has_class(BotActionClass::Credentials))
 }
 
-/// main: Linux AT-SPI password, entry and filled text fields keep text-edit behavior, while static text, selectable rows and disabled fields read as deleting
+/// ts: Linux AT-SPI password, entry and filled text fields keep text-edit behavior, while static text, selectable rows and disabled fields read as deleting
 #[test]
 fn erasing_in_a_field_edits_text_and_erasing_anywhere_else_deletes() {
     let password = focused("password text", "Field 1", None);

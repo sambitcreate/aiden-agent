@@ -33,7 +33,7 @@ fn reports(reported: &Reported) -> Option<Arc<dyn Fn(bool) + Send + Sync>> {
     Some(Arc::new(move |element_control| reported.lock().unwrap().push(element_control)))
 }
 
-/// main: Set up installs the Linux guest driver automatically, probes it with no permission prompts, and clones inherit it
+/// ts: Set up installs the Linux guest driver automatically, probes it with no permission prompts, and clones inherit it
 #[tokio::test]
 async fn set_up_installs_and_checks_the_driver_and_every_computer_made_from_the_base_has_it() {
     let (driver, reported) = (Arc::new(FakeDriver::default()), Reported::default());
@@ -69,7 +69,7 @@ async fn set_up_installs_and_checks_the_driver_and_every_computer_made_from_the_
     .await;
 }
 
-/// main: a Linux guest driver that can't be installed or fails its probe leaves a working base on the VNC lane
+/// ts: a Linux guest driver that can't be installed or fails its probe leaves a working base on the VNC lane
 #[tokio::test]
 async fn without_a_working_driver_set_up_still_finishes_and_bots_use_the_screen() {
     let missing = Arc::new(FakeDriver::default());
@@ -93,7 +93,7 @@ async fn without_a_working_driver_set_up_still_finishes_and_bots_use_the_screen(
     assert!(missing.bridges.lock().unwrap().is_empty(), "there was nothing to check");
 }
 
-/// main: host.guestDriver resolves the ready Linux base guest driver for a migrated Bot on its first turn
+/// ts: host.guestDriver resolves the ready Linux base guest driver for a migrated Bot on its first turn
 #[tokio::test]
 async fn a_bot_whose_mac_was_removed_has_the_bases_driver_before_its_linux_computer_is_made() {
     let driver = Arc::new(FakeDriver::default());

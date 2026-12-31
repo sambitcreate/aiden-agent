@@ -5,6 +5,8 @@
 //! tool hands over what they print ([`LiveCommandOutput::observer`]), and
 //! [`CommandOutputHub`] redacts, bounds and joins it. Nothing here is saved, and nothing goes to
 //! Aiden Remote: the frames only reach this window's event queue.
+//!
+//! port-of: main/services/coding-tools.test.ts
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -238,7 +240,7 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
-    // rust-only: main's "run_command redacts secrets and multiline PEM blocks from streaming onUpdate deltas"
+    /// ts: run_command redacts secrets and multiline PEM blocks from streaming onUpdate deltas
     #[test]
     fn a_commands_secrets_are_masked_before_the_panel_sees_them() {
         let (live, _events) = live();

@@ -1,5 +1,7 @@
 //! Behavioral tests for strict `aiden://chat/<id>` deep-link parsing, protocol registration
 //! gating, cold-start queueing, and main-window chat/workspace admission (`main/services/deep-link.test.ts`).
+//!
+//! port-of: main/services/deep-link.test.ts
 
 use aiden_core::EnvSnapshot;
 use aiden_shell_core::app_navigation::{
@@ -86,6 +88,7 @@ fn format_and_argv_extraction_follow_strict_rules() {
     assert_eq!(extract_deep_link_candidate_from_argv(&["AIDEN://settings"]), Some("AIDEN://settings"));
 }
 
+/// ts: packaged builds register the OS handler; dev/E2E runs only with explicit opt-in
 #[test]
 fn protocol_registration_only_runs_for_packaged_builds_or_explicit_dev_opt_in() {
     assert!(should_register_deep_link_protocol(true, &EnvSnapshot::default()));
@@ -100,6 +103,7 @@ fn protocol_registration_only_runs_for_packaged_builds_or_explicit_dev_opt_in() 
     ));
 }
 
+/// ts: queues cold-start deep links until markReadyAndFlush and navigates when regular chat exists
 #[test]
 fn coordinator_queues_cold_start_links_in_order_and_dispatches_warm_links() {
     let mut coordinator = DeepLinkCoordinator::new();
@@ -126,6 +130,7 @@ fn coordinator_queues_cold_start_links_in_order_and_dispatches_warm_links() {
     );
 }
 
+/// ts: rejects invalid deep links with a warning and zero navigation side effects
 #[test]
 fn coordinator_rejects_invalid_urls_with_zero_navigation() {
     let mut coordinator = DeepLinkCoordinator::new();
@@ -137,6 +142,7 @@ fn coordinator_rejects_invalid_urls_with_zero_navigation() {
     assert!(!coordinator.has_pending());
 }
 
+/// ts: routes well-formed missing or non-regular chat IDs to the not-found toast path
 #[test]
 fn target_resolution_opens_only_ordinary_saved_chats_in_existing_workspaces() {
     let chats = vec![

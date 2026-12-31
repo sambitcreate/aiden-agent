@@ -297,6 +297,7 @@ fn beyond_three_idle_tabs_the_ones_used_longest_ago_close_after_two_minutes() {
     assert_eq!(f.service.tab_residency(&shown), TabResidency::Active);
 }
 
+/// ts: evaluateIdleTabEligibility enforces every exemption guard
 /// Bot tabs, private tabs and tabs the engine keeps never close, and take nobody's place.
 #[test]
 fn a_tab_that_is_kept_for_a_reason_is_not_one_of_the_three() {
@@ -390,6 +391,7 @@ fn an_idle_tab_closes_after_five_minutes_when_memory_is_short() {
     assert!(f.service.tab_residency(&tab).is_hibernated());
 }
 
+/// ts: re-checks eligibility after async unsent-text probe before freezing or unloading
 #[test]
 fn a_tab_used_while_its_step_waited_keeps_its_page() {
     let f = Fixture::new();
@@ -533,6 +535,7 @@ fn what_a_closed_page_last_reported_never_reaches_its_tab() {
     assert_eq!((kept.url.as_str(), kept.crashed), (PAGE, false));
 }
 
+/// ts: skips freezing and unloading when unsent form text is detected
 #[test]
 fn an_engine_that_sees_a_reason_keeps_the_tab_running() {
     let f = Fixture::new();

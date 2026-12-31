@@ -246,7 +246,7 @@ fn question_and_hand_off_cards_are_offered_only_to_runs_a_person_is_there_to_ans
     }
 }
 
-/// ts: a hand-off is allowed for any Bot on an attended turn, and refused when any input is a routine or Telegram
+/// ts: a hand-off is allowed for any Bot on an attended turn, and refused when any input is unattended
 #[tokio::test]
 async fn a_hand_off_is_allowed_for_any_bot_on_an_attended_turn_and_refused_when_any_input_is_a_routine_or_telegram() {
     for (label, ids, attended) in runs() {
@@ -674,7 +674,7 @@ async fn approved_peer_inputs_cannot_obtain_shipping_messaging_plan_approval_or_
     assert!(bot_run_unattended(&[Some("peer:accepted")]));
 }
 
-/// ts: workspace_chats is off for Telegram and peer words, and another Bot's message may follow chats but not start them
+/// ts: workspace_chats is off for retired-channel and peer words, and another Bot's message may follow chats but not start them
 #[tokio::test]
 async fn workspace_chats_is_off_for_telegram_and_peer_words_and_another_bots_message_may_follow_chats_but_not_start_them()
  {

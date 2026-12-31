@@ -1,5 +1,7 @@
 //! What a Linux base computer is made from, against main's own `cloud-init-iso.test.ts` and
 //! `linux-base.test.ts` cases. Those files aren't on this branch yet, so the ledger has no rows for them.
+//!
+//! port-of: main/services/bot-computers/cloud-init-iso.test.ts
 
 use aiden_bot_computers::cloud_init::{
     CloudInitSeed, build_iso9660_image, build_seed_iso, render_meta_data, render_user_data, sha512_crypt,
@@ -22,6 +24,7 @@ fn assert_invalid<T>(result: Result<T, BotComputerError>, what: &str) {
     assert_eq!(result.err().map(|error| error.code), Some(BotComputerErrorCode::Invalid), "{what}");
 }
 
+/// ts: sha512Crypt matches Ulrich Drepper's glibc SHA-512 crypt reference vectors
 /// rust-only: Drepper's reference vectors, as in main's test
 #[test]
 fn sha512_crypt_matches_glibc() {
@@ -49,6 +52,7 @@ fn sha512_crypt_matches_glibc() {
     assert_invalid(sha512_crypt("pw", Some("bad salt")), "a salt with a space");
 }
 
+/// ts: buildCloudInitSeedIso produces a valid CIDATA ISO 9660 + Rock Ridge image with meta-data and user-data
 /// rust-only: the images are byte for byte what main's `buildCloudInitSeedIso` and
 /// `buildIso9660Image` give for the same input (hashes taken from running main's code)
 #[test]
@@ -72,6 +76,7 @@ fn seed_disks_are_the_same_bytes_as_main() {
     );
 }
 
+/// ts: writeCloudInitSeedIso writes an owner-only 0600 file and multi-sector root directories stay valid
 /// rust-only: only the owner can read the seed disk, and it is written into a new folder
 #[test]
 fn the_seed_disk_is_owner_only() {
@@ -83,6 +88,7 @@ fn the_seed_disk_is_owner_only() {
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+/// ts: ISO and cloud-init writers reject invalid labels, filenames, keys, URLs, and package names
 /// rust-only: nothing that could add a line or a command to the YAML gets in
 #[test]
 fn seed_values_that_could_change_the_yaml_are_refused() {

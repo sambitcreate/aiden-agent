@@ -245,6 +245,7 @@ fn every_server_registers_as_aiden_agent_and_presets_cannot_carry_a_pre_register
     assert!(error.contains("OAuth"), "{error}");
 }
 
+/// ts: Umami Analytics supports Umami Cloud and self-hosted HTTPS or loopback endpoints
 /// rust-only
 #[tokio::test]
 async fn umami_analytics_supports_umami_cloud_and_self_hosted_https_or_loopback_endpoints() {

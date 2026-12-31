@@ -256,6 +256,10 @@ fn aiden_rules_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
     for problem in &result.problems {
         println!("{}:{} {} {}", problem.file, problem.line, problem.rule, problem.message);
     }
+    for notice in &result.notices {
+        println!("notice: {}:{} {} {}", notice.file, notice.line, notice.rule, notice.message);
+    }
+    println!("Held only by scripts/check-aiden-rules.mjs: {}.", aiden_rules::react_rules().join(", "));
     if result.problems.is_empty() {
         let scope = if staged { " for staged changes" } else { "" };
         println!(

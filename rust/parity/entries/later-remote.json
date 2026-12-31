@@ -20,8 +20,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_host_live.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "60ebcf0d54d305b517392e7196c370b7efd517d4cfcb18f15b0b00095115d4d0"
+      "commit": "c99113fb02",
+      "sha256": "d9442dc8a25a68da5eff75a753df7b082967da4a74d0c7e4f61b73aa43ad7cd7"
     },
     "reason": "O-peers5: the app reaches it: DesktopPeerTransport (apps/aiden-desktop/src/peers.rs) sends every RemoteHostAdapter call, saved-intent admission and run subscribe/unsubscribe through PeerHostLiveHandlers with the window as the owner (TS remote:peerCall / remote:peerRunSubscribe). All 9 TS cases ported 1:1, incl. the late-landing subscribe (held first host list) and the document-changed/no-document rejections on every channel."
   },
@@ -36,8 +36,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_intents.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "99743bbac2647c2b8bc28c2b845cf9fd19541d70d831de3c02ce635eb20df2bd"
+      "commit": "c99113fb02",
+      "sha256": "203a62e4aeb0cc64ba69bc2e369fc609db50ef610c99566d3c12dd82d0ba6372"
     },
     "reason": "O-peers5: the app reaches it: the remote chat ChatIntentLedger persists saved sends through DesktopIntentPersistence, which calls PeerIntentHandlers list/put/remove (apps/aiden-desktop/src/peers.rs; TS remote:peerIntents*). The one TS case is ported 1:1."
   },
@@ -52,8 +52,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_pairing_handlers.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "cb8f608e6248ba9256060914e6b0ec06b855eb4e1a898709bef9b621f7dd291f"
+      "commit": "c99113fb02",
+      "sha256": "e40db15993bf16d7c7a831d02c009f3c813c303b380748341b78614265e75487"
     },
     "reason": "O-peers2: the desktop now drives PeerPairingHandlers (apps/aiden-desktop/src/peers.rs): discovery start/refresh/stop, pair_request/setup_code/link/cancel off the UI thread on the runtime, rename and reconnect_repaired; progress (the connection-request match code) streams to the Add device sheet as in React. e2e peers_end_to_end lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_match_code pairs through the app."
   },
@@ -68,8 +68,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_project_clone_handlers.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "34f76eb370e8bd418c18690c4a0d13134357108f1ecbc732b5de0e5415148985"
+      "commit": "c99113fb02",
+      "sha256": "30861eb99e4caa1a1de80f81ed5ca83eda2b7d3ffba938da38e3908395b217c2"
     },
     "reason": "1:1 parity port of main/handlers/peer-project-clone.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_clone_handlers.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -84,8 +84,8 @@
       "rust/crates/aiden-mcp-server/tests/parity/aiden_mcp_server.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "6e192b8a26274e58e18b02511e1c0e100dc4cccf93afc18bbb2637da8c4be598"
+      "commit": "c99113fb02",
+      "sha256": "2957c1a4af25683fec0c74637ee9c90d78d2ad7a9c1a70b676eba327ca177224"
     }
   },
   {
@@ -99,8 +99,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_approval_plain_words.rs"
     ],
     "portedAgainst": {
-      "commit": "64e1dc249",
-      "sha256": "60e88886f55e2d5eaa5a0c131cb7f23af7b6ab07f86a04fc90062ffe00430884"
+      "commit": "c99113fb02",
+      "sha256": "67b39fdc1a0e13611d371ec06f55e304cb88bd051a4beb6a9d0f48bbd2fb78f2"
     },
     "reason": "3/3 cases ported and green, including the byte-for-byte rev-69 fixture: aiden-approvals::card_model::build_approval_card (plain words + tags) and aiden-remote-host::streams::PendingApproval::project reproduce protocol/aiden-remote/v1/fixtures/approval-plain-words-revision-69.json exactly, and that projection is what aiden-remote-server serves on GET /streams/{id}/approval. The strict decoders are aiden-remote-proto::approval_card::parse_approval_card and aiden-remote-host::approval_card::parse_phone_stream_approval; as in TS, they are the contract layer (fixture/run-approval validation), the runtime serving path being the serializers the first case pins."
   },
@@ -115,8 +115,8 @@
       "rust/crates/aiden-schedule/tests/parity/aiden_remote_approval_schedule.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "14a5370b5046c508789de7feb1e21064ae616f080460157fd6cc79d2312b0d9c"
+      "commit": "c99113fb02",
+      "sha256": "c9e2a9dc0f10db5b3d85788176d8d12d7fe66f4d1f15b7a1ad53aa8edf44c12d"
     }
   },
   {
@@ -130,8 +130,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_approved_roots.rs"
     ],
     "portedAgainst": {
-      "commit": "11dfbd556",
-      "sha256": "b04f5315412239f4103b6569766500d00de6c93305e826766b4fb71ce7e2fa72"
+      "commit": "c99113fb02",
+      "sha256": "a852be0fac3e5464467c8bfa5dbeeb80d8c6f81138e6927dbde360705b9cf36c"
     },
     "reason": "7/7 cases ported. aiden-remote-host::approved_roots::ApprovedRootService (add_local_folder/remove_local_root over ApprovedRootStore, canonicalisation, live filesystem identity, overlap rules, home confirmation, Bot-only inventory and approveRootForPhones) is reached by Settings -> Remote Access -> Workspace access (hosts/settings.rs remote_add_approved_root_dialog opens the native folder picker and App::approve_remote_root calls the service; remote_remove_approved_root removes) and by DesktopRemoteHost::add_approved_root/remove_approved_root; verifyApprovedRootIdentity is the browser/files guard."
   },
@@ -143,8 +143,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "e02bff3e5185b4b4d5ae07316a2ea1f8dd4f843e529b44033a212d7aeb059a0f"
+      "commit": "c99113fb02",
+      "sha256": "91680eefcf0b93763526c1af19216b13cd0769a9b42ac419429f77659bad4f1b"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_allowed.rs"
@@ -158,8 +158,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "69d36978a7a11f5691a2e5a04154a5a180a04e1ad7e7b6af40b580ee21acd393"
+      "commit": "c99113fb02",
+      "sha256": "90bef6c66ea289ac4df2c891e55a2613703a95e68d5333eca48ead9cde4e5d4a"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_files.rs"
@@ -173,8 +173,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "eff41a55784ba86b90d3aaef4c53fbdb746ecb674e137b6d59787608add9a4a8"
+      "commit": "c99113fb02",
+      "sha256": "6f1686567e91a80c265a1585c483e47c04debdfb1adff7f825b2c32c4a177712"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_handoffs.rs"
@@ -188,8 +188,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "178d36372297d4ae0aca0933089e19225c5ff73b57a969c96a719f90aac4256b"
+      "commit": "c99113fb02",
+      "sha256": "5463aeeb03f8486867449b267a0beca84e2586b341d5bd2f51f7dadf82c90a30"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_open_work.rs"
@@ -203,11 +203,18 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "1a43cb044c9659d3d5e207a06c9e98a525803db664228b88160e58744690e594"
+      "commit": "c99113fb02",
+      "sha256": "a558fc2b9b439054b150e3fe1d74c5ae16977f0811c08db21d9b94805c2669ae"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_peers.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "disconnect during authentication or after body read cancels peer reads and mutations without effects",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -218,8 +225,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "5895ef4dac1a3e8033a91ac579f5217f71e37ec52522169343b917914d77f414"
+      "commit": "c99113fb02",
+      "sha256": "52473f9d62f8faa95c504ff00dbe8950b1df72b55e017b26febc489d54836a1f"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_routine_models.rs"
@@ -234,8 +241,8 @@
     "status": "ported",
     "reason": "All 143 TS cases are ported 1:1 to aiden_remote_bot_session_{a..k}.rs on the real AidenRemoteBotSessionService and pass, including the session projections, streams, cards, hand-offs, access requests, plans, issues and the BotSessionServiceRuntime adapter over the real aiden-bot-runtime BotSessionService. Ledger rows use the production durable owner.",
     "portedAgainst": {
-      "commit": "b9c5ec2d50",
-      "sha256": "a1ec960dc6511bcb33db9d1f787581de34148cde10535093afb60979259087d4"
+      "commit": "c99113fb02",
+      "sha256": "971a0a4bdb5b37546acb3d0a3086c0838c05706430a58c082c08f5105a73c725"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_a.rs",
@@ -249,6 +256,7 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_i.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_j.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_k.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_review.rs",
       "rust/crates/aiden-remote-server/tests/parity/seamless_sync/bot_session_replay.rs",
       "rust/crates/aiden-remote-server/tests/parity/seamless_sync/bot_session_stream.rs"
     ]
@@ -261,11 +269,18 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "a5cb2a7e9ab51053f8313d6eb3fc5974e107c5362eefd15e290b3d0d14662dfe"
+      "commit": "c99113fb02",
+      "sha256": "d5cabcbb05ee8d5ffaca78c5c1c5a1aed13506c0d2aa509b3aae47adb02d0fec"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_ux.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a Bot computer change stays on the Mac: phones never receive a field they can't decode",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -276,8 +291,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "42349d721bb22d35310a93b4394c74791931d35728acd58871de842cc9e2a302"
+      "commit": "c99113fb02",
+      "sha256": "c3ba6fe76d32b03a92964ffcf2c160236816cc6115ffb5b0bb2ec2db3dfa4b3a"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_watches.rs"
@@ -291,8 +306,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "9ac0bfebae4af3fbbc6db485303363b6cdac0defb4b165aa3be67ab90a7d7b93"
+      "commit": "c99113fb02",
+      "sha256": "afb63fc4519111b70785ad40ec29f1a0658a6a9a27b1a16501d5e5c75b080729"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bots.rs"
@@ -310,8 +325,8 @@
     ],
     "reason": "Every progress read revalidates the device grant, chat surface and retained Bot ownership inside the revocation fence; the desktop Remote host and aiden serve construct it as their ChatProgressPort authorizer.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "2907f6789d8dd1a5e9f50db56b51bc9a6d1f272a7dc2824e8f61955cf07d54d2"
+      "commit": "c99113fb02",
+      "sha256": "3267c32cfd9e92776b4e3449df43477bd5a7e29c6355e575101e01c34370121d"
     }
   },
   {
@@ -327,8 +342,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chat_progress.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "1de5a041b98ae29f866000cf79cd9baf979cd2e3f498175f6c37d44870198ada"
+      "commit": "c99113fb02",
+      "sha256": "66fdc02e2ec82a2562040f0a21e3ad7089646d2d179dfeba6e80c38949783811"
     }
   },
   {
@@ -350,8 +365,8 @@
     ],
     "reason": "15/15 cases pass (14 host + the Files HTTP route case); aiden-server serves /workspaces/{id}/files* over AidenRemoteFileService and the desktop host wires it through RouterExtensions.files.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "0ad5593b39072ee4da4a91c609ae0e5afcd9cf99686385b204f469263e0c6913"
+      "commit": "c99113fb02",
+      "sha256": "2e5c301a4558aa14daf23f7036c363e325e602f4ebbdb458708fe2b11690ede7"
     }
   },
   {
@@ -367,8 +382,8 @@
     ],
     "reason": "3/3 cases pass over real aiden-git; aiden-server serves /workspaces/{id}/git/* through RemoteGitService.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "f10defc58ef408df8f65d979646ab85d7ea7cfe475b2a354a2ecc9a8481145fa"
+      "commit": "c99113fb02",
+      "sha256": "6733a7eb49dfdaff6f87bf6532aa75bae560bf31a92d6ea5ae012294721672f7"
     }
   },
   {
@@ -384,9 +399,17 @@
     ],
     "reason": "21/21 cases pass; aiden-server serves GET /host/events live through HostFeedService (RouterExtensions.host_feed_live).",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "1afa8272fa9ce0b18b5d339caa24c433bb4dc7b1d38aa0ba17c1ea23a967443a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "d6cc5ec49cce8b361deaba997c31679e6ae0277d074863ddbb77eb6c7511e481"
+    },
+    "excludedCases": [
+      {
+        "title": "host feed diff skips serialization when identical summary object references repeat",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-host-runs.test.ts",
@@ -401,8 +424,8 @@
     ],
     "reason": "The journal registry, projections, approval cards, host-authority controls and pending prompt snapshot are ported (29/29); RouterExtensions.host_runs dispatches /runs/{id}/{events,cancel,approvals,questions,inputs} and /chats/{id}/runs/current/events to HostRunService with a live SSE cursor, and the desktop and aiden-server construct the service and publish every run notification through RunRecorders.",
     "portedAgainst": {
-      "commit": "b9c5ec2d50",
-      "sha256": "93e551fe8a6e9593276fbaac356136b3a31ef8de597fd7c731c01f945f698795"
+      "commit": "c99113fb02",
+      "sha256": "348fdd96c33d4ec3b3f68972cf8e7477b5070ed49e201917da3e58af6ed0fda3"
     }
   },
   {
@@ -417,8 +440,8 @@
     ],
     "reason": "The hint service and chat tracker are ported (8/8). The SSE headers and heartbeat comment of the first case are written by the server pump and asserted over the real router in aiden-remote-server's tests/parity/seamless_sync/router.rs. The desktop, aiden serve and the legacy Host build the service and feed it.",
     "portedAgainst": {
-      "commit": "b9c5ec2d50",
-      "sha256": "f1f0cd1bc346226f0dcb9e449f2507573785c0f67f9d531310e34733d3376e2d"
+      "commit": "c99113fb02",
+      "sha256": "47c86a882be6c3140236c36511ede1dcf952822355d30d916d06486b962d29dd"
     }
   },
   {
@@ -493,8 +516,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_live_voice.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "316872cbcf3c59e5751129a1568ff3e8b094577fad485c87072704bd4fd3cdd9"
+      "commit": "c99113fb02",
+      "sha256": "fe0f5ab830f3b35e670ad71e3e49c096ce15601341cabfdf99e77a43213f527c"
     }
   },
   {
@@ -509,8 +532,8 @@
     ],
     "reason": "GET/PATCH /memory/settings is served by the TS desktop host and aiden serve and called by the Android client (AidenRemoteClient.kt), so it is part of v0.3 desktop Remote host parity. 4/4 cases ported against aiden_remote_host::memory_settings::MemorySettingsService; the router serves it from RouterExtensions.memory_settings, wired on the desktop (DesktopRemoteRuntime::memory_settings, window reloads via AppControlChanged) and in aiden-server (remote_extensions.rs) over settings.json through catalog::ConfigMemorySettings.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "65ea200debc462f90c02dd67fcf6343edb361729744612537aa76ce6b4d10aad"
+      "commit": "c99113fb02",
+      "sha256": "725e1bfef0f9d7934ba4fe3f62b6d574c3ca35dd187e1eccfbd90aff5b206577"
     }
   },
   {
@@ -525,8 +548,8 @@
     ],
     "reason": "8/8 cases ported in aiden-worktrees (remote_new_worktree). The desktop host reaches it: remote_api.rs desktop_new_worktrees wires ChatService::with_new_worktrees through the window first-message coordinator and ledger (worktree_send.rs ensure_remote_first_message_worktree / first_message_worktree_record) and a non-force discard; e2e remote_desktop_host_feed::a_phone_moves_its_empty_chat_into_a_new_worktree_of_the_desktop_workspace drives POST /chats/{id}/worktree over the real desktop Remote. aiden serve does not wire it (TS packages/cli has no newWorktrees either).",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "3127adee622272f1a1e9f17c3fdbeab8f239d5cc993d7fd9a55cf55b7a097bb5"
+      "commit": "c99113fb02",
+      "sha256": "74ba2c6499b3f28d4ec8d3b5d29946410ccf660be6dea147f31ed00cb799ae34"
     }
   },
   {
@@ -540,8 +563,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_opaque_handles.rs"
     ],
     "portedAgainst": {
-      "commit": "c198e6539",
-      "sha256": "3ff9e5c7b3003e1afe94561d151abf85e3956d2e3254aa8876fcdf9d05db3215"
+      "commit": "c99113fb02",
+      "sha256": "d38ee4f2f773e911f1424c55cc48fd3b16b712c95bdeb445da1f456365bfeabf"
     },
     "reason": "10/10 cases ported over aiden-remote-host::handles (HandleStore issue/resolve/consume_selection/pin/batch/supersede/retire, inspect_filesystem_identity, mapAidenOpaqueHandleError through HostError), which the desktop Remote workspace browser/files and aiden-server serve. Deviations: a JS Promise has no Rust form, so the async-callback half of the selection-transaction case is a type error rather than a runtime rejection, and the unreadable-path error is handle_invalid rather than the raw OS error (both documented in the test)."
   },
@@ -557,8 +580,8 @@
     ],
     "reason": "All 5 cases pass. The desktop now builds a PairingRequestNotifier on the request service (on_changed), and the notifier posts real system notifications through rust/apps/aiden-desktop/src/notifications.rs (osascript on macOS, notify-send on Linux); the accept toggle and approval sheet were already wired.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "2f76f369d4167731bc74c720c8c3ca995689150b3765a32d192c853637d11875"
+      "commit": "c99113fb02",
+      "sha256": "e9cfefc955717d5e8bd0e1d91a2a9f38ba22d2fe8875b663c9a4bdd9eaa48199"
     }
   },
   {
@@ -573,8 +596,8 @@
     ],
     "reason": "All 8 HTTP pairing-request router tests ported over live loopback listener in aiden-remote-server (including long-poll socket-abort grant revocation); reached by aiden-desktop/aiden-server remote API",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "58af7e1ed97bfa2fe5025c5c364c85e44fc5c05a4bba882b46a6f25869860755"
+      "commit": "c99113fb02",
+      "sha256": "18d47b9476baa27162f072a513bcef0aeec7c347af9c9d6c07cb0a3fb3ff2f7c"
     }
   },
   {
@@ -589,8 +612,8 @@
     ],
     "reason": "All 22 service cases pass; /pairing/requests* is dispatched by the router (D-remote-b) and the desktop host now passes its PairingRequestService through RemoteAccessService::set_router_extensions, so the real app reaches the service.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "6a186c1d1eb203ba30003573ed7d1cdab73c63110d43edd3367c959e683e579a"
+      "commit": "c99113fb02",
+      "sha256": "a9367dd4d3516df350f7eabe32c23322544ee7d2645db1db8f70e450ea788bf2"
     }
   },
   {
@@ -605,8 +628,8 @@
     ],
     "reason": "aiden-remote-server::bonjour publishes the `_aiden-agent._tcp` record (name/TXT/dns-sd args, macOS dns-sd vs in-process backend) and the router gate refuses Bot routes and advertises no Bot capability while HostSupport.bots is false; the one TS case is a source grep, replaced by these behavioral assertions (Bot routes themselves are v0.5).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "a1c9acaa0374a9a2e001b29af6916911ed625f682b34e9729d23e8d037488b00"
+      "commit": "c99113fb02",
+      "sha256": "a8ea34143d2c78ba0e3b204691c1f658066911db0519c1caac636ae940c68431"
     }
   },
   {
@@ -620,10 +643,22 @@
       "rust/crates/aiden-schedule/tests/parity/aiden_remote_schedules.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "0283ce6ec260d90760162b79f51bfa58ba02050334d24f4e6932a81c157ba2b2"
+      "commit": "c99113fb02",
+      "sha256": "7877b12d0c0220fe720ba4e14c73cd1bfa40ba7866d75786d2c40b4b077d2dc6"
     },
-    "reason": "Every case ported and green against AidenRemoteScheduleService (aiden_remote_schedules). The desktop serves it: remote_schedules.rs adapts the real scheduler (ScheduledTaskApplicationService over the desktop store) and aiden-remote-server ScheduleServicePort wires /scheduled-tasks*, preview, settings and /server/keep-awake (router keep-awake case ported; desktop e2e remote_schedules pairs a phone and creates, lists, gets, pauses and deletes a task). aiden-server does not wire schedules: plan section 10 puts aiden serve parity in v0.6."
+    "reason": "Every case ported and green against AidenRemoteScheduleService (aiden_remote_schedules). The desktop serves it: remote_schedules.rs adapts the real scheduler (ScheduledTaskApplicationService over the desktop store) and aiden-remote-server ScheduleServicePort wires /scheduled-tasks*, preview, settings and /server/keep-awake (router keep-awake case ported; desktop e2e remote_schedules pairs a phone and creates, lists, gets, pauses and deletes a task). aiden-server does not wire schedules: plan section 10 puts aiden serve parity in v0.6.",
+    "excludedCases": [
+      {
+        "title": "notifications uses single runsFinishedSince query without per-task runs(), preserves oldest-100 overflow, and excludes triggers",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "one-shot runAt tasks stay hidden without includeTriggers and redact secrets when opted in",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-simulators.test.ts",
@@ -636,8 +671,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_simulators.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9e9a139296197e198e133983e9a63a82ab0c1c9557243f2de26517f756d78dd9"
+      "commit": "c99113fb02",
+      "sha256": "ee7e0268a42c794bc714da0c7e5cb2448ee043d5d57afe42239aa27751077f96"
     }
   },
   {
@@ -651,8 +686,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_speech.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "0d6fe3de3bb671931bc57001e876bb2a6c37c24cb321d4e1091554ada47c8927"
+      "commit": "c99113fb02",
+      "sha256": "70f1cbd24583129b703b94e69ffe3f1f076b67469e648d6c8ee037b82dedd41d"
     },
     "reason": "All 9 cases pass on the real speech service core, lane and codec and the real model manager's catalog; the desktop mounts /speech* through tts/remote_speech.rs. This suite does not cover /read-aloud."
   },
@@ -668,8 +703,8 @@
     ],
     "reason": "The controller (tailscale/controller.rs) and RemoteAccessService use this model for every Serve inspection, connect and disconnect; the desktop host wires the controller into Settings.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "03f8c2c3786f1f83e1dee23ecc23a8899594750ce9f6d28d9ed7de6416872ef0"
+      "commit": "c99113fb02",
+      "sha256": "edb38c9dc2cadd7e184d4e719a97b94bea3a4e98549fc7bb3f07ea5ba13506cd"
     }
   },
   {
@@ -684,9 +719,16 @@
     ],
     "reason": "All 41 cases ported against the real TailscaleController; the desktop settings host (remote_access.rs) drives status/inspect/connect/disconnect/takeover/reconcile and the system runner.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "a769cdc173a5b67e7b5b45d62de0e05f323ab18dd419dc51cb6919331212b1fb"
-    }
+      "commit": "c99113fb02",
+      "sha256": "bb1c1047bd92f26ac0d65507afa0c08e66cf4777c9596b0b4e298b7d86907846"
+    },
+    "excludedCases": [
+      {
+        "title": "loopback health probe treats a truncated response as stale without waiting for timeout",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-workspace-browser.test.ts",
@@ -701,8 +743,8 @@
     ],
     "reason": "6/6 pass; aiden-server serves /workspace-browser/* through RemoteWorkspaceBrowserService.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "f4b440a61833bd72d83df3424531a20c96385107bebcdeb5cc9a6a71c0776bfc"
+      "commit": "c99113fb02",
+      "sha256": "db8968efbb66b8cedd0047ce3495179566aeb2688c41775a3636127e779e9dc6"
     }
   },
   {
@@ -718,8 +760,8 @@
     ],
     "reason": "11/11 pass; aiden-server serves the cached Git summary in /workspaces through RemoteWorkspaceGitCache.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "226e439c4ba2ea668dd62923ce9592aa9abe3704eae8bbc91ba9762193fa2456"
+      "commit": "c99113fb02",
+      "sha256": "3afab1c2793ed6e52b7fc304b85fa352833b1ee2eed612ca351c78ea1dd3e81d"
     }
   },
   {
@@ -734,9 +776,20 @@
     ],
     "reason": "2/2 cases ported against the real router and workspace service; the clone cancellation runs over a real TLS socket: aiden-remote-server::server::serve_connection runs each handler on its own task and a socket close sets Request.aborted (TS request close), which GitProjectClone (aiden-server and, since R-remote, the desktop host) observes to kill git clone.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "c7db454c9a3f3f25f11e71b54f3d1ea90cd3e27b93c9476336ef800d5af93590"
-    }
+      "commit": "c99113fb02",
+      "sha256": "94eb15ece5b6788574f6226fdb266eefe60e2495c692fe2a9f05b44eac55a75d"
+    },
+    "excludedCases": [
+      {
+        "title": "project cloning cancels its controller when authentication resolves after the client disconnected",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_server::parity::aiden_remote_workspace_http::project_cloning_is_desktop_only_requires_folder_browsing_and_cancels_with_its_http_request"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-workspaces.test.ts",
@@ -751,8 +804,8 @@
     ],
     "reason": "14/14 pass; aiden-server serves /workspaces CRUD through RemoteWorkspaceService (RouterExtensions.workspaces + workspace_read), not just the desktop host.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "d7a467e75bc5cfb5b32f3dee6f64470199ee9542bf3e0297496d11461b2bb950"
+      "commit": "c99113fb02",
+      "sha256": "bcc56b4f69734df59325e0ba4fdd24bca7be183a0f217db04e824c476be2ea67"
     }
   },
   {
@@ -766,8 +819,8 @@
       "rust/crates/aiden-devices/tests/parity/peer_devices.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "77825f60cf1fefa7e9f239cff7da4284b41e98ec81e6ac5aea88d2eb54db08ca"
+      "commit": "c99113fb02",
+      "sha256": "d7ff24561bcec60195105e30b2fd434cfa4e6a5e795e850737bb00631df94232"
     }
   },
   {
@@ -782,9 +835,26 @@
     ],
     "reason": "O-peers4: every case 1:1 with TS, incl. the observer woken count (2) and the per-view secret checks over each woken read and the latest read; reached by the app through aiden_remote_host::host_runs::HostRunRegistry (apps/aiden-desktop/src/app.rs Services::new, Remote host runs).",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "5f3ae53bd079cfa58cda6045aa52c1adc742d2be0512327924bf3448de0f0865"
-    }
+      "commit": "c99113fb02",
+      "sha256": "29593990969c2bcef295624213b069a95b844f66d104a5e2ebeab769bd05f473"
+    },
+    "excludedCases": [
+      {
+        "title": "head-indexed trim across compaction threshold preserves contiguous sequence window and snapshot cursors",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "incremental extendOpenDelta matches JSON UTF-8 byte limits and enforces coalescing ceiling",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "publish throttles expiration sweeps to 30s while read and list prune immediately",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/host-runs.test.ts",
@@ -798,8 +868,8 @@
     ],
     "reason": "host_run_origin_for and fault-isolated HostRunRecorders ported in aiden-remote-host::host_runs and reached by desktop/server run recording.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "0e86632e5be001c262582642f38cdc8503af80a85a2cafe2e8aba5b14da862f6"
+      "commit": "c99113fb02",
+      "sha256": "83ac68c7c5c5426c991dba594eb0470d728a23949e111274f540098a5f78d86b"
     }
   },
   {
@@ -815,8 +885,8 @@
     ],
     "reason": "Every case is ported 1:1 and passes against the production transport. App path: McpManager::make_transport and McpOAuthServices::remote_transport build aiden_mcp::http_transport::McpHttpTransport (Pi streamable-HTTP semantics: one 401/403 recovery per request, the server-to-client GET stream opened after notifications/initialized with retry:/exponential reconnect and 405 = no stream, session-expired retirement that evicts the cached client through set_terminal_failure_listener, close without DELETE), the per-generation connection cache in aiden_chat_orchestration::mcp registers that terminal-failure hook, McpOAuthAuthProvider shares one in-flight refresh per transport and McpOAuthProvider::refresh_stale/authorize_mcp run under the process-wide refresh lock (stale-token check, invalid_grant re-run without deleting rotated tokens), McpClient::request runs the send guard at each transport dispatch and never re-sends a request cancelled while its refresh is pending, and the isolated subagent client (aiden_subagent_tools::mcp::client_core) passes its grant/inventory fence as that per-dispatch guard.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "cc7587c59c829a8132eabd4d8d9b0cd9166132f8dc0c32b187da79440975dafd"
+      "commit": "c99113fb02",
+      "sha256": "1332c9273efb8f38733233bd794eeb9275b2d538bd4511ff4fa23c96a4117f51"
     }
   },
   {
@@ -830,10 +900,17 @@
       "rust/crates/aiden-peer/tests/parity/peer_bootstrap_transport.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "607a2e8ccc0ee26088fc97e36a9e2b7e6976e441766cd7f6ac2556ace929d5c8"
+      "commit": "c99113fb02",
+      "sha256": "22004dcf7bd7fb76374112bb0923843adc99707df4db04baf9dc70b338dd24c4"
     },
-    "reason": "1:1 parity port of main/services/peer-bootstrap-transport.test.ts in rust/crates/aiden-peer/tests/parity/peer_bootstrap_transport.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
+    "reason": "1:1 parity port of main/services/peer-bootstrap-transport.test.ts in rust/crates/aiden-peer/tests/parity/peer_bootstrap_transport.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation.",
+    "excludedCases": [
+      {
+        "title": "a truncated response settles immediately as unavailable",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/peer-bot-sessions.test.ts",
@@ -843,11 +920,41 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "5029c8bc582ee961db88c01b93d5469b73b1bc185288d6c5e0ae09d92f35435e"
+      "commit": "c99113fb02",
+      "sha256": "2d5a8d92951a807c60d466898e9a4fb530594123a6fd516d8ab619f67f1248b8"
     },
     "rust": [
       "rust/crates/aiden-peer/tests/parity/peer_bot_sessions.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "auth rejection and retryable stream failures broadcast failed messages and surface initial blocked reason",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_peer::resilience::bot_session_stream_replays_last_event_id_and_surfaces_stream_failures"
+        ]
+      },
+      {
+        "title": "closed event, 409 refusal, and host disconnect clear the SSE cursor on the same live stream",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_peer::resilience::bot_session_stream_replays_last_event_id_and_surfaces_stream_failures"
+        ]
+      },
+      {
+        "title": "a concurrent recycle does not swallow a real frame-parse failure",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "capped stream rotation reconnects with Last-Event-ID and accepts a caught-up state frame",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -861,8 +968,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_discovery.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "74f63e51f3615227007d33e8863a71cbb465048fdb4f6a8bd78591ef89abdef5"
+      "commit": "c99113fb02",
+      "sha256": "0f104457c2b21bc9e24d611e21ffd7ff7a37ef8eb7fb07325c5a9fa27914769b"
     },
     "reason": "O-peers2: real LAN Bonjour browse of _aiden-agent._tcp via mdns-sd (aiden-peer bonjour_browse.rs, create_mdns_peer_bonjour_browse) wired into the desktop PeerDiscovery; loopback-only interfaces under the test harness; e2e finds a loopback responder through the app. Deviation: raw killed/SIGTERM Tailscale runner errors arrive as a typed TailscaleRunError instead of being sorted from a raw error, same outcomes."
   },
@@ -877,8 +984,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_host_feed_cache.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "09c3106bbd7a7d6238df9c3ea5ee4bf772ea25667a5dd95db5bbec2e1c78f964"
+      "commit": "c99113fb02",
+      "sha256": "61be9343ca3a5b48ad1c622ee943fc52aa0abbc0d68db5690a15c0112378b4d9"
     },
     "reason": "1:1 parity port of main/services/peer-host-feed-cache.test.ts in rust/crates/aiden-peer/tests/parity/peer_host_feed_cache.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -890,14 +997,23 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-peer/tests/manager_resilience.rs",
+      "rust/crates/aiden-peer/tests/parity/failure_diagnostics.rs",
       "rust/crates/aiden-peer/tests/parity/peer_host_manager.rs",
       "rust/crates/aiden-peer/tests/parity/peer_host_manager/freeze.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "d986caf184bb0dad52c1684a20fa8d051e97319e5433e057240e78ebce2af023"
+      "commit": "c99113fb02",
+      "sha256": "e7503629945b5a1df4d73905c0ef8a2f6dec812ff39e6709192ece4758ffd41b"
     },
-    "reason": "O-peers6: all 22 cases 1:1 — identity_changed outcomes compared whole ({ok:false,error:{code,message}}), reconciled compared as {run: feed run}, outdated.calls asserted, broadcast helpers fail on an unparsable payload instead of dropping it."
+    "reason": "O-peers6: all 22 cases 1:1 — identity_changed outcomes compared whole ({ok:false,error:{code,message}}), reconciled compared as {run: feed run}, outdated.calls asserted, broadcast helpers fail on an unparsable payload instead of dropping it.",
+    "excludedCases": [
+      {
+        "title": "onSupervisingChange tracks supervisor transitions between 0 and active hosts",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/peer-host-pairing.test.ts",
@@ -910,8 +1026,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_host_pairing.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "9390c9110c9e03283b4dbe37066f492f5be8b3db21c7c714541a6c80d78655c7"
+      "commit": "c99113fb02",
+      "sha256": "3ca53fe8a8fb02e64a7bfba16f3db8d683df71163edef3f8ba4b4de5cb5a82d5"
     },
     "reason": "O-peers2: the desktop passes the analytics service, so peer_mac_paired {method} is sent through AnalyticsService::track_raw (registry event only); restored the TS assertions (error code unavailable after a credential is revoked; list()==[] after a failed save)."
   },
@@ -926,10 +1042,26 @@
       "rust/crates/aiden-peer/tests/parity/peer_host_registry.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7ce2335dbc3c3cc84c015983417928acc1460dcd5aa5c7aa7a6d3d318c058fab"
+      "commit": "c99113fb02",
+      "sha256": "7fcf87c685fc9268b0530b815ce0fb32ceac250225633273413e3382d2caca6d"
     },
-    "reason": "O-peers4: 29/29 cases 1:1; the cancelled identity check now rejects with the fake's own 'aborted' error (TS reject(new Error('aborted'))) and the result is matched /aborted/, and the foreign-identity pairing is matched /identity/ only. Reached by the app: apps/aiden-desktop/src/peers.rs DesktopPeersHost::new builds PeerHostRegistry for the PeerHostManager."
+    "reason": "O-peers4: 29/29 cases 1:1; the cancelled identity check now rejects with the fake's own 'aborted' error (TS reject(new Error('aborted'))) and the result is matched /aborted/, and the foreign-identity pairing is matched /identity/ only. Reached by the app: apps/aiden-desktop/src/peers.rs DesktopPeersHost::new builds PeerHostRegistry for the PeerHostManager.",
+    "excludedCases": [
+      {
+        "title": "verification accepts hosts advertising more than 64 serverCapabilities and classifies malformed /server payloads as invalid_response",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_peer::parity::failure_diagnostics::verification_accepts_a_host_advertising_the_whole_vocabulary_and_classifies_malformed_payloads"
+        ]
+      },
+      {
+        "title": "an aborted preferred-route probe does not count as a LAN failure or block the next check",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/peer-intent-store.test.ts",
@@ -942,8 +1074,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_intent_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "006675bcf8708589340a0e03127fdf1b4d1c7d1cfedfa19508c97955ea6fd8c3"
+      "commit": "c99113fb02",
+      "sha256": "823da005b2354960e78da087d487981c63a34edf7cab43859eec84126c2e216e"
     },
     "reason": "1:1 parity port of main/services/peer-intent-store.test.ts in rust/crates/aiden-peer/tests/parity/peer_intent_store.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -958,8 +1090,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_lan_addresses.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6a82a2cb90ea1d4c3fe45a33e7f0232018657cd1c2daf74dc69364a6f49ffc77"
+      "commit": "c99113fb02",
+      "sha256": "2690d4b6f8acb3a36351a209afa687d8e22966bcdf7488fee08719bb69d754a3"
     },
     "reason": "1:1 parity port of main/services/peer-lan-addresses.test.ts in rust/crates/aiden-peer/tests/parity/peer_lan_addresses.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -974,8 +1106,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_multi_host_acceptance.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "2c47415b409caf4f8f242f98859a970c6a1be6ebfa50ca14966d516931dc0bd7"
+      "commit": "c99113fb02",
+      "sha256": "4657078ab865f7b7992ae4b87a346afd9ca648d13371b057bbcc38a4fb4585a4"
     }
   },
   {
@@ -989,8 +1121,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_operation.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "49a9a9ae4936282d11b39bd39712636e670687eed861c53cf078e225c11a4c8c"
+      "commit": "c99113fb02",
+      "sha256": "aee494c78d30d2ad69e4d107999a52e1cff1016f7774568f28738076d651e0b7"
     },
     "reason": "O-peers4: binary answers are TS binaryContent: {mimeType, data} validated (png/jpeg, 1..MAX bytes, real byte array) and returned as a plain {mimeType, bytes} copy; the manager now routes binary answers through peer_operation_result (was an unvalidated {contentType,dataBase64} the remote adapter could not read), so remote chat images reach the app via PeerHostManager::call -> RemoteHostAdapter::attachment_content -> RemoteImageLoader (apps/aiden-desktop/src/remote_chat.rs). All cases 1:1."
   },
@@ -1005,8 +1137,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_pairing_client.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8d5e0340db9929506b6a529b39e78a2923efe210491e525a0b3713c9e3a75283"
+      "commit": "c99113fb02",
+      "sha256": "f2666289ef54b6e3fe54d977822e4837ef5fae134f3b2782778c94042cf90086"
     },
     "reason": "1:1 parity port of main/services/peer-pairing-client.test.ts in rust/crates/aiden-peer/tests/parity/peer_pairing_client.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1021,8 +1153,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_project_file_io.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "ceb85764b67ee39b17c76c293040cb001b6f8e7cabb542bd207ab8ebb4ad7a1a"
+      "commit": "c99113fb02",
+      "sha256": "6415760ca17c4f1f3a25bcc1ca9a37aac100eda960448d7cba0329ed88155e34"
     },
     "reason": "1:1 parity port of main/services/peer-project-file-io.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_file_io.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1037,8 +1169,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_project_source.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "5adf0479f24b1eea65d950307e2fda1781fe83a73e2ac1251eea247592c2cf46"
+      "commit": "c99113fb02",
+      "sha256": "10a29a0e3e343eccdcd2e584b73768e74ca189a35fe586973ab0f89920d47b08"
     },
     "reason": "1:1 parity port of main/services/peer-project-source.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_source.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1053,8 +1185,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_remote_chat_context.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8e14d43feba759178cf974959f3e8c48634dcfd55e9417eab1e1b3f34c3fc8c3"
+      "commit": "c99113fb02",
+      "sha256": "76007b65f25e668a0f0d6f122225091d80b01983ff93eaf7b4a5664bb6f45e13"
     },
     "reason": "O-peers6: the context route calls production ChatService::context_pressure (aiden-remote-server) with a ContextPressureSource; the no-leak and refusal assertions run against the real projection."
   },
@@ -1069,8 +1201,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_remote_chat_control.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "76bea4a8072ba98f5268de21473efa2d79a73ffd27908f50d0a105e5ef3c40fe"
+      "commit": "c99113fb02",
+      "sha256": "cff722beade6c5dccd87ec620630384faae82e51a93575dc0c03daab673520ed"
     },
     "reason": "O-peers6: the test host runs production code — project_chat/chat_revision/messages_window projections, ChatService rename/remove with the shared assert_chat_revision fence, the real IdempotencyLedger for turns and triage, the real ChatTriageStore + project_chat_triage; hostOutcome compared to the TS literal."
   },
@@ -1085,8 +1217,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_remote_chat_fork.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "a1308df3aeec15c7ffe859305b2438b42ce7ebd9d036d101a6208b5b27660646"
+      "commit": "c99113fb02",
+      "sha256": "86c48157dc6c216b6c62a781bab031de3c479fba7d3bc0d9e16717c5fa467ba7"
     },
     "reason": "O-peers6: routes call production ChatService::fork and retry/skip/cancel_fork_summary through ForkDeps (busy/unavailable/message_not_found mapped by the service); forkedFrom compared whole including at and summary.afterMessageId."
   },
@@ -1101,8 +1233,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_remote_chat_view.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "dabb64f283836cd5a0024dbfeff661fe9a4c78e989129c04fb79df6ba745e2e4"
+      "commit": "c99113fb02",
+      "sha256": "a0dc0a7891252905ef892645d928641504afbb1481238c6e739c99011366177a"
     },
     "reason": "1:1 parity port of main/services/peer-remote-chat-view.test.ts in rust/crates/aiden-peer/tests/parity/peer_remote_chat_view.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1117,8 +1249,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_remote_new_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "e8deb3f9889cf1fefd13179db40cb9e1010871dcc3f27baa97d9043c393e4af7"
+      "commit": "c99113fb02",
+      "sha256": "2356a7b328d1937c4e76d371c85840605dab4eb5236f80d803a1a2dcc3b6b76f"
     },
     "reason": "1:1 parity port of main/services/peer-remote-new-chat.test.ts in rust/crates/aiden-peer/tests/parity/peer_remote_new_chat.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1133,8 +1265,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_run_subscriptions.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "0edb60dd1e7ff84b0fd45003d8c56beb94c3fd4d5833d78fa76444301391ab14"
+      "commit": "c99113fb02",
+      "sha256": "801dadb028c2ed88ed2cd7cbfedf5a247f5bf45303e7ec6fd89d67ee5285666f"
     },
     "reason": "1:1 parity port of main/services/peer-run-subscriptions.test.ts in rust/crates/aiden-peer/tests/parity/peer_run_subscriptions.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1146,12 +1278,30 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-peer/tests/parity/peer_transport.rs"
+      "rust/crates/aiden-peer/tests/parity/peer_transport.rs",
+      "rust/crates/aiden-peer/tests/resilience.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "62e476eb9bdd7be66ef767d228d946d2177901c62e691dd90bb72a87df5f173d"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7b6352fba1ae97a0deb829352abeacd6b850ed7b7885ba0df0540c544163f729"
+    },
+    "excludedCases": [
+      {
+        "title": "SSE onActivity fires inside frameBoundary on both data frames and heartbeat comments",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_peer::resilience::stream_liveness_recycles_only_silent_streams_after_grace_and_isolates_siblings",
+          "aiden_peer::resilience::transport_negotiates_gzip_blocks_gzip_bombs_handles_304_and_marks_sse_heartbeats"
+        ]
+      },
+      {
+        "title": "truncated error, JSON, and SSE responses settle immediately with transport errors",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/analytics.test.mjs",
@@ -1164,8 +1314,8 @@
       "rust/apps/aiden-server/tests/serve_analytics.rs"
     ],
     "portedAgainst": {
-      "commit": "16e4eacf7",
-      "sha256": "2109041e5a27d1c732730ad7db69e46285c8bbf0f73e8f1ce9c9f63eedb0d031"
+      "commit": "c99113fb02",
+      "sha256": "00adf6fed9178efdef0363f717134a3ad609c6ceb7192f0a01ed93d9e40468d8"
     },
     "reason": "46 of 47 TS cases pass in rust/apps/aiden-server/tests/serve_analytics.rs (59 tests total, including all 5 real CARGO_BIN_EXE_aiden-server binary subprocess cases, survivable Tokio task panic non-hanging finish() and analytics retention, real binary serve SIGTERM analytics lifecycle, subprocess fatal crash capture via default panic hook/rethrow, .lease.lock exclusion, unlocked HTTP POST, os_major, and phone_paired link). Only the Node ESM chunk-load trace case remains excluded as js-runtime-only (n/a).",
     "excludedCases": [
@@ -1174,6 +1324,16 @@
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
         "reason": "Inspects Node ESM dist/app/chunks code-splitting and runs `node --import trace-loads.mjs` to assert dynamic JS module evaluation; a compiled Rust binary has no dynamic JS chunk graph. Behavioral non-construction of transports when blocked is covered by the keyless, CI, DNT and pending-notice Rust cases."
+      },
+      {
+        "title": "a rejected request is not reported as delivered and its batch is retried",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "updateServerAnalyticsStateAsync retries contended consent lock without blocking the event loop",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ]
   },
@@ -1188,8 +1348,8 @@
       "rust/apps/aiden-server/tests/serve_hosts/background_subagents.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "b426f18783dcf9143e7028d913920833ec99265a3899c84de282b4a13d93e93d"
+      "commit": "c99113fb02",
+      "sha256": "9c168b6e12b5c88284c9688aa617c071da061637f9afb9a9caa9f96966ba5e39"
     },
     "reason": "Exercises real multi-turn run_cli_subagent over StreamFn/PiRuntime with deadline-bounded tool calls, real default read-only depth-1 background runner and default acceptance reviewer using parent provider/model, live steer delivery, single-fire CliEscalationRegistry hooks, default workflow worktree_manager with real workspace_id/notices, CliMemoryRefinementsService, and approve_custom_agent. Shipped serve_startup::serve_owned initializes CliBackgroundSubagents and wires workspace revocation."
   },
@@ -1215,15 +1375,50 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/memory_approvals.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/npm_chats.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/on_demand_tools.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/spilled_output.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9626782cfdb6efb538cc5f87e634e69d168c38a2f752eb8eda59f4025c255568"
+      "commit": "c99113fb02",
+      "sha256": "467179cb8b3ae9d23c3893aea25b63dc2afdfecae3b87880dfe328cb80cdbcd7"
     },
-    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env. Turns offer render_ui and render_artifact and put their pictures on the reply (turn_features.rs), think as the phone asked, and use the sign-ins of `aiden mcp login` (connector_sign_ins.rs). Chats that main's own `aiden serve` made (Pi SessionManager journals, versions 1 to 3) go on with the request main would send: npm_chats.rs compares ten of them, made with main's code (tests/fixtures/npm-serve-chats), and npm_chats/files.rs covers the kept originals, crashes, damaged files and deletion. v0.75.0 (#1246): \"daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads\" is in on_demand_tools.rs, and \"daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit\" in spilled_output.rs; serve_lifecycle/stopping.rs kills a real server and starts the next."
+    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env. Turns offer render_ui and render_artifact and put their pictures on the reply (turn_features.rs), think as the phone asked, and use the sign-ins of `aiden mcp login` (connector_sign_ins.rs). Chats that main's own `aiden serve` made (Pi SessionManager journals, versions 1 to 3) go on with the request main would send: npm_chats.rs compares ten of them, made with main's code (tests/fixtures/npm-serve-chats), and npm_chats/files.rs covers the kept originals, crashes, damaged files and deletion. v0.75.0 (#1246): \"daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads\" is in on_demand_tools.rs, and \"daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit\" in spilled_output.rs; serve_lifecycle/stopping.rs kills a real server and starts the next.",
+    "excludedCases": [
+      {
+        "title": "a turn with a state folder of its own writes nothing to the profile",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_daemon_turns::run_command::a_run_grants_full_access_only_in_its_own_state"
+        ]
+      },
+      {
+        "title": "a turn's command limit stops the command and is told to the model",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_daemon_turns::run_command::command_timeout_stops_a_long_command_and_tells_the_model_the_limit"
+        ]
+      },
+      {
+        "title": "a turn's events reach its observer, session header first",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_daemon_turns::run_command::json_prints_the_session_its_messages_and_one_final_result"
+        ]
+      },
+      {
+        "title": "a quiet command may outlast the inactivity limit only under its own",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/extensions.test.mjs",
@@ -1236,8 +1431,8 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/extensions.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "70e28c1b1f8c1065a22a95f1ed37a2c0ee425dca79a0ac26cb3ca312fddb9437"
+      "commit": "c99113fb02",
+      "sha256": "b2e0ad6b3aba003efdd236fcc8f5e4f21774e3ef8d5d0fb931e140f83143cd71"
     },
     "reason": "All extension assertions pass in rust/apps/aiden-server/tests/serve_daemon_turns/extensions.rs and the shipped aiden-server binary wires extensions/serve commands in rust/apps/aiden-server/src/cli.rs."
   },
@@ -1252,8 +1447,8 @@
       "rust/apps/aiden-server/tests/serve_hosts/inbox_host.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "6e97715e9df1b2e90a811a6527ad9f2547dd76b4b77121de879be74401daa0ea"
+      "commit": "c99113fb02",
+      "sha256": "b213302e0893fc70de69bd22ece6d1719c9b9774d7148f557f8bd736310f2d77"
     },
     "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon over HTTPS, exercising real aiden-bots (BotApplicationService + AidenRemoteBotService + live MCP/skills/web-search catalog + authorized retained bot chat progress + file-backed rollback anchor/bootstrap marker), live ChatReadMarkerStore + ChatTriageStore + HostFeedService + HostRunService + ChatProgressService + CliBackgroundSubagents with live notice_poster, and full device revocation."
   },
@@ -1268,10 +1463,21 @@
       "rust/apps/aiden-server/tests/serve_hosts/mcp_apps.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "502e1f48fbc3588bf323c85c3d0cea3a29da3e03b44d31ada1730ae05c702569"
+      "commit": "c99113fb02",
+      "sha256": "ecde2241a0f5fa0f00a788bac719c2bfc3b38eb7949169c22c86363b7d141a6c"
     },
-    "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon, exercising the real loopback /mcp HTTP listener with live serve_analytics reporter, the 0o600 serve.sock Unix control socket via cli_apps_command_via_socket, and real aiden-bots checkpoint repair warning, plus real-binary CARGO_BIN_EXE_aiden-server E2E verification in tests/serve_lifecycle/e2e.rs."
+    "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon, exercising the real loopback /mcp HTTP listener with live serve_analytics reporter, the 0o600 serve.sock Unix control socket via cli_apps_command_via_socket, and real aiden-bots checkpoint repair warning, plus real-binary CARGO_BIN_EXE_aiden-server E2E verification in tests/serve_lifecycle/e2e.rs.",
+    "excludedCases": [
+      {
+        "title": "supervised /mcp turns in a full workspace are recall-only for memory and never wait on an approval",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_daemon_turns::memory_approvals::a_turn_with_no_approval_channel_is_recall_only_and_never_waits_on_a_memory_approval"
+        ]
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/parity.test.mjs",
@@ -1281,30 +1487,115 @@
     "milestone": "v0.6",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-server/tests/serve_parity/stores_and_lifecycle.rs",
+      "rust/apps/aiden-server/src/daemon_turns/usage/tests.rs",
+      "rust/apps/aiden-server/src/schedule_cli/tests.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/advisor.rs",
+      "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs",
       "rust/apps/aiden-server/tests/serve_parity/cli_admin_and_credentials.rs",
+      "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
+      "rust/apps/aiden-server/tests/serve_parity/generation_watchdog_sleep.rs",
+      "rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs",
+      "rust/apps/aiden-server/tests/serve_parity/preset_refusals.rs",
       "rust/apps/aiden-server/tests/serve_parity/schedules_and_watchdog.rs",
       "rust/apps/aiden-server/tests/serve_parity/sessions_usage_and_cache.rs",
-      "rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs",
-      "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
-      "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/advisor.rs",
-      "rust/apps/aiden-server/src/daemon_turns/usage/tests.rs",
-      "rust/apps/aiden-server/tests/serve_parity/speech_command.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "Telegram is disabled without an explicit owner even when a token exists",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "CLI Telegram bridge and `aiden telegram` command were removed per origin/main #1124 (B-31); `aiden_telegram_refused_as_unknown_command` verifies rejection and retired Telegram cleanup is tested in cli_admin_and_credentials.rs."
-      }
+      "rust/apps/aiden-server/tests/serve_parity/speech_command.rs",
+      "rust/apps/aiden-server/tests/serve_parity/stores_and_lifecycle.rs"
     ],
     "portedAgainst": {
-      "commit": "a3bc08229",
-      "sha256": "a12ad4ca15d77377abc0c90c070b291ca93b3df2556b449fd70afc1463fb7dd1"
+      "commit": "c99113fb02",
+      "sha256": "d895882aa3988b0e6b839e3421ea752deda7c3083eb46b21654adb9ed787c892"
     },
-    "reason": "All 121 runtime cases of packages/cli/tests/parity.test.mjs pass, most in rust/apps/aiden-server/tests/serve_parity/, directly on live production code with zero shadow runtimes: stores/lifecycle on serve_startup::serve_owned, schedules/watchdog/ReplyMeter on serve_startup::CliScheduler and daemon_turns::{GenerationWatchdog, ReplyMeter}, durable Bots (authority-gated file/shell/schema-fenced MCP/skills/vision/subagents/codemode, spending enforcement, pending approvals, multi-provider transport, usage recording, full tool-turn history) and Remote/hooks on serve_startup::{CliBots, BotSubagentTool, CliRemote}, subagents on serve_hosts::run_cli_subagent, daemon/todo on daemon_turns::DaemonChats and aiden_extensions::rpiv_todo, CLI admin cases on CARGO_BIN_EXE_aiden-server, deterministic schema-drift-fenced CliMcpPool, and outbound TLS via aiden_net_trust. The advisor's failed and cancelled attempts run through a served turn in serve_daemon_turns/advisor.rs. The usage ledger cases run beside the live writer in daemon_turns/usage/tests.rs."
+    "reason": "All 121 runtime cases of packages/cli/tests/parity.test.mjs pass, most in rust/apps/aiden-server/tests/serve_parity/, directly on live production code with zero shadow runtimes: stores/lifecycle on serve_startup::serve_owned, schedules/watchdog/ReplyMeter on serve_startup::CliScheduler and daemon_turns::{GenerationWatchdog, ReplyMeter}, durable Bots (authority-gated file/shell/schema-fenced MCP/skills/vision/subagents/codemode, spending enforcement, pending approvals, multi-provider transport, usage recording, full tool-turn history) and Remote/hooks on serve_startup::{CliBots, BotSubagentTool, CliRemote}, subagents on serve_hosts::run_cli_subagent, daemon/todo on daemon_turns::DaemonChats and aiden_extensions::rpiv_todo, CLI admin cases on CARGO_BIN_EXE_aiden-server, deterministic schema-drift-fenced CliMcpPool, and outbound TLS via aiden_net_trust. The advisor's failed and cancelled attempts run through a served turn in serve_daemon_turns/advisor.rs. The usage ledger cases run beside the live writer in daemon_turns/usage/tests.rs.",
+    "excludedCases": [
+      {
+        "title": "a same-process async lease waits for its holder instead of reporting another process",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_parity::cli_admin_and_credentials::credential_writes_queue_within_process_and_wait_for_writer_lease"
+        ]
+      },
+      {
+        "title": "standalone offline schedules protect the CLI hook store from write_file and edit_file without clobbering other protected roots",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_parity::schedules_and_watchdog::standalone_scheduled_runs_cannot_rewrite_the_hook_store"
+        ]
+      },
+      {
+        "title": "CLI Bot MCP loading rejects promptly and cancels sibling grants when one granted server fails",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "CLI Bot tool assembly loads granted MCP servers and exposes their exact tools",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "CLI JsonStore enforces version 1 envelopes, .last-good recovery, .v1 isolation, and corrupt-write guards",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "CLI MCP connections register opaque env/arg secrets so echoed instructions are redacted",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "CLI MCP pool connection honours caller abort during a hung connect",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "CLI schedule notifications uses the indexed v2 run ledger and preserves ordering, filtering, and error codes",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "JsonStore writes compact JSON for machine ledgers and indented JSON for user configs",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a hung lock helper is killed, reported once, and retries do not stack",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "accessForAsync and accessForWorkspaceAsync revalidate live disk grants and folder moves",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "acquireLeaseAsync enforces cross-process and same-process exclusivity and reclaims stale flock-v1 metadata",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "acquireLeaseAsync removes a partial lock and frees its guard when owner metadata cannot be written",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "expandTildePath matches Pi's Windows shell path and tilde rules without depending on the host platform",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "local getCliAgentDir matches pi-coding-agent getAgentDir across default and overridden paths",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "local getCliAgentDir matches pi-coding-agent getAgentDir under PI_PACKAGE_DIR, including the no-piConfig fallback",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/reachability.test.mjs",
@@ -1317,8 +1608,8 @@
       "rust/apps/aiden-server/tests/serve_service/reachability_cases.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "8d3511016e6449658f774bd5ab51619222930d662e0352f52e206aa7bebbbcfc"
+      "commit": "c99113fb02",
+      "sha256": "25072fefee25393aece306b8ed84a49231cdbc46e5c92e71c909c1d7ed468bd9"
     },
     "reason": "Production entrypoints (`reachability::remote_check_command`, `reachability::remote_check_exit_code`, `reachability::show_startup_pairing`, `reachability::prepare_tailscale_pairing`, `reachability::system_tailscale_host`) are wired into the shipped `aiden-server` binary (`aiden-server remote check` / `remote pair`) in `rust/apps/aiden-server/src/cli.rs`."
   },
@@ -1333,10 +1624,17 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "137224b409d2ff7efd4dafbac59b01576ee677525b775666f06fa8c46bcebae3"
+      "commit": "c99113fb02",
+      "sha256": "f48311d627927eff3ffd2a550e2147c2834f93da471855bf01b8825d5bf5ce03"
     },
-    "reason": "All runtime subprocess cases (EPIPE, deleted-cwd, SIGHUP, --daemon setsid/stop, malformed/unreadable mcp.json, unknown command, --version/help, PKCE+HTTP OAuth) run directly against the real shipped CARGO_BIN_EXE_aiden-server binary in rust/apps/aiden-server/tests/serve_daemon_turns/runtime.rs."
+    "reason": "All runtime subprocess cases (EPIPE, deleted-cwd, SIGHUP, --daemon setsid/stop, malformed/unreadable mcp.json, unknown command, --version/help, PKCE+HTTP OAuth) run directly against the real shipped CARGO_BIN_EXE_aiden-server binary in rust/apps/aiden-server/tests/serve_daemon_turns/runtime.rs.",
+    "excludedCases": [
+      {
+        "title": "cold credential store coalesces concurrent provider reads into one initialization",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/serve-lifetime.test.mjs",
@@ -1349,10 +1647,27 @@
       "rust/apps/aiden-server/tests/serve_lifecycle/lifetime.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "0e27f3ed0c5c22a5a0edde1e9e087d60a3661337bebaa267744900f00730bf3a"
+      "commit": "c99113fb02",
+      "sha256": "b946e5133d9e2135d6f5325b037e272b00c052b99ea7526a25c34a17338b232c"
     },
-    "reason": "All serve_lifetime process verification, lease/socket draining, MCP group tracking, real daemon surfaces, and real CARGO_BIN_EXE_aiden-server binary lifecycle tests pass in rust/apps/aiden-server/tests/serve_lifecycle/lifetime.rs."
+    "reason": "All serve_lifetime process verification, lease/socket draining, MCP group tracking, real daemon surfaces, and real CARGO_BIN_EXE_aiden-server binary lifecycle tests pass in rust/apps/aiden-server/tests/serve_lifecycle/lifetime.rs.",
+    "excludedCases": [
+      {
+        "title": "a second signal force-quits a foreground server whose drain is stuck",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "recordServeMcpGroups coalesces a burst during an in-flight flush, fsyncs, shrinks on close, and settles before transport start returns",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "stopRecording flushes pending snapshots, awaits the in-flight rename, surfaces errors, and never recreates a released lease directory",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/serve-startup.test.mjs",
@@ -1362,13 +1677,31 @@
     "milestone": "v0.6",
     "status": "ported",
     "rust": [
+      "rust/apps/aiden-server/src/serve_lifetime/log_rotation.rs",
       "rust/apps/aiden-server/tests/serve_lifecycle/startup.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "e90c231db9d2a71b5dde618c55a5cb0627dec65b8aeabc5d8f2784be74c2a86d"
+      "commit": "c99113fb02",
+      "sha256": "99898747263c8be578aea175daa9d97b1b916032bfe3e84eb7c5c0a1c262ad1a"
     },
-    "reason": "All 50 serve_startup/lifetime/e2e tests pass in rust/apps/aiden-server/tests/serve_lifecycle/ (real CARGO_BIN_EXE_aiden-server PTY pairing, paired-phone HTTPS chat turn, /mcp aiden_chat_start turn, unattended LLM schedule run, telegram disable persistence, auth login stdin/argv guard, provider list hygiene, unified serve_owned wiring hooks/scheduler/DaemonChats/Telegram/durable Bots/CliBackgroundSubagents/Remote/MCP/analytics)."
+    "reason": "All 50 serve_startup/lifetime/e2e tests pass in rust/apps/aiden-server/tests/serve_lifecycle/ (real CARGO_BIN_EXE_aiden-server PTY pairing, paired-phone HTTPS chat turn, /mcp aiden_chat_start turn, unattended LLM schedule run, telegram disable persistence, auth login stdin/argv guard, provider list hygiene, unified serve_owned wiring hooks/scheduler/DaemonChats/Telegram/durable Bots/CliBackgroundSubagents/Remote/MCP/analytics).",
+    "excludedCases": [
+      {
+        "title": "rotateServeLogIfNeeded bounds serve.log at startup and during live copytruncate rotation",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_server::serve_lifetime::log_rotation::a_closed_log_is_renamed_or_when_very_large_cut_to_its_end",
+          "aiden_server::serve_lifetime::log_rotation::an_open_log_is_cut_in_place_only_for_a_writer_that_appends_to_it"
+        ]
+      },
+      {
+        "title": "JsonStore.update elides rewriting the file on byte-identical no-op mutations",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/server-visuals.test.mjs",
@@ -1381,10 +1714,17 @@
       "rust/crates/aiden-remote-host/tests/parity/server_visuals.rs"
     ],
     "portedAgainst": {
-      "commit": "f7432c9c2",
-      "sha256": "b3d30ad6c94a84c227cc10c40353a4db746ea9ba5f0147096337ab12e45d4592"
+      "commit": "c99113fb02",
+      "sha256": "6b68085f7c812a191804bf29ac28d0304ee79a745f1db506c3bff3834c5eb494"
     },
-    "reason": "All server visuals/artifacts cases pass in rust/crates/aiden-remote-host and ServerArtifactsTools is wired into live daemon_turns::DaemonChats."
+    "reason": "All server visuals/artifacts cases pass in rust/crates/aiden-remote-host and ServerArtifactsTools is wired into live daemon_turns::DaemonChats.",
+    "excludedCases": [
+      {
+        "title": "renderServerVisualImage reports named launch failure and close phases when the browser cannot start",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/service.test.mjs",
@@ -1397,8 +1737,8 @@
       "rust/apps/aiden-server/tests/serve_service/service_cases.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
-      "sha256": "6d541c874f7dc139c0685b52ba1798ae15ae8385b863879a6da171d28a8b31aa"
+      "commit": "c99113fb02",
+      "sha256": "084a3c13b6bb9821304d6b45ef9c06b5a6ece05bb93187b697319ebfff98ffe5"
     },
     "reason": "v0.6 native deviation: default `service install` writes `<aiden-server> serve --no-pair` using the canonicalized current executable instead of requiring a built Node `dist/app/cli.js` script (explicit JS entries remain supported for unit/plist parity). Production entrypoints (`service::service_command`, `service::system_host_with_env`) are wired into the shipped `aiden-server` binary (`aiden-server service ...`) in `rust/apps/aiden-server/src/cli.rs`."
   },
@@ -1413,8 +1753,8 @@
       "rust/apps/aiden-server/tests/serve_hosts/workspace_folder_missing.rs"
     ],
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "0f469fd62c7c379d52e731c98c7edf732937b51a6ee132c2dc4d5243d9e6ce9b"
+      "commit": "c99113fb02",
+      "sha256": "4c0311163d8ea4db1771181700d5f5237ea35b6551c28e60b91b2675d840376f"
     },
     "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon and serve_startup::CliScheduler, exercising workspace folder missing and damaged workspaces.json refusals on Remote turns and schedules, shared McpManager pooling, full-permission write/MCP/web_search/AGENTS.md/usage/6h-cap/is_error scheduled inference, live Bot routine execution, and real-binary E2E verification in tests/serve_lifecycle/e2e.rs."
   },
@@ -1430,8 +1770,8 @@
       "rust/apps/aiden-desktop/tests/e2e/remote_connection_popover.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "a269643e7bfac6902232bb39cf241c071d04d2e72d3449869cac301190438aac"
+      "commit": "c99113fb02",
+      "sha256": "08d46762c0da97d9643c898d004bf7c829d052b3341aa36347dc7bed924a489c"
     },
     "reason": "O-peers6: the two DeviceRow cases render the real device_row; the sidebar trigger case runs in the real app (e2e): an android phone pairs through a real loopback pairing window and makes an authenticated request, the app groups it with group_remote_devices in sidebar_connection_popover, and the trigger is named \"Device connections · 1 recently active\" with no \"Mobile connections\" anywhere."
   },
@@ -1447,8 +1787,8 @@
     ],
     "reason": "All 5 cases ported 1:1 in aiden-feature-settings::remote_access::request_sheet (format_pairing_match_code, next_pairing_request, pairing_request_seconds_left, pairing_request_sheet_body, accept_connection_requests_field) and rendered in Remote Access settings.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "eaa3d8e4f50cf7d90526e828c27c505efd9a3269328418c2a6863657ae67e6b7"
+      "commit": "c99113fb02",
+      "sha256": "249a4de68090545022e4a6e2e4cb4a7dccf1076f4c0e523ca6b0dc7167c50c7d"
     }
   },
   {
@@ -1463,8 +1803,8 @@
     ],
     "reason": "aiden_feature_scheduled::mcp_apps_page implements Settings -> Connections -> Apps using Aiden, wired to apps/aiden-desktop/src/hosts/apps_mcp.rs.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8e673dce60cc07ba6cf64720ace3fdbed70273c937533683cad9fc649b73004d"
+      "commit": "c99113fb02",
+      "sha256": "ecf0e44babad6b690841ce6d718b7ce480bb1d8ffe519f3ae8f5abe36deb08b5"
     }
   },
   {
@@ -1479,8 +1819,8 @@
     ],
     "reason": "All 23 cases ported 1:1 in aiden-feature-settings::remote_access::view and wired to aiden-desktop Settings -> Connections -> Remote Access backed by RemoteAccessService.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "e20c1c54144f88265b1e4c7b957ab4d3dfe38b273b1863e6572b9dc225c3faf3"
+      "commit": "c99113fb02",
+      "sha256": "fd0173e878fd3b4c07fd90cad7c3dfc28a334c0f629009d1da5bfee31ab2eadd"
     }
   },
   {
@@ -1510,8 +1850,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_peers_api.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e14b241207755a713cdff106a4e5dd0d717ea15110e1e28910c675245f5bd7be"
+      "commit": "c99113fb02",
+      "sha256": "2a1e509a8e54294d276e2260a2b09a8171a5f8fedd364ac2cbdd7a71b6a62eaf"
     }
   },
   {
@@ -1525,8 +1865,8 @@
       "rust/crates/aiden-devices/tests/parity/d3_phone_viewer.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "4476167ea55827d95d01e76194cd1988d9af0ed9667f47c541a6e0e807bc1a01"
+      "commit": "c99113fb02",
+      "sha256": "d9c900749f5b56b7626a9ffba5fd895acc04abaf0dcf6aa2337fca502175de58"
     }
   },
   {
@@ -1540,8 +1880,8 @@
       "rust/crates/aiden-devices/tests/parity/lib_device_stream_mobile_fixture.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "8ba0766ff7f4bff0975376a5e7615a42caf0984040574eb028b1b9fa3299806a"
+      "commit": "c99113fb02",
+      "sha256": "cc54c9da1d7431331743b90f780cbe9bb81004e4b6a7b17e330286ed68c8c35b"
     }
   },
   {
@@ -1555,8 +1895,8 @@
       "rust/crates/aiden-peer/tests/parity/chat_session_control.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "915faf9c921c53178679124af5c7eadeb3cdd93200b6f8c9559d2238c6c57bc7"
+      "commit": "c99113fb02",
+      "sha256": "ae8d95befdd4238354f7de7c253bc42a94f39ae77d3173446a9c9bedbc450bcd"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/chat-session-control.test.ts in rust/crates/aiden-peer/tests/parity/chat_session_control.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1571,8 +1911,8 @@
       "rust/crates/aiden-peer/tests/parity/host_resources.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "8a77d01d3eb0cec06f110deb03e1f9446bb0800219e01e6531f347cb76e47a07"
+      "commit": "c99113fb02",
+      "sha256": "109aa181e72e91ed989fdcf3fd38289f544b2a8284f71a2c42a8dff12805bff5"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/host-resources.test.ts in rust/crates/aiden-peer/tests/parity/host_resources.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1587,8 +1927,8 @@
       "rust/apps/aiden-desktop/tests/e2e/local_host_adapter.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "44c53eee201ac94c22838cb24c842222b7d1f10965f749c6542ac359d9821bcd"
+      "commit": "c99113fb02",
+      "sha256": "e028f7fddad70de60f3ec886bbfa6e96e74e7e4a41a35c0839e7f295911a5cd1"
     },
     "reason": "O-peers8: LocalHostAdapter had no app caller, so its Rust copy (crates/aiden-peer hosts/local_host_adapter.rs + parity) is deleted; peer_remote_chat_control's local-vs-remote case now drives this Mac's real HostRunControls (approve / admit_input Steer / cancel) directly. The three cases with behaviour a person sees run through the real desktop-hosted Remote as phone-turn e2e (style of remote_window_question): a phone run's approval answered in the window (Allow once, then Deny) settles through the Remote service; a question the phone answered first keeps the phone's answer and the window's later answer is refused (respond_remote_question_from_host false, tool result YAML); Stop reaches a phone run only while the window shows its chat (cancelled with source server), and leaving the chat drops that authority. The 7 IPC-forwarding / frame-mirror cases are excluded (js-runtime-only: renderer IPC / frame-mirror machinery the one-process Rust desktop has no counterpart for), each with its reason.",
     "excludedCases": [
@@ -1633,6 +1973,11 @@
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
         "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case turns a rejected llm:observe IPC call into an error frame; the Rust desktop makes no observe call, so there is no refusal to report."
+      },
+      {
+        "title": "LocalHostAdapter.getMessagesWindow returns RemoteMessagesWindow for newest and before-cursor reads",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ]
   },
@@ -1647,8 +1992,8 @@
       "rust/crates/aiden-peer/tests/parity/new_chat_targets.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "69e2839ac4a4d2977db4bfd1053f59700685226abb504b6220755751e8778608"
+      "commit": "c99113fb02",
+      "sha256": "89cc513eb3c51cee9f6eaa9387856de51fafc8e742405f038234d87681d22848"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/new-chat-targets.test.ts in rust/crates/aiden-peer/tests/parity/new_chat_targets.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1663,8 +2008,8 @@
       "rust/apps/aiden-desktop/tests/e2e/observed_local_run.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "f20fc752589ad9a5d31fac0c4ad526a1b31cbc8c8718d0d60e00f9aff8ba385a"
+      "commit": "c99113fb02",
+      "sha256": "2fc45a7174879631c9a912be0d7b3dc9cfe108ca53605ae55aea56a618637431"
     },
     "reason": "O-peers8: ObservedLocalRun had no app caller, so its Rust copy (crates/aiden-peer hosts/observed_local_run.rs + parity) is deleted. In the Rust desktop a phone's turn on this Mac runs through the window's own DesktopGenerationSink, so the open chat shows it as its live turn with no mirror. The two cases a person sees run as phone-turn e2e: the run streams live into the open chat (text + Stop generating while unsaved) and gives way to the saved reply exactly once; a run finished before the chat was opened shows only its saved reply, no live run. The 9 mirror-internal cases are excluded (js-runtime-only: renderer IPC / frame-mirror machinery the one-process Rust desktop has no counterpart for), each with its reason (the isDetachedLifecycleChatDraining gap goes with the mirror).",
     "excludedCases": [
@@ -1735,8 +2080,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_host_feed_state.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "2d2ccbffaa68cf18350a85d3a2c101a7849d079e10317b23d1d7152351598085"
+      "commit": "c99113fb02",
+      "sha256": "fcc6c7dccb7f27d6cac22c4058e6daafc44abfc90408fe98fc4da9e57c962146"
     },
     "reason": "O-peers7: every case 1:1 (O-peers6). App caller: the desktop sidebar store (apps/aiden-desktop/src/peer_sidebar.rs mounts aiden_feature_peers::use_peer_host_sidebar::PeerHostSidebarSync) applies remote:host-feed broadcasts through PeerHostFeedBatcher once per frame (next poll), statuses through PeerHostStatusSync, and snapshot reads through replay_peer_host_feed_messages; its rows feed the aiden-shell outline (e2e peers_remote_turn)."
   },
@@ -1748,11 +2093,42 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "05bc25acdf03edac29036017a3c38b80d93d03380f9123f5a6e6091001718fc1"
+      "commit": "c99113fb02",
+      "sha256": "a25273a95e27beb4816e32d1ddf9a09bf05dde22efb1e999067589f2a1e8e940"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/remote_bot_session.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "RemoteBotSessionFollower coalesces rapid partial events per frame and flushes non-partial events immediately",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::remote_bot_session::a_follower_reads_the_session_then_applies_live_events_in_order"
+        ]
+      },
+      {
+        "title": "a capped reconnect delivering a state or delta frame does not trigger rereadCarried()",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a non-snapshot event arriving while view is null triggers transport.read() and applies buffered deltas",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "mounting a new Bot chat skips transport.read() when the stream starts waiting, and reads when joining a streaming stream",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "non-state events arriving before subscribe() resolves do not mask initial streaming state",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -1766,8 +2142,8 @@
       "rust/crates/aiden-peer/tests/parity/remote_chat_mapper.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "cf399da0d4b2c9251db99153140bd515eea9e54661d443714aafa96e2a2f1e71"
+      "commit": "c99113fb02",
+      "sha256": "a27914734bcfdeb3c4ece7223d5c26d3fb7b7271bfb1aef7dacbe361b51b3194"
     },
     "reason": "O-peers4: all cases 1:1, incl. the 50,000 hidden-character long title, the 16-lead emoji-cap loop (title 59 emoji + ellipsis, text 2,000 emoji) and the lone surrogate: the hidden case is read from wire JSON with a \\\\ud800 escape through the production host-reader conversion (remote_host_adapter::aiden_to_serde), which now drops lone surrogates like TS instead of turning the whole answer null. Rust strings cannot hold lone surrogates, so TS's /\\\\p{Cs}/ checks hold by type. Reached by the app: RemoteHostAdapter messages window -> map_remote_messages_window (apps/aiden-desktop/src/remote_chat.rs)."
   },
@@ -1782,8 +2158,8 @@
       "rust/crates/aiden-peer/tests/parity/remote_new_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "03dfed325a8832f6e28bdf6182088e21e9e9fb94919575f724e19c5b0234a18a"
+      "commit": "c99113fb02",
+      "sha256": "1c3c66a435e5af153596df7e684061a10d926b9f85e4a3a989321bec81a71129"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/remote-new-chat.test.ts in rust/crates/aiden-peer/tests/parity/remote_new_chat.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1798,8 +2174,8 @@
       "rust/crates/aiden-peer/tests/parity/remote_queue_fence.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6557d47149587ec7c91d64bb10e540e2eaad076c5a7b343ec3573a99555a39b9"
+      "commit": "c99113fb02",
+      "sha256": "979736d1297bc0375f627f0e1022acc08d6c01e3e34dd65741c9014392d88c5f"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/remote-queue-fence.test.ts in rust/crates/aiden-peer/tests/parity/remote_queue_fence.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1814,8 +2190,8 @@
       "rust/crates/aiden-peer/tests/parity/remote_stream_translator.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "516ad61cb9da82128ba9ae2ec73164c616730f54217a86ba76f313f7bcd2f24f"
+      "commit": "c99113fb02",
+      "sha256": "1c8ae1596e949fc5c0d920b55b1fd0dd601920601cbf75ad0c1496ed236db734"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/remote-stream-translator.test.ts in rust/crates/aiden-peer/tests/parity/remote_stream_translator.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1830,8 +2206,8 @@
       "rust/crates/aiden-peer/tests/parity/remote_turn_selection.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "640b0fb4f54044a39385e0e1e16d34e134af2336ab23c0190983d1a2a07c8896"
+      "commit": "c99113fb02",
+      "sha256": "3fda01556a1c35419b3a842d3168fcb9fe8a367473cb6be15080c125b9b660d1"
     },
     "reason": "1:1 parity port of renderer/lib/hosts/remote-turn-selection.test.ts in rust/crates/aiden-peer/tests/parity/remote_turn_selection.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1846,8 +2222,8 @@
       "rust/features/peers/tests/parity/use_peer_host_sidebar.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "76dd6191ac70969f8239a3a171ffc99ea2f488ea594d04e6bee0957c41a70d83"
+      "commit": "c99113fb02",
+      "sha256": "e841c701f32be5111eb1f995a7a3aae2a550c6090eb6811598ecf63efe41454c"
     },
     "reason": "O-peers7: the hook is aiden_feature_peers::use_peer_host_sidebar::PeerHostSidebarSync (list/onChanged, listeners before reads, status sync, per-frame feed batcher, buffered readPeerHostFeed with MAX_FEED_READS, full re-read of cached statuses/feeds on remount, nothing read without an enabled host). The 3 cases run against it with the TS fakeMain (reads answer current state; broadcasts reach only installed listeners; one-shot changes as listeners install; channel spy). App: apps/aiden-desktop/src/peer_sidebar.rs mounts it while the chat shell shows and unmounts it in Settings; e2e peers_remote_turn checks Mac B rows in the outline across a Settings round trip."
   },
@@ -1862,8 +2238,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_connections.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "35189251ab3d12f205a4193e7117411673988af68e0d912c889d2b8cb141a3dd"
+      "commit": "c99113fb02",
+      "sha256": "3c043708f0d6451fa2101a5e0fedc8027ec55021df1e58056e556b1bfddc52e9"
     },
     "reason": "1:1 parity port of renderer/lib/peer-connections.test.ts in rust/crates/aiden-peer/tests/parity/peer_connections.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1878,8 +2254,8 @@
       "rust/crates/aiden-peer/tests/parity/remote_approval.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "841d0d0f6fdc9095ae11a7cb1da36315c8ee432dc9b73b30f9a4a6cd9f7a7ab0"
+      "commit": "c99113fb02",
+      "sha256": "f41e249de5a697331ad9c6fac93250e8422236791bc9775aa99aac7b652f7ea5"
     },
     "reason": "1:1 parity port of renderer/lib/remote-approval.test.ts in rust/crates/aiden-peer/tests/parity/remote_approval.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -1894,8 +2270,8 @@
       "rust/crates/aiden-shared/tests/parity/remote_bot_seen.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "02c118109e3d9af1ebe25057e1236042558f6a1155571274f1b72b89a697da15"
+      "commit": "c99113fb02",
+      "sha256": "448f5fa9f5df3459e1261af8e730e2c87546941732085d809d46dce9d514af7e"
     }
   },
   {
@@ -1909,8 +2285,8 @@
       "rust/features/settings/tests/parity/remote_connection_status.rs"
     ],
     "portedAgainst": {
-      "commit": "4868e6072",
-      "sha256": "6cd5e99a8fdd968ed258ab7239c3065d617805a74cef9f1675a64f30c36cf460"
+      "commit": "c99113fb02",
+      "sha256": "2b1a34cd5a9a624cf550917b1e1ab3b979d388411bd00b5ad21de4159112a82c"
     },
     "reason": "2/2 cases ported against aiden-feature-settings::remote_access::{group_remote_devices, remote_connection_summary}, which the Settings -> Connections -> Remote Access summary and device list render."
   },
@@ -1926,8 +2302,8 @@
     ],
     "reason": "All 4 cases ported 1:1 in aiden-feature-settings::remote_access::lifecycle and driven by Settings -> Connections -> Remote Access in aiden-desktop.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "cff8ecb193a5a0d4c19acc900548071af02622b69795ae9375f8d19d7f99039e"
+      "commit": "c99113fb02",
+      "sha256": "a7f388abef807e24fb1e31955bc45ce6f19a2285dca08d3e3be634b72ffda339"
     }
   },
   {
@@ -1942,8 +2318,8 @@
     ],
     "reason": "All 2 cases ported 1:1 in aiden-feature-settings::remote_access::polling (RemoteSettingsPoller). The desktop drives the live cadence: App::poll -> aiden-desktop remote_access::tick -> remote_access::tick_live_poll mounts a live observer while Settings -> Control this device is on screen and re-reads DesktopRemoteHost every 10 s. The always-mounted idle Remote badge has no Rust surface yet.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "cf48c5992cecbe38427d65e174aacf4f8d5c765624996f218e91b2d1a92be27e"
+      "commit": "c99113fb02",
+      "sha256": "a7151e3b72f385fc5bafb676cf90d4cb05415d20ec75d50a1731d6e4d002eabe"
     }
   },
   {
@@ -1957,8 +2333,8 @@
       "rust/crates/aiden-peer/tests/parity/sidebar_remote_groups.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "f0e92e16073ae8b1d87891e3da29eaf94efebde362b2bbd7f2fffad3cf200256"
+      "commit": "c99113fb02",
+      "sha256": "1d13bedc5fdb3f6c2835287fae470d2c572a5aa51f1e23ce7da82a559e2a4f01"
     },
     "reason": "O-peers7: the near-linear case now runs organize_sidebar (aiden-shell-core) over the combined rows for the projects and recent views under both groupings: group counts, every chat once, newest first, and a 12·n·log2(n) budget; Rust has no property-read proxies, so the budget counts copies of each row payload the organizing pass makes. App: desktop peer_sidebar.rs builds remoteSidebarRows + combineSidebarRows and the aiden-shell SidebarModel organizes them with the local rows (remote groups, globe-marked rows); e2e peers_remote_turn."
   },
@@ -1970,8 +2346,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e1bdd65990531ffe1512261403c7c8bc2e738e570a6283142cf08ffd85dfda1c"
+      "commit": "c99113fb02",
+      "sha256": "7d837810292fc8a18261534bf6e5fc4e66607d070a05b2b1516fe5aebe65660a"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_peers.rs"
@@ -1988,8 +2364,8 @@
       "rust/features/peers/tests/parity/peer_project_clone_dialog.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7b8e3c7ee86b0529a7721148884a65fd4f764278a1eeca0ab153ccdebb8c4eb2"
+      "commit": "c99113fb02",
+      "sha256": "0037f42886a965e44ce48834aa1777c8a563756a3e2f4251ed6af7524ca882d7"
     },
     "reason": "O-peers5: the dialog submit, Stop and unmount are the shared aiden_feature_peers::peer_project_clone_dialog::{start_transfer, run_peer_clone_transfer, PeerCloneTransferRefs, finish_transfer} (the TS request/stopRequested/mounted refs and every branch: Project transfer stopped, finished before cancellation, outcome_unknown text). The desktop (peers.rs clone_submit_begin/clone_stop/close_clone_dialog) runs it on the runtime over the real RemoteHostAdapter.selectFolder and PeerProjectCloneHandlers clone/cancel; the 3 TS cases drive the same code and the real dialog view with IPC stubs as TS does. Two-app loopback e2e peer_project_clone_stop stops a real running git clone on the other Mac."
   },
@@ -2001,11 +2377,27 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "efbf249bc1a9c5263d40c9356408dff306790b2e59cbb8a2b1900fd18855b551"
+      "commit": "c99113fb02",
+      "sha256": "4780006fd2abc72bb29aea2934a0a2f6cbeb38b69e11ac28b01e01079b5ab366"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/remote_bot_chat_view.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "RemoteBotChatView does not re-render when only partial text changes",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_peer::parity::peer_remote_chat_view::a_burst_of_streamed_tokens_re_renders_the_open_chat_once_per_frame"
+        ]
+      },
+      {
+        "title": "a newly opened Bot chat whose waiting stream fails leaves the loading skeleton and offers Try again",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -2020,8 +2412,8 @@
       "rust/apps/aiden-desktop/tests/e2e/peers_remote_chat_images.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "36dc960e24ca33bd65e5875879351c09ed107ab4d148006840407b7567fad8c3"
+      "commit": "c99113fb02",
+      "sha256": "1b0b19366462b6ef18c3073df81feeeae11425497070de2681549fae1d2ee312"
     },
     "reason": "O-peers8: all 4 cases run through the app in the two-Mac e2e peers_remote_chat_images (helpers stay in features/peers parity remote_chat_images.rs). (1) the pasted picture and a reply's picture Mac B saved are read back from Mac B (each once) and drawn, the reply's with Expand and no Copy/Save: fixed a real gap, the shared transcript drew an assistant image's caption only with a local chat id, so a remote reply had no Expand while a loaded one would have offered Copy/Save; now TS AssistantImage (Expand always, Copy/Save only for a chat this Mac stores, via the defaulted TranscriptHost::image_actions_offered, false on a remote chat). (2) a picture Mac B cannot hand over (content gone) and one whose bytes are not the listed PNG stay named files (Mac B refuses both reads; the client-side changed-bytes check stays in the helper case). (3) a generated image (imagePlacements + a generate_image step) draws at its call's row, before the explanation: ported the attachments half of imageGenerationRowSlots into the shared transcript list (the placeholders remain the image-generation-placeholder row). (4) eight pictures are each read once, at most 3 at a time (counted where Mac A's pane calls attachment_content, as the TS host counts). Seeding: Mac B saves the messages, then Mac A reopens the chat from the sidebar (an open pane re-reads after an observed run, not a bare host write — same as TS)."
   },
@@ -2037,10 +2429,18 @@
       "rust/apps/aiden-desktop/tests/e2e/peers_remote_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "d7bd997abdb04ca3ed719b82f4f903edd96f94917dbf9ed4faabae617f1e4748"
+      "commit": "c99113fb02",
+      "sha256": "3d98aa736b3477f8c5f38f472c7b0ac7bbeb78ccafd0f3b21ef8fce96601c472"
     },
-    "reason": "O-peers8: every case is ported (features/peers parity remote_chat_view.rs, 30/30 titles) and the fork cases run through the app in the two-Mac e2e peers_remote_chat. Fixed the host-feed bug O-peers7 found: Mac B's settled fork summary did move Mac A's feed row and the pane re-read it, but the composer's readiness was only ever re-held, never released, outside a full App::sync; remote_chat::poll now recomputes it with sync_remote_composer, so the e2e waits for Mac A's feed row to carry Mac B's summaryRevision, then sees the pending card and the hold go, the ready summary drawn and Send re-offered. Also through the app now: the pending summary card sits after the reply it follows (data-fork-summary order); a fork whose source Mac B no longer lists says 'Forked from another chat' with no lineage button; with older messages above the window (Mac B's fork grown past 50 messages, hasOlder) the oldest prompt shown offers Edit in fork and the reply's Fork from here is enabled. Earlier: O-peers7 forking-waits and pending-summary cases, O-peers5 lineage hook, O-peers3 pane parity."
+    "reason": "O-peers8: every case is ported (features/peers parity remote_chat_view.rs, 30/30 titles) and the fork cases run through the app in the two-Mac e2e peers_remote_chat. Fixed the host-feed bug O-peers7 found: Mac B's settled fork summary did move Mac A's feed row and the pane re-read it, but the composer's readiness was only ever re-held, never released, outside a full App::sync; remote_chat::poll now recomputes it with sync_remote_composer, so the e2e waits for Mac A's feed row to carry Mac B's summaryRevision, then sees the pending card and the hold go, the ready summary drawn and Send re-offered. Also through the app now: the pending summary card sits after the reply it follows (data-fork-summary order); a fork whose source Mac B no longer lists says 'Forked from another chat' with no lineage button; with older messages above the window (Mac B's fork grown past 50 messages, hasOlder) the oldest prompt shown offers Edit in fork and the reply's Fork from here is enabled. Earlier: O-peers7 forking-waits and pending-summary cases, O-peers5 lineage hook, O-peers3 pane parity.",
+    "excludedCases": [
+      {
+        "title": "RemoteChatSession notifies committed listeners only on phase, approval, question, timeline-compacting, or transcript changes, not repeated text deltas",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/main/remote-new-chat-view.test.tsx",
@@ -2054,8 +2454,8 @@
       "rust/apps/aiden-desktop/tests/e2e/peers_remote_new_chat.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "7a2ca944a7e4270c39751895bbaf0502ca8f91730a7dbceea69c5e73b666df81"
+      "commit": "c99113fb02",
+      "sha256": "6c479fc78c2b05945ce09ef6f14593aa9fbbb2be0291372dc1a21cde2b653e01"
     },
     "reason": "O-peers8 + v0.5: composer remote pickers and folder browser pass in features/peers and two-Mac e2e peers_remote_new_chat; all 5 paired-Mac Bot sidebar cases pass on aiden-feature-peers (remote_bots_section.rs) and mounted desktop /bots sidebar coverage passes in peers_remote_new_chat.rs."
   },
@@ -2071,8 +2471,8 @@
     ],
     "reason": "aiden_mcp_server::token_env::aiden_mcp_token_env_name and aiden_mcp_client_snippets are wired into Settings -> Connections -> Apps using Aiden (aiden_feature_scheduled::mcp_apps_page) in apps/aiden-desktop.",
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "771e155b42c01bae90ca0a31c3cc2a940b325913f12fc4dc0bd3db40b10bf757"
+      "commit": "c99113fb02",
+      "sha256": "c7ba2bfbbdee35e51bc51f1e12ff6dd69f22c4abda459070aca7af28a294e9bb"
     }
   },
   {
@@ -2086,8 +2486,8 @@
       "rust/crates/aiden-peer/tests/parity/peer_project_clone_shared.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "2da547f395388df1c93736cca285aec3d22a45530b9d1eb1cf79d34af6447faf"
+      "commit": "c99113fb02",
+      "sha256": "86423a3be1abcea53a87ae147458ccc42903a99764f95a3de6db284e28d8daa9"
     },
     "reason": "1:1 parity port of renderer/shared/peer-project-clone.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_clone_shared.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
@@ -2122,8 +2522,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_peers.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "b55b0b8ac0e8f8a9e751a6a9f1d495605ec6be3fed755a7b110dd0f49e07ca27"
+      "commit": "c99113fb02",
+      "sha256": "f1c480221ee973dafe22f573611ea3b64733fa5ab7de630e7d3a85341fc7862b"
     }
   },
   {
@@ -2137,8 +2537,8 @@
       "rust/apps/aiden-desktop/tests/e2e/peer_project_clone.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "070919250ff82a92f020e403d203ea2bd4537c4cd44ca5e9b8728087682e77ab"
+      "commit": "c99113fb02",
+      "sha256": "5c1b839e2f17473c814913ab6a842a1fa8045029d247284dafe8caa6a4676337"
     },
     "reason": "O-peers5: the composer bar mounts RemoteMachinePicker (peers::machine_picker_trigger, \"Runs on {label}. Choose where this chat runs\"; menu \"Run this chat on\" with the local machine and paired hosts as radios) and offers \"Add this project to another computer…\" only when the draft folder is inside a Git work tree (TS git.data.isRepo, read from the top bar Git probe). The e2e walks No workspace, a plain folder and a Git project through that menu, checks the dialog (Projects, Clone project disabled, both env files unchecked) and Cancel closes it. Hosts are seeded through PeerTestFaults, the analogue of the TS ipcMain mock. A two-app transfer with Stop runs in apps/aiden-desktop/tests/e2e/peer_project_clone_stop.rs."
   },
@@ -2153,8 +2553,8 @@
       "rust/apps/aiden-desktop/tests/e2e/remote_access_lifecycle.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "2f06a4c419e24023278d21a974f566d42695a8e0a7de9ce19565f5a9d76d4ab9"
+      "commit": "c99113fb02",
+      "sha256": "70c79d10d812d9d5932fee7d1b58350b74e4d26e6665efb72b6269ea101e555d"
     }
   },
   {
@@ -2163,14 +2563,162 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/server_guards/http_server.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet. #1224: over real TLS connections to the real router. guardHttpResponseWriteErrors has no counterpart: hyper reports a failed write to its own connection only.",
+    "reason": "#1224: over real TLS connections to the real router. guardHttpResponseWriteErrors has no counterpart: hyper reports a failed write to its own connection only.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "82a4207ee76aecdace276ad30cb60ef3eb4658e64add39f9c43a454cac3dd655"
+    },
+    "excludedCases": [
+      {
+        "title": "exemptLongUploadsFromRequestTimeout destroys instead of appending a second 408 after an early rejection",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_server::parity::server_guards::http_server::a_caller_not_signed_in_or_without_the_grant_is_refused_before_its_body_and_gets_no_exemption"
+        ]
+      },
+      {
+        "title": "guardHttpResponseWriteErrors absorbs premature response and upgrade socket errors before handlers run",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/aiden-remote-app-proposals.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_app_proposals::parity::service::digest_pinned_proposals_support_scope_narrowing_zero_leak_secrets_and_scrub_errors",
+      "aiden_app_proposals::parity::service::only_three_kinds_are_ever_applied_from_a_phone_and_never_a_custom_search_address",
+      "aiden_app_proposals::parity::shared::every_part_of_an_address_is_masked"
+    ]
+  },
+  {
+    "ts": "main/services/aiden-remote-wire-budget.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Holds a script of the Electron build and its CI, which stays TypeScript."
+  },
+  {
+    "ts": "main/services/peer-route-policy.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_peer::resilience::route_policy_enforces_backoff_probe_floor_switch_cooldown_and_wake_reset"
+    ]
+  },
+  {
+    "ts": "main/services/peer-stream-liveness.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_peer::resilience::stream_liveness_recycles_only_silent_streams_after_grace_and_isolates_siblings"
+    ]
+  },
+  {
+    "ts": "packages/cli/tests/run.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_daemon_turns/run_command.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "ab0d81b97ff0017566603b0649849ae0c0b8edb0f6e82a8ebd8375e38488be5f"
+    }
+  },
+  {
+    "ts": "renderer/lib/chat-settlement.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/settlement.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "applyChatTurnSettlement is idempotent when the settled message is already cached",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::settlement::apply_chat_turn_settlement_moves_the_head_and_refuses_a_chat_that_diverged"
+        ]
+      },
+      {
+        "title": "applyChatTurnSettlement rejects missing cache, chat id mismatch, count mismatch, and revision mismatch",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::settlement::apply_chat_turn_settlement_moves_the_head_and_refuses_a_chat_that_diverged"
+        ]
+      },
+      {
+        "title": "applyChatTurnSettlement supports metadata-only settlement when no message was persisted",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::settlement::apply_chat_turn_settlement_moves_the_head_and_refuses_a_chat_that_diverged"
+        ]
+      },
+      {
+        "title": "applyChatTurnSettlement fails closed when summaryRevision or previousSummaryRevision is missing",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::settlement::apply_chat_turn_settlement_moves_the_head_and_refuses_a_chat_that_diverged"
+        ]
+      },
+      {
+        "title": "chatIncludesSettlementTarget recognizes when a refreshed chat catches up to a pending settlement",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "applyChatTurnSettlement merges into windowed chats, enforces sliding eviction cap, and preserves open history views",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "74bccc95d769919334cd3a74490f32bf9140234dab758688c3ffdfa87bdf199c"
     }
   }
 ]

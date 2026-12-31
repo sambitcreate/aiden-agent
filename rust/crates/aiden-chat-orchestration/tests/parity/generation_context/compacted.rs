@@ -4,8 +4,7 @@
 
 use super::*;
 
-/// rust-only: v0.75.0: projectChatContextPressure sets compacted when projected history includes a
-/// compactionSummary
+/// ts: projectChatContextPressure sets compacted when projected history includes a compactionSummary
 #[test]
 fn the_pressure_says_when_the_history_goes_on_from_a_summary() {
     let opts = base_options();

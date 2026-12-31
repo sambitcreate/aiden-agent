@@ -121,7 +121,7 @@ fn an_upgraded_install_sees_what_changed_once_got_it_hides_it_for_good() {
     assert!(h.by_role("note", "What changed").is_none());
 }
 
-/// rust-only: the Approval model data-sharing note stays visible outside the closed Advanced fold
+/// ts: the Approval model data-sharing note stays visible outside the closed Advanced fold
 #[test]
 fn the_approval_model_data_sharing_note_stays_visible_outside_the_closed_advanced_fold() {
     let h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
@@ -221,7 +221,7 @@ fn mount_bots(f: FakeSettingsHost) -> Harness<FakeSettingsHost> {
     )
 }
 
-/// ts: Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging
+/// rust-only: a case main had until v0.75.0, "Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging"
 #[test]
 fn bot_messaging_is_one_switch_under_advanced_on_unless_turned_off_and_it_saves_bot_messaging() {
     // Moved in #1140 to Devices & Bots → Bots (`Messaging` FieldSet).
@@ -240,7 +240,7 @@ fn bot_messaging_is_one_switch_under_advanced_on_unless_turned_off_and_it_saves_
     assert!(!crate::states(&h_off, BOT_MESSAGING_KEY).iter().any(|s| s == "checked"));
 }
 
-/// ts: a failed Bot messaging save puts the switch back
+/// rust-only: a case main had until v0.75.0, "a failed Bot messaging save puts the switch back"
 #[test]
 fn a_failed_bot_messaging_save_puts_the_switch_back() {
     let mut f = host(json!({ "approvalMode": "ask" }));
@@ -277,7 +277,7 @@ fn bot_messaging_in_view(h: &Harness<FakeSettingsHost>) -> bool {
     y > top && y < top + height
 }
 
-/// ts: opening Settings at Bot messaging scrolls its switch into view
+/// rust-only: a case main had until v0.75.0, "opening Settings at Bot messaging scrolls its switch into view"
 #[test]
 fn opening_settings_at_bot_messaging_scrolls_its_switch_into_view() {
     // On main (#1140), Bots is a tab on Devices & Bots and BotBubbles is its anchor.
@@ -299,7 +299,7 @@ fn opening_settings_at_bot_messaging_scrolls_its_switch_into_view() {
     }
 }
 
-/// ts: a jump to Bot messaging waits for the rules list above it to load before scrolling
+/// rust-only: a case main had until v0.75.0, "a jump to Bot messaging waits for the rules list above it to load before scrolling"
 #[test]
 fn a_jump_to_bot_messaging_waits_for_the_rules_list_above_it_to_load_before_scrolling() {
     // On main (#1140), Bot messaging lives directly on the Bots tab (above Related settings),
@@ -382,7 +382,7 @@ fn advanced_name(h: &Harness<FakeSettingsHost>) -> String {
     h.by_key(ADVANCED_GROUP_KEY).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
 }
 
-/// rust-only: global Bot messaging is not repeated on the Approvals page
+/// ts: global Bot messaging is not repeated on the Approvals page
 #[test]
 fn global_bot_messaging_is_not_repeated_on_the_approvals_page() {
     let mut h = mount_approvals(host(json!({ "approvalMode": "ask" })));
@@ -392,7 +392,7 @@ fn global_bot_messaging_is_not_repeated_on_the_approvals_page() {
     assert!(h.by_role("switch", "Bot messaging").is_none());
 }
 
-/// rust-only: Advanced starts collapsed with a dynamic summary that follows changed settings
+/// ts: Advanced starts collapsed with a dynamic summary that follows changed settings
 #[test]
 fn advanced_starts_collapsed_with_a_dynamic_summary_that_follows_changed_settings() {
     let mut h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
@@ -411,7 +411,7 @@ fn advanced_starts_collapsed_with_a_dynamic_summary_that_follows_changed_setting
     assert!(has_text(&h, "The chat's model · Chats can start other chats off"));
 }
 
-/// rust-only: the collapsed Advanced summary shows loading or unavailable instead of asserting defaults
+/// ts: the collapsed Advanced summary shows loading or unavailable instead of asserting defaults
 #[test]
 fn the_collapsed_advanced_summary_shows_loading_or_unavailable_instead_of_asserting_defaults() {
     let mut unread = FakeSettingsHost::new(SettingsSection::Approvals);
@@ -428,7 +428,7 @@ fn the_collapsed_advanced_summary_shows_loading_or_unavailable_instead_of_assert
     assert!(!has_text(&h, "Chats can start other chats on"));
 }
 
-/// rust-only: Advanced opens automatically for the legacy routines switch
+/// ts: Advanced opens automatically for the legacy routines switch
 #[test]
 fn advanced_opens_automatically_for_the_legacy_routines_switch() {
     let mut h = mount_approvals(host(json!({ "approvalMode": "ask", "botRoutinesGoAhead": true })));
@@ -480,7 +480,7 @@ fn mount_workspace(workspace: serde_json::Value, settings: serde_json::Value) ->
     Harness::mount(host, view, (700.0, 900.0), false)
 }
 
-/// rust-only: a workspace follows the global mode until customized, with all mode descriptions shown inline
+/// ts: a workspace follows the global mode until customized, with all mode descriptions shown inline
 #[test]
 fn a_workspace_follows_the_global_mode_until_customized_with_all_mode_descriptions_shown_inline() {
     let mut h = mount_workspace(json!({}), json!({ "approvalMode": "never" }));
@@ -498,7 +498,7 @@ fn a_workspace_follows_the_global_mode_until_customized_with_all_mode_descriptio
     assert_eq!(h.state().patches, [json!({ "approvalMode": "ask" })]);
 }
 
-/// rust-only: a workspace's Use Settings radio writes approvalMode: null
+/// ts: a workspace's Use Settings radio writes approvalMode: null
 #[test]
 fn a_workspace_s_use_settings_radio_writes_approval_mode_null() {
     let mut h = mount_workspace(json!({ "approvalMode": "ask" }), json!({ "approvalMode": "never" }));
@@ -507,7 +507,7 @@ fn a_workspace_s_use_settings_radio_writes_approval_mode_null() {
     assert_eq!(h.state().patches, [json!({ "approvalMode": null })]);
 }
 
-/// rust-only: arrow keys on a workspace approval radio change the mode once
+/// ts: arrow keys on a workspace approval radio change the mode once
 #[test]
 fn arrow_keys_on_a_workspace_approval_radio_change_the_mode_once() {
     let mut h = mount_workspace(json!({}), json!({ "approvalMode": "ask" }));

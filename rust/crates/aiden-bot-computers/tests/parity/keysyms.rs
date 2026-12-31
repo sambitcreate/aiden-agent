@@ -96,7 +96,7 @@ fn line_breaks_and_tabs_are_keys_other_characters_are_unicode_keysyms_and_contro
     assert!(character_key("ab").is_err());
 }
 
-/// ts: a chord presses modifiers in order, the key, then releases in reverse
+/// ts: a chord presses modifiers in order, mapping Command to Control on Linux, then releases in reverse
 #[test]
 fn a_chord_presses_modifiers_in_order_the_key_then_releases_in_reverse() {
     assert_eq!(
@@ -131,7 +131,7 @@ fn computer_use_s_blocked_shortcuts_fn_and_unknown_keys_are_refused() {
     assert!(chord_key_strokes("").unwrap_err().contains("non-empty"));
 }
 
-/// main: Command key chords and click modifiers map to Ctrl while Super stays Super
+/// ts: Command key chords and click modifiers map to Ctrl while Super stays Super
 #[test]
 fn command_key_chords_and_click_modifiers_map_to_ctrl_while_super_stays_super() {
     assert_eq!(chord_key_strokes("cmd+s").unwrap(), vec![down(xk::Control_L), down(0x73), up(0x73), up(xk::Control_L)]);

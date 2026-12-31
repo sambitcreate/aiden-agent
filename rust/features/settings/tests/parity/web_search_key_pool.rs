@@ -115,7 +115,7 @@ fn an_expired_cooldown_is_shown_as_active_again_without_a_refresh_from_main() {
     assert_eq!(web_search_key_pool_entry_status(&expired, NOW), ("Active".to_owned(), BadgeColor::Green));
 }
 
-/// rust-only: key pool actions expose keyboard focus tooltips without native title and hide decorative icons
+/// ts: key pool actions expose keyboard focus tooltips without native title and hide decorative icons
 #[test]
 fn key_pool_actions_say_what_they_do_and_keep_their_own_names() {
     let h = mount(vec![

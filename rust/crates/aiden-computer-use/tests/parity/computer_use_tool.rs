@@ -1265,7 +1265,7 @@ async fn desktop_resolution_ignores_finder_folders_and_desktop_named_third_party
     missing.controller.close().await;
 }
 
-/// ts: maps every action to arguments the pinned 0.38.0 schemas admit
+/// ts: maps every action to arguments the pinned 0.84.1 schemas admit
 #[tokio::test]
 async fn maps_every_action_to_arguments_the_pinned_0_36_0_schemas_admit() {
     let h = harness(true, 0);

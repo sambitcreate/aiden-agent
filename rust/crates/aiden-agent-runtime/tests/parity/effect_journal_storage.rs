@@ -1,5 +1,7 @@
 //! Ports the storage half of `main/services/pi-runtime-effect-store.test.ts` (SQLite journal), and
 //! covers the rows and evidence files earlier Rust builds kept under `rust-runs/`.
+//!
+//! port-of: main/services/pi-runtime-effect-store.test.ts
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -184,6 +186,7 @@ fn files_under(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// ts: legacy JSON store migrates atomically into SQLite once and preserves crash recovery
 #[test]
 fn the_profiles_json_journal_moves_into_sqlite_once_and_keeps_crash_recovery() {
     let profile = tempfile::tempdir().unwrap();
@@ -277,6 +280,7 @@ fn rust_runs_evidence_moves_beside_the_journal_and_follows_chat_deletion_either_
     assert_eq!(fs::read_to_string(interim.join(RECEIPTS)).unwrap(), "[]");
 }
 
+/// ts: migrated legacy journal is removed and chat deletion scrubs effect evidence
 #[test]
 fn chat_deletion_scrubs_effect_evidence_from_every_file() {
     let profile = tempfile::tempdir().unwrap();
@@ -295,6 +299,7 @@ fn chat_deletion_scrubs_effect_evidence_from_every_file() {
     assert_eq!(store.operations_by_chat("other-chat").unwrap().len(), 1);
 }
 
+/// ts: an owned symlinked profile root is accepted
 #[test]
 fn an_owned_symlinked_profile_root_is_accepted() {
     let folder = tempfile::tempdir().unwrap();
@@ -307,6 +312,7 @@ fn an_owned_symlinked_profile_root_is_accepted() {
     assert!(target.join(EFFECTS_DB_FILE).exists());
 }
 
+/// ts: concurrent migration on a fresh root publishes one database for both stores
 #[test]
 fn two_stores_starting_together_publish_one_migrated_database() {
     let profile = tempfile::tempdir().unwrap();
@@ -331,6 +337,7 @@ fn two_stores_starting_together_publish_one_migrated_database() {
     assert!(!files_under(profile.path()).iter().any(staging));
 }
 
+/// ts: startup removes stale SQLite sidecars and sweeps old migration temp files
 #[test]
 fn startup_removes_stale_sidecars_and_old_staging_files() {
     let profile = tempfile::tempdir().unwrap();
@@ -352,6 +359,7 @@ fn startup_removes_stale_sidecars_and_old_staging_files() {
     }
 }
 
+/// ts: corrupt, unsupported, and unsafe legacy JSON or SQLite files fail closed without modification
 #[test]
 fn storage_that_cannot_be_trusted_is_refused_and_left_as_it_was() {
     let profile = tempfile::tempdir().unwrap();
@@ -408,6 +416,7 @@ fn storage_that_cannot_be_trusted_is_refused_and_left_as_it_was() {
     drop(opened(root, 1_000));
 }
 
+/// ts: a read-only database file fails with a classified availability error
 #[test]
 fn a_read_only_database_may_be_tried_again_once_it_is_writable() {
     let profile = tempfile::tempdir().unwrap();
@@ -424,6 +433,7 @@ fn a_read_only_database_may_be_tried_again_once_it_is_writable() {
     store.initialize().unwrap();
 }
 
+/// ts: writes fail closed when the SQLite file is replaced while open
 #[test]
 fn a_write_is_refused_when_the_database_was_replaced_while_open() {
     let profile = tempfile::tempdir().unwrap();
@@ -436,6 +446,7 @@ fn a_write_is_refused_when_the_database_was_replaced_while_open() {
     assert_eq!(fs::read(&database).unwrap(), b"");
 }
 
+/// ts: startup recovery preserves an existing recovery marker on an active effect
 #[test]
 fn recovery_keeps_a_marker_already_on_a_live_effect() {
     let profile = tempfile::tempdir().unwrap();
@@ -453,6 +464,7 @@ fn recovery_keeps_a_marker_already_on_a_live_effect() {
     assert_eq!((effect.updated_at, effect.recovery_recorded_at), (1_000.0, Some(1_000.0)));
 }
 
+/// ts: damaged stored effect arguments fail closed on read
 #[test]
 fn kept_arguments_that_no_longer_match_their_digest_are_never_read() {
     let profile = tempfile::tempdir().unwrap();
@@ -478,6 +490,7 @@ fn kept_arguments_that_no_longer_match_their_digest_are_never_read() {
     assert!(store.effects_by_chat("chat").unwrap_err().to_string().contains("unreadable"));
 }
 
+/// ts: markRecoveryRecordedBatch commits multiple effects atomically in one transaction and rolls back on mismatch
 #[test]
 fn a_batch_of_recovery_markers_is_recorded_whole_or_not_at_all() {
     let profile = tempfile::tempdir().unwrap();
@@ -499,6 +512,7 @@ fn a_batch_of_recovery_markers_is_recorded_whole_or_not_at_all() {
     assert!(store.effects_needing_recovery("chat").unwrap().is_empty());
 }
 
+/// ts: turn-scoped acknowledgeChatEffectsDurable(chatId, runId) never pre-acknowledges a later turn's effects
 #[test]
 fn acknowledging_one_turn_leaves_a_later_turns_effects_pending() {
     let profile = tempfile::tempdir().unwrap();

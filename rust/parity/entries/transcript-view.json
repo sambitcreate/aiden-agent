@@ -7,7 +7,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/features/transcript/tests/parity/activity_feed.rs"
+      "rust/features/transcript/tests/parity/activity_feed.rs",
+      "rust/features/transcript/tests/parity/activity_feed_command_output.rs"
     ],
     "excludedCases": [
       {
@@ -30,8 +31,8 @@
       }
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d8af8ab6edd38e6c6a601c8cffe53046a51e7254635dcb98945f6c60fbabfe6f"
+      "commit": "c99113fb02",
+      "sha256": "c16973f6f8352f793ba9abac502c3f5f7398793b90a2935143842a96ea197c59"
     }
   },
   {
@@ -45,8 +46,8 @@
       "rust/features/transcript/tests/parity/ask_user_question_recap.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "c4db0f92f136e6742b88a49b31acb4b3382862a9e2dc36482aa50564f3d07591"
+      "commit": "c99113fb02",
+      "sha256": "b383e9fc7e460de3f107ed58508ef26867daaf715d5d1316b40eafaa1b889c2c"
     }
   },
   {
@@ -60,9 +61,23 @@
       "rust/crates/aiden-markdown/tests/parity/code_block.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f68e1c1f850bf2a588df0b2ff0027e8ed1435ff36d6af3260330d01a55792159"
-    }
+      "commit": "c99113fb02",
+      "sha256": "1ae00b6d0fac283b456a6e0f025bee8382092114d76d21d08a546b4791863ad8"
+    },
+    "excludedCases": [
+      {
+        "title": "closed CodeBlock highlights asynchronously via worker pool and falls back for unknown languages",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "streaming open code fence highlights incrementally and preserves completed line DOM identity",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/interface-polish.test.tsx",
@@ -89,8 +104,8 @@
       }
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "1258ac7ebe94c14681ed12ef3fd11415562f02c9f465cc0a2f4a520e6f58752f"
+      "commit": "c99113fb02",
+      "sha256": "a31b3ac97172d1eeb885c5eec004741d4e7c983a314a53cda8b3d00a1c3de1e2"
     }
   },
   {
@@ -105,9 +120,17 @@
       "rust/features/transcript/tests/parity/markdown_math.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "37d865b4d2bdcc9ab66da7b9614bd1505254161afd6929ea5fa2c19a9ce24819"
-    }
+      "commit": "c99113fb02",
+      "sha256": "493a63f121a13b4095d810e2bc2ebe54d4468a70f3c059338743488bca00909d"
+    },
+    "excludedCases": [
+      {
+        "title": "mutating HAST nodes returned by cachedRehypeMath does not corrupt cached formulas",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/message-attachments-snapshots.test.tsx",
@@ -120,8 +143,8 @@
       "rust/features/transcript/tests/parity/message_attachments_snapshots.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d2206f811a03c5c667efd81c506787df5c909a88aef15b317bdc47a4db0f18d2"
+      "commit": "c99113fb02",
+      "sha256": "53f2af28912ee5a4466add287de7f5b51888c3c15ad82c4e27099323e916b2a2"
     }
   },
   {
@@ -135,9 +158,17 @@
       "rust/features/transcript/tests/parity/message_bubble.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "2c132379328f4f59233d503da20186042016396aad9e88acb59ceaea0e983bf1"
-    }
+      "commit": "c99113fb02",
+      "sha256": "4a89788da2114c31c2ef71b512e6ae978ebe08db8081fa713c867860607130aa"
+    },
+    "excludedCases": [
+      {
+        "title": "MessageList renders the full long transcript during SSR when window is undefined",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/message-list-settle.test.tsx",
@@ -150,9 +181,17 @@
       "rust/features/transcript/tests/parity/message_list_settle.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "c12c85ebd2dc87707e0de479ec9ae1afd976b195d6da8fb999d841cd86ee4662"
-    }
+      "commit": "c99113fb02",
+      "sha256": "b5dd148a90c7efa7efffeb7bde7317f795adedb07b4fd6962ca89a79e2650f93"
+    },
+    "excludedCases": [
+      {
+        "title": "LiveTurnStore isolates 60 Hz delta updates from phase subscribers and settled rows while preserving settle-in-place identity",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/provider-failure-callout.test.tsx",
@@ -165,8 +204,8 @@
       "rust/features/transcript/tests/parity/provider_failure_callout.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b2f6bf643681b535efba75ef1a4b3d43f50f97274340aa5b9f610429276840de"
+      "commit": "c99113fb02",
+      "sha256": "704bc1788497d4f2c9d148663cd46bde41f6ef0daf050591deb477ec8450aad2"
     }
   },
   {
@@ -180,8 +219,8 @@
       "rust/features/transcript/tests/parity/reasoning_block.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "793ea6eb456d0fc6041779eda5a9ef1dbc03b60cafa7e458a82b7e9c095941af"
+      "commit": "c99113fb02",
+      "sha256": "ff2b12f753ba172f25eb37b41199a68bce6bf1d1d89ec44891299a58a284efa2"
     }
   },
   {
@@ -195,9 +234,16 @@
       "rust/features/transcript/tests/parity/scroll_area_follow.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ff2fac34bf6dca4f943748244c2f1eb631d8e1c130b4fe8b7cd48fb35903a1cb"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7b3f685b674bb82b0922ad12a90d4e7c06a3b5763b57cc6bbd6717e408eea7ab"
+    },
+    "excludedCases": [
+      {
+        "title": "useScrollAreaContentGrowth pins synchronously before paint without autoScrollDeps changes",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/components/streaming-markdown-reveal.test.tsx",
@@ -210,9 +256,23 @@
       "rust/features/transcript/tests/parity/streaming_markdown_reveal.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "aad34fd5d6ae438a0dbf59fd1cf9a244c154ae961567ddb5ef699513d50b9270"
-    }
+      "commit": "c99113fb02",
+      "sha256": "028cbfc1e243fa7bb1e43be15c0e5f7c16a37a78d23a80df05ef438ab2f19abd"
+    },
+    "excludedCases": [
+      {
+        "title": "block-split Markdown and StreamingMarkdownReveal match single-document MarkdownContent HTML and fall back cleanly",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "committed top-level blocks stay DOM-identical and unmutated while the tail grows and settles",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/components/transcript-image.test.tsx",
@@ -225,8 +285,8 @@
       "rust/features/transcript/tests/parity/transcript_image.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "49dffd8f8d4719e8d8ca4b4256853f6c5cdb2c536538df2236dfdc4da2efb8f9"
+      "commit": "c99113fb02",
+      "sha256": "168249f827fea66395746b5beca433bc71507e90ed3ec80b6aecebcae9a61af1"
     }
   },
   {
@@ -275,8 +335,8 @@
       }
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "cf5e2391b99dd00f0452e31061dbb1d3f9550d4bafd9136b832f447034ae3b2b"
+      "commit": "c99113fb02",
+      "sha256": "8897b7c208afc18a86b35611a692382e30f6c82f02c815d6f81e25c99f7ddc19"
     }
   },
   {
@@ -290,8 +350,74 @@
       "rust/crates/aiden-markdown/tests/parity/syntax_highlight.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3cdead3601ca9b02d032b56308a6210255010178ebf6c08068d77698390d7a0e"
-    }
+      "commit": "c99113fb02",
+      "sha256": "6ed0f9c209f99e07f4a398bf37f0f40a750c9b418a0d2034c6d5e8bcc846427b"
+    },
+    "excludedCases": [
+      {
+        "title": "worker engine highlights lazily, escapes markup, and loads embedded grammars",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_markdown::parity::syntax_highlight::highlighted_output_escapes_markup_in_the_source",
+          "aiden_markdown::parity::syntax_highlight::embedded_grammars_load_with_their_host_so_html_highlights_inline_scripts"
+        ]
+      },
+      {
+        "title": "bounded 512-entry LRU cache serves repeat hits and evicts least-recently-used entries",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "cancelling during async worker creation skips dispatch and schedules idle teardown when unowned",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "grammar load failures and worker creation failures fall back cleanly to plain text",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "incremental highlighting preserves multi-line continuation state across batches",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "lines exceeding 1,000 characters bypass tokenization and render safely as escaped plain text",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "reference-counted worker pool terminates idle workers after 120s and cancels teardown on re-acquire",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "splitHighlightedHtmlLines balances span tags across newlines",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "stale-request cancellation discards delayed worker replies",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "worker pool sizing scales with hardwareConcurrency clamped between 2 and 6",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   }
 ]

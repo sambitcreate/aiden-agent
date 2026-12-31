@@ -1,7 +1,6 @@
 //! port-of: main/services/notification-preview.test.ts
 //!
-//! Port of main's `main/services/notification-preview.test.ts` (#1197, 949c8031c2), which this
-//! branch's TypeScript does not have yet.
+//! Port of main's `main/services/notification-preview.test.ts` (#1197, 949c8031c2).
 
 use aiden_shared::notification_preview::{
     NOTIFICATION_BODY_MAX_CHARS, NOTIFICATION_PREVIEW_MAX_SCAN_CHARS, NotificationCategory as Category,

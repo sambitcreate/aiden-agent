@@ -871,8 +871,7 @@ async fn a_current_startup_settings_failure_still_rejects_and_permits_retry() {
     h.core.stop().await;
 }
 
-/// ts: a current Cron trigger still claims and executes the scheduled task
-/// (v0.74: "a current wall-clock trigger still claims and executes the scheduled task")
+/// ts: a current wall-clock trigger still claims and executes the scheduled task
 #[tokio::test]
 async fn a_current_wall_clock_trigger_still_claims_and_executes_the_scheduled_task() {
     let h = harness();
@@ -908,7 +907,7 @@ async fn explicit_manual_runs_still_work_while_scheduling_and_the_task_are_pause
     assert_eq!(run.await.unwrap().unwrap().result, ScheduledRunResult::Blocked);
 }
 
-/// ts: a replaced job keeps its run slot once execution has started
+/// ts: a replaced schedule keeps its run slot once execution has started
 #[tokio::test]
 async fn a_replaced_job_keeps_its_run_slot_once_execution_has_started() {
     let h = harness();
@@ -1066,8 +1065,7 @@ fn catch_up_waits_while_deferred_and_resumes_when_reevaluated() {
     queue.clear();
 }
 
-/// ts: a deferred startup catch-up does not re-run a fire the Cron already claimed
-/// (v0.74: "lock-screen deferral holds overdue catch-up until unlock and never double-fires")
+/// ts: lock-screen deferral holds overdue catch-up until unlock and never double-fires
 #[tokio::test]
 async fn lock_screen_deferral_holds_overdue_catch_up_until_unlock_and_never_double_fires() {
     // Yesterday's 09:00 fire was missed while the app was closed; it restarts at 08:59:59.
@@ -1166,7 +1164,7 @@ async fn a_chat_task_more_than_12_hours_late_at_startup_records_a_skip() {
     h.core.stop().await;
 }
 
-/// ts: a chat task's timer waking ${hoursAsleep} hours after its time ${runs ? "still runs" : "records a skip"}
+/// ts: a chat task waking ${hoursAsleep} hours after its time ${runs ? "still runs" : "records a skip"}
 #[tokio::test]
 async fn a_chat_tasks_timer_waking_after_its_time_runs_or_records_a_skip() {
     for (hours_asleep, runs) in [(4, true), (13, false)] {
@@ -1852,8 +1850,7 @@ async fn stopping_while_startup_stages_a_missed_run_claim_preserves_its_due_time
     assert!(!h.exec.has_pending(&task.id));
 }
 
-/// ts: obsolete Cron errors cannot publish after restart during ${boundary}
-/// (v0.74: "obsolete automatic execution errors cannot publish after restart during ${boundary}")
+/// ts: obsolete automatic execution errors cannot publish after restart during ${boundary}
 #[tokio::test]
 async fn obsolete_automatic_execution_errors_cannot_publish_after_restart_during_a_boundary() {
     for boundary in ["run publication", "runtime publication"] {
@@ -1920,8 +1917,7 @@ async fn obsolete_automatic_execution_errors_cannot_publish_after_restart_during
     }
 }
 
-/// ts: a current Cron error still records and broadcasts the failure
-/// (v0.74: "a current automatic execution error still records and broadcasts the failure")
+/// ts: a current automatic execution error still records and broadcasts the failure
 #[tokio::test]
 async fn a_current_automatic_execution_error_still_records_and_broadcasts_the_failure() {
     let h = harness();
@@ -1936,8 +1932,7 @@ async fn a_current_automatic_execution_error_still_records_and_broadcasts_the_fa
     h.core.stop().await;
 }
 
-/// ts: an error from a replaced Cron job cannot update the current task
-/// (v0.74: "an error from a replaced schedule cannot update the current task")
+/// ts: an error from a replaced schedule cannot update the current task
 #[tokio::test]
 async fn an_error_from_a_replaced_schedule_cannot_update_the_current_task() {
     let h = harness();
@@ -2056,8 +2051,7 @@ async fn cancelling_a_catch_up_claim_leaves_the_durable_missed_run_timestamp_unc
     assert!(h.errors().is_empty());
 }
 
-/// ts: replacement Cron can run when predecessor ${staleOnArrival ? "arrives stale" : "loses ownership during lookup"}
-/// (v0.74: "replacement schedule can run when predecessor loses ownership during lookup")
+/// ts: replacement schedule can run when predecessor loses ownership during lookup
 #[tokio::test]
 async fn a_replacement_schedule_can_run_when_its_predecessor_loses_ownership_during_lookup() {
     let h = harness();
@@ -2114,7 +2108,7 @@ async fn delayed_workspace_cancellation_cannot_cancel_a_replacement_run_through_
     current.await.unwrap();
 }
 
-/// ts: a pending manual run keeps its reservation when Cron ownership changes
+/// ts: a pending manual run keeps its reservation when schedule ownership changes
 #[tokio::test]
 async fn a_pending_manual_run_keeps_its_reservation_when_cron_ownership_changes() {
     let h = harness();
@@ -2133,7 +2127,7 @@ async fn a_pending_manual_run_keeps_its_reservation_when_cron_ownership_changes(
     drop(running.await.unwrap());
 }
 
-/// ts: replacement Cron reclaims an obsolete pending claim without stale publication or cleanup
+/// ts: replacement schedule reclaims an obsolete pending claim without stale publication or cleanup
 #[tokio::test]
 async fn replacement_cron_reclaims_an_obsolete_pending_claim_without_stale_publication_or_cleanup() {
     let h = harness();

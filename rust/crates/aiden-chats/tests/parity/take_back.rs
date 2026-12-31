@@ -1,8 +1,9 @@
-//! Cases of `main/services/chat-store-core.test.ts` that main added in #1161; the TypeScript in this tree does not have
-//! them yet, so they carry `rust-only` with main's title until it lands.
+//! Cases of `main/services/chat-store-core.test.ts` that main added in #1161.
 //!
 //! `removeTrailingUserMessage`: a prompt stopped before any answer leaves the chat, and the title
 //! it gave the chat goes with it.
+//!
+//! port-of: main/services/chat-store-core.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +24,7 @@ fn last_id(chat: &Object) -> String {
     messages(chat).last().and_then(|m| m.get("id")).and_then(Value::as_str).expect("a saved message").to_owned()
 }
 
-/// rust-only: #1161: removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model
+/// ts: removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model
 #[test]
 fn a_matching_trailing_prompt_is_taken_back_and_the_chat_keeps_its_workspace_and_model() {
     let dir = Scratch::new("aiden-chat-takeback-");
@@ -63,7 +64,7 @@ fn a_matching_trailing_prompt_is_taken_back_and_the_chat_keeps_its_workspace_and
     }
 }
 
-/// rust-only: #1161: removeTrailingUserMessage retains partial assistant replies and refuses feature-owned chats
+/// ts: removeTrailingUserMessage retains partial assistant replies and refuses feature-owned chats
 #[test]
 fn an_answered_prompt_and_a_feature_owned_chat_are_left_alone() {
     let dir = Scratch::new("aiden-chat-takeback-guard-");
@@ -97,7 +98,7 @@ fn an_answered_prompt_and_a_feature_owned_chat_are_left_alone() {
     assert_eq!(messages(&chats.get(&owned).unwrap().unwrap()).len(), 1);
 }
 
-/// rust-only: #1161: removeTrailingUserMessage rolls back auto-seeded and auto-generated titles while preserving manual renames
+/// ts: removeTrailingUserMessage rolls back auto-seeded and auto-generated titles while preserving manual renames
 #[test]
 fn a_title_the_prompt_gave_goes_with_it_and_a_chosen_title_stays() {
     let dir = Scratch::new("aiden-chat-takeback-title-");

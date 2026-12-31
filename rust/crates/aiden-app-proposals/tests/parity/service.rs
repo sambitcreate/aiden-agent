@@ -1,4 +1,6 @@
 //! `main/services/app-proposals/service.test.ts`.
+//!
+//! port-of: main/services/app-proposals/service.test.ts
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -83,6 +85,7 @@ fn secrets(pairs: &[(&str, &str)]) -> Secrets {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }
 
+/// ts: an applied proposal cannot be applied again when its receipt fails to save
 #[test]
 fn an_applied_proposal_cannot_be_applied_again_when_its_receipt_fails_to_save() {
     let f = fixture();
@@ -107,6 +110,7 @@ fn an_applied_proposal_cannot_be_applied_again_when_its_receipt_fails_to_save() 
     assert_eq!(f.events.save_failures.load(Ordering::SeqCst), 1);
 }
 
+/// ts: a full store drops settled proposals first and keeps the new one
 #[test]
 fn a_full_store_drops_settled_proposals_first_and_keeps_the_new_one() {
     let f = fixture();
@@ -125,6 +129,7 @@ fn a_full_store_drops_settled_proposals_first_and_keeps_the_new_one() {
     assert_eq!(f.service.get(&tenth.id).unwrap().unwrap().id, tenth.id);
 }
 
+/// ts: a chat's missing workspace is the default workspace
 #[test]
 fn a_chats_missing_workspace_is_the_default_workspace() {
     let f = fixture();
@@ -140,6 +145,7 @@ fn a_chats_missing_workspace_is_the_default_workspace() {
 
 type Committed = Arc<Mutex<Vec<(Option<String>, Option<String>, Value)>>>;
 
+/// ts: digest-pinned proposals support scope narrowing, zero-leak secrets, and scrub errors
 #[test]
 fn digest_pinned_proposals_support_scope_narrowing_zero_leak_secrets_and_scrub_errors() {
     let f = fixture();

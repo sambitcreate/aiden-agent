@@ -10,8 +10,8 @@
       "rust/crates/aiden-providers/tests/parity/custom_model_options.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "1364920bfcbe185b5041e4ab1219128b7826a9f43fb21358067dd7e0d9765a63"
+      "commit": "c99113fb02",
+      "sha256": "387e9e745224c5f674a6af116a71c289ff114bc3a36b5a4069c16e39a60dc23e"
     },
     "reason": "All 17 cases pass and non-test code reaches both halves: aiden_providers::remote_models::RemoteModelService in apps/aiden-server/src/catalog.rs (GET /models) and aiden_provider_prefs::custom_model_options (parse_custom_model_options, merge_discovered_model_metadata, assert_custom_model_image_limit, custom_model_thinking_levels) in apps/aiden-desktop/src/providers/mod.rs (save/load/discover custom endpoints) and apps/aiden-desktop/src/turns/generation.rs (PiRuntime, build_model)."
   },
@@ -26,8 +26,8 @@
       "rust/crates/aiden-providers/tests/parity/generation_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "577b13f4d4e2439f494a99627a860eacac48b59659ebb656218fa65a097893c8"
+      "commit": "c99113fb02",
+      "sha256": "26ccdfdd167304df945c1c1216dcc2ceefbc3adae6f0f636ea2ecec3d88e64d9"
     },
     "reason": "All 24 cases pass and non-test code reaches aiden_providers::generation_runtime (build_model, build_agent_runtime_options, settle_generation_cleanup, resolve_runtime_api_key, resolve_runtime_headers, with_opencode_session_attribution, without_message_threads) through apps/aiden-desktop/src/turns/generation.rs (PiRuntime, build_model, CoalescingSink::shutdown) and aiden_providers::runtime::resolve_model_runtime_with (called by desktop and server PiRuntime)."
   },
@@ -42,8 +42,8 @@
       "rust/crates/aiden-providers/tests/parity/model_runtime_core.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "999efd761f44b2cc3a98dd3ff148e829a3bcbf9a5eb66b622f2fccb417d76f35"
+      "commit": "c99113fb02",
+      "sha256": "a3160eeb6f14e7337a6f8e4ef3d023fd57d092ceb7735eb9eccc83dc1e738a07"
     },
     "reason": "All 15 cases pass and non-test code reaches aiden_providers::runtime (resolve_model_runtime_with, pi_transport_stream, with_prompt_cache_breakpoints) from apps/aiden-desktop/src/turns/generation.rs (PiRuntime) and apps/aiden-server/src/runtime.rs (PiRuntime); with_pinned_bot_provider_auth targets the post-v0.1 Bot runtime (plan 8.2). The Anthropic message-thread cases assert only Aiden's half because the Rust Anthropic transport implements no threads."
   },
@@ -59,8 +59,8 @@
       "rust/crates/aiden-providers/tests/parity/working_limits.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "63585db3f1f2e7e4ed0dd3e1ff48ccf4db02dcb47fe6680221eb147afb308c0c"
+      "commit": "c99113fb02",
+      "sha256": "edbb6f13b16d27acf7b98b9d5ca5c1ee8ecb0b3a01fe6722c4ba6b5cc9324d71"
     },
     "reason": "Google discovery reads the paged native endpoint with redirect=error and intersects it with Pi's bundled Google catalog (aiden_providers::discovery + pi_remote_catalog::google_provider_models)."
   },
@@ -75,8 +75,8 @@
       "rust/crates/aiden-providers/tests/parity/onboarding_provider_validation.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "09b8119bb0c01f89c92e1aaefec69851e27da8f61df1a49cde1284acb535f1b8"
+      "commit": "c99113fb02",
+      "sha256": "93fc0589fc4be3ea8fdc2037bf86912c575890c397112111897d1e035b98c950"
     }
   },
   {
@@ -90,10 +90,22 @@
       "rust/crates/aiden-providers/tests/parity/pi_provider_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "f60f5d698aed50f141f8fa2b45b09278d96a38fb0aa9838686943920f9e9fdd8"
+      "commit": "c99113fb02",
+      "sha256": "1b7fa848a42f873ed29040fbfc814f1bc7eca4d498bb986469b2346f25425b7c"
     },
-    "reason": "All 5 cases pass and non-test code reaches the pinned pi-ai 1.10.0 catalog (aiden_pi_ai::catalog::{builtin_provider_ids,provider,pinned_models,builtin_model,pi_default_model_for}) through apps/aiden-desktop/src/providers/{mod.rs,services.rs} (builtin_provider_records, pi_registry) and apps/aiden-desktop/src/turns/generation.rs (build_model, PiRuntime)."
+    "reason": "All 5 cases pass and non-test code reaches the pinned pi-ai 1.10.0 catalog (aiden_pi_ai::catalog::{builtin_provider_ids,provider,pinned_models,builtin_model,pi_default_model_for}) through apps/aiden-desktop/src/providers/{mod.rs,services.rs} (builtin_provider_records, pi_registry) and apps/aiden-desktop/src/turns/generation.rs (build_model, PiRuntime).",
+    "excludedCases": [
+      {
+        "title": "piModelMetadataFor projects Anthropic effort choices through the Anthropic arm",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_provider_prefs::parity::anthropic_thinking::exposes_only_distinct_claude_effort_choices_supported_by_the_model",
+          "aiden_providers::parity::anthropic_provider::projects_pinned_claude_effort_capabilities_onto_configured_models"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/pi-remote-catalog.test.ts",
@@ -107,8 +119,8 @@
       "rust/crates/aiden-providers/tests/parity/pi_remote_catalog.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "e48215d78cf61d9317ae68db6638d48fa14cc43fd31b4d70266e405c376311c0"
+      "commit": "c99113fb02",
+      "sha256": "6ccc170bca74d1a8f2474040d46d3f484b0f26c6baf2574b10dcb4642b8f18d1"
     }
   },
   {
@@ -137,8 +149,8 @@
       "rust/crates/aiden-providers/tests/parity/provider_model_info_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "e23eca89bf3c4ae70aad65cdc56839818e33bf22c5349b98f8439373d3887e6c"
+      "commit": "c99113fb02",
+      "sha256": "e8ef0d5f40dbf3771c178df74e5abaf3cf950b47bbffee2c8d9ba41a9de26fad"
     }
   },
   {
@@ -152,9 +164,16 @@
       "rust/crates/aiden-providers/tests/parity/provider_registry_legacy_migration_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b66e650355fcd269265a157d7302909a38eecdade6de0a5ee486bd20c116972b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "4894541a149b4cf176a7613a33d05e32e3ff5a3dba5179b0f0a764f341c7417b"
+    },
+    "excludedCases": [
+      {
+        "title": "uses metadata listing to avoid decrypting existing Pi credentials and reports incomplete when secrets fail",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/provider-registry.test.ts",
@@ -167,8 +186,8 @@
       "rust/crates/aiden-providers/tests/parity/provider_registry.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "2bc46b3766f454692c23d0264b64e658cff00279d85e5ca2837a683815bea9ba"
+      "commit": "c99113fb02",
+      "sha256": "0de2ff9962f6b48e6fe114ec36acba086fd26fa7e7d1a92f801868a70a3635d3"
     }
   },
   {
@@ -182,8 +201,8 @@
       "rust/crates/aiden-limits/tests/parity/spending_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "bd035adfbf54aeea2c7030ae6ed68f6233b7db9ce7dc41fb3620c81feef183ed"
+      "commit": "c99113fb02",
+      "sha256": "3ca407d4b69e40a89ac20a5a826f5f3465c50d1dd252258270c9d90279478b49"
     }
   },
   {
@@ -197,8 +216,8 @@
       "rust/crates/aiden-limits/tests/parity/spending_dispatch_ledger.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "2788f715016fe2ed5fdfd5568e8233e237781ded387cb3b346ee10574e69d6a7"
+      "commit": "c99113fb02",
+      "sha256": "60b7e084085b047962fa1a3f30bc137eccc34dbfef68a801e73836b13ce67e78"
     }
   },
   {
@@ -212,8 +231,8 @@
       "rust/crates/aiden-limits/tests/parity/spending_service.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "0ccbd7c526dc990ce01d549a99df96fd7c4634884961ab4b0f25ed7dd2117ce7"
+      "commit": "c99113fb02",
+      "sha256": "1a527e21ea0eea1952b28dd687377f123dfe666420d2228218d8b294cc79572e"
     }
   },
   {
@@ -227,8 +246,8 @@
       "rust/crates/aiden-limits/tests/parity/usage_limit_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "43a301003a64cbbed60835c84b8342f4b1c775ac0860011495b8dd941dfe0757"
+      "commit": "c99113fb02",
+      "sha256": "6edd6a4575410d5c94d00f57f5080c324d1d8a58312dc776957ad82b62d953bf"
     }
   },
   {
@@ -242,8 +261,8 @@
       "rust/crates/aiden-limits/tests/parity/usage_store_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f273bd41bff3d11dca4a0f2fe46622c06c52d5a285de64bff40c208862d841d9"
+      "commit": "c99113fb02",
+      "sha256": "ba31363ff539067051064e85732b0e3582afd7a96190ed64d81b5ae261bae9aa"
     }
   },
   {
@@ -257,8 +276,8 @@
       "rust/crates/aiden-limits/tests/parity/spending.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "bdb673fe88dfb5cab9ed031889abca1d21af19579946aeebdcb2a54be135f194"
+      "commit": "c99113fb02",
+      "sha256": "32c4410ae37b3870cf4053abf46885cc7e91f83b5efb86fb9b739702603693e7"
     }
   },
   {
@@ -272,8 +291,8 @@
       "rust/crates/aiden-limits/tests/parity/usage_limits.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "93d01c5f2c6a402925ffa80487b3d06175fed903199f9f0f5228505fe3b545d9"
+      "commit": "c99113fb02",
+      "sha256": "6448e35e6c85612c69827cfbbd4fd53de37e5f4d6a89390de647cc6a2bc29b5c"
     }
   }
 ]

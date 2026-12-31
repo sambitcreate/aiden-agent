@@ -1,5 +1,7 @@
 //! rust-only: `main/services/media-limit.test.ts` and `media-limit-persistence.ts` as of main
-//! `c4eed4f557` (#1147); this checkout's TypeScript does not have them yet.
+//! `c4eed4f557` (#1147).
+//!
+//! port-of: main/services/media-limit.test.ts
 
 use std::sync::Arc;
 
@@ -53,7 +55,7 @@ fn image_message(data: String) -> AgentMessage {
     })
 }
 
-/// rust-only: classifyMediaRejection extracts explicit inclusive and exclusive image count caps
+/// ts: classifyMediaRejection extracts explicit inclusive and exclusive image count caps
 #[test]
 fn explicit_image_caps_are_read_from_the_error() {
     for (text, cap) in [
@@ -67,7 +69,7 @@ fn explicit_image_caps_are_read_from_the_error() {
     }
 }
 
-/// rust-only: classifyMediaRejection distinguishes per-message caps and never learns a zero bound
+/// ts: classifyMediaRejection distinguishes per-message caps and never learns a zero bound
 #[test]
 fn per_message_caps_are_marked_and_zero_is_no_cap() {
     assert_eq!(
@@ -78,7 +80,7 @@ fn per_message_caps_are_marked_and_zero_is_no_cap() {
     assert_eq!(classify("Request must contain fewer than 1 image."), Some(UNNAMED_COUNT));
 }
 
-/// rust-only: classifyMediaRejection detects generic image-count rejections and HTTP 413 payload errors
+/// ts: classifyMediaRejection detects generic image-count rejections and HTTP 413 payload errors
 #[test]
 fn unnamed_counts_and_payload_errors_are_recognized() {
     for text in ["Bad request: too many images in prompt", "image count exceeded for this model"] {
@@ -91,8 +93,7 @@ fn unnamed_counts_and_payload_errors_are_recognized() {
     }
 }
 
-/// rust-only: classifyMediaRejection ignores non-error messages, rate limits, context overflows,
-/// and unrelated errors
+/// ts: classifyMediaRejection ignores non-error messages, rate limits, context overflows, and unrelated errors
 #[test]
 fn rate_limits_and_token_overflows_are_never_media() {
     let mut finished = text_reply("Done.");
@@ -108,7 +109,7 @@ fn rate_limits_and_token_overflows_are_never_media() {
     }
 }
 
-/// rust-only: MediaLimitStore shares explicit count caps by route with 25% headroom
+/// ts: MediaLimitStore shares explicit count caps by route with 25% headroom
 #[test]
 fn an_explicit_cap_is_shared_by_every_chat_on_its_route() {
     let store = store();
@@ -129,8 +130,7 @@ fn an_explicit_cap_is_shared_by_every_chat_on_its_route() {
     assert_eq!(other, SCREENSHOT_TRIM_LIMITS);
 }
 
-/// rust-only: explicit count caps require a matching sent count, ratchet on repeats, and can be
-/// re-learned
+/// ts: explicit count caps require a matching sent count, ratchet on repeats, and can be re-learned
 #[test]
 fn explicit_caps_need_a_matching_count_and_tighten_when_repeated() {
     let route = openai("https://a.test");
@@ -147,6 +147,7 @@ fn explicit_caps_need_a_matching_count_and_tighten_when_repeated() {
     assert_eq!(store.limits_for("chat-2", &route).max_images, 2);
 }
 
+/// ts: per-message count caps do not become route-wide request totals
 /// rust-only: per-message count caps do not become route-wide request totals; learned zero caps
 /// are rejected and never disable images process-wide
 #[test]
@@ -160,8 +161,7 @@ fn per_message_and_zero_caps_stay_a_guess_for_one_chat() {
     }
 }
 
-/// rust-only: MediaLimitStore scopes fallback halved count caps to (session, route) and shares
-/// route byte caps
+/// ts: MediaLimitStore scopes fallback halved count caps to (session, route) and shares route byte caps
 #[test]
 fn halved_counts_belong_to_a_chat_and_byte_caps_to_the_route() {
     let store = store();
@@ -182,8 +182,7 @@ fn halved_counts_belong_to_a_chat_and_byte_caps_to_the_route() {
     assert_eq!((cleared.max_images, cleared.keep_images, cleared.max_bytes), (4, 3, 4 * MIB), "route caps stay");
 }
 
-/// rust-only: a single-image 413 enables dropping only an oversized last image, and
-/// restoreRouteBytes clears it
+/// ts: a single-image 413 enables dropping only an oversized last image, and restoreRouteBytes clears it
 #[test]
 fn a_single_image_413_may_drop_that_image_until_the_byte_cap_is_restored() {
     let store = store();
@@ -197,8 +196,7 @@ fn a_single_image_413_may_drop_that_image_until_the_byte_cap_is_restored() {
     assert_eq!(restored.max_images, 4, "the count cap stays");
 }
 
-/// rust-only: learned payload cap keeps the newest image when it alone fits, and count-only caps
-/// never drop the newest
+/// ts: learned payload cap keeps the newest image when it alone fits, and count-only caps never drop the newest
 #[test]
 fn learned_caps_keep_the_newest_image_that_can_be_sent() {
     let route = openai("https://d.test");
@@ -226,7 +224,7 @@ fn a_refused_tentative_limit_changes_nothing() {
     assert_eq!(store.limits_for("chat-1", &route), SCREENSHOT_TRIM_LIMITS);
 }
 
-/// rust-only: learned route caps persist across restart with the DataStore adapter
+/// ts: learned route caps persist across restart with the DataStore adapter
 #[test]
 fn route_caps_outlive_a_restart_and_chat_guesses_do_not() {
     let root = tempfile::tempdir().unwrap();

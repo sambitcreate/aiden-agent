@@ -486,7 +486,7 @@ fn mcp_failure_fields_admit_only_hostnames_error_codes_and_fixed_vocabularies() 
     );
 }
 
-// rust-only: main's "redactCredentialText masks PEM keys, URL credentials, query secrets, JWTs, and registered opaque secrets"
+/// ts: redactCredentialText masks PEM keys, URL credentials, query secrets, JWTs, and registered opaque secrets
 #[test]
 fn credential_text_masks_pem_keys_url_credentials_query_secrets_jwts_and_registered_opaque_secrets() {
     let opaque = "diag-opaque-mcp-secret-9081";
@@ -510,7 +510,7 @@ fn credential_text_masks_pem_keys_url_credentials_query_secrets_jwts_and_registe
     clear_secret_group("test:diagnostics-contract-opaque");
 }
 
-// rust-only: main's "peer-host connection failure diagnostics keep closed fields and reject untrusted values"
+/// ts: peer-host connection failure diagnostics keep closed fields and reject untrusted values
 #[test]
 fn peer_host_connection_failure_diagnostics_keep_closed_fields_and_reject_untrusted_values() {
     let fields = json!({

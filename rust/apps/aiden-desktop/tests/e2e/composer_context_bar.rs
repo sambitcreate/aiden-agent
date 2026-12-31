@@ -233,7 +233,8 @@ fn after_the_first_message_a_plain_folder_hides_the_bar() {
     assert_eq!(blur(&app), 0.0, "a collapsed bar blurs nothing");
 }
 
-/// ts: visible composer context bar keeps backdrop-blur-md in full and summary modes
+/// ts: visible composer context bar uses the opaque sidebar-canvas surface without backdrop blur
+/// rust-only: a case main had until v0.75.0, "visible composer context bar keeps backdrop-blur-md in full and summary modes"
 #[test]
 fn visible_composer_context_bar_keeps_backdrop_blur_md_in_full_and_summary_modes() {
     // Owner Q1 / W1-3 documented macOS Metal performance deviation: persistent `.backdrop_blur()`

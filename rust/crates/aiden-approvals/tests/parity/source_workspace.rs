@@ -1,5 +1,7 @@
 //! Rust-only until main is merged: the managed-worktree inheritance tests that newer main has in
 //! `main/services/approval-rules/rules.test.ts`.
+//!
+//! port-of: main/services/approval-rules/rules.test.ts
 
 use std::path::Path;
 
@@ -56,7 +58,7 @@ fn decided(rules: &[ApprovalRule], subject: &ApprovalRuleSubject) -> Option<Appr
     resolve_approval_rule(rules, subject).map(|found| found.decision)
 }
 
-/// rust-only: a managed worktree inherits its source workspace's Block and Ask rules, never its Allow rules
+/// ts: a managed worktree inherits its source workspace's Block and Ask rules, never its Allow rules
 #[test]
 fn a_managed_worktree_inherits_block_and_ask_never_allow() {
     let source = |target, decision| rule(target, decision, Some(SOURCE));
@@ -94,7 +96,7 @@ fn a_managed_worktree_inherits_block_and_ask_never_allow() {
     assert_eq!(decided(&[source(send, Allow)], &sending), None);
 }
 
-/// rust-only: resolvePageRuleWithSource inherits restrictive source rules and fails closed when a worktree root is unresolved
+/// ts: resolvePageRuleWithSource inherits restrictive source rules and fails closed when a worktree root is unresolved
 #[test]
 fn the_page_rule_inherits_restrictions_and_fails_closed_without_a_root() {
     let rules = [rule(tool("run_command"), Block, Some(SOURCE)), rule(tool("read_file"), Allow, Some(SOURCE))];
@@ -130,7 +132,7 @@ fn resolved(id: &str) -> WorktreeSource {
     WorktreeSource::Resolved(id.to_owned())
 }
 
-/// rust-only: resolveWorktreeSourceWorkspace validates persisted ids and falls back to canonical repository matching
+/// ts: resolveWorktreeSourceWorkspace validates persisted ids and falls back to canonical repository matching
 #[test]
 fn a_saved_source_is_validated_and_a_legacy_record_matches_its_repository() {
     let all = [
@@ -143,7 +145,7 @@ fn a_saved_source_is_validated_and_a_legacy_record_matches_its_repository() {
     assert_eq!(resolve_worktree_source("legacy", &all), resolved(SOURCE));
 }
 
-/// rust-only: legacy path matching resolves a subdirectory-rooted workspace and never binds to the repository root workspace
+/// ts: legacy path matching resolves a subdirectory-rooted workspace and never binds to the repository root workspace
 #[test]
 fn a_legacy_worktree_of_a_subfolder_finds_that_subfolders_workspace() {
     let root = workspace("ws-root", "/repos/project");
@@ -156,7 +158,7 @@ fn a_legacy_worktree_of_a_subfolder_finds_that_subfolders_workspace() {
     assert_eq!(resolve_worktree_source("wt-web", &[root, web_worktree]), WorktreeSource::Unresolved);
 }
 
-/// rust-only: nested legacy worktrees, dangling ids, self ids and cycles resolve to the root or fail closed
+/// ts: nested legacy worktrees, dangling ids, self ids and cycles resolve to the root or fail closed
 #[test]
 fn nested_dangling_self_and_cyclic_sources_reach_the_root_or_fail_closed() {
     let wt = |id: &str, repository: &str, source: Option<&str>| {
@@ -210,7 +212,7 @@ fn a_source_that_is_not_a_root_project_is_not_trusted() {
     }
 }
 
-/// rust-only: legacy path matching normalizes symlinks and path spelling for subdirectory workspaces
+/// ts: legacy path matching normalizes symlinks and path spelling for subdirectory workspaces
 #[cfg(unix)]
 #[test]
 fn legacy_matching_follows_symlinks_and_spelling() {

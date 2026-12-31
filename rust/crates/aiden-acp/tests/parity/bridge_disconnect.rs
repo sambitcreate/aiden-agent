@@ -161,7 +161,7 @@ async fn the_tool_bridge_drops_a_call_whose_client_closes_and_serves_the_next_on
     bridge.close().await;
 }
 
-// rust-only: main's "disconnecting a bridged tool call clears pendingTools, cancels the orphaned turn, and allows idle eviction"
+/// ts: disconnecting a bridged tool call clears pendingTools, cancels the orphaned turn, and allows idle eviction
 #[tokio::test]
 async fn an_agent_that_drops_its_tool_call_ends_the_turn_and_the_wait_for_approval() {
     let options =
@@ -186,7 +186,7 @@ async fn an_agent_that_drops_its_tool_call_ends_the_turn_and_the_wait_for_approv
     h.runtime.close().await;
 }
 
-// rust-only: main's "a chat's next generation proceeds cleanly after a bridged tool call disconnects"
+/// ts: a chat's next generation proceeds cleanly after a bridged tool call disconnects
 #[tokio::test]
 async fn the_next_generation_starts_cleanly_after_a_dropped_tool_call() {
     let options = AcpRuntimeOptions { tool_timeout_ms: 60_000, ..Default::default() };

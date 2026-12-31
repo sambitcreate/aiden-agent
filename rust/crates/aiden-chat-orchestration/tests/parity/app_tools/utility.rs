@@ -1,5 +1,7 @@
 //! main/services/aiden-utility-tools.test.ts, terminal-panel-tool.test.ts and
 //! voice-control-tool.test.ts.
+//!
+//! port-of: main/services/aiden-utility-tools.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +43,7 @@ impl UsagePort for Seen {
     }
 }
 
+/// ts: aiden_usage reads summary and spending cleanly
 /// port: "aiden_usage reads summary and spending cleanly"
 #[test]
 fn usage_reads_the_range_asked_for_and_the_spending() {
@@ -95,6 +98,7 @@ impl WindowPort for FakeWindow {
     }
 }
 
+/// ts: aiden_window performs non-destructive chrome, quick-chat, and bot-bubble actions
 /// port: "aiden_window performs non-destructive chrome, quick-chat, and bot-bubble actions"
 #[test]
 fn the_window_tool_acts_only_where_controls_in_chat_allow_it() {
@@ -141,6 +145,7 @@ impl StudioPort for Seen {
     }
 }
 
+/// ts: create_images_studio marks run_workflow as explicit-only and runs workflows via port
 /// port: "create_images_studio marks run_workflow as explicit-only and runs workflows via port"
 #[test]
 fn the_studio_tool_runs_a_workflow_for_the_call_that_was_approved() {

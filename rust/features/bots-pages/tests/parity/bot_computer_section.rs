@@ -221,7 +221,7 @@ fn without_the_capability_there_is_no_section() {
     assert_eq!(all_text(&h), "");
 }
 
-/// main: Linux computer picker switches between Shared computer, existing VMs, and + New computer, and shows queue status
+/// ts: Linux computer picker switches between Shared computer, existing VMs, and + New computer, and shows queue status
 #[test]
 fn the_picker_switches_computers_and_the_section_shows_the_queue() {
     let waiting = BotComputerStatus {
@@ -274,7 +274,7 @@ fn choosing_off_asks_before_it_removes() {
     assert!(h.state().asked.is_empty());
 }
 
-/// main: joining a VM already used by another Bot and stopping an active shared VM both ask for confirmation first
+/// ts: joining a VM already used by another Bot and stopping an active shared VM both ask for confirmation first
 #[test]
 fn joining_and_stopping_a_computer_others_use_both_ask_first() {
     let shared = BotComputerStatus {
@@ -309,7 +309,7 @@ fn joining_and_stopping_a_computer_others_use_both_ask_first() {
     );
 }
 
-/// main: sole-assigned pool VM Remove discloses workspace deletion, confirmed Reset passes force: true, and 1 co-tenant Stop uses singular verb
+/// ts: sole-assigned pool VM Remove discloses workspace deletion, confirmed Reset passes force: true, and 1 co-tenant Stop uses singular verb
 #[test]
 fn remove_says_which_files_go_and_a_shared_computer_is_only_left() {
     let solo = computer("vm-solo", "Solo Linux", BotComputerRunState::Running);

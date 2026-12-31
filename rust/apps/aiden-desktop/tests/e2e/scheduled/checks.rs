@@ -2,6 +2,8 @@
 //! A pre-check before each run, a watch on its own timer, and a push event from a connected MCP
 //! server (`main/services/schedule-execution.ts`, `scheduled-task-triggers.ts`). Every task is
 //! proposed in a chat with `schedule_task` and allowed on its card.
+//!
+//! port-of: main/services/scheduled-task-application-service.test.ts
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_scheduled::ScheduledViewHost as _;
@@ -224,7 +226,7 @@ fn test_check_reads_the_workspace_and_saves_nothing() {
     assert!(!app.paths().user_data.join("scheduled-task-triggers.json").exists());
 }
 
-/// rust-only: v0.75.0: testCodemode enforces workspace readiness, filters approval/forbidden tools, and dispatches via default executor
+/// ts: testCodemode enforces workspace readiness, filters approval/forbidden tools, and dispatches via default executor
 ///
 /// `FORBIDDEN_SCHEDULED_CODEMODE_TOOLS`, `APPROVAL_TOOL_NAMES`: nobody attends a check, so not even
 /// a Full one is offered a tool that asks first.

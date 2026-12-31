@@ -10,8 +10,8 @@
       "rust/crates/aiden-genui-core/tests/parity/aiden_ui_draft.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "55e06062117f61a06a21f826ca0bfc1f804d178dfaa6b52896aa52eec12e88c7"
+      "commit": "c99113fb02",
+      "sha256": "d80c1ad40ad7a3faf60dea7fc4d3ceffdf0646206dc21efe89571df958c9be79"
     }
   },
   {
@@ -22,8 +22,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "dae63a6d333fb6ecf135193c282b937bff72b31ce2ceab7fcb192a1cae7e8c8a"
+      "commit": "c99113fb02",
+      "sha256": "9a0c0f701c3e226c37a223e8f28a37de2f31ce83b5bc56be24caf3d92bd211a3"
     },
     "rust": [
       "rust/crates/aiden-extensions/tests/parity/aiden_ui_tool.rs"
@@ -42,8 +42,8 @@
     ],
     "reason": "V7-9: the CSS greps are checked on the mounted Scheduled view and Live corner pill.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "15fd02994216c7200731f0340e56f580eb65494f6157e10611d13fb1cd713947"
+      "commit": "c99113fb02",
+      "sha256": "58635d0f4ecbf10d032f25be5163fa237d304c5240f566e5196a69fdf47c8fa8"
     },
     "excludedCases": [
       {
@@ -65,8 +65,8 @@
       "rust/crates/aiden-devices/tests/parity/d3_device_motion.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "3a4bc1a7ddaa0e4f86d1912bcd08fe0b3f42c9ac039bafae0a0f5a06309845d3"
+      "commit": "c99113fb02",
+      "sha256": "6b0f6c7b616599c2e5b12da23b0964379afe549c8359fea27fc5698a6d03936b"
     }
   },
   {
@@ -81,8 +81,8 @@
     ],
     "reason": "V7-9: aiden-theme pill_appearance.rs, followed by the desktop dictation pill window.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "28a3ed2b11416d1801c2a3c225c77e0e2a6890f3c84fdd86b020a936028bf7df"
+      "commit": "c99113fb02",
+      "sha256": "9450ea1df06267736a4d22a042ce24e1e4ee42898517a300ef7000c39ddbfdca"
     }
   },
   {
@@ -97,8 +97,8 @@
     ],
     "reason": "V7-9: aiden-ui scroll_into_view.rs, used by the Approvals and Appearance settings pages.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "907069708631c64d41feefd6bca94e4f853eef8fb9508696fd952c2b061de445"
+      "commit": "c99113fb02",
+      "sha256": "23feeb4fa3232b2bd582a169afcf7fbc1836f40e3aff9bef7aa3893d0589c6c4"
     }
   },
   {
@@ -113,8 +113,8 @@
     ],
     "reason": "4/4 cases ported in aiden-genui-core::theme.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "7f71e3f3196eca285cc6fb296112d1825af4900c101666567f80ec8f600a179c"
+      "commit": "c99113fb02",
+      "sha256": "85832b9d486504ab14f31ff46cb8c48df6c5d1538c192a0f5adb1a06a7838c64"
     }
   },
   {
@@ -127,11 +127,43 @@
     "rust": [
       "rust/xtask/tests/aiden_rules.rs"
     ],
-    "reason": "cargo xtask aiden-rules (rust/xtask/src/aiden_rules/) runs the same 13 rules over the repo; the Rust run matches the TS checker (115 allowlist entries, 11 inline allowances, 0 problems)",
+    "reason": "cargo xtask aiden-rules (rust/xtask/src/aiden_rules/) runs the same rules over the repo, except the three React hook rules (react_rules()): those need the TypeScript syntax tree, judge React code only, and stay with scripts/check-aiden-rules.mjs, which CI runs on every change.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "4c94713fef3bc8b480acd27f7f953fa2f2ae2ba18d763af6456726dafd59d46a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "0a22bec035843ec6a1426530fe7544a052d3e7cef493d80812616d338ba267f5"
+    },
+    "excludedCases": [
+      {
+        "title": "no-render-ref-write reports top-level render-phase .current mutations in components and hooks, while allowing effects and handlers",
+        "reason": "Judges React render bodies and effects from the TypeScript syntax tree. scripts/check-aiden-rules.mjs holds the rule; the Rust checker accepts its allowlist entries and does not judge them.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "no-render-ref-write reports useMemo callback writes, compound/update assignments, and React class render() writes",
+        "reason": "Judges React render bodies and effects from the TypeScript syntax tree. scripts/check-aiden-rules.mjs holds the rule; the Rust checker accepts its allowlist entries and does not judge them.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "no-unreasoned-state-sync reports synchronous setState in effects, allows async/subscription callbacks, and requires a reason for inline allowances",
+        "reason": "Judges React render bodies and effects from the TypeScript syntax tree. scripts/check-aiden-rules.mjs holds the rule; the Rust checker accepts its allowlist entries and does not judge them.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "no-unreasoned-state-sync also detects setters destructured from custom hooks and context hooks",
+        "reason": "Judges React render bodies and effects from the TypeScript syntax tree. scripts/check-aiden-rules.mjs holds the rule; the Rust checker accepts its allowlist entries and does not judge them.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "no-hookless-use-function reports use* functions that call no hooks and allows real hooks",
+        "reason": "Judges React render bodies and effects from the TypeScript syntax tree. scripts/check-aiden-rules.mjs holds the rule; the Rust checker accepts its allowlist entries and does not judge them.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "tests/e2e/design-live-styles.spec.ts",
@@ -145,8 +177,8 @@
     ],
     "reason": "All seven cases run through AppHarness; C, D, E and H, I run the bundled engine and read the running page. B's DOM marker is checked as the canvas's own runtime (same probe store and sync session) after the save. page.reload() is the canvas unmounting and mounting again over the running main side, and the app is stopped and started with the status chip's own Stop and Start. The axe audit is checked as accessible names on every control (audit_names), not axe-core, and the screenshots are not taken.",
     "portedAgainst": {
-      "commit": "262ece632",
-      "sha256": "d01347b0e10d1de559bb1b718400a9c7d39fa1970383f3688603c86af6795eea"
+      "commit": "c99113fb02",
+      "sha256": "41ef60f70a0920e0b3231edc3c45035db21f9d3ed3c078ccc9d9f18771ab718f"
     }
   }
 ]

@@ -11,8 +11,8 @@
       "rust/apps/aiden-desktop/tests/parity/agent_approval_card.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "039f3809c5c93e2f327a61ffe22157343af0e172d20e4a158dafa24fc26a4a39"
+      "commit": "c99113fb02",
+      "sha256": "e8c121671742e09929fe2d28a1394074af77eb7c2b4462ec03b08cb3594f29d5"
     }
   },
   {
@@ -26,8 +26,8 @@
       "rust/features/composer/tests/parity/ask_user_question_composer_keys.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "5482718c0953a2cdb8e568ee56552f3463e9636ef6601fa92eed1f1c1ba52977"
+      "commit": "c99113fb02",
+      "sha256": "4664155afe045c9f161b3dfc4e92f6c87d675f2260f64dda90793460b874e577"
     }
   },
   {
@@ -41,8 +41,8 @@
       "rust/features/composer/tests/parity/ask_user_question_composer.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "c14bfefd99e1b5016c3a72d7c6068684825cc0007f5f12508ba50f37e2877fa3"
+      "commit": "c99113fb02",
+      "sha256": "2cded0e3ea3598b3c2e3fb78c7f588b7bb8b6472c649d462eb607532b2fa5a73"
     }
   },
   {
@@ -71,8 +71,8 @@
       "rust/features/approvals/tests/parity/chat_approval_card.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "12a738e80675e3e20767cb24e142c8de86d82c1536b4e2256cae40d2ce76b633"
+      "commit": "c99113fb02",
+      "sha256": "2147580c4a9f6a2197543ae9f9d441fbc9118a470f976cfbc7281b480227b929"
     }
   },
   {
@@ -86,8 +86,8 @@
       "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "fae13444c40a9a3219356799838862931fce05d51ab0fa33af4530deb51d8e1d"
+      "commit": "c99113fb02",
+      "sha256": "f1bafa04ca10358206e05af8ac82909deac020d828cd85fb0dc1b9f7a26e4465"
     }
   },
   {
@@ -101,8 +101,8 @@
       "rust/features/composer/tests/parity/composer_edit_last.rs"
     ],
     "portedAgainst": {
-      "commit": "e018159fa",
-      "sha256": "b6dd0e615bb3c56ffab708d5233cbae0f26e1dd9aab8541275b31223497c3312"
+      "commit": "c99113fb02",
+      "sha256": "650d4ef61a3c73ba54005f65c61b3166723355222305dd734637c278b89d24c1"
     }
   },
   {
@@ -116,9 +116,29 @@
       "rust/features/composer/tests/parity/composer_restore_unsent.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d9b4e4a07aece504778125171bcd15bd578149e98aa4f46fe78555fb5fd4dfa5"
-    }
+      "commit": "c99113fb02",
+      "sha256": "782b708123b31f2c940927f60fa9303ccfc16faad15e6f7f3537702fa20c01ec"
+    },
+    "excludedCases": [
+      {
+        "title": "hydrating image attachment bytes before restoreUnsentMessage restores text, image, and grabbed elements",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_composer::parity::composer_restore_unsent::an_open_composer_takes_back_the_text_and_the_attachments_of_a_cancelled_send"
+        ]
+      },
+      {
+        "title": "restoreUnsentMessage restores skill chip, flushes draft immediately, preserves concurrent edits, and tracks voice inputSource",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::parity::early_stop::a_skill_chip_and_a_voice_source_come_back_with_their_prompt"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/composer.test.tsx",
@@ -211,11 +231,26 @@
         "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "Composer switches chatId in place without remounting textarea or leaking drafts/UI state",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::parity::chat_transition::composer_stays_keyed_so_drafts_and_attachments_do_not_leak_between_chats"
+        ]
+      },
+      {
+        "title": "closed composer dialogs stay unmounted and typing skips duplicate selection renders and flushes on blur",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
       }
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ea8a84a7a6b0fc6388dc2159ce826971ba6bd2fe5ac8d570fbcd50103e12c6e6"
+      "commit": "c99113fb02",
+      "sha256": "0c64bbaac1defacfb2de5039a36cec1738819707ad7b8beb63886b75ecd24e09"
     }
   },
   {
@@ -226,11 +261,12 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
+      "rust/features/composer/tests/parity/composer_behaviours.rs",
       "rust/features/composer/tests/parity/context_meter.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "031fdcd70b2044f07b6801d07d800cba892100d647f7660753d8fe06647611f3"
+      "commit": "c99113fb02",
+      "sha256": "76eb7fcf190a3f3acfa3921bb6261bc05a6ec18141ecdbd552f40ba48c6f539c"
     }
   },
   {
@@ -244,8 +280,8 @@
       "rust/features/composer/tests/parity/spending_limit_notice.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b053271d7885d40bce39a90826062709cb5dfde1ca03ade0d251586c9b9095f4"
+      "commit": "c99113fb02",
+      "sha256": "7dfec3a98174af5333306e37e1803b6b65ef0e305809261f06a6810991315f50"
     }
   },
   {
@@ -259,8 +295,8 @@
       "rust/features/composer/tests/parity/todo_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "e134fc7e48079985e1a81d10138a13320daee381f5c14e156130fad0676483f7"
+      "commit": "c99113fb02",
+      "sha256": "fe0f2eb2f0ba35f1f94aefe67547a978f0644df6583f4eefe9c0584297325eac"
     }
   },
   {
@@ -274,8 +310,16 @@
       "rust/features/composer/tests/parity/workspace_picker.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "5eb1fcaf5ee9486abaea700d2a5f7932ea0d167e5d4179c3bb2a26636f465352"
-    }
+      "commit": "c99113fb02",
+      "sha256": "cbd4941a1b69582f9695d293e52f68aa729e2d27ff86201e521dd38bbe60cbf4"
+    },
+    "excludedCases": [
+      {
+        "title": "unmounting an open menu does not pull focus back to returnFocusRef on its deferred close",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   }
 ]

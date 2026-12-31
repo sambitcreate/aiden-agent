@@ -110,7 +110,7 @@ fn paired_device_controls_turn_off_without_a_confirmation() {
     );
 }
 
-/// rust-only: a failed policy save keeps the previous state and names the setting and cause
+/// ts: a failed policy save keeps the previous state and names the setting and cause
 #[test]
 fn a_failed_policy_save_keeps_the_previous_state_and_names_the_setting_and_cause() {
     let mut h = mount_app_controls(Object::new());

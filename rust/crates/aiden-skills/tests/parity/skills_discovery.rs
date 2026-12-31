@@ -508,7 +508,7 @@ fn malformed_or_non_string_yaml_metadata_does_not_admit_a_skill_or_hide_valid_ne
     assert_eq!(skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), vec!["valid"]);
 }
 
-/// rust-only: v0.75.0 "unquoted colons in top-level plain scalars are recovered in memory for LF and CRLF files"
+/// ts: unquoted colons in top-level plain scalars are recovered in memory for LF and CRLF files
 #[test]
 fn unquoted_colons_in_top_level_plain_scalars_are_text_in_lf_and_crlf_files() {
     let home = temp("aiden-skills-unquoted-colon-");

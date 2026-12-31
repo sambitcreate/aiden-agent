@@ -1,5 +1,7 @@
 //! Settings changes that do not save (`useSettingsSave` + `SettingsSaveBanner`): each page says so
 //! in place and saves the same change again on Retry.
+//!
+//! port-of: renderer/components/settings/local-voice-settings.test.tsx
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -151,6 +153,7 @@ fn a_chat_title_provider_that_does_not_save_waits_over_custom_endpoints_for_retr
     assert!(!app.has_text_containing("Couldn't save the chat title provider."));
 }
 
+/// ts: a failed missing-model cleanup reports once and Retry clears it without looping
 /// A chosen speech model that is gone is given up once; when that does not save, the page says so
 /// instead of trying over and over.
 #[test]

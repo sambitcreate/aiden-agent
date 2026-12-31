@@ -1,4 +1,6 @@
 //! Harness behaviour tests for `W1-12` Step 5 composer capabilities (5a-5n).
+//!
+//! port-of: renderer/components/context-meter.test.tsx
 
 use std::path::PathBuf;
 
@@ -637,6 +639,7 @@ fn the_composer_names_a_slow_model_load_while_it_transcribes() {
     assert_eq!(notice(false, true), None);
 }
 
+/// ts: quietWhenHealthy hides the meter below 80% and surfaces it when pressure approaches or compacts
 /// rust-only (`#1128`): quiet_context_meter hides the meter while pressure is healthy (<80%)
 /// and surfaces it when approaching the limit or compacting.
 #[test]

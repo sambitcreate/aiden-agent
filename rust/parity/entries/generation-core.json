@@ -10,8 +10,8 @@
       "rust/crates/aiden-generation-core/tests/parity/chat_thinking_level_reconcile.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "76a4b2efc0b1c6469085d9518cbeedbbe00953fafc6b20d617bb78b6381997f8"
+      "commit": "c99113fb02",
+      "sha256": "18f49322472ecc68e2c090c5a54e8c9bb43035e7fe08342bc13d16ad7a3ee5b5"
     }
   },
   {
@@ -25,8 +25,8 @@
       "rust/crates/aiden-generation-core/tests/parity/generation_delta_coalescer.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ba17e6b663a108546cc1bec608a756c3fda87dba7e737e19ca38f9418a6885f3"
+      "commit": "c99113fb02",
+      "sha256": "350faa633ded6233187432478b9e6ed703706307bf1cf309af2c40c4212ede8b"
     },
     "reason": "Wired: App::start gives the generation service turns::generation::CoalescingSink, which batches chat:delta and chat:reasoning-delta through GenerationDeltaCoalescer (TS defaults 16 ms / 16 KiB, timers on the injected app clock) and flushes before every other event. Covered by tests/e2e/desktop_flows.rs e2e_generation_delta_coalescer_batches_streamed_deltas (deltas held while the clock stands still, one batch after the window)."
   },
@@ -42,8 +42,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/generation_messages_provenance.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "c7aac9df3dccd5c922f578d8eb3a15c06979595915da914041b4d921f937435e"
+      "commit": "c99113fb02",
+      "sha256": "62e3cae4ddeb9ad16071f7fa38f522a5fb47361f91756e856405f4e29d83a1e9"
     },
     "reason": "Stored Pi provenance is read by aiden-chats::message_fields::parse_stored_pi_assistant_message and the chat store privacy migration on every owner load; both cases pass. Grabbed browser elements stay later."
   },
@@ -58,8 +58,8 @@
       "rust/crates/aiden-generation-core/tests/parity/generation_settlement.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "3e6530776b2763504a090f2372ef36919b9a1eb89ce82fde760ae1bc95650081"
+      "commit": "c99113fb02",
+      "sha256": "4d66244fdea62cb06d83bf19e5e0927d33cb497cddb8543039615a9263003b8f"
     }
   },
   {
@@ -73,9 +73,21 @@
       "rust/crates/aiden-generation-core/tests/parity/generation_timeline.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "d35d2af6896374539ced8f479c9e4e09592556fb7f997266f3afacd706d8d634"
-    }
+      "commit": "c99113fb02",
+      "sha256": "eedde921a46b5b02025dcc40f83f78b61db736942ae7bd3874244d8a7a275c84"
+    },
+    "excludedCases": [
+      {
+        "title": "tool status transitions on a 50-step timeline emit single-step deltas that reconstruct the snapshot without rewriting untouched steps",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "toolDetail throttles rapid burst emissions while preserving latest detail and immediate finish flush",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/pi-managed-run-state.test.ts",
@@ -88,8 +100,8 @@
       "rust/crates/aiden-generation-core/tests/parity/pi_managed_run_state.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "153393883711d10f5fa88ab097379b97a65ca5cfafe4668ff1763616592556f4"
+      "commit": "c99113fb02",
+      "sha256": "8e432c8a110cd1d179a2dff16a6ce46257215307ceed8542ecf2165b0bd7204d"
     }
   },
   {
@@ -118,8 +130,8 @@
       "rust/crates/aiden-generation-core/tests/parity/prompt_cache_breakpoints.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b462dcc46397b984f821c9c08f64b33036676bceb011ede1a3a928002bb2a92d"
+      "commit": "c99113fb02",
+      "sha256": "88e927a8ca915903fbe72e1d5532017ba58ca694ecf0733950dc5fcc9744f3ab"
     }
   },
   {
@@ -133,8 +145,8 @@
       "rust/crates/aiden-generation-core/tests/parity/compaction.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "c2f5ff2a9ad3f63b08650927d0d694b0dc305286396270ba0533f996578703a9"
+      "commit": "c99113fb02",
+      "sha256": "0aaecaa4c4c33f124620e8dc0ad5eb1532ea656a8e56c119d206ce48d7feb8cb"
     }
   }
 ]

@@ -113,8 +113,7 @@ async fn to_the_end(stream: &mut (impl AsyncRead + Unpin)) -> String {
     String::from_utf8_lossy(&answer).into_owned()
 }
 
-/// v0.75: stopAndSettle drains an in-flight HTTP response before closing and force-destroys a hung
-/// socket after the grace deadline
+/// ts: stopAndSettle drains an in-flight HTTP response before closing and force-destroys a hung socket after the grace deadline
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_lets_a_request_in_progress_finish_and_cuts_a_hung_one_when_its_grace_is_over() {
     let app = Fixture::mode(ConnectionMode::Both).await;

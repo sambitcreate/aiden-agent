@@ -503,7 +503,7 @@ fn new_bot_makes_a_bot_from_just_a_name_and_opens_its_chat_which_sends_and_answe
     assert_no_real_keychain_checkpoint(&app);
 }
 
-/// ts: onboarding makes the first Bot by itself and its chat opens on its first message when setup finishes
+/// ts: post-onboarding Try a Bot opens Templates, creates the preset Bot, and opens its chat focused
 #[test]
 fn onboarding_makes_the_first_bot_by_itself_and_its_chat_opens_on_its_first_message_when_setup_finishes() {
     let mut app = AppHarness::launch(Options::default());

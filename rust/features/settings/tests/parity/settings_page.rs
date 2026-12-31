@@ -82,7 +82,7 @@ fn clicking_a_tab_selects_its_section_and_shows_only_that_panel() {
     assert!(texts(&h).iter().any(|t| t == "Content for tts"));
 }
 
-/// ts: a merged page left with one tab on this host drops the strip and takes the tab's name
+/// rust-only: a case main had until v0.75.0, "a merged page left with one tab on this host drops the strip and takes the tab's name"
 #[test]
 fn a_merged_page_left_with_one_tab_on_this_host_drops_the_strip_and_takes_the_tabs_name() {
     let mut caps = SettingsCapabilities::electron(true, false, false, true, true);
@@ -111,7 +111,7 @@ fn a_page_with_one_tab_shows_its_content_with_no_tab_strip() {
     assert!(texts(&h).iter().any(|t| t == "Content for memory"));
 }
 
-/// rust-only: a merged page left with one tab on this host drops the strip
+/// ts: a merged page left with one tab on this host drops the strip
 #[test]
 fn a_merged_page_left_with_only_bots_drops_the_strip() {
     let caps = SettingsCapabilities::electron(false, false, false, true, true);
@@ -140,7 +140,7 @@ fn shell(section: SettingsSection, caps: SettingsCapabilities) -> Harness<FakeSe
     crate::mount_shell(host)
 }
 
-/// rust-only: every Settings destination mounts one page heading wired to the shared description catalog
+/// ts: every Settings destination mounts one page heading wired to the shared description catalog
 #[test]
 fn every_settings_destination_mounts_one_page_heading_wired_to_the_shared_description_catalog() {
     let caps = all_sections();
@@ -157,7 +157,7 @@ fn every_settings_destination_mounts_one_page_heading_wired_to_the_shared_descri
     }
 }
 
-/// rust-only: storage and Connections descriptions use the host noun in the rendered heading
+/// ts: storage and Connections descriptions use the host noun in the rendered heading
 #[test]
 fn storage_and_connections_descriptions_use_the_host_noun_in_the_rendered_heading() {
     let h = shell(SettingsSection::Storage, all_sections());
@@ -173,6 +173,7 @@ fn storage_and_connections_descriptions_use_the_host_noun_in_the_rendered_headin
     assert!(texts(&h).contains(&says));
 }
 
+/// ts: SettingsPage subpage slot hides parent heading and tabs, focuses subpage h1, resets scroll, and restores focus across stacked levels
 /// main: SettingsPage subpage slot hides parent heading and tabs, focuses subpage h1, resets scroll,
 /// and restores focus across stacked levels (settings-page.test.tsx:252)
 #[test]

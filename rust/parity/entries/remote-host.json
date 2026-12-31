@@ -13,8 +13,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chat_summaries_routes.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "9de14521d2f3199528b3fee3b6ea8d1050acf773681943817f09c28c7836f008"
+      "commit": "c99113fb02",
+      "sha256": "6db9cac355c581d5a18b6672555dd6a767604884c78ad752685f7a5f8a71b235"
     }
   },
   {
@@ -35,9 +35,26 @@
       "rust/crates/aiden-remote-server/tests/parity/seamless_sync/chats_conditional.rs"
     ],
     "portedAgainst": {
-      "commit": "b9c5ec2d50",
-      "sha256": "05077d733aee52868f53183b1c74a2e74d1ac48a2dd3f851455e0f3ab15bfec8"
-    }
+      "commit": "c99113fb02",
+      "sha256": "855e833e23f922134382b5b638d94701f174fc36e4d49da0e483027913a3639f"
+    },
+    "excludedCases": [
+      {
+        "title": "chat cache handles >64-chat LRU eviction, in-place mutations, summary row identity memoization, and bounded list concurrency",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "persisted chats validate projection cache in O(1) via summaryRevision, share it with requireRevision, and evict on remove",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "real chat store rotation validates the O(1) cache across append, rename, stale retry, clear and no-op writes",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-durable-operation.test.ts",
@@ -50,8 +67,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_durable_operation.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "9e512fc2a52b18bb4f1c235fa2b75a41c2fa2a41022ef8e5c39ff97860a42b0a"
+      "commit": "c99113fb02",
+      "sha256": "3a1ad15d692de3af07adae60ef1011bc573588648a7983da84cef1b211bdc758"
     }
   },
   {
@@ -65,8 +82,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_lan_hostname.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "efe44fc4e369ef510b75b3749c8c02a5e73be8ba9ed46c5c9df136abc56fbf8f"
+      "commit": "c99113fb02",
+      "sha256": "e431ca3980bbb9241e4bdc30b3a8e600d9b373467fc928aa2f2d40dcaf206872"
     }
   },
   {
@@ -81,10 +98,26 @@
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_operation_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "8d250aab5a30d03ab4cb41d3e517ebf24aeef344d79856468509b15abca038a5"
+      "commit": "c99113fb02",
+      "sha256": "48f777daeb6c0b54edc47172d0e7c31a20cef1ba208d155c45fa2212123c8fd2"
     },
-    "reason": "31 of 32 cases ported against the real AidenIdempotencyLedger/executeAidenDurableOperation equivalents: scoping, replay, TTL/capacity/restart bounds, snapshot budgets (tight rejection, aggregate overflow), malformed-state restarts, registry bounds, replay-safe receipts and plan_expired pre-effect refusals. The canonical Chat case ports in aiden-remote-proto: parse_chat_projection_labelled now validates attachments (20 items, id grammar, safe names, mime/kind/size), message outcome (failed|cancelled, category/attempts/retryExhausted) and the generation timeline, bounds providerId/modelId, and parse_contract_core agrees the chat with the canonical Bot id. Remaining: canonical Bot and revision-14 fixtures (v0.5)."
+    "reason": "31 of 32 cases ported against the real AidenIdempotencyLedger/executeAidenDurableOperation equivalents: scoping, replay, TTL/capacity/restart bounds, snapshot budgets (tight rejection, aggregate overflow), malformed-state restarts, registry bounds, replay-safe receipts and plan_expired pre-effect refusals. The canonical Chat case ports in aiden-remote-proto: parse_chat_projection_labelled now validates attachments (20 items, id grammar, safe names, mime/kind/size), message outcome (failed|cancelled, category/attempts/retryExhausted) and the generation timeline, bounds providerId/modelId, and parse_contract_core agrees the chat with the canonical Bot id. Remaining: canonical Bot and revision-14 fixtures (v0.5).",
+    "excludedCases": [
+      {
+        "title": "a full idempotency snapshot round-trips at the 10,000-entry bound and stays capacity bounded",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_host::parity::aiden_remote_operation_contract::idempotency_snapshots_survive_restart_without_retaining_raw_keys_and_stay_ttl_capacity_bounded"
+        ]
+      },
+      {
+        "title": "idempotency restore rejects malformed entries and duplicate identities",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-pairing.test.ts",
@@ -97,8 +130,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_pairing.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "cab63031dadb23f197a9cd1b7c5fc728338787fedbe6efc549fa8b49e1573daf"
+      "commit": "c99113fb02",
+      "sha256": "ba7a5ae95fd7dd6cab96fab3c6823a4a7cc50993c1615027d3742a63269fbaca"
     }
   },
   {
@@ -112,8 +145,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_ports.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "89f5c10a39c0d33707571a2a2d683be27d37d8db0763f75b05054f4d8d43bbfc"
+      "commit": "c99113fb02",
+      "sha256": "eaea34b09d084e8755190d83be1a65d61974ca1080f83a741d26fddac305761f"
     }
   },
   {
@@ -127,8 +160,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_revocation.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "2366579edc2ffb5b3697a2ca448a254f826de8397471d6f38b92350503de4216"
+      "commit": "c99113fb02",
+      "sha256": "8028af0833fd2b3186508c4be965d30bb6c9c2b6cebc6ea217010f5e346ceb89"
     }
   },
   {
@@ -142,9 +175,46 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_state.rs"
     ],
     "portedAgainst": {
-      "commit": "eface8d7bb",
-      "sha256": "b05bc4e56fcbe60886c330c68b30715c4275b7ec60113f3687c0dbb6898c8d83"
-    }
+      "commit": "c99113fb02",
+      "sha256": "48dd2acd5ad9145d3c49b055b5cebaf678b6265f006da4f2303c4ca70124ca9d"
+    },
+    "excludedCases": [
+      {
+        "title": "a handled deriveCredentialDigest failure clears in-flight state without unhandledRejection",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "concurrent cold authentications with the same credential coalesce into one derivation",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "credential gate resolves devices from the live document rather than a separate index",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "failed revocation evicts the cached credential tag synchronously",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "narrow device and hostIdentity projections isolate internal state",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "readPersistedApprovedRoots reads approved roots directly and fails closed to null on corrupt or unsafe files",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "warm authentication caches verified HMAC tags without re-deriving and isolates returned capabilities",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-streams.test.ts",
@@ -158,9 +228,30 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_streams.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f326b3b4b788ea0233dcc1f0fd09653c76415c4ab242508a5ac6f071cc763992"
+      "commit": "c99113fb02",
+      "sha256": "c0ddd9a2676c6716fec06584e13c62274b4f273cac0e6c7e78ce2494f1fb458d"
     },
-    "reason": "34/34 v0.3-and-earlier cases ported: renderer-safe timeline forwarding, legacy timeline migration, the single-file journal split, capacity, run-input admission (7), the SSE drain/timeout/heartbeat/disconnect/retention/revocation/write-failure pump cases, lagging-cursor replay, snapshot reasons and the synthetic gap snapshot, the six-way aggregate-pressure settlement matrix, the host-side approval-details allowlist (`projectApprovalDetails`; subagent and scheduled-task kinds validated, hook proposals never retained), the phone projection (`projectPhoneStreamApproval`: details and reading dropped, canAllow false for a host-only kind), the revision-39 schedule card and revision-61/69 typed card with plain words, lead-chat input attribution, the 30-minute chat-audience prompt lifetime and the deny-only rules. aiden-remote-server/src/router.rs passes schedule:cards / approval:cards / approval:plain-words through `pending_approval_with` and `respond_approval_with`."
+    "reason": "34/34 v0.3-and-earlier cases ported: renderer-safe timeline forwarding, legacy timeline migration, the single-file journal split, capacity, run-input admission (7), the SSE drain/timeout/heartbeat/disconnect/retention/revocation/write-failure pump cases, lagging-cursor replay, snapshot reasons and the synthetic gap snapshot, the six-way aggregate-pressure settlement matrix, the host-side approval-details allowlist (`projectApprovalDetails`; subagent and scheduled-task kinds validated, hook proposals never retained), the phone projection (`projectPhoneStreamApproval`: details and reading dropped, canAllow false for a host-only kind), the revision-39 schedule card and revision-61/69 typed card with plain words, lead-chat input attribution, the 30-minute chat-audience prompt lifetime and the deny-only rules. aiden-remote-server/src/router.rs passes schedule:cards / approval:cards / approval:plain-words through `pending_approval_with` and `respond_approval_with`.",
+    "excludedCases": [
+      {
+        "title": "AidenRemoteStreamJournal persists live and archive files and restores merged state",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_host::parity::aiden_remote_streams::a_single_file_journal_from_an_earlier_build_restores_and_is_split_on_the_next_write"
+        ]
+      },
+      {
+        "title": "default live journal coalescing scales up as live stream bytes grow",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "desktop timeline revisions, timeline-step deltas, and command-output frames persist cleanly in the Remote stream journal",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   }
 ]

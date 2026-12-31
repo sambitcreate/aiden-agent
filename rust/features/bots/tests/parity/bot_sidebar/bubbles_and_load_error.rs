@@ -37,6 +37,7 @@ fn a_bubbled_bots_row_says_bubble_and_the_row_menus_bring_it_back_or_bubble_a_re
     assert!(row_has_text(&h, "bot-2", "Bubble"));
 }
 
+/// ts: a keyring failure says the same safe guidance as the Bots page, without a Try again
 #[test]
 fn bot_sidebar_secret_service_load_error_shows_safe_guidance_without_try_again() {
     use aiden_shared::bots::secret_service_errors::{BOTS_LOAD_GENERIC_DETAIL, SECRET_SERVICE_LOCKED_GUIDANCE};

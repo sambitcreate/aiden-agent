@@ -306,7 +306,7 @@ fn a_reviewer_gets_the_text_of_a_pdf_without_its_secrets() {
     assert!(!wire.contains("ordinary-secret-value") && !wire.contains("application/pdf"), "{wire}");
 }
 
-// rust-only: main's "advisor projection redacts registered runtime secrets"
+/// ts: advisor projection redacts registered runtime secrets
 #[test]
 fn advisor_projection_redacts_registered_runtime_secrets() {
     let opaque = "advisor-opaque-runtime-secret-6127";

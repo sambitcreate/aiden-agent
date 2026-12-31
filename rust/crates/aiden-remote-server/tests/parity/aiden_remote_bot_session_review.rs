@@ -1,4 +1,6 @@
 //! Behaviour of the Remote Bot session service that the TypeScript suite does not cover.
+//!
+//! port-of: main/services/aiden-remote-bot-session.test.ts
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -299,7 +301,7 @@ fn phone_text_hides_paths_and_keys_where_the_typescript_patterns_do() {
     }
 }
 
-// rust-only: main's "routine errors consult the shared runtime secret registry"
+/// ts: routine errors consult the shared runtime secret registry
 #[test]
 fn routine_errors_consult_the_shared_runtime_secret_registry() {
     let opaque = "remote-opaque-runtime-secret-5214";

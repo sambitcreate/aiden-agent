@@ -371,7 +371,7 @@ fn every_ordinary_new_agent_entry_opens_a_draft_without_eager_creation() {
     assert_eq!(chat_files(&app), before, "opening a draft created a conversation");
 }
 
-/// ts: composer stays keyed so drafts and attachments do not leak between chats
+/// ts: composer resets state in place across chat switches without remounting
 #[test]
 fn composer_stays_keyed_so_drafts_and_attachments_do_not_leak_between_chats() {
     let mut app = launched();

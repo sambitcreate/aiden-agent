@@ -1,5 +1,6 @@
-//! Rust-only file: the behaviours of main's `main/teardown-registry.test.ts`, which this branch's
-//! TypeScript does not have yet.
+//! Rust-only file: the behaviours of main's `main/teardown-registry.test.ts`.
+//!
+//! port-of: main/teardown-registry.test.ts
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Barrier, Mutex, PoisonError};
@@ -71,7 +72,7 @@ fn gated(app: &mut App) -> Option<aiden_kernel::TeardownWork> {
     }))
 }
 
-// rust-only: main's "TeardownRegistry runs steps in ascending numeric order and preserves FIFO within a phase"
+/// ts: TeardownRegistry runs steps in ascending numeric order and preserves FIFO within a phase
 #[test]
 fn steps_run_in_ascending_order_and_first_registered_first_within_one() {
     let (mut app, _open) = app(vec![
@@ -89,7 +90,7 @@ fn steps_run_in_ascending_order_and_first_registered_first_within_one() {
     assert_eq!(app.log(), order);
 }
 
-// rust-only: main's "TeardownRegistry runs parallelGroup steps concurrently within a phase"
+/// ts: TeardownRegistry runs parallelGroup steps concurrently within a phase
 #[test]
 fn a_group_runs_at_the_same_time() {
     // Each half passes the barrier only while the other is running too.
@@ -111,6 +112,7 @@ fn a_group_runs_at_the_same_time() {
 }
 
 // rust-only: main's step deadline cases: a hung or failing step never stops the ones after it.
+/// ts: TeardownRegistry enforces per-step deadlines and reports hooks and outcomes
 #[test]
 fn a_hung_or_panicking_step_does_not_stop_the_rest() {
     let (mut app, open) = app(vec![
@@ -135,6 +137,7 @@ fn a_hung_or_panicking_step_does_not_stop_the_rest() {
 }
 
 // rust-only: main's final flush waits for abandoned steps, up to its cap.
+/// ts: TeardownRegistry afterAbandonedSteps waits for timed-out steps to settle before final flush
 #[test]
 fn the_final_flush_lets_a_late_step_finish_first() {
     let (mut late, open) = app(vec![
@@ -160,6 +163,7 @@ fn the_final_flush_lets_a_late_step_finish_first() {
 }
 
 // rust-only: main's late registrations run in their order's place among the steps that are left.
+/// ts: TeardownRegistry absorbs late registrations during and after runAll()
 #[test]
 fn a_step_registered_during_the_teardown_still_runs_in_order() {
     let (mut app, _open) = app(vec![
@@ -201,6 +205,7 @@ fn a_label_names_one_step() {
 }
 
 // rust-only: main's "SHUTDOWN_HARD_CEILING_MS" derivation.
+/// ts: SHUTDOWN_HARD_CEILING_MS is derived above the worst-case sum of registered step budgets
 #[test]
 fn the_worst_case_adds_serial_steps_and_only_the_slowest_of_a_group() {
     let secs = Duration::from_secs;

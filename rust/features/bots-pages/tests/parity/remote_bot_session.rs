@@ -375,6 +375,7 @@ fn events_that_arrive_while_the_first_read_is_in_flight_apply_on_top_of_it() {
     assert_eq!(fake.view().snapshot.seq, 5);
 }
 
+/// ts: RemoteBotSessionFollower flushes a pending frame-delayed partial before resync or gap recovery reads
 /// rust-only: a gap among the events held back during a read makes the follower read once more
 #[test]
 fn a_gap_among_held_back_events_reads_the_session_again() {
@@ -962,6 +963,7 @@ fn a_page_whose_entries_this_mac_cant_show_still_moves_load_older_past_them() {
     assert!(skipped.has_older);
 }
 
+/// ts: auth rejection or retryable stream failure exits loading into failed state, and recovery or reload clears it
 /// rust-only: #1160 start() subscribes without double-reading, auth 403 does not mark Bot gone, stream failures surface while empty, and non-snapshot events on empty view trigger a read
 #[test]
 fn auth_403_preserves_not_gone_and_stream_failure_and_empty_event_recover() {

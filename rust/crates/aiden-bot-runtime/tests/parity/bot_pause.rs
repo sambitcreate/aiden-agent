@@ -199,7 +199,7 @@ async fn pausing_while_a_tool_is_running_closes_the_turn_unpause_and_resume_fini
     service.shutdown().await.unwrap();
 }
 
-/// rust-only: while paused, sends, Resume and Dismiss are refused, and a redelivered request still dedupes
+/// ts: while paused, sends, Resume and Dismiss are refused, and a redelivered request still dedupes
 #[tokio::test]
 async fn while_paused_sends_resume_and_dismiss_are_refused_and_a_redelivered_request_still_dedupes() {
     let profile = tempfile::tempdir().unwrap();
@@ -618,7 +618,7 @@ async fn a_tool_that_ends_only_when_stopped_never_wedges_the_pause_the_next_mess
     tokio::time::timeout(Duration::from_secs(5), service.shutdown()).await.expect("quit finished").unwrap();
 }
 
-/// ts: while paused, sends, Resume, Dismiss and compaction are refused, and a redelivered request still dedupes
+/// rust-only: a case main had until v0.75.0, "while paused, sends, Resume, Dismiss and compaction are refused, and a redelivered request still dedupes"
 #[tokio::test]
 async fn while_paused_sends_resume_dismiss_and_compaction_are_refused_and_redelivered_dedupes() {
     let profile = tempfile::tempdir().unwrap();

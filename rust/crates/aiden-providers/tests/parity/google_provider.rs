@@ -69,7 +69,7 @@ fn sse(event: &Value) -> String {
     format!("data: {}\n\n", aiden_json::to_string(event))
 }
 
-/// ts: configuration migration replaces the legacy preset and preserves selection
+/// rust-only: a case main had until v0.75.0, "configuration migration replaces the legacy preset and preserves selection"
 #[test]
 fn configuration_migration_replaces_the_legacy_preset_and_preserves_selection() {
     let mut providers = vec![
@@ -165,7 +165,7 @@ fn canonicalization_preserves_an_explicit_empty_native_discovery_result() {
     assert_eq!(provider.default_model, None);
 }
 
-/// ts: credential migration moves ciphertext without overwriting a native key
+/// rust-only: a case main had until v0.75.0, "credential migration moves ciphertext without overwriting a native key"
 #[test]
 fn credential_migration_moves_ciphertext_without_overwriting_a_native_key() {
     let migrate = |map: &mut Value| migrate_google_provider_key_map(map.as_object_mut().unwrap());
@@ -297,7 +297,8 @@ fn sent_thinking_config(model: &Model) -> Value {
     body.get("generationConfig").and_then(|config| config.get("thinkingConfig")).cloned().unwrap()
 }
 
-/// ts: Google xhigh compatibility covers google-vertex, opencode, fallback levels, and caller onPayload overrides
+/// ts: Pi 1.8 natively handles Google xhigh on google-vertex, opencode, opencode-go, and budget models
+/// rust-only: a case main had until v0.75.0, "Google xhigh compatibility covers google-vertex, opencode, fallback levels, and caller onPayload overrides"
 ///
 /// Main's "Pi 1.8 natively handles Google xhigh on google-vertex, opencode, opencode-go, and budget
 /// models": the hook passes the request through and the wire module maps the level itself. The Rust

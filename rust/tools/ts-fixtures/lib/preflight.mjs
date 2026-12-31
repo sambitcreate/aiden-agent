@@ -77,9 +77,8 @@ export function pinnedPiRoot(extra = []) {
 
 /**
  * The checkout a fixture reads main's TypeScript from: this repository, or `--ts-root <checkout>`.
- * The port follows `main`, whose app code this branch does not carry, so a golden of current
- * behaviour comes from a checkout of `main` (pass `--ts-commit <sha>` to record which one). Its
- * node_modules must match its own package-lock.json.
+ * A golden of a newer `main` than this repository carries comes from a checkout of it (pass
+ * `--ts-commit <sha>` to record which one). Its node_modules must match its own package-lock.json.
  */
 export function tsRoot(extra = []) {
   const root = tsRootFlag();

@@ -138,7 +138,7 @@ fn put(
         .expect("put");
 }
 
-/// ts: deleteSourceChat finishes under 2 ms ex-sync median over a 4,000-document workspace
+/// ts: deleteSourceChat finishes under 2 ms median over a 4,000-document workspace
 #[test]
 fn delete_source_chat_finishes_under_2_ms_ex_sync_median_over_a_4000_document_workspace() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -220,7 +220,7 @@ fn delete_source_chat_finishes_under_2_ms_ex_sync_median_over_a_4000_document_wo
     );
 }
 
-/// ts: appending 1 message to a 1,000-message chat over a 4,000-document workspace runs under 5 ms ex-sync median
+/// ts: appending 1 message to a 1,000-message chat over a 4,000-document workspace runs under 5 ms median
 #[test]
 fn appending_1_message_to_a_1000_message_chat_over_a_4000_document_workspace_runs_under_5_ms_ex_sync_median() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

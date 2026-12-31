@@ -234,7 +234,7 @@ fn managed_home_rules_describe_scoped_home_disabled_and_file_off_authority_exact
     }
 }
 
-// rust-only: main's "bot persona and system sections redact static and registered opaque secrets while preserving XML tags"
+/// ts: bot persona and system sections redact static and registered opaque secrets while preserving XML tags
 #[test]
 fn bot_persona_and_system_sections_redact_static_and_registered_opaque_secrets_while_preserving_xml_tags() {
     let opaque = "bot-prompt-opaque-secret-3131";

@@ -147,7 +147,7 @@ impl Harness {
     }
 }
 
-/// ts: sends a routine result to mac, telegram and the phone feed once
+/// ts: sends a routine result to mac and the phone feed once
 #[test]
 fn sends_a_routine_result_to_mac_telegram_and_the_phone_feed_once() {
     let h = Harness::default_now();
@@ -165,8 +165,7 @@ fn sends_a_routine_result_to_mac_telegram_and_the_phone_feed_once() {
     assert_eq!(rows[0].sent_at, Some(NOW));
 }
 
-/// rust-only: a message for a Bot whose chat is in front on desktop skips the Mac banner without silencing
-/// paired phones (main v0.74 `bot-delivery/funnel.test.ts:117-162`; this branch still has the older test)
+/// ts: a message for a Bot whose chat is in front on desktop skips the Mac banner without silencing paired phones
 #[test]
 fn a_message_for_a_bot_whose_chat_is_in_front_skips_the_banner_without_silencing_paired_phones() {
     let gate_asked = Arc::new(AtomicUsize::new(0));
@@ -214,7 +213,7 @@ fn a_message_for_a_bot_whose_chat_is_in_front_skips_the_banner_without_silencing
     assert_eq!(bots, ["bot:ada", "bot:scout", "bot:scout"]);
 }
 
-/// rust-only: push fan-out still fires when desktop focus suppresses the local Mac banner
+/// ts: push fan-out still fires when desktop focus suppresses the local Mac banner
 /// (main v0.74 `bot-delivery/funnel.test.ts:1180-1200`)
 #[test]
 fn push_fan_out_still_fires_when_desktop_focus_suppresses_the_local_mac_banner() {
@@ -302,7 +301,7 @@ fn one_message_is_deduped_per_bot_not_across_bots() {
     assert_eq!(h.log.due(None, NOW).unwrap().len(), 2);
 }
 
-/// Rust-only (origin/main #1124): a failed send stays owed until a retry goes out.
+/// ts: a failed send stays owed until a retry goes out
 #[test]
 fn a_failed_send_stays_owed_until_a_retry_goes_out() {
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -391,8 +390,7 @@ fn three_held_rows_produce_one_digest_banner_and_stay_three_rows_for_phones() {
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
 }
 
-/// Rust-only (origin/main #1124): an away digest whose banner keeps failing retries from one stored
-/// digest and sends once when recovered.
+/// ts: an away digest that keeps failing to send stays one digest and goes out once
 #[test]
 fn an_away_digest_whose_banner_keeps_failing_retries_from_one_stored_digest() {
     let mac_up = Arc::new(AtomicBool::new(false));
@@ -1532,6 +1530,7 @@ fn a_deferred_access_issue_retains_its_audience_gate_when_flushed_from_the_durab
     );
 }
 
+/// ts: rows from a release with separate channel stamps load and are never sent again
 #[test]
 fn rows_from_a_release_with_separate_channel_stamps_load_and_are_never_sent_again() {
     let h = Harness::default_now();

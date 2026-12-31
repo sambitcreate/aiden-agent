@@ -100,7 +100,7 @@ fn mount_models(initial_settings: Value) -> Harness<FakeSettingsHost> {
     Harness::mount(host, view, (960.0, 2600.0), false)
 }
 
-/// ts: renders Defaults, built-in Roles, approved custom agents (excluding unapproved), Allowed models, and collapsed Advanced
+/// rust-only: a case main had until v0.75.0, "renders Defaults, built-in Roles, approved custom agents (excluding unapproved), Allowed models, and collapsed Advanced"
 #[test]
 fn renders_defaults_builtin_roles_approved_custom_agents_allowed_models_and_collapsed_advanced() {
     let mut h = mount_models(json!({}));
@@ -290,7 +290,7 @@ fn row_name(h: &Harness<FakeSettingsHost>, key: &str) -> String {
     h.by_key(key).and_then(|n| n.name().map(str::to_owned)).unwrap_or_default()
 }
 
-/// rust-only: renders Defaults expanded and folds Role and agent overrides, Allowed models, and Advanced by default
+/// ts: renders Defaults expanded and folds Role and agent overrides, Allowed models, and Advanced by default
 #[test]
 fn renders_defaults_expanded_and_folds_the_other_groups_by_default() {
     let h = mount_models(json!({}));
@@ -305,7 +305,7 @@ fn renders_defaults_expanded_and_folds_the_other_groups_by_default() {
     assert!(!has_text(&h, "unapproved-agent"));
 }
 
-/// rust-only: auto-expands Role and agent overrides and Allowed models with dynamic summaries when non-default values exist
+/// ts: auto-expands Role and agent overrides and Allowed models with dynamic summaries when non-default values exist
 #[test]
 fn auto_expands_role_and_agent_overrides_and_allowed_models_with_dynamic_summaries() {
     let h = mount_models(json!({
@@ -359,7 +359,7 @@ fn the_allowed_models_cards_take_the_arrow_keys_and_save_only_a_change() {
     assert_eq!(h.focused().as_deref(), Some("subagent-scope-selected"));
 }
 
-/// rust-only: opens InfoHint tooltips for model lock, allowed model patterns, and strict mode
+/// ts: opens InfoHint tooltips for model lock, allowed model patterns, and strict mode
 #[test]
 fn opens_info_hint_tooltips_for_model_lock_allowed_model_patterns_and_strict_mode() {
     let mut h = mount_models(json!({}));
@@ -384,7 +384,7 @@ fn opens_info_hint_tooltips_for_model_lock_allowed_model_patterns_and_strict_mod
     }
 }
 
-/// rust-only: counts only approved custom agent overrides in the role summary
+/// ts: counts only approved custom agent overrides in the role summary
 #[test]
 fn counts_only_approved_custom_agent_overrides_in_the_role_summary() {
     let h = mount_models(json!({
@@ -402,7 +402,7 @@ fn counts_only_approved_custom_agent_overrides_in_the_role_summary() {
     assert!(!has_text(&h, "revoked-agent"));
 }
 
-/// rust-only: auto-expands Advanced when verification is off, auto-resume is off, or response aliases exist
+/// ts: auto-expands Advanced when verification is off, auto-resume is off, or response aliases exist
 #[test]
 fn auto_expands_advanced_when_verification_is_off_auto_resume_is_off_or_response_aliases_exist() {
     for (models, says) in [
@@ -422,7 +422,7 @@ fn auto_expands_advanced_when_verification_is_off_auto_resume_is_off_or_response
     }
 }
 
-/// rust-only: surfaces inline pattern and alias errors in their disclosure summaries when collapsed
+/// ts: surfaces inline pattern and alias errors in their disclosure summaries when collapsed
 #[test]
 fn surfaces_inline_pattern_and_alias_errors_in_their_disclosure_summaries_when_collapsed() {
     let mut h = mount_models(json!({}));

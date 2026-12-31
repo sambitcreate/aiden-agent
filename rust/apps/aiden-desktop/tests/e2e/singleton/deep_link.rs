@@ -1,5 +1,7 @@
 //! Desktop E2E tests for cross-workspace chat search (UI-19), `chat.copyLink`, removed-workspace
 //! chat guard, and strict `aiden://chat/<id>` OS deep-link handling (B-29).
+//!
+//! port-of: renderer/components/command-palette.test.tsx
 
 use aiden_core::{EnvSnapshot, Platform};
 use aiden_desktop::chat_copy_export::COPY_LINK_TOAST;
@@ -46,6 +48,7 @@ fn toast_shown(app: &AppHarness, title: &str) -> bool {
     app.h.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(title))
 }
 
+/// ts: chat search hides Assistant threads and removed-workspace chats, labels No workspace as Chats, and hints at missing deep links
 #[test]
 fn e2e_cross_workspace_chat_search_labels_ranking_filtering_and_pasted_links() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Alpha"));

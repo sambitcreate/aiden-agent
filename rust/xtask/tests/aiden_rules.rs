@@ -4,14 +4,18 @@
 //!
 //! The Aiden source rules (`cargo xtask aiden-rules`) on the same fixtures as the TS checker.
 
-use aiden_xtask::aiden_rules::{AllowlistEntry, Problem, check_aiden_rules};
+use aiden_xtask::aiden_rules::{AllowlistEntry, CheckResult, Problem, check_aiden_rules, react_rules};
 
 const ALLOWLIST: &str = "scripts/aiden-rules-allowlist.json";
 
-fn check(files: &[(&str, &str)], allowlist: &[AllowlistEntry]) -> Vec<Problem> {
+fn run_check(files: &[(&str, &str)], allowlist: &[AllowlistEntry]) -> CheckResult {
     let entries: Vec<(String, String)> =
         files.iter().map(|(path, text)| ((*path).to_owned(), (*text).to_owned())).collect();
-    check_aiden_rules(&entries, allowlist, ALLOWLIST, &[]).problems
+    check_aiden_rules(&entries, allowlist, ALLOWLIST, &[])
+}
+
+fn check(files: &[(&str, &str)], allowlist: &[AllowlistEntry]) -> Vec<Problem> {
+    run_check(files, allowlist).problems
 }
 
 fn summary(problems: &[Problem]) -> Vec<String> {
@@ -289,23 +293,228 @@ fn an_allowlist_budget_covers_hits_up_to_max_and_reports_every_hit_once_it_is_ex
     assert!(over[0].message.contains("3 in file, allowlist budget is 2"));
 }
 
-/// ts: the allowlist only shrinks: unused entries and loose budgets fail
+/// ts: per-file max budgets act as upper bounds with non-blocking tightening notices; unused whole-file entries still fail
 #[test]
-fn the_allowlist_only_shrinks_unused_entries_and_loose_budgets_fail() {
-    let loose =
-        check(&[("renderer/m.css", &motion(1))], &[entry("literal-motion", "renderer/m.css", "legacy", Some(3))]);
-    assert_eq!(summary(&loose), vec![format!("{ALLOWLIST}:2 allowlist")]);
-    assert!(loose[0].message.contains("lower max to 1"));
+fn a_budget_is_an_upper_bound_with_a_notice_and_an_unused_file_entry_fails() {
+    let budget = |max| entry("literal-motion", "renderer/m.css", "legacy", Some(max));
+    let loose = run_check(&[("renderer/m.css", &motion(1))], &[budget(3)]);
+    assert!(loose.problems.is_empty());
+    assert_eq!(summary(&loose.notices), vec![format!("{ALLOWLIST}:2 allowlist")]);
+    assert!(loose.notices[0].message.contains("lower max to 1"));
 
-    let unused = check(
-        &[("renderer/m.css", &motion(0))],
-        &[
-            entry("literal-motion", "renderer/m.css", "legacy", Some(1)),
-            entry("no-source-grep-test", "gone.test.ts", "legacy", None),
-        ],
+    let cleared = run_check(&[("renderer/m.css", &motion(0))], &[budget(1)]);
+    assert!(cleared.problems.is_empty());
+    assert_eq!(summary(&cleared.notices), vec![format!("{ALLOWLIST}:2 allowlist")]);
+    assert!(cleared.notices[0].message.contains("remove entry"));
+
+    let unused =
+        check(&[("renderer/m.css", &motion(0))], &[entry("no-source-grep-test", "gone.test.ts", "legacy", None)]);
+    assert_eq!(summary(&unused), vec![format!("{ALLOWLIST}:2 allowlist")]);
+    assert!(unused[0].message.contains("stale allowlist entry — remove it"));
+}
+
+/// ts: inline allowances work cleanly inside files with a JSON max budget without failing CI
+#[test]
+fn an_inline_allowance_in_a_file_with_a_budget_leaves_a_notice() {
+    let source = join(&[
+        "export function read(body: ReadableStream) {",
+        "  // check-aiden-rules: allow no-local-bounded-body streams the archive to disk",
+        "  const archive = body.getReader();",
+        "  const log = body.getReader();",
+        "  return [archive, log];",
+        "}",
+    ]);
+    let result = run_check(
+        &[("main/services/archive.ts", &source)],
+        &[entry("no-local-bounded-body", "main/services/archive.ts", "legacy", Some(2))],
     );
-    assert_eq!(summary(&unused), vec![format!("{ALLOWLIST}:2 allowlist"), format!("{ALLOWLIST}:3 allowlist")]);
-    assert!(unused.iter().all(|problem| problem.message.contains("stale allowlist entry — remove it")));
+    assert!(result.problems.is_empty());
+    assert_eq!(result.allowances, 1);
+    assert_eq!(result.notices.len(), 1);
+    assert!(result.notices[0].message.contains("lower max to 1"));
+}
+
+/// ts: no-local-bounded-body flags direct getReader calls in main/ outside main/shared/bounded-body.ts and respects upper-bound max budgets
+#[test]
+fn a_direct_get_reader_call_in_main_is_reported_outside_its_owner() {
+    let example = join(&[
+        "export async function read(res: Response) {",
+        "  const a = res.body.getReader();",
+        "  const b = res.body?.getReader();",
+        r#"  const c = res.body["getReader"]();"#,
+        "  return [a, b, c];",
+        "}",
+    ]);
+    let one = "export const r = (b: ReadableStream) => b.getReader();";
+    let problems = check(
+        &[
+            ("main/services/example.ts", &example),
+            ("main/shared/bounded-body.ts", one),
+            ("main/services/example.test.ts", one),
+            ("renderer/lib/stream.ts", one),
+        ],
+        &[],
+    );
+    assert_eq!(
+        summary(&problems),
+        [2, 3, 4].map(|line| format!("main/services/example.ts:{line} no-local-bounded-body"))
+    );
+
+    let budget = |max| {
+        entry(
+            "no-local-bounded-body",
+            "main/services/download.ts",
+            "Streams download chunks directly to disk.",
+            Some(max),
+        )
+    };
+    let streaming = [("main/services/download.ts", one)];
+    assert!(check(&streaming, &[budget(1)]).is_empty());
+    let loose = run_check(&streaming, &[budget(2)]);
+    assert!(loose.problems.is_empty());
+    assert_eq!(summary(&loose.notices), vec![format!("{ALLOWLIST}:2 allowlist")]);
+    assert!(loose.notices[0].message.contains("lower max to 1"));
+}
+
+/// ts: remote-protocol-barrel-only allows re-exports and blocks new declarations in aiden-remote-protocol.ts
+#[test]
+fn the_remote_protocol_barrel_only_re_exports() {
+    let valid = join(&[
+        r#"export * from "./remote-protocol/core.js";"#,
+        r#"export { foo } from "./remote-protocol/chats.js";"#,
+        r#"export type { Bar } from "./remote-protocol/streams.js";"#,
+    ]);
+    assert!(check(&[("main/services/aiden-remote-protocol.ts", &valid)], &[]).is_empty());
+
+    let invalid = join(&[
+        r#"export * from "./remote-protocol/core.js";"#,
+        "export const EXTRA = 1;",
+        "export type ExtraType = string;",
+        "function helper() { return 1; }",
+    ]);
+    let problems = check(
+        &[
+            ("main/services/aiden-remote-protocol.ts", &invalid),
+            ("main/services/remote-protocol/core.ts", "export const ALLOWED = 1;\n"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        summary(&problems),
+        [2, 3, 4].map(|line| format!("main/services/aiden-remote-protocol.ts:{line} remote-protocol-barrel-only"))
+    );
+}
+
+/// ts: stale-settings-path reports hardcoded Settings → strings in main and renderer, ignoring System Settings →, comments, tests, fixtures, and settings-section.ts
+#[test]
+fn a_hardcoded_settings_path_is_reported_and_the_macos_one_is_not() {
+    let copy = join(&[
+        r#"export const A = "Open Settings → Providers to connect.";"#,
+        "export const B = `Enable it in Settings → Connectors.`;",
+        r#"export const MAC = "Open System Settings → Privacy & Security → Microphone.";"#,
+        "// Old note: Settings → Providers",
+    ]);
+    let notice = join(&[
+        "export const N = () => (",
+        "  <div>",
+        "    <p>Change this in Settings → Providers.</p>",
+        "    <p>Allow access in System Settings → Privacy &amp; Security.</p>",
+        "  </div>",
+        ");",
+    ]);
+    let prompt = join(&[
+        r#"export const MSG = "Configure it in Settings → Connectors.";"#,
+        r#"export const SYS = "Enable Login Items in System Settings → General.";"#,
+        "/* Comment: Settings → Hooks */",
+    ]);
+    let problems = check(
+        &[
+            ("renderer/lib/provider-copy.ts", &copy),
+            ("renderer/components/notice.tsx", &notice),
+            ("main/services/prompt.ts", &prompt),
+            ("renderer/shared/settings-section.ts", r#"export const LABEL = "Settings → Providers";"#),
+            ("renderer/lib/provider-copy.test.ts", r#"const expected = "Settings → Providers";"#),
+            ("main/services/fixtures/sample.ts", r#"export const sample = "Settings → Connectors";"#),
+        ],
+        &[],
+    );
+    assert_eq!(
+        summary(&problems),
+        vec![
+            "main/services/prompt.ts:1 stale-settings-path",
+            "renderer/components/notice.tsx:3 stale-settings-path",
+            "renderer/lib/provider-copy.ts:1 stale-settings-path",
+            "renderer/lib/provider-copy.ts:2 stale-settings-path",
+        ]
+    );
+}
+
+/// rust-only: JSX text on lines of its own, before an expression, is reported at the text's first line
+#[test]
+fn a_settings_path_in_wrapped_jsx_text_is_reported_once_at_its_first_line() {
+    let source = join(&[
+        "export const N = () => (",
+        "  <p>",
+        "    Turn it on",
+        "    in Settings → Hooks or Settings → Tools {later}",
+        "  </p>",
+        ");",
+    ]);
+    let problems = check(&[("renderer/components/wrapped.tsx", &source)], &[]);
+    assert_eq!(summary(&problems), vec!["renderer/components/wrapped.tsx:3 stale-settings-path"]);
+}
+
+/// ts: settings-description-length flags static descriptions over 120 chars and honors allowlist budgets
+#[test]
+fn a_static_settings_description_over_120_characters_is_reported() {
+    const FILE: &str = "renderer/components/settings/example-settings.tsx";
+    let long = "A".repeat(121);
+    let lines = [
+        "export const Example = ({ dynamic }) => (<>".to_owned(),
+        format!(r#"  <Field label="Too long" description="{long}" />"#),
+        format!(r#"  <Field label="Concat" description={{"{}" + "{}"}} />"#, "C".repeat(70), "D".repeat(55)),
+        format!(r#"  <Field label="Exactly 120" description="{}" />"#, "B".repeat(120)),
+        r#"  <Field label="Dynamic" description={`Prefix ${dynamic} ${"E".repeat(130)}`} />"#.to_owned(),
+        "</>);".to_owned(),
+    ];
+    let source = lines.join("\n");
+    let test_file = format!(r#"export const T = () => <Field description="{long}" />;"#);
+    let files = [
+        (FILE, source.as_str()),
+        ("renderer/components/settings/example-settings.test.tsx", test_file.as_str()),
+        ("renderer/components/other.tsx", test_file.as_str()),
+    ];
+    let hits = [2, 3].map(|line| format!("{FILE}:{line} settings-description-length"));
+    let plain = check(&files, &[]);
+    assert_eq!(summary(&plain), hits);
+    assert!(plain[0].message.contains("121 characters (budget: 120)"));
+
+    let budget = |max| entry("settings-description-length", FILE, "Approved exception for test", Some(max));
+    assert!(check(&files, &[budget(2)]).is_empty());
+    let over = check(&files, &[budget(1)]);
+    assert_eq!(summary(&over), hits);
+    assert!(over[0].message.contains("allowlist budget is 1"));
+}
+
+/// rust-only: the React hook rules are the TypeScript checker's: their entries are neither unknown nor stale here
+#[test]
+fn entries_of_the_react_hook_rules_are_left_to_the_typescript_checker() {
+    let entries: Vec<AllowlistEntry> =
+        react_rules().iter().map(|rule| entry(rule, "renderer/components/sync.tsx", "legacy", Some(2))).collect();
+    assert_eq!(entries.len(), 3);
+    let result = run_check(&[("renderer/m.css", &motion(0))], &entries);
+    assert!(result.problems.is_empty() && result.notices.is_empty());
+}
+
+/// rust-only: a type that names a module with `import("…")` has no runtime import; a call has
+#[test]
+fn an_import_type_in_a_shared_contract_is_not_a_dynamic_import() {
+    let file = "renderer/shared/ipc-chat-contracts.ts";
+    let types =
+        join(&[r#"export type A = import("./types.js").A[];"#, r#"export type M = typeof import("./types.js");"#]);
+    assert!(check(&[(file, &types)], &[]).is_empty());
+    let call = r#"export const load = () => import("./types.js").then((m) => m.A);"#;
+    assert_eq!(summary(&check(&[(file, call)], &[])), vec![format!("{file}:1 shared-ipc-contracts")]);
 }
 
 /// ts: allowlist entries need a known rule and a reason, and a file-level entry covers every hit

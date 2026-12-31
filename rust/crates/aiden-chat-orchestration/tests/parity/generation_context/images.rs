@@ -1,7 +1,10 @@
 //! How many of a chat's pictures one request carries.
+//!
+//! port-of: main/services/generation-context.test.ts
 
 use super::*;
 
+/// ts: nine inline images across Computer Use and other tools cut to the newest three while text-only results and the journal stay intact
 /// rust-only: nine inline images across Computer Use and other tools cut to the newest three while text-only results and the journal stay intact (main c4eed4f557)
 #[test]
 fn nine_inline_images_across_computer_use_and_other_tools_are_cut_to_the_newest_three() {

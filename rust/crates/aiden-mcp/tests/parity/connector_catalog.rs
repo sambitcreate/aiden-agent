@@ -131,6 +131,7 @@ fn a_connector_served_by_a_mac_app_is_offered_only_where_main_reports_mac_app_co
     }
 }
 
+/// ts: Umami Analytics is cataloged under Data & Analytics with Cloud and Self-hosted URL helpers
 /// rust-only
 #[test]
 fn umami_analytics_is_cataloged_under_data_and_analytics_with_cloud_and_self_hosted_url_helpers() {

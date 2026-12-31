@@ -1,5 +1,7 @@
 //! rust-only: the bounded-tail cases of `main/services/pi-compaction-core.test.ts` as of main
-//! `4c0fc0606d` (#1242); this checkout's TypeScript does not have them yet.
+//! `4c0fc0606d` (#1242).
+//!
+//! port-of: main/services/pi-compaction-core.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -86,8 +88,7 @@ fn bound(preparation: Preparation) -> Preparation {
     bound_preparation_retained_tail(&preparation, &wide_model()).unwrap_or(preparation)
 }
 
-/// rust-only: boundPreparationRetainedTail advances past an oversized step to keep a fitting
-/// suffix in a split turn
+/// ts: boundPreparationRetainedTail advances past an oversized step to keep a fitting suffix in a split turn
 #[test]
 fn an_oversized_step_moves_and_the_fitting_suffix_stays() {
     let huge = AgentMessage::Assistant(huge_write("c1", "big.html", 240_000, 40_000, (950.0, 20.0)));
@@ -100,8 +101,7 @@ fn an_oversized_step_moves_and_the_fitting_suffix_stays() {
     assert!(bounded.file_ops.written.contains("big.html"));
 }
 
-/// rust-only: boundPreparationRetainedTail never orphans toolResult across intervening system,
-/// custom, branchSummary, or user messages
+/// ts: boundPreparationRetainedTail never orphans toolResult across intervening system, custom, branchSummary, or user messages
 #[test]
 fn a_cut_never_keeps_a_tool_result_without_its_call() {
     let huge = AgentMessage::Assistant(huge_write("call", "app.ts", 260_000, 40_000, (950.0, 20.0)));
@@ -145,7 +145,7 @@ fn a_cut_never_keeps_a_tool_result_without_its_call() {
     assert!(bound(split(Vec::new(), step.clone())).retained_tail == step);
 }
 
-/// rust-only: boundPreparationRetainedTail never summarizes away input the model has not answered
+/// ts: boundPreparationRetainedTail never summarizes away input the model has not answered
 #[test]
 fn input_the_model_has_not_answered_is_never_summarized_away() {
     let model = wide_model();
@@ -180,8 +180,7 @@ fn input_the_model_has_not_answered_is_never_summarized_away() {
     assert!(kept_in_turn(&[step(&["w"], 180_000, 60.0), read("w", "Wrote.", 61.0)]).is_empty());
 }
 
-/// rust-only: boundPreparationRetainedTail keeps the recent steps that fit when one long turn is
-/// oversized
+/// ts: boundPreparationRetainedTail keeps the recent steps that fit when one long turn is oversized
 #[test]
 fn the_recent_steps_of_one_long_turn_stay() {
     let question = user(&"q".repeat(100_000), 10.0);
@@ -201,7 +200,7 @@ fn the_recent_steps_of_one_long_turn_stay() {
     assert!(bounded.is_split_turn);
 }
 
-/// rust-only: boundPreparationRetainedTail treats branchSummary as a turn start
+/// ts: boundPreparationRetainedTail treats branchSummary as a turn start
 #[test]
 fn a_branch_summary_starts_a_turn() {
     let model = wide_model();
@@ -239,6 +238,7 @@ fn bounded_arguments(name: &str, arguments: Value) -> Object {
     call.arguments.clone()
 }
 
+/// ts: compactMessagesForLlmSummary bounds huge arrays, wide objects, deep nesting, cycles, BigInt, and non-object args without throwing
 /// rust-only: compactMessagesForLlmSummary bounds huge arrays, wide objects and deep nesting, and
 /// drops reasoning. The case's cycles, BigInt and non-object arguments cannot exist in Rust's
 /// JSON arguments.
@@ -282,8 +282,7 @@ fn summary_request(faux: &FauxModel) -> String {
     requests[0].messages.iter().map(llm_text).collect()
 }
 
-/// rust-only: an oversized single-step tail with long thinking and a large file write is
-/// summarized instead of pinned in retainedTail
+/// ts: an oversized single-step tail with long thinking and a large file write is summarized instead of pinned in retainedTail
 #[tokio::test(start_paused = true)]
 async fn an_oversized_step_is_summarized_instead_of_kept() {
     let model = model(128_000.0, 32_768.0);
@@ -324,8 +323,7 @@ async fn an_oversized_step_is_summarized_instead_of_kept() {
     assert!(format!("{journal:?}").contains("THINKING_CANARY"), "the journal keeps the reasoning");
 }
 
-/// rust-only: compaction keeps a large new prompt word for word, before the request and on an
-/// overflow retry
+/// ts: compaction keeps a large new prompt word for word, before the request and on an overflow retry
 #[tokio::test(start_paused = true)]
 async fn a_large_new_prompt_survives_compaction_word_for_word() {
     let model = wide_model();
@@ -352,8 +350,7 @@ async fn a_large_new_prompt_survives_compaction_word_for_word() {
     assert!(retry.messages.unwrap().last() == Some(&prompt));
 }
 
-/// rust-only: proactive checkContextPressure compacts an oversized retainedTail when a newer turn
-/// follows, but skips single-turn oversized tails
+/// ts: proactive checkContextPressure compacts an oversized retainedTail when a newer turn follows, but skips single-turn oversized tails
 #[tokio::test(start_paused = true)]
 async fn pressure_compacts_an_older_oversized_step_but_not_the_turn_in_progress() {
     let model = wide_model();
@@ -392,8 +389,7 @@ async fn pressure_compacts_an_older_oversized_step_but_not_the_turn_in_progress(
     assert_eq!(faux.completions().len(), 0, "nothing is asked for a turn still in progress");
 }
 
-/// rust-only: engine vcc compacts cleanly when boundPreparationRetainedTail trims an oversized
-/// retainedTail
+/// ts: engine vcc compacts cleanly when boundPreparationRetainedTail trims an oversized retainedTail
 #[tokio::test(start_paused = true)]
 async fn the_local_engine_compacts_a_trimmed_tail() {
     let model = wide_model();
@@ -416,8 +412,7 @@ async fn the_local_engine_compacts_a_trimmed_tail() {
     assert!(checkpoints(&session).await.pop().unwrap().1 == [follow_up]);
 }
 
-/// rust-only: CompactionSummaryBudgetError recovery feeds unclipped payloads to VCC so base64 and
-/// data URIs are scrubbed
+/// ts: CompactionSummaryBudgetError recovery feeds unclipped payloads to VCC so base64 and data URIs are scrubbed
 #[tokio::test(start_paused = true)]
 async fn budget_recovery_gives_the_local_compiler_whole_payloads_to_scrub() {
     let model = model(1_200.0, 150.0);

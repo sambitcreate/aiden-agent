@@ -417,7 +417,7 @@ async fn deleting_a_bot_while_its_question_waits_withdraws_the_card() {
     host.shutdown().await.unwrap();
 }
 
-/// ts: the question tool stays declared on routine or Telegram turns, and a call there is refused
+/// ts: the question tool stays declared on routine turns, and a call there is refused
 #[tokio::test]
 async fn the_question_tool_stays_declared_on_routine_or_telegram_turns_and_a_call_there_is_refused() {
     let questions = create_bot_questions();

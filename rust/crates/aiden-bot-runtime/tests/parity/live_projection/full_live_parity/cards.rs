@@ -1,4 +1,6 @@
 //! Connect cards in open Bot chats, as main v0.74 (#1105) keeps them current.
+//!
+//! port-of: main/services/bot-runtime/live-projection.test.ts
 
 use super::*;
 
@@ -45,7 +47,7 @@ fn first_card_status(entries: &[Arc<LiveTranscriptEntry>]) -> Option<BotConnectC
     })
 }
 
-/// rust-only: main v0.74's "a pending connect card ignores unchanged streaming frames and updates via refreshConnectCards mid-reply"
+/// ts: a pending connect card ignores unchanged streaming frames and updates via refreshConnectCards mid-reply
 #[tokio::test]
 async fn a_pending_connect_card_ignores_unchanged_streaming_frames_and_updates_via_refresh_connect_cards_mid_reply() {
     let dismissed = Arc::new(AtomicBool::new(false));
@@ -124,7 +126,7 @@ async fn a_pending_connect_card_ignores_unchanged_streaming_frames_and_updates_v
     proj.close(None).await;
 }
 
-/// rust-only: main v0.74's "a durable pending connect card that resolved to connected still re-resolves on late subscribe and refreshConnectCards"
+/// ts: a durable pending connect card that resolved to connected still re-resolves on late subscribe and refreshConnectCards
 #[tokio::test]
 async fn a_durable_pending_connect_card_that_resolved_to_connected_still_re_resolves_on_late_subscribe_and_refresh_connect_cards()
  {
@@ -212,7 +214,7 @@ async fn a_durable_pending_connect_card_that_resolved_to_connected_still_re_reso
     proj.close(None).await;
 }
 
-/// rust-only: main v0.74's "refreshConnectCards updates changed feeds without disk reads, emits nothing when unchanged, and skips feeds without cards"
+/// ts: refreshConnectCards updates changed feeds without disk reads, emits nothing when unchanged, and skips feeds without cards
 #[tokio::test]
 async fn refresh_connect_cards_updates_changed_feeds_without_disk_reads_and_skips_feeds_without_cards() {
     let statuses = Arc::new(Mutex::new(HashMap::from([
@@ -269,7 +271,7 @@ async fn refresh_connect_cards_updates_changed_feeds_without_disk_reads_and_skip
     proj.close(None).await;
 }
 
-/// rust-only: main v0.74's "refreshConnectCards arriving while openFeed or ensureProjected is resolving cards does not lose the invalidation"
+/// ts: refreshConnectCards arriving while openFeed or ensureProjected is resolving cards does not lose the invalidation
 #[tokio::test]
 async fn refresh_connect_cards_during_the_opening_of_a_chat_is_not_lost() {
     let connected = Arc::new(AtomicBool::new(false));

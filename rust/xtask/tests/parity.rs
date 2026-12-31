@@ -247,6 +247,27 @@ fn a_case_level_not_applicable_exclusion_needs_a_known_category_and_passes_its_m
 }
 
 #[test]
+fn a_replaced_case_must_name_an_existing_rust_test() {
+    let v01 = CheckOptions { milestone: Some("v0.1".to_owned()), ..CheckOptions::default() };
+    let fixture = Fixture::new("ledger");
+    fixture.edit("rust/crates/demo/tests/parity/math.rs", "/// ts: adds numbers\n", "");
+    fixture.edit(
+        "rust/parity/entries/foundation.json",
+        "\"status\": \"ported\",\n    \"rust\": [\n      \"rust/crates/demo",
+        "\"status\": \"ported\",\n    \"excludedCases\": [{\"title\": \"adds numbers\", \"reason\": \"another case's port proves it\", \"milestone\": \"n/a\", \"naCategory\": \"replaced\"}],\n    \"rust\": [\n      \"rust/crates/demo",
+    );
+    assert!(has(&check(&fixture, &v01), "main/math.test.ts", "covered-by"));
+    fixture.edit(
+        "rust/parity/entries/foundation.json",
+        "\"naCategory\": \"replaced\"",
+        "\"naCategory\": \"replaced\", \"coveredBy\": [\"demo::math::rust_only_helper_test\"]",
+    );
+    assert!(errors(&check(&fixture, &v01)).is_empty());
+    fixture.edit("rust/parity/entries/foundation.json", "rust_only_helper_test", "no_such_test");
+    assert!(has(&check(&fixture, &v01), "main/math.test.ts", "covered-by"));
+}
+
+#[test]
 fn a_renamed_ts_title_fails_with_both_names() {
     let fixture = Fixture::new("ledger");
     fixture.edit("main/math.test.ts", "test(\"adds numbers\"", "test(\"adds two numbers\"");

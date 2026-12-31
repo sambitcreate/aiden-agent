@@ -398,7 +398,7 @@ async fn starts_racing_for_the_last_place_never_exceed_the_running_limit() {
     .await;
 }
 
-/// main: Linux mode scales maxRunning up to 4 with host free memory and enforces the 2 GB minimum floor
+/// ts: Linux mode scales maxRunning up to 4 with host free memory and enforces the 2 GB minimum floor
 #[tokio::test]
 async fn this_macs_free_memory_sets_how_many_computers_may_run() {
     let free = Arc::new(AtomicU64::new(64 * GIB));

@@ -10,8 +10,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chats_append_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "06659643d76fd41990ff4245d90585b7718e4384b3cb3b072373e0e2fec0d973"
+      "commit": "c99113fb02",
+      "sha256": "ee615ea72c6fdf0afb057cb602ea02b108732dbd8fa52e1bb15d3f16a18e3326"
     },
     "reason": "17/17 cases pass. App path: the desktop send path (apps/aiden-desktop/src/turns/mod.rs start_turn_with_skill) now admits ordinary sends through aiden_chat_orchestration::renderer_mutations::RendererChatMutations (App::renderer_chat_mutations = ChatStore + ChatTurnAdmission + staged-artifact guard + generation ownership) and pays the parse-derived retainedBytes: begin_append parses/fences/reserves, PendingRendererAppend::commit_leased persists and hands the lease to the generation registration; the turn is admitted under meta.turnId and the visible message id is the frame userMessageId. Explicit $skill sends keep the desktop skill frame (the channel refuses skill references, as its header documents; TS commits them through commitSkillInvocationForAppend). The create half ports the chats:create channel, which the React desktop itself reaches only from e2e specs (desktop flows use chats:createWithFirstMessage, a separate later row)."
   },
@@ -24,6 +24,50 @@
     "status": "not-applicable",
     "naCategory": "electron-only",
     "reason": "Its one case greps the Electron IPC source of main/handlers/chats.ts (the chats:todoSnapshot ipcMain handler, openChatIfEligible, owner.isDestroyed) for statement order. The Rust desktop has no IPC handlers: it reads the durable todo snapshot in-process (apps/aiden-desktop/src/turns/extensions.rs over aiden_extensions::rpiv_todo), whose behaviour is covered by the rpiv_todo_snapshot parity tests."
+  },
+  {
+    "ts": "main/linux-password-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/src/linux_password_store.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "applyLinuxPasswordStore selects gnome-libsecret on Hyprland via XDG_RUNTIME_DIR/bus fallback",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_secrets::linux_password_store::runtime_dir_bus_fallback_encodes_socket_path"
+        ]
+      },
+      {
+        "title": "desktop recognition leaves GNOME/KDE native while probing Hyprland and tiling sessions",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_secrets::linux_password_store::an_explicit_store_and_a_recognized_desktop_are_never_probed"
+        ]
+      },
+      {
+        "title": "falls back to activatable services and to KWallet when Secret Service is absent",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_secrets::linux_password_store::hyprland_takes_the_keyring_the_session_bus_offers"
+        ]
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "c99b5f514a1f825de5d20ff41dfc3700427672ea58f8f44d26db5f2938a465cc"
+    }
   },
   {
     "ts": "main/services/aiden-live-thread-store.test.ts",
@@ -68,8 +112,8 @@
     ],
     "reason": "8/8 cases (aiden_chats::export). Production: apps/aiden-desktop/src/chat_copy_export.rs (G-copy /export and Save chat) calls write_aiden_chat_export_for_renderer + safe_export_file_name.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "dd70fa770dda213c6d2f9dcb4c6c34d4f0c847a73e1d61daa1057943d8d522c0"
+      "commit": "c99113fb02",
+      "sha256": "3c19b7eb10728663ba3bd78db2b05258233ed5cb357167bf5b0ec2f796257bd4"
     }
   },
   {
@@ -85,8 +129,8 @@
     ],
     "reason": "7/7 cases (aiden_chats::chat_image_actions). Production caller: settled assistant images in the Rust transcript (features/transcript attachments.rs caption Copy/Save) emit TranscriptEffect::Image, which apps/aiden-desktop/src/image_actions.rs runs against the chat store, the chat image store and ~/Downloads, with Image copied / Saved to Downloads + Show in Finder toasts (show_saved). Expand and the right-click menu are not drawn yet.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "0ec8b71e96c9e4d6bcbc0ca2b2fdfd4080c9f4573b63345291a1bcec4dd3247f"
+      "commit": "c99113fb02",
+      "sha256": "ac24f31771bc5f8366a9e1692acd7b3bd48a0d0ae357f524c99bca01bb02f2c3"
     }
   },
   {
@@ -100,8 +144,8 @@
       "rust/crates/aiden-github/tests/parity/chat_pull_request_store.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "a690732e9e16b9513f8b8bed72d39bfc0704fc8d1309696b82e664ce1e16afef"
+      "commit": "c99113fb02",
+      "sha256": "d78942578c3280a8da97d0f65f187770276165e40781522dcbc3bba99010607a"
     },
     "reason": "Ported 1:1 in aiden_github::store on aiden_fs::DataStore; wired into aiden-desktop DesktopGitHubState."
   },
@@ -117,9 +161,16 @@
     ],
     "reason": "Journal + contract in aiden-analytics (diagnostic_journal.rs / diagnostic_contract.rs); the desktop opens it at <userData>/logs on launch (Services::new), writes session-started, and Settings → About exports/deletes through it.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "df20c9cd20439ec10cd2e23d4e071ba1d71c5bdbdc078e55ea2b72821dc56276"
-    }
+      "commit": "c99113fb02",
+      "sha256": "fd2516df46b37f5d3013cc10142781cd9178e32864f7bd1f6c0e6a027ac1c461"
+    },
+    "excludedCases": [
+      {
+        "title": "deferPrune skips synchronous init pruning until pruneExpiredDiagnosticJournal runs",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/display-image-artifact-store.test.ts",
@@ -140,6 +191,34 @@
         "reason": "Greps Electron handlers and the chat application service for source text; the Rust app has no IPC handlers or chat application service to grep.",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "concurrent remove and same-hash stage, 512-char names, and already-persisted missing-blob deduplication work cleanly",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::parity::artifact_blobs::staged_images_live_in_blobs_and_the_older_list_keeps_its_format",
+          "aiden_chats::parity::artifact_blobs::a_lost_image_keeps_its_chat_blocked_until_the_chat_already_has_it"
+        ]
+      },
+      {
+        "title": "initialize migrates intermediate mixed v1 image index rows into v2 without quarantining",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::parity::artifact_blobs::image_rows_an_interim_app_put_in_the_older_list_move_to_the_current_one"
+        ]
+      },
+      {
+        "title": "staged image payloads live in external blobs, clean up on remove, and remain compatible with legacy inline records",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::parity::artifact_blobs::staged_images_live_in_blobs_and_the_older_list_keeps_its_format"
+        ]
       }
     ],
     "rust": [
@@ -150,8 +229,8 @@
     ],
     "reason": "Launch wiring in apps/aiden-desktop/src/startup_artifacts.rs initializes the store, checks availability and runs recover() into ChatStore::append_message; the store API (stage/remove/delete_chat/has_pending/usage_by_chat) is the same surface the generation path uses.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "386e5ac17d8a3202347e0f8bf9b6c1417e5b42ca5582c127baf36767524a0b68"
+      "commit": "c99113fb02",
+      "sha256": "3350d2bce1db87443618b039f735e17d3d29266e018a426784b5f7d402393c8b"
     }
   },
   {
@@ -166,8 +245,8 @@
     ],
     "reason": "V7-9: aiden-bot-runtime durable_jobs/service.rs. As in TS, no production host constructs it yet.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "71a3224164f44b583364d3403e701efdb3a11cd2fad137ba1b2a121166f2350b"
+      "commit": "c99113fb02",
+      "sha256": "f96620de146895c1a68e6c1e4d6d0204c90f470fd29d4b690e42aa0f00bc066a"
     }
   },
   {
@@ -182,9 +261,21 @@
     ],
     "reason": "V7-9: aiden-bot-runtime durable_jobs/store.rs over real SQLite files and processes. As in TS, no production host constructs it yet.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "b2a62aa6cd0bb3305a75cb9141066c4de161bdb9c78dcdcfc452374d81bec1ea"
-    }
+      "commit": "c99113fb02",
+      "sha256": "8d3d83276d2fadc864d0a33367d352e5ac4f7424c22e5313ab2910a6600b2885"
+    },
+    "excludedCases": [
+      {
+        "title": "SQLite connection configures the standardized WAL pragma profile",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "read-only queries avoid SQLite writes until a lease crosses expiry",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/durable-jobs/worker.test.ts",
@@ -198,9 +289,17 @@
     ],
     "reason": "V7-9: aiden-bot-runtime durable_jobs/worker.rs. As in TS, no production host constructs it yet.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "3cbd1096e3420ff5290a50d348c795eff1c4e570cf33c5a732649abf498fe641"
-    }
+      "commit": "c99113fb02",
+      "sha256": "96bee5817d1e3ed47eaac1ee832b61b2e87e966eeddce74cbcfd6fb57215eaad"
+    },
+    "excludedCases": [
+      {
+        "title": "started worker disarms timers when idle, wakes immediately on enqueue, and sleeps until lease expiry",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/empty-chat-migration.test.ts",
@@ -216,8 +315,8 @@
     ],
     "reason": "11/11 cases. Desktop launch (apps/aiden-desktop/src/startup_artifacts.rs) runs migrate_empty_workspace_chats over ChatStore list/get/remove_if with the receipt in empty-workspace-chats-migration-v1.json (0600, isSafe). Eligibility context (display-image availability, schedules.json/schedule-runs.json read as regular files) is read lazily after the snapshot; display-image pending and Pi runtime effects are checked, and chats the Electron-only stores may reference (generative-ui-artifacts.json records, subagent-runs*, pi-compaction-sessions) are preserved fail-closed.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "88aafcf732cd28121044e1120052eee2f93c9329808587da8e25cd3031ea7648"
+      "commit": "c99113fb02",
+      "sha256": "502494acdc37d66fad13d3e6402e166367c465cfc136b7f63798144b5ead518e"
     }
   },
   {
@@ -232,8 +331,8 @@
     ],
     "reason": "All 9 cases ported and passing in aiden-memory::folder_moves (FolderMemoryMoves, FileFolderMemoryMovesDeps, parse_folder_memory_moves); desktop Services opens memory-folder-moves.json and calls settle() on startup.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "ba8f573d3f3d911a4afa4549032a0647e8e1df6ae89e7df73a209fe5fd2d8a16"
+      "commit": "c99113fb02",
+      "sha256": "95491e77f9b7be25fca89ed59a9b1ecd603410a6f3c83ff24aaf3c0cb2cc5160"
     }
   },
   {
@@ -244,13 +343,43 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-chats/tests/parity/artifact_blobs.rs",
       "rust/crates/aiden-chats/tests/parity/generative_ui_artifact_store.rs"
     ],
     "reason": "All 9 cases of the file in this checkout are ported in aiden-chats::generative_ui_store; wired in aiden-desktop DesktopExtensions. The file on main at f50cd3847e (sha256 10ae637a5ffc3ed12650c211df816c046b33d172bfb643c964c8b4df0b65d901) has 20 cases. Its 6 height cases (lines 265, 295, 307, 341, 359, 386) are ported here as rust-only tests until this checkout has them. Its 5 content-addressed blob cases (399, 483, 522, 559, 633) belong to the storage package, which covers them in rust/crates/aiden-chats/tests/parity/artifact_blobs.rs, except that no test there runs deleteChat and stage at the same time (483): every change of the Rust store holds one lock.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "413085dd4cd735dbb7e21cad591a86997ea003a790309a70fae5cdf1c746a291"
-    }
+      "commit": "c99113fb02",
+      "sha256": "10ae637a5ffc3ed12650c211df816c046b33d172bfb643c964c8b4df0b65d901"
+    },
+    "excludedCases": [
+      {
+        "title": "heights go with their chat and follow a copied visual",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::parity::generative_ui_artifact_store::a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_copy"
+        ]
+      },
+      {
+        "title": "duplicateSelected and prepareSelectedCopy reject missing or tampered v2 source blobs atomically",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::parity::artifact_blobs::a_missing_or_changed_html_file_is_never_shown_copied_or_recovered"
+        ]
+      },
+      {
+        "title": "reconcilePersisted and recover refuse to commit a pending record whose external blob is missing or tampered",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::parity::artifact_blobs::a_missing_or_changed_html_file_is_never_shown_copied_or_recovered"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/memory-context.test.ts",
@@ -263,10 +392,17 @@
       "rust/crates/aiden-memory/tests/parity/memory_context.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "56892cb432bae71c9e99ce9bf4c9d66bfd8ac1e1a972c171c49431af2d3ff108"
+      "commit": "c99113fb02",
+      "sha256": "c8926cc0db7027a2163bbda0c01d88e24db640e728f9dfed0fc1c2711d5a249c"
     },
-    "reason": "turns/mod.rs index_chat_memory calls memory_metadata_for_chat + replace_chat_metadata; aiden-chat-orchestration start_turn calls ToolCatalog::tools_for_turn with the turn id and owner, and desktop turns/tools.rs builds memory_tools with memory_provenance_for_generation (model_proposal + live turn id, attended renderer only) and a live memory_enabled_for_chat check; memory_tool_approval_summary drives the approval gate; tests/e2e/memory_list.rs runs remember_fact end to end. v0.75.0 (#1246): the changed texts, the save guidance only where a chat can save, and \"an owner's rule or decision is saved and comes back always-on for later chats\"."
+    "reason": "turns/mod.rs index_chat_memory calls memory_metadata_for_chat + replace_chat_metadata; aiden-chat-orchestration start_turn calls ToolCatalog::tools_for_turn with the turn id and owner, and desktop turns/tools.rs builds memory_tools with memory_provenance_for_generation (model_proposal + live turn id, attended renderer only) and a live memory_enabled_for_chat check; memory_tool_approval_summary drives the approval gate; tests/e2e/memory_list.rs runs remember_fact end to end. v0.75.0 (#1246): the changed texts, the save guidance only where a chat can save, and \"an owner's rule or decision is saved and comes back always-on for later chats\".",
+    "excludedCases": [
+      {
+        "title": "recall_memory awaits pending background metadata sync via beforeRecall",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/memory-shared.test.ts",
@@ -279,8 +415,8 @@
       "rust/crates/aiden-memory/tests/parity/memory_shared.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "d50245d3d2d49fca433a99f0e54f1ab6c789ab0c0464888c3be22d6aa7ad9ec8"
+      "commit": "c99113fb02",
+      "sha256": "9ff838794df88b043a0cc25aeea5c3315920e916c9f7e12bac16c14b9beb9a2b"
     },
     "reason": "apps/aiden-desktop/src/app.rs opens aiden_memory::MemoryStore with userData imports and workspace scope aliases; turns/generation.rs shared_workspace_scope_id and turns/tools.rs memory_scope_for_chat use the shared canonical folder hash. shared_memory_root/legacy_cli_workspace_scope_id serve the TS CLI, which is not part of the Rust port in v0.2, and are covered by the ported cases."
   },
@@ -295,8 +431,8 @@
       "rust/crates/aiden-memory/tests/perf.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "965f423b53cbb14bf16a9dbfe39aa05753296161357efa27ce43d2933fc833d5"
+      "commit": "c99113fb02",
+      "sha256": "83bdc067cbd4953d8900708e4a93545170bc07d5500a8e60f1239a947d1fe6a0"
     },
     "reason": "turns/mod.rs index_chat_memory runs MemoryStore::replace_chat_metadata on every turn and app.rs delete_chat_entry runs delete_source_chat; the timed suite exercises the same prepared-document and stored-row caches."
   },
@@ -311,8 +447,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/memory_surface_matrix.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "503ffc734ef95c5a08a527b5bfee9e475ad945481eb457eb50b951aad4fd59d5"
+      "commit": "c99113fb02",
+      "sha256": "844f8561e4b8b7c3b9663a48321dbcc7f5cfb10af08a8f55bd77d7b147f8ba3a"
     },
     "reason": "runs the production memory tools through an aiden_agent_runtime harness gate wired to authorize_memory_proposal; context budgeting uses estimate_static_context_tokens/assert_generation_context_capacity."
   },
@@ -328,9 +464,16 @@
     ],
     "reason": "4/4 cases (PiCompactionSessionStore::fork_chat + JournalSession::import_branch + pi_journal_fork_prefix). Production: desktop Fork/Edit in fork/Duplicate (apps/aiden-desktop/src/turns/fork.rs journal = StoreForkJournal over the profile store) and Remote chat-fork-v1 on the desktop-hosted Remote and aiden-server (StoreForks::with_journal), so a forked chat keeps the source journal through the cut (frozen head included).",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "9ca0e11cb36e952fbcadd7eea3df70d2001467450ffd248b7995c6ce9c79e653"
-    }
+      "commit": "c99113fb02",
+      "sha256": "94c7ec4284583495fdb6fe38e98832c76cef2ffae12838b270d95981146fbd29"
+    },
+    "excludedCases": [
+      {
+        "title": "warm forkChat updates dirIndex and persisted dirCache in place so next open skips unrelated sessions",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/pi-session-migration.test.ts",
@@ -344,8 +487,32 @@
     ],
     "reason": "All 6 cases ported and passing in aiden-compaction::session_migration (migrate_pi_session_journal + rollback_pi_session_migration); desktop/server PiCompactionSessionStore calls migrate_pi_session_journal on legacy v3 journals.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "7aa99af488fc6889cc60b32c3c31e1ca4667f1f7af9109c7067532578cc058a1"
+      "commit": "c99113fb02",
+      "sha256": "77b198cde1506f51ad39edf6d4d43e8fcee8ac9a1afbd3bc58ef37e3dd16c09d"
+    }
+  },
+  {
+    "ts": "main/services/portable-config-fs-watch.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending",
+    "reason": "New in v0.75.0. Not compared with the Rust app by the sync with v0.75.0."
+  },
+  {
+    "ts": "main/services/post-turn-settlement-queue.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/post_turn_settlement.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "d7d94963fdaaca73ecf07e212b2636986c27154a90d37b368aee5a46ba6d7556"
     }
   },
   {
@@ -359,10 +526,29 @@
       "rust/crates/aiden-schedule/tests/parity/schedule_store.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "235681f15c2f5ba00b2902bd7de0b59d14fcc6ec65fbc47cbd7db0a941b3317a"
+      "commit": "c99113fb02",
+      "sha256": "da3e188f5ef5b0aec55850e5972a695291c836a5842a26fdf76a9cde5bf9ef6d"
     },
     "reason": "DS-sched: all 29 v0.3 cases ported. H1-webhooks (v0.5): the 2 Bot-routine cases are ported too (store.claim_routine_fire / settle_routine_fire). The custom-alias case is real: ScheduleStore takes a resolveProviderId hook (set_provider_id_resolver), list() migrates a stored provider id and persists it as a new revision, saveWithRollback resolves the input id. Reached by the desktop: schedule_runtime::install_provider_alias_resolver wires config.json providerIdAliases + migrateLegacyPiProviderId at launch."
+  },
+  {
+    "ts": "main/services/schema-upgrade-migration.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_fs::sqlite::incremental_reclamation_and_offline_auto_vacuum_conversion_work_safely",
+      "aiden_schedule::parity::shared_storage::a_bare_array_becomes_the_envelope_with_a_backup_on_the_first_change",
+      "aiden_schedule::parity::shared_storage::a_file_from_a_newer_schema_stays_as_it_is",
+      "aiden_schedule::parity::shared_storage::a_version_1_run_history_and_a_new_one_stay_at_version_1",
+      "aiden_schedule::parity::shared_storage::a_version_2_run_history_is_read_added_to_and_cleared",
+      "aiden_schedule::parity::shared_storage::chats_a_schedule_refers_to_come_from_every_store_and_an_unreadable_one_is_an_error",
+      "aiden_schedule::parity::shared_storage::the_electron_envelope_is_read_and_fields_this_app_does_not_know_are_kept"
+    ]
   },
   {
     "ts": "main/services/sqlite-reclamation.test.ts",
@@ -377,9 +563,26 @@
     ],
     "reason": "3/3 cases. Production: aiden_memory::writer::MemoryStore (the desktop Services.memory store) calls initialize_sqlite_reclamation before creating its schema in open_database, and reclaim_sqlite_pages after opening and in close().",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "51c90729d9257e1e68dd8f4885e8501b71acb6de442ae6ea2d284f7b01e617b9"
-    }
+      "commit": "c99113fb02",
+      "sha256": "1e0abea3d4fe6f8beffcbcb71ab6e346f4c9cb0b5db0acc0182985e7091f0d5b"
+    },
+    "excludedCases": [
+      {
+        "title": "configureSqliteWalConnection applies the standardized WAL pragma profile and auto_vacuum ordering",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "configureSqliteWalConnection rides out brief two-connection write contention without SQLITE_BUSY",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "configureSqliteWalConnection supports busyTimeoutMs overrides and beforeWal fail-closed checks",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/staged-artifact-startup-recovery.test.ts",
@@ -394,8 +597,8 @@
     ],
     "reason": "Desktop startup (startup_artifacts.rs) calls recover_staged_artifacts_at_startup with the display-image store and ChatStore::append_message.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "ec2869974fe82efbf5d3be6d4f0133db290535e23e0570ffceb55b27bcdb0f12"
+      "commit": "c99113fb02",
+      "sha256": "9e0b23b3d4a5bd73cc8aa73c97ddcfe609a321a77acb8da3f0a5450f6136105f"
     }
   },
   {
@@ -409,9 +612,30 @@
       "rust/crates/aiden-storage-usage/tests/parity/storage_usage_core.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "09e77312b7b4cce1f43f84f4f5a3c7f586741f4e6b235041d184f3859c6fb5a2"
-    }
+      "commit": "c99113fb02",
+      "sha256": "cfd1b2293b09ae53e02f89e2c22ef20cd072ac824ec52577daccef49d9025362"
+    },
+    "excludedCases": [
+      {
+        "title": "measurePathBytes defaults bound concurrent directory reads and file stats",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_storage_usage::parity::storage_usage_core::measuring_many_folders_visits_files_in_the_same_order_every_time"
+        ]
+      },
+      {
+        "title": "STORAGE_PROFILE_LAYOUT and storageCategoryForEntry classify schedule-runs SQLite, .last-good, .v{N}, and migrated/corrupt companions",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "STORAGE_PROFILE_LAYOUT explicitly classifies mcp-tool-catalog-cache.json under other app data",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/storage-usage.test.ts",
@@ -424,9 +648,16 @@
       "rust/crates/aiden-storage-usage/tests/parity/storage_usage.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "19a5f67172acc1048be9d795b9a2ede3d8096fefdcfd8ab7b0676cb8530c2797"
-    }
+      "commit": "c99113fb02",
+      "sha256": "e5f26361403f3a8c7bd8353d224ca6fb8fb37851cceb5c3e7007cc91ccacfa0c"
+    },
+    "excludedCases": [
+      {
+        "title": "worktreeGitStates batches scan probes while describeThreads bounds concurrent transcript reads",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/terminal-history.test.ts",
@@ -436,13 +667,36 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-terminal/src/history.rs",
       "rust/crates/aiden-terminal/tests/parity/terminal_history.rs"
     ],
     "reason": "19/19 cases. aiden_terminal::history ports sanitizeTerminalHistoryChunk, capHistory and TerminalHistoryStore (the store class carries the TS read/append/flush/clear contract its cases pin). Production: LocalPty::spawn_deferred replays read_history (sanitized, capped 5,000 lines / 200,000 chars) into each new tab with replies discarded, and each PTY reader sanitizes output (UTF-8 split reads carried) into HistoryLog at <userData>/terminal-history/<sha256>.log, which rewrites itself capped once it outgrows twice the char cap (TS caps on write). The path is on the desktop write allowlist (ProfileFile::TerminalHistory).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "c1fa2460c184e9e26d06f50fa05a5281293dee1e7e54b9f190f62c06cd0d790b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "e7b1cd98346de1ce947442ec531f83a77c4050dd34f29fd8b67c04b10c191a89"
+    },
+    "excludedCases": [
+      {
+        "title": "TerminalHistoryStore append fallback does not duplicate chunks arriving during failed append",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TerminalHistoryStore falls back to full rewrite when the log file is truncated or replaced externally",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "capHistory backward scan matches split/slice semantics across newlines and char bounds",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "sanitizeTerminalHistoryChunk slice fast-path matches character sanitization across mixed ESC and C1 runs",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/tool-output-store.test.ts",
@@ -452,15 +706,57 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-tools/tests/parity/tool_output_store.rs",
+      "rust/crates/aiden-tools/src/tool_output_context.rs",
       "rust/crates/aiden-tools/src/tool_output_store.rs",
-      "rust/crates/aiden-tools/src/tool_output_context.rs"
+      "rust/crates/aiden-tools/tests/parity/tool_output_blobs.rs",
+      "rust/crates/aiden-tools/tests/parity/tool_output_store.rs"
     ],
     "reason": "9/9 cases. Production: apps/aiden-desktop turns/tools.rs WorkspaceTools::tools attaches ToolOutputRetention (attachWorkspaceToolOutputs) to ordinary workspace chats: run_command retains oversized output through CodingToolsOptions.output_sink into Services.tool_outputs (<userData>/tool-output-spills.json, 0600) and the generation gets read_tool_output bound to the chat and a workspace/credential/MCP-config scope hash; delete_chat_entry calls delete_by_chat and launch runs prune_expired. Not yet: hourly prune timer and late-MCP adopt() (no MCP client in the desktop yet).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "aa6a55c4bec3fa13144d50a7c324df982c96a86594f7f9b9c3f6b237ce7393c8"
-    }
+      "commit": "c99113fb02",
+      "sha256": "5dc120045b2cf63e176c5aa52866c4e923cc346103ad8dd3fd5b3ad90fc83e69"
+    },
+    "excludedCases": [
+      {
+        "title": "ToolOutputStore reads legacy inline entries, sweeps orphan blobs, and rejects symlinked blob directories",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_tools::parity::tool_output_blobs::older_inline_output_stays_readable_and_in_a_form_older_apps_read",
+          "aiden_tools::parity::tool_output_blobs::a_text_left_by_a_crash_is_swept_and_a_refused_put_leaves_none",
+          "aiden_tools::parity::tool_output_blobs::a_symlinked_text_folder_is_refused"
+        ]
+      },
+      {
+        "title": "ToolOutputStore preserves skipped mixed-v1 external rows when v2 is at byte capacity",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "ToolOutputStore retains the blob when index publication throws during post-rename directory fsync",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "concurrent put() and deleteByChat()/pruneExpired() never sweep live committed blobs",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/visible-chat-projection.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"messageForRenderer strips private pi protocol and projects stored image URLs\".",
+    "coveredBy": [
+      "aiden_remote_host::parity::run_event_projection::chat_done_accepts_constant_size_delta_settlements_without_full_chat_payload"
+    ]
   },
   {
     "ts": "main/services/workflow-evidence-store.test.ts",
@@ -474,8 +770,8 @@
     ],
     "reason": "V7-9: aiden-agent-runtime workflow_evidence.rs, owned by EffectStore, which deletes and reconciles it with the chat.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "0c2d07d26d2cbbb448dec66068d5e7a4d22cb1e16b1cc458ccd03a9f3d885f54"
+      "commit": "c99113fb02",
+      "sha256": "3d79e5dd755658929d1669ff5ab636cfb3c525c73072822610ef62bec7e79551"
     }
   },
   {
@@ -489,10 +785,69 @@
       "rust/crates/aiden-memory/tests/parity/workspace_memory_facts.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "0e167f202512de5d658154df5925f663a7d55b05ef0642362cb38d0dca0fbc9f"
+      "commit": "c99113fb02",
+      "sha256": "63389ea733b844f7bc3d27994d40c47ecda76121f672d95716c13797244b75b8"
     },
     "reason": "hosts/settings.rs SettingsHost::memory_facts/delete_memory_fact use aiden_memory::WorkspaceMemoryFacts over the desktop workspace registry; Settings -> Memory lists facts for the selected workspace (Select incl. No workspace chats home) and deletes them; its Workspaces group saves workspace memoryEnabled."
+  },
+  {
+    "ts": "main/shared/command-output-redaction.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/command_output_redaction.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "CommandOutputRedactor redacts split secrets across chunk boundaries past the sliding window",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shared::parity::command_output_redaction::an_assignment_and_a_token_are_masked_across_pieces"
+        ]
+      },
+      {
+        "title": "CommandOutputRedactor preserves active secret redaction across open-line compaction boundaries",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_shared::parity::command_output_redaction::a_secret_at_the_cut_of_a_long_line_stays_masked",
+          "aiden_shared::parity::command_output_redaction::a_named_secret_at_the_cut_of_a_long_line_stays_masked"
+        ]
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "f48e4e1986f435d2322d30e205b0d4d0c6c00935d56567d5933165c33032b03e"
+    }
+  },
+  {
+    "ts": "main/shared/stderr-diagnostics.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/stderr_diagnostics.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "stderr framer survives lone-surrogate registered secrets and throwing redactors",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "5dac8ade8ada0ab1e5e82fe8866b88c33ce2c8f5402124afec5716b0f20f0881"
+    }
   },
   {
     "ts": "renderer/lib/chat-deletion-cache.test.ts",
@@ -503,8 +858,8 @@
     "status": "ported",
     "reason": "2/2 cases (aiden_chats::chat_cache::{DeletedChats, ChatCache}). Production: desktop App::forget_deleted_chat tombstones every deleted chat (window and phone deletes) through DeletedChatCache (cancels a held copy into it, clears its transcript, discards per-chat state); App::navigate and turns::fork::finish_copy refuse to reopen a tombstoned chat.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "66b7ad5b0f2888beb8d373d035c35ff342437ee78ed4f57433fa7d505e7e748f"
+      "commit": "c99113fb02",
+      "sha256": "3cab4fff4d472a1e12c1ee9a8183870490a65ff30d2c59c57c5a0297d31e8d13"
     },
     "rust": [
       "rust/crates/aiden-chats/tests/parity/chat_deletion_cache.rs"
@@ -532,8 +887,8 @@
       "rust/apps/aiden-desktop/tests/e2e/chats_that_run_chats.rs"
     ],
     "portedAgainst": {
-      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
-      "sha256": "198d7245855b3f2cab1615380bed98a46dc95fef5460f4ef8a07e992e2c1257d"
+      "commit": "c99113fb02",
+      "sha256": "ceaf2c0e52c0b9c77c916a155b0d9c98713fe8725e721a3bd2482600cf7c59cf"
     }
   }
 ]

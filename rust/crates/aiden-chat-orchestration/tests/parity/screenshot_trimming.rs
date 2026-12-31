@@ -151,6 +151,7 @@ fn all_images(messages: &[AgentMessage]) -> Vec<&str> {
         .collect()
 }
 
+/// ts: all inline images (user attachments, screenshot tools, and other tools) share one rolling budget with distinct notes
 /// rust-only: all inline images (user attachments, screenshot tools, and other tools) share one
 /// rolling budget with distinct notes (main `c4eed4f557` replaced this checkout's case). The person's
 /// picture is of a message answered before: until then main cuts it too (screenshot-trimming.ts:98-120),
@@ -193,6 +194,7 @@ fn learned(max_bytes: usize) -> ScreenshotTrimLimits {
     }
 }
 
+/// ts: learned limits with allowDropAll can drop even a single oversized image
 /// rust-only: learned limits with allowDropAll can drop even a single oversized image. Not while the
 /// person waits for an answer about it: main drops that too, so the model answers about nothing
 /// (ELECTRON-DEFECTS.md)
@@ -293,7 +295,7 @@ fn refused_pictures_leave_once_the_person_writes_again() {
     assert_eq!(cut(chat, pictures("Try again.", &[])).1, ["a", "b"], "another failure says nothing about them");
 }
 
-/// rust-only: learned byte limits keep the newest image whenever it alone fits the trigger
+/// ts: learned byte limits keep the newest image whenever it alone fits the trigger
 #[test]
 fn learned_byte_limits_keep_the_newest_image_whenever_it_alone_fits() {
     let newest = "new".repeat(MIB);

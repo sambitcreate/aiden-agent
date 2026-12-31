@@ -132,6 +132,7 @@ fn the_browser_callback_delivers_the_code_waits_for_the_outcome_and_closing_free
     again.close();
 }
 
+/// ts: concurrent sign-ins share one loopback listener, route by state, and close only after the last attempt finishes
 /// Main #1148: concurrent sign-ins share one listener, routed by `state`, until the last one ends.
 #[test]
 fn concurrent_sign_ins_share_one_listener_and_each_tab_gets_its_own_outcome() {
@@ -167,6 +168,7 @@ fn concurrent_sign_ins_share_one_listener_and_each_tab_gets_its_own_outcome() {
     drop(TcpListener::bind(("127.0.0.1", port)).expect("the port is free"));
 }
 
+/// ts: requests with a non-loopback Host header receive HTTP 403 without affecting waiting attempts
 /// Main #1148: a page whose DNS points at this machine cannot reach a sign-in.
 #[test]
 fn only_this_listener_s_own_loopback_names_reach_a_sign_in() {
@@ -192,6 +194,7 @@ fn only_this_listener_s_own_loopback_names_reach_a_sign_in() {
     assert_eq!(tab.join().unwrap().0, 200);
 }
 
+/// ts: malformed or absolute-form request targets get 400 without crashing or reaching callback
 /// Main #1148: a request target that names another server is refused before it is parsed as ours.
 #[test]
 fn malformed_and_absolute_request_targets_never_reach_the_callback() {
@@ -212,6 +215,7 @@ fn malformed_and_absolute_request_targets_never_reach_the_callback() {
     assert!(!loopback.callback_received());
 }
 
+/// ts: timing out one attempt keeps the shared listener for the remaining attempt and explains a late callback
 /// Main #1148: one sign-in timing out leaves the others listening, and its late tab learns why.
 #[test]
 fn a_timed_out_sign_in_leaves_the_others_waiting_and_explains_its_late_callback() {
@@ -243,6 +247,7 @@ fn a_timed_out_sign_in_leaves_the_others_waiting_and_explains_its_late_callback(
     assert_eq!(aiden_loopback_ports().has(port), false, "the last timeout frees the port");
 }
 
+/// ts: a replayed callback for a state that already delivered a code gets 400 without disturbing other attempts
 /// Main #1148: a delivered callback cannot be replayed, during the exchange or after it.
 #[test]
 fn a_replayed_callback_is_refused_without_disturbing_the_other_sign_in() {
@@ -267,6 +272,7 @@ fn a_replayed_callback_is_refused_without_disturbing_the_other_sign_in() {
     other.close();
 }
 
+/// ts: a sibling cancelled by another sign-in gets an accurate page when its callback arrives late
 /// Main #1148: a sibling settled by another sign-in explains itself to a tab that arrives late.
 #[test]
 fn a_late_callback_of_a_settled_sibling_reads_as_completed_elsewhere() {
@@ -287,6 +293,7 @@ fn a_late_callback_of_a_settled_sibling_reads_as_completed_elsewhere() {
     assert!(!active.callback_received());
 }
 
+/// ts: localhost callbacks work over the IPv6 loopback and the Host allowlist accepts [::1]
 /// Main #1148: a `localhost` redirect that resolves to `::1` arrives too.
 #[test]
 fn callbacks_over_the_ipv6_loopback_reach_their_sign_in() {

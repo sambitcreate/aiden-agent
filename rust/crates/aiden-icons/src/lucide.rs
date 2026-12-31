@@ -1,4 +1,4 @@
-//! The 299 Lucide glyphs the renderer imports (264 import sites). Generated; do not edit. Regenerate with `cargo xtask parity fixtures design`
+//! The 299 Lucide glyphs the renderer imports (287 import sites). Generated; do not edit. Regenerate with `cargo xtask parity fixtures design`
 //! (rust/tools/ts-fixtures/design/icons.mjs) from the installed lucide-react 0.542.0 and renderer sources.
 
 use rune::Icon;
@@ -146,6 +146,8 @@ pub static COFFEE: Icon = Icon { name: "coffee", view: 24.0, body: r#"<g fill="n
 pub static COLUMNS_3: Icon = Icon { name: "columns-3", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></g>"# };
 /// `Command`.
 pub static COMMAND: Icon = Icon { name: "command", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/></g>"# };
+/// `Compass`.
+pub static COMPASS: Icon = Icon { name: "compass", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/><circle cx="12" cy="12" r="10"/></g>"# };
 /// `Component`.
 pub static COMPONENT: Icon = Icon { name: "component", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.536 11.293a1 1 0 0 0 0 1.414l2.376 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"/><path d="M2.297 11.293a1 1 0 0 0 0 1.414l2.377 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414L6.088 8.916a1 1 0 0 0-1.414 0z"/><path d="M8.916 17.912a1 1 0 0 0 0 1.415l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.415l-2.377-2.376a1 1 0 0 0-1.414 0z"/><path d="M8.916 4.674a1 1 0 0 0 0 1.414l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"/></g>"# };
 /// `Contrast`.
@@ -260,8 +262,6 @@ pub static GRIP_VERTICAL: Icon = Icon { name: "grip-vertical", view: 24.0, body:
 pub static GROUP: Icon = Icon { name: "group", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5c0-1.1.9-2 2-2h2"/><path d="M17 3h2c1.1 0 2 .9 2 2v2"/><path d="M21 17v2c0 1.1-.9 2-2 2h-2"/><path d="M7 21H5c-1.1 0-2-.9-2-2v-2"/><rect width="7" height="5" x="7" y="7" rx="1"/><rect width="7" height="5" x="10" y="12" rx="1"/></g>"# };
 /// `Hand`.
 pub static HAND: Icon = Icon { name: "hand", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>"# };
-/// `HardDrive`.
-pub static HARD_DRIVE: Icon = Icon { name: "hard-drive", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></g>"# };
 /// `Hash`.
 pub static HASH: Icon = Icon { name: "hash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></g>"# };
 /// `Heart`.
@@ -448,6 +448,8 @@ pub static POWER: Icon = Icon { name: "power", view: 24.0, body: r#"<g fill="non
 pub static PRESENTATION: Icon = Icon { name: "presentation", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></g>"# };
 /// `Puzzle`.
 pub static PUZZLE: Icon = Icon { name: "puzzle", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></g>"# };
+/// `Quote`.
+pub static QUOTE: Icon = Icon { name: "quote", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></g>"# };
 /// `Radio`.
 pub static RADIO: Icon = Icon { name: "radio", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/></g>"# };
 /// `RadioTower`.
@@ -502,8 +504,6 @@ pub static SHIELD_QUESTION_MARK: Icon = Icon { name: "shield-question-mark", vie
 pub static SHOPPING_CART: Icon = Icon { name: "shopping-cart", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></g>"# };
 /// `Shrink`.
 pub static SHRINK: Icon = Icon { name: "shrink", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 15 6 6m-6-6v4.8m0-4.8h4.8"/><path d="M9 19.8V15m0 0H4.2M9 15l-6 6"/><path d="M15 4.2V9m0 0h4.8M15 9l6-6"/><path d="M9 4.2V9m0 0H4.2M9 9 3 3"/></g>"# };
-/// `SkipForward`.
-pub static SKIP_FORWARD: Icon = Icon { name: "skip-forward", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v16"/><path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"/></g>"# };
 /// `Slack`.
 pub static SLACK: Icon = Icon { name: "slack", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="3" height="8" x="13" y="2" rx="1.5"/><path d="M19 8.5V10h1.5A1.5 1.5 0 1 0 19 8.5"/><rect width="3" height="8" x="8" y="14" rx="1.5"/><path d="M5 15.5V14H3.5A1.5 1.5 0 1 0 5 15.5"/><rect width="8" height="3" x="14" y="13" rx="1.5"/><path d="M15.5 19H14v1.5a1.5 1.5 0 1 0 1.5-1.5"/><rect width="8" height="3" x="2" y="8" rx="1.5"/><path d="M8.5 5H10V3.5A1.5 1.5 0 1 0 8.5 5"/></g>"# };
 /// `SlidersHorizontal`.
@@ -538,8 +538,6 @@ pub static SUN: Icon = Icon { name: "sun", view: 24.0, body: r#"<g fill="none" s
 pub static TABLE_2: Icon = Icon { name: "table-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/></g>"# };
 /// `Tablet`.
 pub static TABLET: Icon = Icon { name: "tablet", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="20" x="4" y="2" rx="2" ry="2"/><line x1="12" x2="12.01" y1="18" y2="18"/></g>"# };
-/// `TabletSmartphone`.
-pub static TABLET_SMARTPHONE: Icon = Icon { name: "tablet-smartphone", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="14" x="3" y="8" rx="2"/><path d="M5 4a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2h-2.4"/><path d="M8 18h.01"/></g>"# };
 /// `Target`.
 pub static TARGET: Icon = Icon { name: "target", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></g>"# };
 /// `Terminal`.
@@ -568,8 +566,6 @@ pub static TYPE: Icon = Icon { name: "type", view: 24.0, body: r#"<g fill="none"
 pub static UNDERLINE: Icon = Icon { name: "underline", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/></g>"# };
 /// `Undo2`.
 pub static UNDO_2: Icon = Icon { name: "undo-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></g>"# };
-/// `Unlink`.
-pub static UNLINK: Icon = Icon { name: "unlink", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/><line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/></g>"# };
 /// `Unlink2`.
 pub static UNLINK_2: Icon = Icon { name: "unlink-2", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7h2a5 5 0 0 1 0 10h-2m-6 0H7A5 5 0 0 1 7 7h2"/></g>"# };
 /// `Unplug`.
@@ -592,8 +588,6 @@ pub static VOLUME_2: Icon = Icon { name: "volume-2", view: 24.0, body: r#"<g fil
 pub static VOLUME_X: Icon = Icon { name: "volume-x", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></g>"# };
 /// `Wand2`.
 pub static WAND_SPARKLES: Icon = Icon { name: "wand-sparkles", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></g>"# };
-/// `Webhook`.
-pub static WEBHOOK: Icon = Icon { name: "webhook", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></g>"# };
 /// `Wifi`.
 pub static WIFI: Icon = Icon { name: "wifi", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></g>"# };
 /// `Workflow`.
@@ -683,6 +677,7 @@ pub static ALL: &[&Icon] = &[
     &COFFEE,
     &COLUMNS_3,
     &COMMAND,
+    &COMPASS,
     &COMPONENT,
     &CONTRAST,
     &COPY,
@@ -740,7 +735,6 @@ pub static ALL: &[&Icon] = &[
     &GRIP_VERTICAL,
     &GROUP,
     &HAND,
-    &HARD_DRIVE,
     &HASH,
     &HEART,
     &HISTORY,
@@ -834,6 +828,7 @@ pub static ALL: &[&Icon] = &[
     &POWER,
     &PRESENTATION,
     &PUZZLE,
+    &QUOTE,
     &RADIO,
     &RADIO_TOWER,
     &RECTANGLE_HORIZONTAL,
@@ -861,7 +856,6 @@ pub static ALL: &[&Icon] = &[
     &SHIELD_QUESTION_MARK,
     &SHOPPING_CART,
     &SHRINK,
-    &SKIP_FORWARD,
     &SLACK,
     &SLIDERS_HORIZONTAL,
     &SMARTPHONE,
@@ -879,7 +873,6 @@ pub static ALL: &[&Icon] = &[
     &SUN,
     &TABLE_2,
     &TABLET,
-    &TABLET_SMARTPHONE,
     &TARGET,
     &TERMINAL,
     &THUMBS_DOWN,
@@ -894,7 +887,6 @@ pub static ALL: &[&Icon] = &[
     &TYPE,
     &UNDERLINE,
     &UNDO_2,
-    &UNLINK,
     &UNLINK_2,
     &UNPLUG,
     &UPLOAD,
@@ -906,7 +898,6 @@ pub static ALL: &[&Icon] = &[
     &VOLUME_2,
     &VOLUME_X,
     &WAND_SPARKLES,
-    &WEBHOOK,
     &WIFI,
     &WORKFLOW,
     &WRAP_TEXT,
@@ -990,6 +981,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Code2", &CODE_XML),
     ("Coffee", &COFFEE),
     ("Command", &COMMAND),
+    ("Compass", &COMPASS),
     ("Component", &COMPONENT),
     ("Contrast", &CONTRAST),
     ("Copy", &COPY),
@@ -1047,7 +1039,6 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("GripVertical", &GRIP_VERTICAL),
     ("Group", &GROUP),
     ("Hand", &HAND),
-    ("HardDrive", &HARD_DRIVE),
     ("Hash", &HASH),
     ("Heart", &HEART),
     ("History", &HISTORY),
@@ -1146,6 +1137,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Power", &POWER),
     ("Presentation", &PRESENTATION),
     ("Puzzle", &PUZZLE),
+    ("Quote", &QUOTE),
     ("Radio", &RADIO),
     ("RadioTower", &RADIO_TOWER),
     ("RectangleHorizontal", &RECTANGLE_HORIZONTAL),
@@ -1173,7 +1165,6 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("ShieldQuestion", &SHIELD_QUESTION_MARK),
     ("ShoppingCart", &SHOPPING_CART),
     ("Shrink", &SHRINK),
-    ("SkipForward", &SKIP_FORWARD),
     ("Slack", &SLACK),
     ("SlidersHorizontal", &SLIDERS_HORIZONTAL),
     ("Smartphone", &SMARTPHONE),
@@ -1191,7 +1182,6 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Sun", &SUN),
     ("Table2", &TABLE_2),
     ("Tablet", &TABLET),
-    ("TabletSmartphone", &TABLET_SMARTPHONE),
     ("Target", &TARGET),
     ("Terminal", &TERMINAL),
     ("TerminalSquare", &SQUARE_TERMINAL),
@@ -1207,7 +1197,6 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Type", &TYPE),
     ("Underline", &UNDERLINE),
     ("Undo2", &UNDO_2),
-    ("Unlink", &UNLINK),
     ("Unlink2", &UNLINK_2),
     ("Unplug", &UNPLUG),
     ("Upload", &UPLOAD),
@@ -1220,7 +1209,6 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Volume2", &VOLUME_2),
     ("VolumeX", &VOLUME_X),
     ("Wand2", &WAND_SPARKLES),
-    ("Webhook", &WEBHOOK),
     ("Wifi", &WIFI),
     ("Workflow", &WORKFLOW),
     ("WrapText", &WRAP_TEXT),

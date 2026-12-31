@@ -239,7 +239,7 @@ async fn a_vcc_childs_compaction_sends_no_summary_request() {
     );
 }
 
-/// rust-only: a subagent child stages media recovery after an image-count rejection
+/// ts: a subagent child stages media recovery after an image-count rejection
 /// (main c4eed4f557, #1147)
 #[tokio::test]
 async fn a_child_retries_an_image_count_refusal_with_fewer_images() {

@@ -2,6 +2,8 @@
 //!
 //! The Bot's side: what a message from an ordinary chat may do. The tool's own part is in
 //! `aiden-chat-orchestration`.
+//!
+//! port-of: main/services/bot-bridge-tool.test.ts
 
 use aiden_bot_runtime::bot_owner_request::bot_run_started_by_owner;
 use aiden_bot_runtime::bot_tool_policy::{
@@ -19,6 +21,7 @@ fn bridge() -> String {
 }
 
 // port: "aiden_bots enforces explicit approval, privilege guard, non-owner bridge prefix, and notice-gated full access"
+/// ts: aiden_bots enforces explicit approval, privilege guard, non-owner bridge prefix, and notice-gated full access
 #[test]
 fn a_chat_bridged_message_runs_unattended_and_never_as_the_owner() {
     let bridge = bridge();

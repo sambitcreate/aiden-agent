@@ -216,7 +216,7 @@ fn headless_memory_is_read_only_and_cancellation_commits_no_proposed_fact() {
     assert_eq!(store.list(&scope("workspace-a")).unwrap(), Vec::new());
 }
 
-/// v0.75: an owner's rule or decision is saved and comes back always-on for later chats
+/// ts: an owner's rule or decision is saved and comes back always-on for later chats
 #[test]
 fn an_owners_rule_or_decision_is_saved_and_comes_back_always_on_for_later_chats() {
     let (_root, store) = fixture();
@@ -575,7 +575,7 @@ fn extension_identity_matches_the_ts_extension() {
     assert!(extension.volatile_system_prompt.as_deref().is_some_and(|prompt| prompt.contains("[memory:fact-a]")));
 }
 
-/// rust-only: v0.75.0 "approvedMemoryFactLines excludes archived facts until recall restores them"
+/// ts: approvedMemoryFactLines excludes archived facts until recall restores them
 #[test]
 fn approved_memory_fact_lines_excludes_archived_facts_until_recall_restores_them() {
     let (root, store) = fixture();

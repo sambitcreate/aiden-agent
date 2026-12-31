@@ -501,7 +501,7 @@ pub(super) fn replace_text(h: &mut Harness<McpTestHost>, key: &str, text: &str) 
     h.paste(text);
 }
 
-/// ts: searching the directory narrows the cards
+/// ts: the directory starts with a few connectors, shows all on request, and searching narrows it
 #[test]
 fn searching_the_directory_narrows_the_cards() {
     let mut h = mount_mcp(McpTestHost::default());
@@ -546,7 +546,7 @@ fn hosted_figma_explains_why_it_cant_be_set_up_and_leads_to_figma_desktop() {
     assert_eq!(h.state().settings_ui().mcp.search.text, "");
 }
 
-/// ts: a connector card turns green only once its live connection succeeds
+/// ts: a saved connector's tile turns green only once its live connection succeeds, and it leaves the directory
 #[test]
 fn a_connector_card_turns_green_only_once_its_live_connection_succeeds() {
     let notion_preset = connector_catalog().into_iter().find(|p| p.id == "notion").unwrap();
@@ -596,7 +596,7 @@ fn reset_connections_lives_in_the_pages_overflow_menu() {
     assert_eq!(h.state().reconnect_calls, 1);
 }
 
-/// ts: configured rows name the server they act on
+/// ts: a connector's page names the server its controls act on
 #[test]
 fn configured_rows_name_the_server_they_act_on() {
     let mut h = mount_mcp(McpTestHost::default());
@@ -893,7 +893,7 @@ fn the_provider_key_picker_offers_only_opted_in_api_keys_never_sign_in_or_subscr
     assert!(has_text(&h, "No provider keys are shared with connectors"));
 }
 
-/// ts: configured rows show live status pushed from main, with tool and resource badges
+/// ts: a connector's page shows live status pushed from main, with its tools and resources
 #[test]
 fn configured_rows_show_live_status_pushed_from_main_with_tool_and_resource_badges() {
     let mut host = McpTestHost::default();
@@ -1432,7 +1432,7 @@ fn the_tools_list_shows_every_discovered_tool_and_hiding_one_saves_it_in_hidden_
     assert_eq!(h.state().saved_calls[0].0.hidden_tools, vec!["write_file", "read_file"]);
 }
 
-/// ts: a same-count rediscovery refreshes the Tools list while open and after reopening
+/// ts: a same-count rediscovery refreshes the Tools list while open and after reopening the page
 #[test]
 fn a_same_count_rediscovery_refreshes_the_tools_list_while_open_and_after_reopening() {
     let mut host = McpTestHost::default();

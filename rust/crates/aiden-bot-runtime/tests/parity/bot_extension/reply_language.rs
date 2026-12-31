@@ -47,8 +47,7 @@ impl Chat {
     }
 }
 
-/// rust-only: v0.75.0: compacting a non-English Bot chat with zero user hooks injects a one-turn
-/// reply-language reminder and clears it afterward
+/// ts: compacting a non-English Bot chat with zero user hooks injects a one-turn reply-language reminder and clears it afterward
 #[tokio::test]
 async fn the_first_run_after_a_compaction_is_reminded_of_the_language_and_no_later_one() {
     let chat = chat(3).await;
@@ -71,8 +70,7 @@ async fn the_first_run_after_a_compaction_is_reminded_of_the_language_and_no_lat
     chat.harness.close().await.unwrap();
 }
 
-/// rust-only: v0.75.0: unattended routine and peer messages before compaction never overwrite the human
-/// reply-language sample
+/// ts: unattended routine and peer messages before compaction never overwrite the human reply-language sample
 #[tokio::test]
 async fn a_routine_or_a_peer_never_becomes_the_reply_language_sample() {
     let chat = chat(6).await;

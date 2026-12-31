@@ -320,6 +320,9 @@ fn check_entry(
         if case.milestone.as_deref() == Some("n/a") && case.na_category.is_none() {
             problems.push(error(ts, "exclusion", format!("\"{}\": milestone n/a needs naCategory", case.title)));
         }
+        if case.na_category.as_deref() == Some("replaced") && case.covered_by.is_empty() {
+            problems.push(error(ts, "covered-by", format!("\"{}\": a replaced case needs coveredBy", case.title)));
+        }
         for id in &case.covered_by {
             if !resolve_test_id(ctx, id, crate_cache) {
                 problems.push(error(

@@ -88,6 +88,8 @@ pub(crate) struct Lexed {
     pub tokens: Vec<Token>,
     /// JSX opening elements in source order.
     pub jsx: Vec<JsxElement>,
+    /// Byte ranges of the comments, in source order.
+    pub comments: Vec<(usize, usize)>,
 }
 
 const PUNCTUATION: &[&str] = &[
@@ -102,11 +104,12 @@ struct Lexer<'a> {
     at: usize,
     line: usize,
     tokens: Vec<Token>,
+    comments: Vec<(usize, usize)>,
 }
 
 impl<'a> Lexer<'a> {
     fn new(source: &'a str) -> Self {
-        Self { source, bytes: source.as_bytes(), at: 0, line: 1, tokens: Vec::new() }
+        Self { source, bytes: source.as_bytes(), at: 0, line: 1, tokens: Vec::new(), comments: Vec::new() }
     }
 
     fn peek(&self, offset: usize) -> Option<u8> {
@@ -136,12 +139,15 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_line_comment(&mut self) {
+        let start = self.at;
         while self.at < self.bytes.len() && self.bytes[self.at] != b'\n' {
             self.bump();
         }
+        self.comments.push((start, self.at));
     }
 
     fn skip_block_comment(&mut self) {
+        let start = self.at;
         self.bump();
         self.bump();
         while self.at < self.bytes.len() {
@@ -152,6 +158,7 @@ impl<'a> Lexer<'a> {
             }
             self.bump();
         }
+        self.comments.push((start, self.at));
     }
 
     fn regex_allowed(&self) -> bool {
@@ -463,9 +470,10 @@ impl<'a> Lexer<'a> {
 pub(crate) fn lex(source: &str) -> Lexed {
     let mut lexer = Lexer::new(source);
     lexer.lex_code(false);
+    let comments = lexer.comments;
     let mut tokens = lexer.tokens;
     let jsx = scan_jsx(&mut tokens);
-    Lexed { tokens, jsx }
+    Lexed { tokens, jsx, comments }
 }
 
 fn is_intrinsic_tag(name: &str) -> bool {

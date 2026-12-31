@@ -53,7 +53,7 @@ fn quote_of(path: &str, text: &str) -> String {
     format!("<quoted-excerpts>\n<quote source=\"file\" path=\"{path}\">\n{text}\n</quote>\n</quoted-excerpts>")
 }
 
-/// rust-only: v0.75.0 "FilesPanel toggles read-only syntax-highlighted preview without losing editable textarea state"
+/// ts: FilesPanel toggles read-only syntax-highlighted preview without losing editable textarea state
 #[test]
 fn the_coloured_preview_shows_the_draft_and_gives_the_editor_back() {
     let mut app = opened(&[("main.h", "int a = 1;\n"), ("b.zzz", "let b = 1;\n")], "main.h");

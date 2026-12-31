@@ -10,8 +10,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chat_http.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ff4b1c8522093825be7b00d881236dd157a55d1fb850f731845108aff33cbcf8"
+      "commit": "c99113fb02",
+      "sha256": "79ec58ebf8b8c121adfecae6a6f11c660d40c68e985beca638fe2f36c3f9c1f6"
     },
     "reason": "All 3 cases ported over real HTTPS against the real chat service, stream service and chat store: HTTP Chat projections reject invalid stored fields before success headers; GET /chats/{id}/attachments/{id}/content serves a stored image by hash with an ETag (200/304); and the two-device mocked-turn loop covers attachment upload/delete/content, idempotent turn start with an attachment, allow and deny approvals, cancel, SSE replay (after= and Last-Event-ID) and one saved user message per turn. Turn admission now marks a stream running before the runner publishes (TS onTurnAccepted order), so a runner that raises an approval during start leaves the stream waiting_for_approval."
   },
@@ -36,8 +36,8 @@
       "rust/crates/aiden-remote-server/tests/parity/push/router.rs"
     ],
     "portedAgainst": {
-      "commit": "eface8d7bb",
-      "sha256": "afa77134e363a013530ca21902930ace167b05550e45028983dcb7f21df4dfdd"
+      "commit": "c99113fb02",
+      "sha256": "e0e7f4d0733fc07bd71e2a33fd334464b16d61431ebc7f5732ae578db7b1f757"
     },
     "excludedCases": [
       {
@@ -45,6 +45,26 @@
         "reason": "greps the Electron router source for matcher patterns; the Rust router dispatches the generated route table, checked by contract.rs every_openapi_operation_dispatches_under_its_generated_label",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "revision 77: GET /workspaces/:id/files/by-path enforces files:read, strict query validation, confinement, and PUT compatibility",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_server::parity::aiden_remote_files_http::a_file_linked_in_a_chat_opens_on_updated_phones"
+        ]
+      },
+      {
+        "title": "lastEventLoopStall is omitted from default GET /health but exposed in GET /health?detail=host and POST /device/capabilities",
+        "reason": "Holds the event-loop pause monitor of the Electron app's one JavaScript thread. The Rust app has no such loop and measures no pauses.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "multi-check speech and Bot routes verify credentials once per request while rechecking live revocation and grants",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ]
   },
@@ -64,8 +84,16 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_access_service/while_served.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ab61869371b3ecb6e69ebedac6ded4c26a0261b93cbb13921f9e105e40d78ba4"
-    }
+      "commit": "c99113fb02",
+      "sha256": "8217028957ca061c2071ab2144d6c8bc8f61fab7351d1a2f3bb029d2f78090f3"
+    },
+    "excludedCases": [
+      {
+        "title": "AidenRemoteWorkspaceApi aligns with router capabilities without requiring drifted subsets",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   }
 ]

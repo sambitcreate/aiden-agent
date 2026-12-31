@@ -10,6 +10,8 @@
 //! When `exclusive_prompt` is active (e.g. an open questionnaire replacing the composer),
 //! `Environment` and `Status` slots are suppressed unless marked `keep_during_exclusive_prompt`,
 //! while `Attention` slots remain visible unless marked `suppress_during_exclusive_prompt`.
+//!
+//! port-of: renderer/components/composer-banner-stack.test.tsx
 
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
@@ -592,6 +594,7 @@ mod tests {
         assert!(BannerStack::new("stack").build(&p, &t).is_none());
     }
 
+    /// ts: ComposerBannerStack orders items by fixed priority groups regardless of JSX order
     #[test]
     fn orders_slots_by_priority_group_and_preserves_in_group_order() {
         let stack = BannerStack::new("stack")
@@ -628,6 +631,7 @@ mod tests {
         assert!(!order[1].join_top && !order[1].join_bottom);
     }
 
+    /// ts: ComposerBannerStack exclusivePrompt suppresses secondary groups and restores them in order
     #[test]
     fn exclusive_prompt_suppresses_environment_and_status_unless_opted_in() {
         let stack = BannerStack::new("stack")

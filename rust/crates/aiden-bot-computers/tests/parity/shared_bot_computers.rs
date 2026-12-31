@@ -82,7 +82,7 @@ fn a_pointer_must_sit_inside_its_screen() {
     assert_eq!(parse_bot_computer_pointer(&Value::Null), None);
 }
 
-/// main: settings patch, status parser, setup summary, and migration notice cover Linux maxRunning 1–4
+/// ts: settings patch, status parser, setup summary, and migration notice cover Linux maxRunning 1–4
 #[test]
 fn settings_take_as_many_computers_as_the_mac_can_run() {
     assert_eq!(bot_computer_max_running_choices(4), [1, 2, 3, 4]);
@@ -139,7 +139,7 @@ fn setup_and_the_macos_migration_are_described_in_one_line() {
     );
 }
 
-/// main: shared/selectable computer parsers validate ids, names, targets, delete options, and VM status
+/// ts: shared/selectable computer parsers validate ids, names, targets, delete options, and VM status
 #[test]
 fn computer_ids_names_and_targets_are_checked() {
     for id in ["shared", "vm-123abc"] {

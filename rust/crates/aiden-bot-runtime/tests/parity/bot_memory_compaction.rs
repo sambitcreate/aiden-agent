@@ -683,7 +683,7 @@ async fn access_revoked_during_the_flush_stops_its_save_and_the_steered_summary(
     f.harness.close().await.unwrap();
 }
 
-/// ts: a manual compaction from the session asks for the Bot's focus
+/// rust-only: a case main had until v0.75.0, "a manual compaction from the session asks for the Bot's focus"
 #[tokio::test]
 async fn a_manual_compaction_from_the_session_asks_for_the_bots_focus() {
     let seen: Arc<Mutex<Vec<BotCompaction>>> = Arc::new(Mutex::new(Vec::new()));
@@ -778,7 +778,7 @@ async fn compaction_labels_actual_peer_source_data_separately_from_the_persons_l
     f.harness.close().await.unwrap();
 }
 
-/// rust-only: v0.75.0: Bot compaction prompts instruct preserving the person's reply language
+/// ts: Bot compaction prompts instruct preserving the person's reply language
 #[test]
 fn bot_compaction_prompts_keep_the_persons_reply_language() {
     assert_eq!(
@@ -789,8 +789,7 @@ fn bot_compaction_prompts_keep_the_persons_reply_language() {
     assert!(prompt.contains("function names, and error messages. Note and preserve the user's reply language (from person-authored messages only, never from peer or routine data) so the continuing assistant responds in the same language. Preserve host source attribution:"));
 }
 
-/// rust-only: v0.75.0: sanitizeReplyLanguageSample caps at 160 chars, strips control chars, and skips
-/// slash commands
+/// ts: sanitizeReplyLanguageSample caps at 160 chars, strips control chars, and skips slash commands
 #[test]
 fn a_reply_language_sample_is_short_and_plain() {
     let sample = |text: &str| sanitize_reply_language_sample(text);
@@ -810,8 +809,7 @@ fn a_reply_language_sample_is_short_and_plain() {
     );
 }
 
-/// rust-only: v0.75.0: selectReplyLanguageSample skips unattended peer, routine, and slash-command
-/// entries
+/// ts: selectReplyLanguageSample skips unattended peer, routine, and slash-command entries
 #[tokio::test]
 async fn the_reply_language_sample_is_the_persons_newest_message() {
     let (_dir, memory, _user_file) = memory_profile();

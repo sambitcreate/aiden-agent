@@ -681,7 +681,7 @@ impl WorkspaceClonePort for OneShotClone {
     }
 }
 
-// rust-only: main's "an already-aborted project clone does not consume the one-shot folder selection"
+/// ts: an already-aborted project clone does not consume the one-shot folder selection
 #[tokio::test]
 async fn an_already_aborted_project_clone_does_not_consume_the_one_shot_folder_selection() {
     let port = Arc::new(OneShotClone::default());

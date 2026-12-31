@@ -1,6 +1,8 @@
 //! What a Bot does to a page of its own browser, through the app's own chat, rules, cards and tools
 //! (`approvalFor` in `main/services/bot-runtime/bot-tool-sources-main.ts` and `botBrowserApproval`).
 //! The browser is the in-process fixture of `bot_browser.rs`: no window and no network.
+//!
+//! port-of: main/services/bot-runtime/bot-browser-tools.test.ts
 
 use std::sync::Arc;
 
@@ -193,6 +195,7 @@ fn block_shop(app: &AppHarness) {
     rule(app, ApprovalRuleTarget::Site { host: "shop.example".to_owned() }, ApprovalRuleDecision::Block);
 }
 
+/// ts: botBrowserApproval binds approval to the live target after probing wakes a sleeping tab
 /// rust-only: a card, and the person's rules, are about the page the tab shows now, whether the Bot went
 /// there or the page did by itself (`getApprovalTarget` in `main/services/browser/service.ts`)
 #[test]

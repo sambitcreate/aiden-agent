@@ -359,7 +359,7 @@ fn a_stale_spending_refusal_does_not_fail_a_reply_the_provider_completed() {
     );
 }
 
-/// rust-only: #1161: thinking-only reasoning streams do not count as visible output and allow opted-in early-stop take-back
+/// ts: thinking-only reasoning streams do not count as visible output and allow opted-in early-stop take-back
 #[test]
 fn a_thinking_only_reply_is_not_visible_and_lets_an_opted_in_early_stop_take_the_prompt_back() {
     let stopped = |record: &dyn Fn(&mut GenerationTimelineProjector)| {

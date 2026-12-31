@@ -190,7 +190,7 @@ fn notification_truncates_output_and_opens_chat_on_click() {
     assert_eq!(*opened.lock().unwrap(), vec!["chat-1"]);
 }
 
-/// rust-only (a main v0.75 title): notification hides body text when previewsEnabled is false
+/// ts: notification hides body text when previewsEnabled is false
 #[test]
 fn notification_hides_its_text_with_previews_off() {
     let deps = FakeDeps { previews: false, ..FakeDeps::new() };

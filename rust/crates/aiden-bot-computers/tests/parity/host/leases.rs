@@ -33,7 +33,7 @@ async fn take_turn(host: &BotComputerHostService, bot_id: &str) -> BotComputerLe
     }
 }
 
-/// main: shared VM FIFO queue serializes Bots in order, exposes live queue status, and dequeues cleanly on AbortSignal
+/// ts: shared VM FIFO queue serializes Bots in order, exposes live queue status, and dequeues cleanly on AbortSignal
 #[tokio::test]
 async fn bots_on_a_shared_computer_take_turns_in_the_order_they_asked() {
     with_host(Overrides::default(), |context| async move {
@@ -86,7 +86,7 @@ async fn bots_on_a_shared_computer_take_turns_in_the_order_they_asked() {
     .await;
 }
 
-/// main: human Take over and Give back on a shared VM block and notify every assigned Bot together
+/// ts: human Take over and Give back on a shared VM block and notify every assigned Bot together
 #[tokio::test]
 async fn taking_over_a_shared_computer_stops_every_bot_on_it_and_giving_it_back_frees_them_all() {
     with_host(Overrides::default(), |context| async move {
@@ -133,7 +133,7 @@ async fn taking_over_a_shared_computer_stops_every_bot_on_it_and_giving_it_back_
     .await;
 }
 
-/// main: active lease blocks resetComputer and unforced deleteComputer, while forced delete bumps leaseEpoch
+/// ts: active lease blocks resetComputer and unforced deleteComputer, while forced delete bumps leaseEpoch
 #[tokio::test]
 async fn a_computer_in_use_is_reset_or_deleted_only_once_the_person_confirms() {
     with_host(Overrides::default(), |context| async move {
@@ -157,7 +157,7 @@ async fn a_computer_in_use_is_reset_or_deleted_only_once_the_person_confirms() {
     .await;
 }
 
-/// main: acquireLease waits for in-flight give/assignComputer, revokes active lease on reassignment, and force reset interrupts active lease
+/// ts: acquireLease waits for in-flight give/assignComputer, revokes active lease on reassignment, and force reset interrupts active lease
 #[tokio::test]
 async fn a_turn_waits_for_give_ends_when_its_bot_moves_and_ends_on_a_confirmed_reset() {
     with_host(Overrides::default(), |context| async move {
@@ -191,7 +191,7 @@ async fn a_turn_waits_for_give_ends_when_its_bot_moves_and_ends_on_a_confirmed_r
     .await;
 }
 
-/// main: acquireLease and ensureRunning re-read assignment after async drift instead of queuing or starting the old VM
+/// ts: acquireLease and ensureRunning re-read assignment after async drift instead of queuing or starting the old VM
 #[tokio::test]
 async fn a_bot_moved_while_it_asks_gets_a_turn_and_a_start_on_its_new_computer() {
     with_host(Overrides::default(), |context| async move {

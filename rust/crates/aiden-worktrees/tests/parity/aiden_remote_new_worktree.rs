@@ -513,7 +513,7 @@ fn stacked_source(worktree: RemoteWorktreeWorkspace) -> FirstMessageWorktreeRequ
     requests(&service)[0].0.clone()
 }
 
-/// rust-only: stacking a worktree prefers managedWorktree.sourceWorkspaceId over repositoryPath matching
+/// ts: stacking a worktree prefers managedWorktree.sourceWorkspaceId over repositoryPath matching
 #[test]
 fn stacking_prefers_the_saved_source_workspace() {
     let mut linked = site_worktree();
@@ -525,7 +525,7 @@ fn stacking_prefers_the_saved_source_workspace() {
     assert_eq!(stacked_source(linked), expected);
 }
 
-/// rust-only: stacking a legacy subdirectory-rooted worktree resolves its root workspace by canonical subfolder
+/// ts: stacking a legacy subdirectory-rooted worktree resolves its root workspace by canonical subfolder
 #[test]
 fn stacking_a_legacy_subfolder_worktree_finds_its_own_workspace() {
     let mut legacy = site_worktree();

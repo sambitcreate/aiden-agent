@@ -4,6 +4,8 @@
 //! - Per-routine pre-approved read-only connector action scope (`approvedReadActions`)
 //! - Direct routine creation / enabling / updating & `modelAuthoredPrompt`
 //! - Ingress rules & AC-only keep-awake settings patch
+//!
+//! port-of: renderer/shared/bot-routine-read-scope.test.ts
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -439,6 +441,7 @@ fn ingress_and_keep_awake_settings_enforce_b20_rules() {
     assert_eq!(off_patch.keep_awake_for_bot_routines, Some(None));
 }
 
+/// ts: isSafeReadOnlyActionSlug accepts read-only slugs and rejects mutating, camelCase, and sensitive slugs
 /// rust-only: approved reads go through the editor's request, create and update, and unsafe slugs are
 /// refused (v0.74 scheduled-bot-routines.test.ts:2391)
 #[test]

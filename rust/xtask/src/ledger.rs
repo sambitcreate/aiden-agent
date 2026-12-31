@@ -37,7 +37,8 @@ pub struct ExcludedCase {
     /// `electron-source-grep` for cases that only grep Electron or TS source; `js-runtime-only`
     /// for cases that observe JS runtime machinery with no Rust counterpart; `build-tooling` for
     /// cases that assert the TS npm/CI test plan; `removed-feature` for cases that guard a
-    /// TS-removed entry point the Rust API never had (see [`CASE_NA_CATEGORIES`]).
+    /// TS-removed entry point the Rust API never had; `replaced` for cases another case's Rust
+    /// port already proves, named in `coveredBy` (see [`CASE_NA_CATEGORIES`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub na_category: Option<String>,
     /// Rust tests (`crate::path::function`) that cover what the case guarded; the checker
@@ -131,8 +132,11 @@ pub const NA_CATEGORIES: [&str; 5] = ["electron-only", "build-tooling", "replace
 /// `removed-feature` (the entry-level category, per case): the case guards that an entry point
 /// TS removed (for example a native helper's argv operation) is still rejected, and the Rust API
 /// never had a selector that could name it.
-pub const CASE_NA_CATEGORIES: [&str; 4] =
-    ["electron-source-grep", "js-runtime-only", "build-tooling", "removed-feature"];
+/// `replaced` (the entry-level category, per case): a Rust test that ports another TS case already
+/// proves the same behaviour, so it cannot carry this title too; the case must name it in
+/// `coveredBy`.
+pub const CASE_NA_CATEGORIES: [&str; 5] =
+    ["electron-source-grep", "js-runtime-only", "build-tooling", "removed-feature", "replaced"];
 /// Allowed `platforms` values.
 pub const PLATFORMS: [&str; 2] = ["macos", "linux"];
 

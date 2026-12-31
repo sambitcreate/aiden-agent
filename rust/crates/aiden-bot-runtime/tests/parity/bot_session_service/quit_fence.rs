@@ -1,7 +1,10 @@
 //! A committed quit closes the session service.
+//!
+//! port-of: main/services/bot-runtime/bot-session-lifecycle-core.test.ts
 
 use super::{Script, Setup, input, say};
 
+/// ts: committed process quit fence refuses botSessionRuntime and initializeBotSessionRuntime before shutdown runs
 /// rust-only: main's `bot-session-lifecycle-core.ts` closes with the app's quit fence, before the
 /// session runtime's own shutdown.
 #[tokio::test]

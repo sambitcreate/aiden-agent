@@ -2,9 +2,7 @@
 //! (PRs #1140, #1142, #1137) against the fixture extracted directly from
 //! `origin/main:renderer/shared/settings-section.ts`.
 //!
-//! Note: this branch's `renderer/` tree is still on the pre-merge v0.72 snapshot while Rust tracks
-//! `origin/main`'s Settings IA (`UI-08`). Comparing against the extracted JSON fixture catches any
-//! title, group, tab, anchor, or keyword drift until `origin/main` is merged.
+//! The fixture was evaluated from v0.75.0's module, which this repository carries.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on unexpected values")]
 

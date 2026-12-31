@@ -3,6 +3,8 @@
 //! Minimal Linux StatusNotifierItem tray policy shown only when Aiden Remote keeps the app alive
 //! after all non-auxiliary desktop windows are closed, so users without a macOS Dock can still
 //! reopen Aiden or quit cleanly.
+//!
+//! port-of: main/services/linux-background-tray.test.ts
 
 use aiden_core::Platform;
 
@@ -178,6 +180,7 @@ mod tests {
         }
     }
 
+    /// ts: shouldShowLinuxBackgroundTray handles auxiliary windows and blocks mid-shutdown shows
     #[test]
     fn tray_only_shows_on_linux_when_remote_keeps_app_alive_with_only_auxiliary_windows() {
         assert!(should_show_linux_background_tray(&LinuxBackgroundTrayInput {
@@ -218,6 +221,7 @@ mod tests {
         }));
     }
 
+    /// ts: Linux background tray shows once, wires Open Aiden and Quit actions, and destroys on hide/dispose
     #[test]
     fn tray_controller_is_idempotent_sets_tooltip_and_menu_and_cleans_up_on_hide() {
         let created = std::cell::Cell::new(0usize);

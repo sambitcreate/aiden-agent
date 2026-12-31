@@ -78,7 +78,7 @@ fn log_lines_lume_prints_to_stdout_before_the_json_are_skipped() {
     assert!(parse_lume_vm_info("not json").unwrap_err().contains("can't read"));
 }
 
-/// ts: errors map to the VM limit, a missing VM, a stale VM, or a stopped one
+/// ts: errors map to the VM limit, low disk, a missing VM, a stale VM, or a stopped one
 #[test]
 fn errors_map_to_the_vm_limit_a_missing_vm_a_stale_vm_or_a_stopped_one() {
     assert_eq!(classify_lume_error(&fixture("lume-error-vm-limit.txt"), Some(1)), LumeErrorKind::VmLimit);

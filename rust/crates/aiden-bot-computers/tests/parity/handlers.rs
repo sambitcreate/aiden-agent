@@ -549,7 +549,7 @@ async fn settings_outside_the_offered_choices_are_refused_before_they_reach_the_
     assert_eq!(updated, json!({"maxRunning": 1, "idleStopMinutes": 30, "defaultComputerMode": "dedicated"}));
 }
 
-/// main: first-class computer management IPC channels validate inputs and forward to host
+/// ts: first-class computer management IPC channels validate inputs and forward to host
 #[tokio::test]
 async fn computer_management_channels_validate_their_inputs_and_forward_to_the_host() {
     let setup = setup();
@@ -591,7 +591,7 @@ async fn computer_management_channels_validate_their_inputs_and_forward_to_the_h
     );
 }
 
-/// main: Linux host maxRunningLimit up to 4 is honored by updateSettings while values above it are refused
+/// ts: Linux host maxRunningLimit up to 4 is honored by updateSettings while values above it are refused
 #[tokio::test]
 async fn the_running_limit_this_mac_allows_is_honored_and_more_is_refused() {
     let setup = setup();
@@ -706,7 +706,7 @@ async fn take_over_interrupts_the_bots_action_and_give_back_returns_the_computer
     assert!(err.contains("no longer exists"), "error: {err}");
 }
 
-/// main: dismissMigrationNotice forwards to the host
+/// ts: dismissMigrationNotice forwards to the host
 #[tokio::test]
 async fn dismissing_the_migration_notice_reaches_the_host() {
     let setup = setup();

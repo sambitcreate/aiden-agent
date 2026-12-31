@@ -142,7 +142,7 @@ fn free_memory_when_idle_defaults_to_10_minutes() {
     assert!(has_text(&h, "After 10 minutes"));
 }
 
-/// rust-only: Engine performance folds preload, idle unload, and trim silence behind a live summary
+/// ts: Engine performance folds preload, idle unload, and trim silence behind a live summary
 #[test]
 fn engine_performance_folds_preload_idle_unload_and_trim_silence_behind_a_live_summary() {
     let mut h = mount(None, default_catalog(), false);
@@ -161,7 +161,7 @@ fn engine_performance_folds_preload_idle_unload_and_trim_silence_behind_a_live_s
     }
 }
 
-/// rust-only: Engine performance rows expose accessible InfoHint triggers
+/// ts: Engine performance rows expose accessible InfoHint triggers
 #[test]
 fn engine_performance_rows_expose_accessible_info_hint_triggers() {
     let mut h = mount(None, default_catalog(), false);

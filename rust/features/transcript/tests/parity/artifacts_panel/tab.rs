@@ -130,8 +130,7 @@ fn page_made_in_this_chat_opens_beside_it_and_tab_goes_away_with_last_page() {
     assert_ne!(host.ctrl.active_tab, "artifacts");
 }
 
-/// main: renderer/components/artifacts-panel.test.tsx (v0.75.0) "closed Artifacts tab triggers 0
-/// list IPC calls on mount and workspace switch, then 1 call when opened"
+/// ts: closed Artifacts tab triggers 0 list IPC calls on mount and workspace switch, then 1 call when opened
 #[test]
 fn a_closed_tab_reads_no_list_and_opening_it_reads_one() {
     let mut host = TabHost::default()
@@ -150,8 +149,7 @@ fn a_closed_tab_reads_no_list_and_opening_it_reads_one() {
     assert_eq!(host.calls, ["ws-2"]);
 }
 
-/// main: renderer/components/artifacts-panel.test.tsx (v0.75.0) "revealing an artifact while the tab
-/// is closed opens it and fetches the list once"
+/// ts: revealing an artifact while the tab is closed opens it and fetches the list once
 #[test]
 fn revealing_a_page_while_the_tab_is_closed_opens_it_and_reads_the_list_once() {
     let mut host = TabHost::in_workspace("ws-1").with("ws-1", Ok(vec![page("art1", "Open PRs")]));
@@ -165,8 +163,7 @@ fn revealing_a_page_while_the_tab_is_closed_opens_it_and_reads_the_list_once() {
     assert_eq!(host.calls, ["ws-1"]);
 }
 
-/// main: renderer/components/artifacts-panel.test.tsx (v0.75.0) "switching from a workspace with an
-/// open Artifacts tab to an empty workspace closes the tab"
+/// ts: switching from a workspace with an open Artifacts tab to an empty workspace closes the tab
 #[test]
 fn switching_to_an_empty_workspace_closes_the_tab() {
     let mut host = TabHost::in_workspace("ws-1").with("ws-1", Ok(vec![page("art1", "Open PRs")]));
@@ -178,8 +175,7 @@ fn switching_to_an_empty_workspace_closes_the_tab() {
     assert_eq!(host.calls, ["ws-1", "ws-2"]);
 }
 
-/// main: renderer/components/artifacts-panel.test.tsx (v0.75.0) "reopening Artifacts after the last
-/// page was removed while closed stays open on the empty state"
+/// ts: reopening Artifacts after the last page was removed while closed stays open on the empty state
 #[test]
 fn reopening_after_the_last_page_was_removed_while_closed_stays_on_the_empty_state() {
     let mut host = TabHost::in_workspace("ws-1").with("ws-1", Ok(vec![page("art1", "Open PRs")]));

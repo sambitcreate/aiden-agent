@@ -1,5 +1,7 @@
 //! What a failed provider call costs and tells the person (origin/main #1127), plus the issue
 //! doubles the cost-recovery tests share.
+//!
+//! port-of: main/services/bot-runtime/bot-execution.test.ts
 
 use super::*;
 
@@ -89,8 +91,7 @@ async fn failing_turn(error: &str) -> Turn {
     Turn { _dir: dir, session, spending, document, issues, reported }
 }
 
-/// main: fresh 401 invalid-key rejection settles at $0 and surfaces the real error instead of
-/// locking in unknown cost
+/// ts: fresh 401 invalid-key rejection settles at $0 and surfaces the real error instead of locking in unknown cost
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_401_rejection_settles_at_zero_and_surfaces_the_real_error() {
     let error = r#"401: {"message":"Authentication Fails, Your api key: ****d974 is invalid (request_id: 4616a3e2)","type":"authentication_error","param":null,"code":"invalid_request_error"}"#;
@@ -129,8 +130,7 @@ async fn a_fresh_401_rejection_settles_at_zero_and_surfaces_the_real_error() {
     turn.session.shutdown().await;
 }
 
-/// main: ambiguous 500 provider error still blocks on unknown cost while surfacing the formatted
-/// provider error
+/// ts: ambiguous 500 provider error still blocks on unknown cost while surfacing the formatted provider error
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ambiguous_500_still_blocks_on_unknown_cost_while_surfacing_the_provider_error() {
     let turn =

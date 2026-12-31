@@ -1,8 +1,7 @@
 //! port-of: main/services/scheduled-bot-routines.test.ts
 //!
 //! A routine runs in its own conversation and reports to the person's (#1204,
-//! main/services/scheduled-bot-routines.ts of v0.75.0). Titles the TypeScript in this tree does not have yet
-//! carry `rust-only`.
+//! main/services/scheduled-bot-routines.ts of v0.75.0).
 
 use pretty_assertions::assert_eq;
 
@@ -22,7 +21,7 @@ fn reports(h: &Harness) -> Vec<(String, BotRoutineReport)> {
     h.session.st.lock().unwrap().reports.clone()
 }
 
-/// rust-only: v0.75.0 "non-silent routine appends a bounded routine_report notice and delivers, while [SILENT] appends nothing"
+/// ts: non-silent routine appends a bounded routine_report notice and delivers, while [SILENT] appends nothing
 #[test]
 fn a_run_with_something_to_say_reports_to_the_chat_before_it_is_delivered() {
     let h = Harness::new(None, false, false);

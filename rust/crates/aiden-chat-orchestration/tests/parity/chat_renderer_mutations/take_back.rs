@@ -1,8 +1,9 @@
-//! Cases of `main/services/pi-cache-warming.test.ts` that main added in #1161; the TypeScript in this tree does not have
-//! them yet, so they carry `rust-only` with main's title until it lands.
+//! Cases of `main/services/pi-cache-warming.test.ts` that main added in #1161.
 //!
 //! Which Stop gives an unanswered prompt back, over real turns: the TS case reads the host's
 //! `takeBackOnEmpty` flag, this one reads the terminal event the flag decides.
+//!
+//! port-of: main/services/pi-cache-warming.test.ts
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -175,7 +176,7 @@ impl Rig {
     }
 }
 
-/// rust-only: #1161: host cancel honors takeBackOnEmpty only for live non-remote renderer user_stop
+/// ts: host cancel honors takeBackOnEmpty only for live non-remote renderer user_stop
 #[tokio::test]
 async fn only_the_owning_windows_opted_in_stop_gives_the_prompt_back() {
     use CancelOrigin::{Lifecycle, UserStop, UserStopTakeBack};

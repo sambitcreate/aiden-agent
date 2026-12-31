@@ -41,7 +41,7 @@ fn overridden(provider: CatalogProvider, model: &str, overrides: aiden_json::Val
     )
 }
 
-/// rust-only: v0.75.0 "parseModelCatalog validates limit.input and cost.tiers fields"
+/// ts: parseModelCatalog validates limit.input and cost.tiers fields
 #[test]
 fn the_list_is_checked_for_input_limits_and_price_steps() {
     let valid = catalog(
@@ -65,7 +65,7 @@ fn the_list_is_checked_for_input_limits_and_price_steps() {
     }
 }
 
-/// rust-only: v0.75.0 "resolveRuntimeLimits uses min(limit.input, limit.context) for 400k models with 272k input"
+/// ts: resolveRuntimeLimits uses min(limit.input, limit.context) for 400k models with 272k input
 #[test]
 fn the_input_limit_counts_where_it_is_below_the_context() {
     let shipped = shipped_catalog();
@@ -94,7 +94,7 @@ fn the_input_limit_counts_where_it_is_below_the_context() {
     }
 }
 
-/// rust-only: v0.75.0 "resolveProviderRuntimeLimits applies Claude, OpenAI/Codex, and GPT tier working caps"
+/// ts: resolveProviderRuntimeLimits applies Claude, OpenAI/Codex, and GPT tier working caps
 #[test]
 fn a_chat_uses_less_than_the_whole_context_of_claude_and_gpt_models() {
     let shipped = shipped_catalog();
@@ -123,7 +123,7 @@ fn a_chat_uses_less_than_the_whole_context_of_claude_and_gpt_models() {
     }
 }
 
-/// rust-only: v0.75.0 "resolveProviderRuntimeLimits honors overrides, excludes local/custom providers, never increases windows, and clamps maxTokens"
+/// ts: resolveProviderRuntimeLimits honors overrides, excludes local/custom providers, never increases windows, and clamps maxTokens
 #[test]
 fn a_persons_own_length_and_local_and_custom_providers_are_never_lowered() {
     let c = catalog(

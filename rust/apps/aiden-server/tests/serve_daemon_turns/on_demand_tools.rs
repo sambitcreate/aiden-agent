@@ -68,7 +68,7 @@ fn system_prompt(request: &Value) -> String {
     messages(request, "system").remove(0)
 }
 
-/// v0.75: daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads
+/// ts: daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_chats_send_a_lean_prompt_and_load_optional_tools_when_asked() {
     let f = with_access(WorkspaceAccess::Full).await;

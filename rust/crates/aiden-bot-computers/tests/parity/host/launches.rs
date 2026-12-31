@@ -388,7 +388,7 @@ async fn quitting_while_lumes_run_is_launching_a_computer_that_is_still_coming_u
     .await;
 }
 
-/// main: Lume's low-disk refusal during start or base create becomes a clear message and releases the slot
+/// ts: Lume's low-disk refusal during start or base create becomes a clear message and releases the slot
 #[tokio::test]
 async fn too_little_disk_space_for_lume_says_so_and_frees_the_place() {
     with_host(Overrides::default(), |context| async move {

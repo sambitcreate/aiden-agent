@@ -1,4 +1,6 @@
 //! rust-only: the cases of `main/shared/command-output-redaction.test.ts` as of main #1157.
+//!
+//! port-of: main/shared/command-output-redaction.test.ts
 
 use aiden_core::{Clock as _, SystemClock};
 use aiden_shared::command_output::{CommandOutputRedactor, MAX_OPEN_LINE_CHARS, REDACTED, redact_command_output_line};
@@ -14,7 +16,7 @@ fn run_stream(chunks: &[&str]) -> String {
     out + redactor.open_line()
 }
 
-// rust-only: main's "redactCommandOutputLine redacts env vars, dotenv secrets, headers, bare tokens, and URL credentials"
+/// ts: redactCommandOutputLine redacts env vars, dotenv secrets, headers, bare tokens, and URL credentials
 #[test]
 fn a_line_loses_env_vars_dotenv_secrets_headers_bare_tokens_and_url_credentials() {
     let lines = [
@@ -48,7 +50,7 @@ fn a_line_loses_env_vars_dotenv_secrets_headers_bare_tokens_and_url_credentials(
     assert_eq!(redact_command_output_line(&redacted), redacted);
 }
 
-// rust-only: main's "redactCommandOutputLine preserves ordinary non-secret command output"
+/// ts: redactCommandOutputLine preserves ordinary non-secret command output
 #[test]
 fn an_ordinary_line_is_unchanged() {
     for line in [
@@ -62,7 +64,7 @@ fn an_ordinary_line_is_unchanged() {
     }
 }
 
-// rust-only: main's "CommandOutputRedactor redacts multiline PEM blocks even when split across arbitrary chunks or unclosed"
+/// ts: CommandOutputRedactor redacts multiline PEM blocks even when split across arbitrary chunks or unclosed
 #[test]
 fn a_private_key_is_masked_in_any_pieces_and_without_its_end() {
     let split = run_stream(&[
@@ -91,7 +93,7 @@ fn a_private_key_is_masked_in_any_pieces_and_without_its_end() {
     assert_eq!(unclosed, "cat ~/.ssh/id_rsa | head -n 4\n[REDACTED PRIVATE KEY]\n");
 }
 
-// rust-only: main's "CommandOutputRedactor redacts env assignments and bare tokens split across chunk boundaries"
+/// ts: CommandOutputRedactor redacts env assignments and bare tokens split across chunk boundaries
 #[test]
 fn an_assignment_and_a_token_are_masked_across_pieces() {
     assert_eq!(run_stream(&["GITHUB_TOKEN=", "super_secret_value_123\n", "ok\n"]), "GITHUB_TOKEN=[REDACTED]\nok\n");
@@ -145,6 +147,7 @@ fn a_registered_secret_is_masked_whole_in_any_place() {
 }
 
 // rust-only: main hides every later line of the output, because a key file has no empty line.
+/// ts: CommandOutputRedactor treats standalone CR outside key blocks as line boundaries and preserves CRLF inside PEM and PuTTY blocks
 #[test]
 fn a_putty_key_ends_with_its_file() {
     let key = "PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAAAAq7Zp0xW3\nPrivate-MAC: 00ff\n";
@@ -311,6 +314,7 @@ fn a_long_value_stays_masked_behind_the_cut() {
 
 // rust-only: main's pattern is linear for this text; the first Rust version read the rest of the
 // line again for every name on it.
+/// ts: CommandOutputRedactor scales linearly on 60 KB carriage-return and single-line streams
 #[test]
 fn a_long_line_is_redacted_in_linear_time() {
     let clock = SystemClock::new();

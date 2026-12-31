@@ -51,7 +51,7 @@ fn named_file(request: &Value) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// v0.75: daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit
+/// ts: daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn long_output_is_saved_only_with_full_access_eight_files_at_most_and_none_after_the_turn() {
     let full = Fixture::new(WorkspaceAccess::Full).await;

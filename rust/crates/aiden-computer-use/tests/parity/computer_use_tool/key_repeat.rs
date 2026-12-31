@@ -1,7 +1,6 @@
 //! port-of: main/services/computer-use/computer-use-tool.test.ts
 //!
-//! rust-only: cases that main #1245 added to `main/services/computer-use/computer-use-tool.test.ts`; the
-//! TypeScript in this tree does not have them yet.
+//! Cases that main #1245 added to `main/services/computer-use/computer-use-tool.test.ts`.
 //!
 //! One approval for a repeated key press: it sends exactly the approved presses and stops at the
 //! first sign of trouble.
@@ -15,7 +14,7 @@ fn press_key(effect: &str) -> Value {
     )
 }
 
-/// rust-only: #1245: key repeat executes multiple presses with one capture_after and preserves vision mode and max_image_dimension
+/// ts: key repeat executes multiple presses with one capture_after and preserves vision mode and max_image_dimension
 #[tokio::test]
 async fn key_repeat_sends_every_press_with_one_capture_after_in_the_last_screenshots_mode() {
     let h = harness(true, 0);
@@ -45,7 +44,7 @@ async fn key_repeat_sends_every_press_with_one_capture_after_in_the_last_screens
     h.controller.close().await;
 }
 
-/// rust-only: #1245: key repeat stops early on suspected_noop/partial, reports completed & stopped_early, and handles hotkey repeat
+/// ts: key repeat stops early on suspected_noop/partial, reports completed & stopped_early, and handles hotkey repeat
 #[tokio::test]
 async fn key_repeat_stops_early_and_reports_it_and_a_hotkey_repeats_too() {
     for effect in ["suspected_noop", "partial"] {
@@ -90,7 +89,7 @@ async fn key_repeat_stops_early_and_reports_it_and_a_hotkey_repeats_too() {
     h.controller.close().await;
 }
 
-/// rust-only: #1245: key repeat partial failure invalidates snapshot, updates focus facts, and throws execution_unknown
+/// ts: key repeat partial failure invalidates snapshot, updates focus facts, and throws execution_unknown
 #[tokio::test]
 async fn a_failure_after_a_press_reports_an_unknown_execution_and_drops_the_capture() {
     let h = harness(true, 0);

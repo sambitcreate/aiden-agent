@@ -89,9 +89,9 @@ fn redact_url_credentials_masks_userinfo_and_secret_query_values_only() {
     assert_eq!(redact_url_credentials("https://host/path?monkey=1"), "https://host/path?monkey=1");
 }
 
-// The rest port tests that main added in #1149, after this branch's TypeScript.
+// The rest port tests that main added in #1149.
 
-// rust-only: main's "runtime secret registry redacts raw, JSON-escaped, and URI-encoded opaque secrets and replaces stale groups"
+/// ts: runtime secret registry redacts raw, JSON-escaped, and URI-encoded opaque secrets and replaces stale groups
 #[test]
 fn the_registry_redacts_every_encoded_form_and_replaces_stale_groups() {
     let group = "test:redaction-registry-lifecycle";
@@ -123,7 +123,7 @@ fn a_shorter_secret_never_breaks_up_the_encoded_form_of_a_longer_one() {
     clear_secret_group(group);
 }
 
-// rust-only: main's "runtime secret registry ignores short values and common config literals"
+/// ts: runtime secret registry ignores short values and common config literals
 #[test]
 fn the_registry_ignores_short_values_and_common_config_literals() {
     let group = "test:redaction-ignored-literals";
@@ -136,7 +136,7 @@ fn the_registry_ignores_short_values_and_common_config_literals() {
     clear_secret_group(group);
 }
 
-// rust-only: main's "runtime secret registry covers base64/base64url forms and rejects common words"
+/// ts: runtime secret registry covers base64/base64url forms and rejects common words
 #[test]
 fn the_registry_covers_base64_forms_and_rejects_common_words() {
     let group = "test:redaction-forms";
@@ -151,7 +151,7 @@ fn the_registry_covers_base64_forms_and_rejects_common_words() {
     clear_secret_group(group);
 }
 
-// rust-only: main's "unquoted keyed values keep ampersands unless a new query parameter starts"
+/// ts: unquoted keyed values keep ampersands unless a new query parameter starts
 #[test]
 fn unquoted_keyed_values_keep_ampersands_unless_a_new_query_parameter_starts() {
     assert_eq!(redact_credential_tokens("password=p@ss&word", MARK), "password=[x]");
@@ -161,7 +161,7 @@ fn unquoted_keyed_values_keep_ampersands_unless_a_new_query_parameter_starts() {
     );
 }
 
-// rust-only: main's "unterminated PEM blocks are redacted through the last line"
+/// ts: unterminated PEM blocks are redacted through the last line
 #[test]
 fn unterminated_pem_blocks_are_redacted_through_the_last_line() {
     let output = redact_credential_tokens("error:\n-----BEGIN PRIVATE KEY-----\nMIIEprivatekeybody\n", MARK);

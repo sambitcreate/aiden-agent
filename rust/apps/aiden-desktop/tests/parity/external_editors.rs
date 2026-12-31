@@ -410,7 +410,7 @@ fn linux_excludes_cursor_until_its_launcher_has_a_reliable_editor_surface_contra
     assert_eq!(error, "Opening Cursor from Aiden is not supported on Linux.");
 }
 
-/// rust-only (a main v0.74 title): Linux discovers antigravity and t3-code executables while preserving order
+/// ts: Linux discovers antigravity and t3-code executables while preserving order
 #[test]
 fn linux_discovers_antigravity_and_t3_code_executables_while_preserving_order() {
     let root = TempRoot::new();
@@ -422,7 +422,7 @@ fn linux_discovers_antigravity_and_t3_code_executables_while_preserving_order() 
     assert_eq!(editors[1].launch, EditorLaunch::Executable { executable_path: root.path().join("t3-code") });
 }
 
-/// rust-only (a main v0.74 title): Linux terminal argv builders avoid shell interpolation for every supported terminal
+/// ts: Linux terminal argv builders avoid shell interpolation for every supported terminal
 #[test]
 fn linux_terminal_argv_builders_avoid_shell_interpolation_for_every_supported_terminal() {
     let folder = "/tmp/ws ; $(touch pwn) 'quoted' --flag";
@@ -443,7 +443,7 @@ fn linux_terminal_argv_builders_avoid_shell_interpolation_for_every_supported_te
     }
 }
 
-/// rust-only (a main v0.74 title): Linux discovers terminals and terminal-backed TUIs, preferring xdg-terminal-exec
+/// ts: Linux discovers terminals and terminal-backed TUIs, preferring xdg-terminal-exec
 #[test]
 fn linux_discovers_terminals_and_terminal_programs_preferring_xdg_terminal_exec() {
     let root = TempRoot::new();
@@ -478,7 +478,7 @@ fn linux_discovers_terminals_and_terminal_programs_preferring_xdg_terminal_exec(
     );
 }
 
-/// rust-only (a main v0.74 title): Linux launches terminal and terminal-tui targets with exact literal argv and cwd
+/// ts: Linux launches terminal and terminal-tui targets with exact literal argv and cwd
 #[test]
 fn linux_launches_terminals_and_terminal_programs_with_exact_literal_argv_and_cwd() {
     let root = TempRoot::new();

@@ -143,6 +143,7 @@ fn a_routine_turn_projects_its_label_and_a_silent_answer_hides_its_turn() {
     assert!(matches!(&loud[0], BotTranscriptEntry::Routine { label, .. } if label == "Hourly"));
 }
 
+/// ts: quiet-capable turns fold marker-shaped silent lookalikes while direct user turns keep them visible
 /// rust-only: v0.75.0 "projectBotTranscript hides marker-shaped lookalikes in routine and automated turns but keeps exact matching for direct chat turns"
 #[test]
 fn marker_shaped_lookalikes_hide_routine_and_automated_turns_but_not_the_persons() {
@@ -197,7 +198,7 @@ fn marker_shaped_lookalikes_hide_routine_and_automated_turns_but_not_the_persons
     );
 }
 
-/// rust-only: v0.75.0 "livePartialText holds marker-opener silent prefixes and releases diverging or non-marker partials"
+/// ts: livePartialText holds marker-opener silent prefixes and releases diverging or non-marker partials
 #[test]
 fn live_partial_text_holds_what_may_become_silent_and_shows_the_rest() {
     let partial = |text: &str| {

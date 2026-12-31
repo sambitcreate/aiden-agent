@@ -81,8 +81,7 @@ fn discarding_a_chat_drops_its_pending_draft_so_a_later_timer_cannot_resurrect_i
     assert_eq!(drafts.load("chat-discard").text, "");
 }
 
-/// rust-only (main f50cd3847e, composer-draft-store.test.ts:206): sustained typing delays trailing debounce until pause
-/// or max-wait cap
+/// ts: sustained typing delays trailing debounce until pause or max-wait cap
 #[test]
 fn sustained_typing_delays_trailing_debounce_until_pause_or_max_wait_cap() {
     let mut drafts = store();
@@ -97,8 +96,7 @@ fn sustained_typing_delays_trailing_debounce_until_pause_or_max_wait_cap() {
     assert_eq!(stored_text(&drafts, "chat-debounce").as_deref(), Some("ab"));
 }
 
-/// rust-only (main f50cd3847e, composer-draft-store.test.ts:226): sustained typing flushes at
-/// COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers
+/// ts: sustained typing flushes at COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers
 #[test]
 fn sustained_typing_flushes_at_composer_draft_write_max_wait_ms_and_flush_discard_cancel_timers() {
     let mut drafts = store();
@@ -222,7 +220,7 @@ fn grabbed_elements_and_thumbnails_stay_in_memory_per_chat_and_never_write_to_lo
     drafts.discard("chat-closed");
 }
 
-/// rust-only: v0.75.0: review comment drafts stay in memory per chat, clear on discard, and restore on failed send
+/// ts: review comment drafts stay in memory per chat, clear on discard, and restore on failed send
 #[test]
 fn review_comment_drafts_stay_in_memory_per_chat_clear_on_discard_and_restore_on_failed_send() {
     use aiden_composer_core::review_comments::ReviewComment;

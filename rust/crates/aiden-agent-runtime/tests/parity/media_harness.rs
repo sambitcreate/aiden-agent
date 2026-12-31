@@ -1,5 +1,7 @@
 //! rust-only: the media-recovery cases of `main/services/pi-agent-runtime-harness.test.ts` as of
-//! main `c4eed4f557` (#1147); this checkout's TypeScript does not have them yet.
+//! main `c4eed4f557` (#1147).
+//!
+//! port-of: main/services/pi-agent-runtime-harness.test.ts
 
 use std::sync::Arc;
 
@@ -118,8 +120,7 @@ fn send(message: AgentMessage) -> RunInput {
     RunInput::AppendAndRun { message, following: Vec::new() }
 }
 
-/// rust-only: managed runtime recovers from provider image-count rejection via staged media
-/// trimming without full compaction
+/// ts: managed runtime recovers from provider image-count rejection via staged media trimming without full compaction
 #[tokio::test(start_paused = true)]
 async fn an_image_count_refusal_is_retried_with_fewer_images() {
     let m = vision_harness(
@@ -145,8 +146,7 @@ async fn an_image_count_refusal_is_retried_with_fewer_images() {
     assert!(stored.iter().all(|message| message.role() != "compactionSummary"), "nothing was summarized");
 }
 
-/// rust-only: managed runtime falls back cleanly to provider_failed when image-count rejection
-/// repeats beyond media retry cap
+/// ts: managed runtime falls back cleanly to provider_failed when image-count rejection repeats beyond media retry cap
 #[tokio::test(start_paused = true)]
 async fn repeated_refusals_end_the_run_after_the_cuts_run_out() {
     let refusals = vec![error_reply("", "Too many images"); 4];
@@ -185,7 +185,7 @@ async fn a_picture_that_went_through_makes_room_for_a_tool_image() {
     assert_eq!(sent_images(&m), [1, 2, 1]);
 }
 
-/// rust-only: successful stop continuations do not consume the provider retry budget
+/// ts: successful stop continuations do not consume the provider retry budget
 #[tokio::test(start_paused = true)]
 async fn earlier_drafts_do_not_use_up_provider_retries() {
     let drafts = (1..=8).map(|index| text_reply(&format!("Draft {index}.")));

@@ -1,5 +1,7 @@
 //! Whether another program still has the file a save replaced open (`recoveryUse`,
 //! `main/services/workspace-files.ts`): only then its recovery copy has to stay.
+//!
+//! port-of: main/services/workspace-files-recovery-linux.test.ts
 
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
@@ -199,7 +201,7 @@ mod tests {
         helper
     }
 
-    /// rust-only: v0.75.0: native --check-open probe detects clear files, open descriptors, and fails closed on symlinks
+    /// ts: native --check-open probe detects clear files, open descriptors, and fails closed on symlinks
     ///
     /// In this `/proc` one of the user's own processes shows nothing: only the helper can answer.
     #[test]
@@ -230,7 +232,7 @@ mod tests {
         fs::set_permissions(&hidden, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    /// rust-only: v0.75.0: recoveryUse falls back to linuxRecoveryUse on missing helper or exit code 12, and fails closed on exit code 11
+    /// ts: recoveryUse falls back to linuxRecoveryUse on missing helper or exit code 12, and fails closed on exit code 11
     #[test]
     fn a_helper_that_cannot_tell_leaves_the_answer_to_the_scan() {
         let (temp, proc_root, file) = made_up_proc();

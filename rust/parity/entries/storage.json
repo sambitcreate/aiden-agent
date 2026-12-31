@@ -65,8 +65,8 @@
       "rust/crates/aiden-chats/tests/parity/chat_image_storage.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "b3f43bec424f73ed659e36939e393fc6c06cbe0f4e69d2f69311b7c1827a051c"
+      "commit": "c99113fb02",
+      "sha256": "8c0342c6fadb530353af4c70d7d70aba168dc52fdd89cbeb1dc781e2f6b62e16"
     },
     "reason": "Content-addressed put/read, the grace-window sweep (live protection, check-and-register under the put lock, missing files tolerated) with markers (0600) and retry backoff, copy sharing, export inlining, renderer image links and the attachment handler are ported. Desktop (app.rs) and aiden-server (host.rs) set imageSweepDelayMs to 2 minutes and schedule one sweep after startup, as main/services/chat-store.ts and main/index.ts do."
   },
@@ -93,14 +93,66 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_store_first_grab.rs",
       "rust/crates/aiden-chats/tests/parity/chat_store_core.rs",
-      "rust/crates/aiden-chat-orchestration/tests/parity/chat_store_first_grab.rs"
+      "rust/crates/aiden-chats/tests/parity/take_back.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "9a3cc6eeb3fbb5a4f7400e409dfc8a25b875e03a78b3dcb7fe9bd9b9367dc382"
+      "commit": "c99113fb02",
+      "sha256": "c4198e0a3c75135c471f80346cd79c3dacb1f88e55a1d86c7dd9915d443b2695"
     },
-    "reason": "Create, append, rename, title, model, transaction recovery, remove, move-to-workspace, Computer Use access, design mode, Bot model authority, provider migration/custom aliases, feature-owned listing and append rules, stored message fields, summary observers, per-chat FIFO write lanes (the store lock is released around payload writes) and readChat's known-field message rebuild are ported and reached by the desktop app (app.rs Services.chats) and aiden-server (host.rs). grabbedElements cases are v0.4 (in-app browser)."
+    "reason": "Create, append, rename, title, model, transaction recovery, remove, move-to-workspace, Computer Use access, design mode, Bot model authority, provider migration/custom aliases, feature-owned listing and append rules, stored message fields, summary observers, per-chat FIFO write lanes (the store lock is released around payload writes) and readChat's known-field message rebuild are ported and reached by the desktop app (app.rs Services.chats) and aiden-server (host.rs). grabbedElements cases are v0.4 (in-app browser).",
+    "excludedCases": [
+      {
+        "title": "coalesced index.json writes batch rapid appendMessage calls, retain pending markers until flush, and recover on crash",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chats::settlement::chat_store_coalesces_index_writes_keeps_transaction_markers_until_flush_and_recovers_after_crash"
+        ]
+      },
+      {
+        "title": "chat cache returns defensive copies, invalidates on external change, and bounds to 32 chats",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "chat removal observers fire for deletes and stop after unsubscribing",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "chatCache enforces configured byte budget across 10 long chats and readWithImageReferencesReadOnly avoids cloning cached chats",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "estimateChatBytes accounts for pi payloads and chatCache retains a single hot oversized chat until evicted",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "every committed chat write rotates summaryRevision and keeps the index token in sync",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "listSummaryMetadata returns defensive copies across cached reads and refreshes on index write",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "readChatWindowForRenderer and searchChatForRenderer slice and search a 1,000-message chat without mapping the full transcript",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "searchChatMessages aligns with visible rendered text and enforces query/scan bounds",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/chat-triage.test.ts",
@@ -113,8 +165,8 @@
       "rust/crates/aiden-chats/tests/parity/chat_triage.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "cfac82ecdca6bff1e2f92f07462c495c55af27183ad920bd3715be26b4983f56"
+      "commit": "c99113fb02",
+      "sha256": "67fd8f64145b1a9f4693724017ee9bbebbd0f6def848db95d5152739a760d3d0"
     },
     "reason": "Store, snooze timers (process timer fixed to wait its full delay), run-attention wakers, renderer-shared patch helpers and the desktop IPC guard are ported. aiden-server arms the wake timer on start, serves phone triage writes, and subscribes wake_triage_on_attention to its TurnBook (a failed phone run wakes its snoozed chat). The Rust desktop has no Inbox/triage surface yet, so it neither starts the store nor wakes on its own approvals."
   },
@@ -130,8 +182,8 @@
       "rust/crates/aiden-settings-service/tests/parity/config_store_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "dc6e129d70a0c63d8bfec5ea60ce0af1776d7098f81ddfa796162a9448909d86"
+      "commit": "c99113fb02",
+      "sha256": "77f7195fb62ded3e98b821d7d7b4f539957a5ee097455b2f8749d3900fd92e3c"
     },
     "reason": "aiden_settings_service::ConfigStore is the createConfigStore port (full ensureSeeded: Pi provider migration, alias/cache/preference/key re-homing, deferred secret migration, default workspace, Web Search and approval seeds; settings lease, app controls, web fetch/search seams, compaction snapshot). aiden-desktop Services::new builds it over the real provider key store and seeds at launch; aiden-server Host::open seeds with NoSecrets; desktop in-chat app controls apply through ConfigStore::update_app_control. Remaining exclusions are v0.3 voice and dictation."
   },
@@ -147,8 +199,8 @@
       "rust/crates/aiden-fs/tests/parity/data_store_resilience.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "6f8a6328378298f55bb9c7b2e57f1ef6bb7ed73b508e779f3d2a5e8f63aa526e"
+      "commit": "c99113fb02",
+      "sha256": "261709d15877295662be50d1a3dcfcc1be970c477ad45e8bffeae1038a132892"
     }
   },
   {
@@ -162,9 +214,51 @@
       "rust/crates/aiden-fs/tests/parity/data_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b8e69d0f125f2290dbca0709853db5d614d2ee6a1889946108a65838b40723ee"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7a6843466d4e3dcdfd24df980e843b87aa9760ee0e530abf289fcc0b274ae82a"
+    },
+    "excludedCases": [
+      {
+        "title": "DataStore rechecks future schema version on warm-cache writes instead of clobbering a newer primary",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore removes stale .last-good backup when backup publication fails so corruption cannot roll back",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore with fsync: false writes atomically without directory fsyncs",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore.load coalesces concurrent beforeAccess checks on cache hits",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore.update does not elide when destination pathname is replaced while elision descriptor is open",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore.update does not elide when mode is permissive, disk was altered, or directory fsync failed",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore.update skips disk writes when the serialized document is unchanged",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "DataStore.update with lastGoodBackup does not elide when .last-good backup is missing",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/durable-fs.test.ts",
@@ -177,8 +271,8 @@
       "rust/crates/aiden-fs/tests/parity/durable_fs.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "fcb72e65fdc46dfadf9252c0ebbdcd3f99a9cf9a538cb35575d737a94d26157f"
+      "commit": "c99113fb02",
+      "sha256": "dd26276c2fd35e87e27c98d5e202898f8b4c194e4dbecef51c0c2ed1a437e7d7"
     }
   },
   {
@@ -219,14 +313,22 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-memory/tests/parity/memory_store.rs",
-      "rust/crates/aiden-memory/tests/parity/fact_archive.rs"
+      "rust/crates/aiden-memory/tests/electron_queue.rs",
+      "rust/crates/aiden-memory/tests/parity/fact_archive.rs",
+      "rust/crates/aiden-memory/tests/parity/memory_store.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "fa5c809d9be69e112837b5734f3567e4e594c80118bc6380ab787f5f6c1e702a"
+      "commit": "c99113fb02",
+      "sha256": "c5357f13338647c5ae151db463f56617cbf658eee20ce85aa3f58154c0471f20"
     },
-    "reason": "MemoryStore reads, projection and the writer are ported: renewal (expiry, collisions, always-on/scope quota, competing writers via a real second SQLite connection), private SQLite modes (chmod only on mutating metadata turns), Bot-row purge, exact-scope deletes, supersession, scope moves, metadata admission/eviction/rollback and incremental refresh. The desktop reaches put (memory tools), replace_chat_metadata (turns/mod.rs) and delete_source_chat (chat delete, app.rs). move_scope's only TS caller is folder-memory-moves-main.ts (v0.3 row); scoped delete_source_chat/delete_source_chat_documents wait for attach-with-history."
+    "reason": "MemoryStore reads, projection and the writer are ported: renewal (expiry, collisions, always-on/scope quota, competing writers via a real second SQLite connection), private SQLite modes (chmod only on mutating metadata turns), Bot-row purge, exact-scope deletes, supersession, scope moves, metadata admission/eviction/rollback and incremental refresh. The desktop reaches put (memory tools), replace_chat_metadata (turns/mod.rs) and delete_source_chat (chat delete, app.rs). move_scope's only TS caller is folder-memory-moves-main.ts (v0.3 row); scoped delete_source_chat/delete_source_chat_documents wait for attach-with-history.",
+    "excludedCases": [
+      {
+        "title": "opening a legacy database drops inline memory_documents triggers and preserves existing FTS5 hits",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/portable-config-core.roundtrip.test.ts",
@@ -239,8 +341,8 @@
       "rust/crates/aiden-config/tests/parity/portable_config_core_roundtrip.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a4202f97ace54a2d7b2b72023d887134d00cfdcb78e1875521a85906cf8b10c5"
+      "commit": "c99113fb02",
+      "sha256": "fb9bfb72fba3e873fa7b02e2c80010c4498a3f6dc45caaeae2a225a576e07607"
     }
   },
   {
@@ -255,11 +357,12 @@
       "rust/crates/aiden-config/tests/parity/portable_config_migration.rs",
       "rust/crates/aiden-config/tests/parity/portable_protect_cache.rs",
       "rust/crates/aiden-fs/tests/parity/portable_private_storage.rs",
-      "rust/crates/aiden-settings-service/tests/parity/portable_config_core.rs"
+      "rust/crates/aiden-settings-service/tests/parity/portable_config_core.rs",
+      "rust/crates/aiden-settings-service/tests/service.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "022e24533f747c0f07e0a94f903765a09d955e387c5325f30510f6ce5a94f244"
+      "commit": "c99113fb02",
+      "sha256": "2724f08ca98a7018bae702c32646d4e2b5b6f7e8b63868a0634663665ba44b47"
     },
     "reason": "The legacy ~/.aiden split, private-storage link/ownership hardening, recovery-archive privacy and the createCachedProtector verified stat signature cache are ported: aiden-config::protect (used by PortableConfigStores before_access from desktop and server startup) skips the scan on a warm read and re-hardens on permission, symlink, ownership or hard-link changes; aiden-fs::private (StorageIo seam, harden_private_file owned-alias re-stat/re-check) refuses unapproved links that appear during the final check. runtimeSettingsFrom is aiden_settings_service::runtime_settings_from (ConfigStore::get_settings)."
   },

@@ -883,6 +883,7 @@ async fn a_routines_call_during_a_pause_finishes_a_cut_short_revision_from_its_o
     );
 }
 
+/// ts: withdrawing a pending routine frees its slot without counting as a person decline
 /// rust-only: main's "withdrawing a pending routine frees its slot without counting as a person
 /// decline" (bot-routine-proposals.test.ts); this tree's copy of that file is older
 #[tokio::test]

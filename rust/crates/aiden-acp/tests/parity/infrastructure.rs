@@ -85,7 +85,7 @@ fn redaction_removes_tokens_keys_and_oauth_parameters() {
     }
 }
 
-// rust-only: main's "AcpProcess frames multiline ANSI stderr and redacts onStderrLine/stderrTail while preserving onRawStderrLine" (#1149)
+/// ts: AcpProcess frames multiline ANSI stderr and redacts onStderrLine/stderrTail while preserving onRawStderrLine
 #[cfg(unix)]
 #[tokio::test]
 async fn agent_stderr_is_framed_and_redacted_and_only_the_raw_observer_sees_the_sign_in_url() {
@@ -958,7 +958,7 @@ done
     }
 }
 
-// rust-only: main's "AcpConnection normalizes empty responses, preserves agentErrorCode, and gates capabilities"
+/// ts: AcpConnection normalizes empty responses, preserves agentErrorCode, and gates capabilities
 #[cfg(unix)]
 #[tokio::test]
 async fn connection_normalizes_empty_responses_preserves_error_codes_and_gates_capabilities() {
@@ -1027,7 +1027,7 @@ impl AcpClientHandlers for FileHandlers {
     }
 }
 
-// rust-only: main's "AcpConnection registers fs/* only when file access is advertised and handled"
+/// ts: AcpConnection registers fs/* only when file access is advertised and handled
 #[cfg(unix)]
 #[tokio::test]
 async fn connection_serves_file_requests_only_when_file_access_is_advertised_and_handled() {

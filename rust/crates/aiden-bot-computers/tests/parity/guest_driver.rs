@@ -224,7 +224,7 @@ fn guest_driver_ready_requires_pinned_version() {
     assert!(!guest_driver_ready(None));
 }
 
-/// ts: the production bridge is Aiden's own ssh to the guest, ending in the driver's MCP proxy
+/// ts: the production bridge is Aiden's own ssh to the guest, starting systemd cua-driver and ending in the MCP proxy
 #[test]
 fn production_bridge_uses_ssh_ending_in_mcp_proxy() {
     let target = GuestSshTarget { host: "192.168.64.5".to_owned(), user: "lume".to_owned() };

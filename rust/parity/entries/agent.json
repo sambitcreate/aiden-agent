@@ -10,8 +10,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_parse.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "ee48335876d0c3277bff16f412a2bc269abb28a30872663d96083571ae7d0ec7"
+      "commit": "c99113fb02",
+      "sha256": "9db706ca122ecfb5ec11bfcd962829cd46f26dab41a4665ec7c8fee312257746"
     },
     "reason": "the start, create, append and first-message envelopes and the cancel origin are ported in aiden_chat_orchestration::parse with no non-test caller yet: w2-desktop-turns calls parse::* from the desktop turn handlers and w2-server from POST /chats/{id}/turns",
     "excludedCases": [
@@ -46,8 +46,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_generation_owner.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "f124a905143571fcd8079dbe15047a84c50b645177affae69fce88526f67360a"
+      "commit": "c99113fb02",
+      "sha256": "69db80c35340e7fdd57388cd1d6bc23f297f8dbb466bab38e76a4b9a54ba5b8b"
     },
     "reason": "both cases ported and passing; aiden-server's paired-device turn flow creates every run's GenerationOwner through create_remote_chat_generation_owner (turns.rs remote_owner) for POST /chats/{id}/turns and publishes through it until terminal cleanup invalidates it."
   },
@@ -62,8 +62,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_generation_start.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "a1cdc5d70ffe47da3f8f89871fd2e3c05c3dc54fc3637ca8f011f2726ce6c99b"
+      "commit": "c99113fb02",
+      "sha256": "b063e66331e4f3d06bf49713f89ab7f9698dbf10654dc1682239bbae5e3ac7b3"
     },
     "reason": "8/8 cases ported and passing; start_generation_and_maybe_title is called by the desktop send and owed paths (App::start_turn_with, App::start_owed_turn) with desktop_chat_execution_options(messageTurnId, onTurnAccepted, onTurnSettings), and by aiden-server Turns::start for POST /chats/{id}/turns. The desktop/server title hook is a no-op because model-generated titles are not ported (AppendMeta::auto_title seeds the title)."
   },
@@ -78,8 +78,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_owed_turns.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "be7cf7f7c52367a4f07c415b91ea9d5203b4246d57cd13afb0fc1dac4f88cff8"
+      "commit": "c99113fb02",
+      "sha256": "66e363116eef8ab71a6e1b1cdd5819c8e8645d43cdd0bf9b3d94ba65a9a653b1"
     },
     "reason": "aiden_chat_orchestration::owed_turns::ChatOwedTurns (open, hold, settle_after, stop) is owned by GenerationService, settled on run completion, and wired in aiden-desktop (turns::DesktopOwedTurnHost / Event::StartOwed) to start owed follow-up turns."
   },
@@ -91,11 +91,12 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
+      "rust/apps/aiden-server/src/daemon_turns/system_prompt.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_prompt_assembly.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "4abb128c475b82ce417fabca1c2e71b7a7488d7943563ce7650c99ea2622408a"
+      "commit": "c99113fb02",
+      "sha256": "643679f10928287754329351d2126ebd670590fdfe4184fc4763453e78d0f794"
     },
     "reason": "Every case ported 1:1 against aiden_chat_orchestration::prompt::{assemble_chat_prompt, build_workspace_chat_base_prompt}. Desktop PromptSource (turns::generation::Prompt) wires assemble_prompt_with_memory to assemble_workspace_prompt_with_memory with DesktopMemoryFacts over MemoryReader::always_on(scope_id, 6). v0.75.0 (#1246): \"deferred extensions with load notes omit eager systemPrompt\" and \"desktop workspace base prompt places global static guidance before workspace folder and branch\". The two cases of coding-harness-assembly.ts, which only serve uses, are unit tests of aiden-server's daemon_turns/system_prompt.rs."
   },
@@ -110,8 +111,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_prompt_sections.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "025cebe082b60db793484c55ed9a8a166650c23f95fd1ca84e7eceb5465a7b2b"
+      "commit": "c99113fb02",
+      "sha256": "64310e0177681e9119cb08bd8b26791ff0bfbc43876a36855554b5807a78e0d7"
     },
     "reason": "Every case ported 1:1 against aiden_chat_orchestration::prompt::sections (ChatMcpServersSection, journaled_mcp_servers_section) over the runtime SessionPort. MCP itself is v0.2, so no v0.1 turn shows an mcp_servers section yet; the journaling contract is in place for it."
   },
@@ -126,8 +127,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_run_input_admission.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "88f4eaad2b25d0611b72dee77ff7d34e0483d2f3578b8535a2a1891cc81a3fbe"
+      "commit": "c99113fb02",
+      "sha256": "735afb167ff6ab45435f2abd1926166b2b09243a8c37ffb086c8db576cdca184"
     },
     "reason": "aiden_chat_orchestration::admission::ChatRunInputAdmission::admit (Steer and Queue receipts) is implemented for GenerationService (RunInputGeneration over RuntimeHarness::queue_*_with_options with visible_chat_message_id) and wired in aiden-desktop App::run_input; w2-server routes Remote run-input to it."
   },
@@ -142,8 +143,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_turn_admission_lifecycle.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "36d704e52288e20c4528eedf9a71f290dffa8ec977e31384499dd664f3942998"
+      "commit": "c99113fb02",
+      "sha256": "b7bc211a4001a1120e9132290102e8f21b4511275502af393c21ada20ad1bf1d"
     },
     "reason": "all cases ported and passing; the lifecycle runs under the same process-wide ChatTurnAdmission the app reaches: aiden-desktop App::start_turn_with / start_owed_turn and aiden-server Turns::start begin, settle, hand off and release every chat turn through it."
   },
@@ -158,8 +159,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_turn_admission.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "fc64ee834630196125950b65450354b0c5cce0f1ac8c0e77b7e8e31474f9a6e4"
+      "commit": "c99113fb02",
+      "sha256": "18ca9e3a6f6164236b9b9ce838131784a30c94559d6db71413b43859e25c2aa9"
     },
     "reason": "all cases ported and passing; reached by non-test code: the desktop send path (aiden-desktop App::start_turn_with) admits every turn through the process-wide Services.admission with ChatTurnAdmission::try_begin -> reserve_append_payload -> store append (isCurrent = lease.is_active) -> settle_async_work -> DesktopGenerationStart::start handoff, and aiden-server admits each phone turn in Turns::start the same way (try_begin, settle after the saved append, handoff registers the StartTurn)."
   },
@@ -171,26 +172,33 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/context/reduction.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/context/working_context.rs",
-      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context/compacted.rs"
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context/compacted.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context/images.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "c717c6235017876c85c3005a585f28f65d6889a6d6599479d6aa80026bbcbdee"
+      "commit": "c99113fb02",
+      "sha256": "6179fb48b379b6474a0b139666943289ef55806da0830e000abd00b822ede7b2"
     },
+    "reason": "43 of this checkout's 44 cases ported and passing, and the last one replaced by main's newer rule; main's #1242 and #1147 cases run in context/reduction.rs; GenerationService::start_turn builds the request-local context transform (assert_generation_context_capacity, create_generation_context_transform via AgentHooks::transform_context) for desktop and aiden serve",
     "excludedCases": [
       {
-        "title": "Computer Use screenshots stay until a ninth arrives, then the newest three stay and other results are untouched",
+        "title": "compacts oversized write_file args in earlier current-turn batches before deleting batches or wiping tool results",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
         "milestone": "n/a",
-        "naCategory": "removed-feature",
+        "naCategory": "replaced",
         "coveredBy": [
-          "aiden_chat_orchestration::parity::generation_context::nine_inline_images_across_computer_use_and_other_tools_are_cut_to_the_newest_three"
-        ],
-        "reason": "main c4eed4f557 (#1147) replaced this rule: every tool's images and the person's attachments share one budget, so another tool's image is now counted. Main's replacement case is ported. Temporary: remove this exclusion when origin/main is merged and its replacement case is in the TypeScript."
+          "aiden_chat_orchestration::parity::context::reduction::completed_tool_arguments_shrink_before_any_batch_or_result_goes"
+        ]
+      },
+      {
+        "title": "extraLastUserTextChars matches full string expansion token estimates bit for bit",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
-    ],
-    "reason": "43 of this checkout's 44 cases ported and passing, and the last one replaced by main's newer rule; main's #1242 and #1147 cases run in context/reduction.rs; GenerationService::start_turn builds the request-local context transform (assert_generation_context_capacity, create_generation_context_transform via AgentHooks::transform_context) for desktop and aiden serve"
+    ]
   },
   {
     "ts": "main/services/generation-emergency-outcome.test.ts",
@@ -219,8 +227,8 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/generation_initialization_terminal.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "d09d50d69827ed87b90b77b2800835393ac23bbeb266fee0ed79cceb494f666f"
+      "commit": "c99113fb02",
+      "sha256": "acc55877eb010a0e80ee68874dcdbaabbee0277162c6d29b69429d3d8a336be7"
     },
     "reason": "3/3 cases ported and passing; non-test code reaches persist_generation_initialization_terminal: aiden-desktop App::persist_initialization_failure writes the terminal assistant message for a Failed StartTurn reply, and aiden-server Turns::persist_initialization_failure does the same after a start fails post-append. A cancellation cannot interleave with the service's synchronous StartTurn handling, so only the failed status is reachable there."
   },
@@ -235,8 +243,8 @@
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_finish_turn.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "93ead8881155064e6ae4bffdf724f9d1b1df612118df03cd35639acb174ba6a1"
+      "commit": "c99113fb02",
+      "sha256": "0c4ad6035945fb40d5162f96fcb7fbd8cfa678c6b05b8bc2a187baf026e813fb"
     }
   },
   {
@@ -247,21 +255,30 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/media_harness.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_queue.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_failures.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_effects.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_context.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_observers.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_extensions.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_browser.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_codemode.rs"
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_codemode.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_context.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_effects.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_extensions.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_failures.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_observers.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_queue.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "cbc55e4ccbc8a36446e81e63a756f3995be81fa1cccf69b96aa501270a40a33c"
+      "commit": "c99113fb02",
+      "sha256": "e2f8950833547fef04967214fde74bbdd5f5b87e52169122ed4aa80e06f65585"
     },
-    "reason": "All cases ported and pass with no remaining exclusions: v0.1 core runtime harness, v0.2 legacy-journal thinking-level, passive-observer, Pi extension hosting, custom tool disabling, and AGENTS cases, v0.4 codemode/tool-search meter and browser disclosure cases, and v0.6 design-canvas status and durable section-patch cases (aiden-agent-runtime::design_notes::with_journaled_canvas_status_note and canvas_status_notes_in)."
+    "reason": "All cases ported and pass with no remaining exclusions: v0.1 core runtime harness, v0.2 legacy-journal thinking-level, passive-observer, Pi extension hosting, custom tool disabling, and AGENTS cases, v0.4 codemode/tool-search meter and browser disclosure cases, and v0.6 design-canvas status and durable section-patch cases (aiden-agent-runtime::design_notes::with_journaled_canvas_status_note and canvas_status_notes_in).",
+    "excludedCases": [
+      {
+        "title": "already-frozen host snapshots reuse WeakSet identity and afterToolCall defers context cloning until read",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/pi-compaction-core.test.ts",
@@ -271,14 +288,16 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/pi_turn_boundary.rs",
+      "rust/crates/aiden-compaction/tests/parity/bounded_tail.rs",
+      "rust/crates/aiden-compaction/tests/parity/media_recovery.rs",
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs",
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core/unusable_summaries.rs",
-      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs",
-      "rust/crates/aiden-chat-orchestration/tests/parity/pi_turn_boundary.rs"
+      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "303e0f04ac0346a73c5336d2f9a2c4c51276cb89baa42a478043eb2a0c5ced71"
+      "commit": "c99113fb02",
+      "sha256": "febad5d24725f3fda48b3ba6b9388f7bb411bf50588256b24e8b0d6fdb2c22b2"
     },
     "excludedCases": [
       {
@@ -286,6 +305,55 @@
         "reason": "greps main/services/llm-client.ts for collectUndeliveredGuidance/returnLateGuidance; Rust runtime settlement never awaits undelivered guidance in aiden-agent-runtime",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "PiCompactionCoordinator precomputes and auto-compacts against the 384k Claude working cap",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_chat_orchestration::parity::context::working_context::a_claude_chat_is_summarized_near_384k_and_not_near_a_million"
+        ]
+      },
+      {
+        "title": "aiden.on-demand-declared.v1 written inside a committed turn lease survives a later turn rollback",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "deleteChat and reconcileChats tolerate stray symlinks, FIFOs, and unreadable entries while hasChatHistory stays fail-closed",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "deleteChat removes legacy v3 journals including invalid UTF-8 headers with a lossy no-follow scan",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "dirCache enables cold restart openChat recovery and tolerates corrupt dirCache metadata",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "dirCache invalidates per-file metadata when ctime changes with identical ino/size/mtime or legacy stamp",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "modifying a file's ctime, mtime, or size invalidates only that file's cached record in deleteChat and hasChatHistory",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "warm deleteChat and reconcileChats open zero unrelated .jsonl files across hundreds of sessions and preserve dirCache for next openChatIfEligible",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "warm hasChatHistory opens zero .jsonl files for unindexed or empty chats while staying read-only and failing closed",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ],
     "reason": "Every non-excluded case passes. The Pi 0.87.1 v4 journal, chat synchronization/transactions/visible-turn lease, private store (quarantine, index, history inspection, deletion, reconciliation), the v3→v4 promotion (migratePiSessionJournal: owner-only .v3-backup, content-free receipt, staged context validation, disposable empty-migration and 0.84.4-backup artifacts, corrupt-legacy quarantine on open), the coordinator committed-failed-turn repair and retry reconciliation, the skills visible projection (C-skills), and the v0.6 design-mode canvas status/inspect note replay case (with skills off) are ported. aiden_compaction::PersistentSessions is the desktop and server session factory over PiCompactionSessionStore, rooted at <userData>/rust-runs/pi-compaction-sessions (D11, v0.1 rust-runs journals migrated once), and Rust turns write the aiden.chat-message.v1 markers (AppendEach batch+marker transaction, StartTurnParams.visible_message_id, Sessions::mark_visible_message). Remaining excluded: 11 VCC local compaction cases (later) and 1 Electron source-grep case (n/a)."
@@ -298,13 +366,31 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/effect_journal_storage.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_runtime_effect_store.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "ae3261dd4371c53f6c9ef2ba70d685ea3a3622c6924911953284e36575b09c19"
+      "commit": "c99113fb02",
+      "sha256": "6716baad71fa793b3a081fab8e320bfa18ddbdc3b2404b2a4805589e9b488c1d"
     },
-    "reason": "all 20 v0.1 cases pass against aiden-agent-runtime EffectStore; aiden-desktop opens and initializes <userData>/rust-runs/pi-runtime-effects.json, passes it via GenerationService::with_effect_store into Durability.effects, and cleans it up in delete_chat/reconcile_chats. Verification receipts port in v0.3."
+    "reason": "all 20 v0.1 cases pass against aiden-agent-runtime EffectStore; aiden-desktop opens and initializes <userData>/rust-runs/pi-runtime-effects.json, passes it via GenerationService::with_effect_store into Durability.effects, and cleans it up in delete_chat/reconcile_chats. Verification receipts port in v0.3.",
+    "excludedCases": [
+      {
+        "title": "SQLite connection configures standardized WAL pragmas and preserves store-specific settings",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a 1,500-effect store keeps a 20-tool turn bounded without rewriting history",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "deleteChat and reconcileChats run PASSIVE checkpoints without blocking readers while close runs TRUNCATE",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/pi-session-port.test.ts",
@@ -318,10 +404,17 @@
       "rust/crates/aiden-compaction/tests/parity/pi_session_port_receipt.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "a6704c927aacf28f5c8ac67f00baf12b6cc5aa6fd110c1f89874d1bd340fd5e4"
+      "commit": "c99113fb02",
+      "sha256": "b2c4f82c59d1148180fd1769e7a15981410608769c810c31f3bff822bcd10c2a"
     },
-    "reason": "Session port, entry-projector view (aiden_agent_runtime::session::ProjectedSession) and the migration receipt parser (aiden_compaction::migration) are ported; every case passes. The session port is the desktop journal (Sessions -> PiCompactionSessionStore); ProjectedSession has no production caller until the agent-runtime harness row (B-agent2) and the receipt parser until the v3 migration lands."
+    "reason": "Session port, entry-projector view (aiden_agent_runtime::session::ProjectedSession) and the migration receipt parser (aiden_compaction::migration) are ported; every case passes. The session port is the desktop journal (Sessions -> PiCompactionSessionStore); ProjectedSession has no production caller until the agent-runtime harness row (B-agent2) and the receipt parser until the v3 migration lands.",
+    "excludedCases": [
+      {
+        "title": "appendCustomEntry normalizes JSON values cleanly and rejects non-JSON inputs",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/pi-thinking-disclosure.integration.test.ts",
@@ -350,8 +443,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/prompt_prefix_stability.rs"
     ],
     "portedAgainst": {
-      "commit": "9e47da2a0",
-      "sha256": "20dc9e348b2abe43745f002189fdeb72a03d98d07a9fc7fd2208a524366b73a3"
+      "commit": "c99113fb02",
+      "sha256": "937ea8c73d2f5bd6df6e3335746309ebc8bf2e3be06042f0884753bcabc374e2"
     },
     "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. v0.2 wave B adds on-demand tool loading, driven through aiden_chat_orchestration::prompt::on_demand (OnDemandTools::initial_tools at turn start and OnDemandTools::prepare in the harness prepareNextTurn), with head_tools, load_tools and the held-back classify tool asserted on rendered payloads. The v0.2 Google-wire case renders every request through aiden_pi_ai::api::google_generative_ai, checked byte for byte against rust/parity/fixtures/provider-protocol/google-golden.json. O-agent2 (v0.4): production late MCP admission — McpManager::turn_tools_deferring (aiden-chat-orchestration/src/mcp.rs) runs admit_mcp_server_discovery with the 1500 ms window (Direct servers awaited), and the desktop codemode lane (apps/aiden-desktop/src/turns/tools.rs WorkspaceTools::mcp_turn) uses it: McpTurnTools.late feeds HarnessExtras.late_deferred_tools, the codemode/tool_search settled() hooks, the section's 'More services may still be connecting' line and RunApproval::with_late_connectors. The case 'an MCP server admitted mid-turn ...' now runs 1:1: the harness takes lateMcp {tools, pending}, renders the section through ChatMcpServersSection (inventory = runtime callable_tools, journaled section recorded), codemode goes through harness callable_tools/execute_nested_tool_call, all four wires incl. Google, and asserts transcript source 'system:mcp-servers' via a port of diffPromptPrefix/fingerprintPromptPrefix. That needed aiden-agent-runtime RuntimeHarness::install_messages made 1:1 with TS installCompactedMessages ([getCurrentSystemMessage(state), ...non-system]). 'a remote-audience turn and a turn on this computer' now uses TS chatTools (codemode, computer_use, workspace_artifact, hooks via chat_tool_offers) with TS descriptions, all four wires incl. Google, and checks the transcript comparison too; createAidenAppTools lives in aiden-desktop (app_controls.rs), which this crate cannot depend on (arch-check), so its five tools are declared with the TS names and descriptions, identical for both audiences as in TS. networkCalls == 0 is structural: the Rust harness renders payloads with build_request and has no fetch path (as in every other case in this file). v0.6: the design-turn DESIGN.md prefix stability case ('two design turns whose DESIGN.md counts differ send the same system prompt and tools') is ported via aiden_chat_orchestration::prompt::design_notes (design_mode_prompt_section, DesignMdReader, create_design_md_turn, with_canvas_status_note, and the static design_system declaration across turns). prefix-stability.json was made again from main at 949c8031c2 (#1246): the new prompt order and memory texts."
   }

@@ -464,7 +464,8 @@ fn custom_light_state() -> AppControlState {
     }
 }
 
-/// ts: theme and new-chat model controls: custom colors need a click, unknown models are refused, phones never see them
+/// ts: theme, custom colors, appearance studio, and new-chat model controls work freely on desktop while phones stay on v1 rows
+/// rust-only: a case main had until v0.75.0, "theme and new-chat model controls: custom colors need a click, unknown models are refused, phones never see them"
 ///
 /// main renamed and rewrote this case (`app-controls-core.test.ts:376`): the color rows are on the
 /// card, so a preset over custom colors, a color, a size and a switch all apply without a click.
@@ -644,8 +645,7 @@ fn on_this_computer_every_app_tool_runs_and_aiden_open_needs_a_window_that_asked
     assert!(reason.unwrap().contains("no Aiden window asked"));
 }
 
-/// main `app-controls-core.test.ts:528`: aiden_set_preference shows a one-step confirmation card when
-/// enabling a capability or under Ask policy.
+/// ts: aiden_set_preference shows a one-step confirmation card when enabling a capability or under Ask policy
 #[test]
 fn a_change_that_needs_a_click_shows_its_card_in_the_same_call() {
     let service = fixture();

@@ -486,7 +486,7 @@ async fn a_finished_set_up_counts_once_and_one_that_failed_counts_nothing() {
     assert_eq!(*sent.lock().unwrap(), vec![false]);
 }
 
-/// main: Linux Set up downloads via HTTPS mirror redirect, creates and provisions a Linux base with no permissions step, and cleans up
+/// ts: Linux Set up downloads via HTTPS mirror redirect, creates and provisions a Linux base with no permissions step, and cleans up
 #[tokio::test]
 async fn the_base_is_the_machine_settings_describes_and_its_first_boot_disk_is_deleted() {
     with_host(Overrides::default(), |context| async move {

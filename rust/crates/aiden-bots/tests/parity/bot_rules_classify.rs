@@ -518,7 +518,7 @@ fn hostile_input_is_bounded_and_never_throws() {
     assert_eq!(malformed.classes.len(), 0);
 }
 
-/// main: Linux AT-SPI password roles classify as credentials like AXSecureTextField
+/// ts: Linux AT-SPI password roles classify as credentials like AXSecureTextField
 #[test]
 fn linux_at_spi_password_roles_classify_as_credentials_like_ax_secure_text_field() {
     let element = |role: &str, label: &str| Some(BotUiElement { role: Some(role.into()), label: Some(label.into()) });

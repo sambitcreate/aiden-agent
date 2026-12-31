@@ -171,7 +171,7 @@ pub fn check_rune_rules(
     }
 
     problems.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)).then(a.rule.cmp(b.rule)));
-    Ok(CheckResult { problems, allowances, allowlist_count: baseline.len() })
+    Ok(CheckResult { problems, notices: Vec::new(), allowances, allowlist_count: baseline.len() })
 }
 
 /// Check the whole working tree's Rune UI Rust files.

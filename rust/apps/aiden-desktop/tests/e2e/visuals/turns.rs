@@ -1,6 +1,8 @@
 //! Inline visuals through the real desktop app: a visual's stored height, `preview_visual`, the
 //! On request setting with `/visualize`, and a visual whose reply was cut off before it was saved.
 //! Connectors' apps are in `connector_apps.rs`.
+//!
+//! port-of: main/services/acp/generative-ui-bridge.test.ts
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, json};
@@ -202,6 +204,7 @@ fn visuals(app: &AppHarness) -> Vec<String> {
     app.state().transcript_ui.html_frames.frames.values().map(|frame| frame.title.clone()).collect()
 }
 
+/// ts: an agent harness draws an inline visual on an ordinary turn, with Aiden's visual guidance
 /// rust-only: with Inline visuals On request, a turn draws only when the person used /visualize
 /// (`generative-ui-extension.ts` `onRequest`, `composer.tsx` `visualize`)
 #[test]

@@ -1,6 +1,7 @@
 //! rust-only: the reduction and media-limit cases of `main/services/generation-context.test.ts`
-//! as of main `4c0fc0606d` (#1242) and `c4eed4f557` (#1147); this checkout's TypeScript does not
-//! have them yet. The case's cyclic and raw-string tool arguments cannot exist in Rust.
+//! as of main `4c0fc0606d` (#1242) and `c4eed4f557` (#1147). The case's cyclic and raw-string tool arguments cannot exist in Rust.
+//!
+//! port-of: main/services/generation-context.test.ts
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -168,8 +169,7 @@ fn reduced_payloads(outcome: &GenerationContextCompaction) -> Option<usize> {
     }
 }
 
-/// rust-only: ignores pre-compaction provider usage carried in a split-turn retained tail while
-/// anchoring post-compaction usage
+/// ts: ignores pre-compaction provider usage carried in a split-turn retained tail while anchoring post-compaction usage
 #[test]
 fn usage_reported_before_a_compaction_is_not_an_anchor_after_it() {
     let before = reply(vec![call("pre", "write_file", json!({ "path": "app.html" }))], 124_383.0, 1_000.0);
@@ -188,8 +188,7 @@ fn usage_reported_before_a_compaction_is_not_an_anchor_after_it() {
     assert_eq!((projected.usage_anchor_index, projected.provider_usage_tokens), (Some(3), 20_500.0));
 }
 
-/// rust-only: hasCompactionAtOrAfterAnchor fails closed on NaN/missing timestamps and rejects
-/// checkpoints after anchor
+/// ts: hasCompactionAtOrAfterAnchor fails closed on NaN/missing timestamps and rejects checkpoints after anchor
 #[test]
 fn an_anchor_that_cannot_be_dated_after_the_checkpoint_is_refused() {
     let used = |timestamp| AgentMessage::Assistant(reply(vec![read_call("call")], 120_000.0, timestamp));
@@ -203,8 +202,7 @@ fn an_anchor_that_cannot_be_dated_after_the_checkpoint_is_refused() {
     }
 }
 
-/// rust-only: post-compaction split turn strips oversized reasoning instead of wiping context with
-/// fallback notice
+/// ts: post-compaction split turn strips oversized reasoning instead of wiping context with fallback notice
 #[test]
 fn oversized_reasoning_goes_before_the_context_does() {
     let system = "system guidance ".repeat(3_600);
@@ -238,8 +236,7 @@ fn oversized_reasoning_goes_before_the_context_does() {
     assert!(!thinks(kept) && calls(kept).any(|call| call.name == "write_file"));
 }
 
-/// rust-only: post-compaction split turn without a user message still compacts tool results and
-/// batches
+/// ts: post-compaction split turn without a user message still compacts tool results and batches
 #[test]
 fn a_turn_that_starts_at_a_checkpoint_still_shrinks_its_tool_results() {
     let mut messages = vec![checkpoint("Split-turn checkpoint", 1.0)];
@@ -254,6 +251,7 @@ fn a_turn_that_starts_at_a_checkpoint_still_shrinks_its_tool_results() {
     assert_eq!(outcome.messages[0].role(), "compactionSummary");
 }
 
+/// ts: compacts oversized completed tool-call arguments before falling back to the context notice
 /// rust-only: compacts oversized completed tool-call arguments before falling back to the context
 /// notice, and before deleting batches or wiping tool results
 #[test]
@@ -284,8 +282,7 @@ fn completed_tool_arguments_shrink_before_any_batch_or_result_goes() {
     assert_eq!((&outcome.messages[2], &outcome.messages[4]), (&messages[2], &messages[4]), "results stay whole");
 }
 
-/// rust-only: strips plain-text and prior-turn thinking before touching cryptographically signed
-/// current-turn thinking
+/// ts: strips plain-text and prior-turn thinking before touching cryptographically signed current-turn thinking
 #[test]
 fn signed_reasoning_of_the_current_turn_outlives_the_rest() {
     let signed = "Keep this signed block";
@@ -305,8 +302,7 @@ fn signed_reasoning_of_the_current_turn_outlives_the_rest() {
     assert!(calls(last).any(|call| call.id == "curr-2") && thinks(last));
 }
 
-/// rust-only: never strips cryptographically signed thinking from current-turn tool-call messages,
-/// but strips it on non-toolCall messages
+/// ts: never strips cryptographically signed thinking from current-turn tool-call messages, but strips it on non-toolCall messages
 #[test]
 fn a_current_tool_call_never_loses_its_signed_reasoning() {
     let huge = || thinking("s".repeat(80_000), SIGNED);
@@ -322,8 +318,7 @@ fn a_current_tool_call_never_loses_its_signed_reasoning() {
     assert_eq!(assistants(&outcome.messages)[0].content, [Content::text("Final answer preserved.")]);
 }
 
-/// rust-only: preserves usageAnchor identity and providerPrefixRatio when rewriting the anchor
-/// message
+/// ts: preserves usageAnchor identity and providerPrefixRatio when rewriting the anchor message
 #[test]
 fn rewriting_the_anchor_keeps_the_provider_scale() {
     let anchored = |content, tokens| AgentMessage::Assistant(reply(content, tokens, 100.0));
@@ -354,6 +349,7 @@ fn rewriting_the_anchor_keeps_the_provider_scale() {
     assert!(outcome.estimated_tokens_after > 50_000.0, "{}", outcome.estimated_tokens_after);
 }
 
+/// ts: compacts non-string large arrays, many small keys, depth > 8 subtrees, and cyclic args while guarding raw string args
 /// rust-only: compacts non-string large arrays, many small keys and depth > 8 subtrees
 #[test]
 fn every_shape_of_large_argument_shrinks_and_keeps_its_path() {
@@ -385,8 +381,7 @@ fn every_shape_of_large_argument_shrinks_and_keeps_its_path() {
     }
 }
 
-/// rust-only: does not inflate short thinking-only assistant messages with synthetic omission text,
-/// but still strips large signatures
+/// ts: does not inflate short thinking-only assistant messages with synthetic omission text, but still strips large signatures
 #[test]
 fn short_reasoning_stays_and_a_large_signature_goes() {
     let short = said(vec![thinking("ok".to_owned(), PLAIN)], 10.0);
@@ -405,8 +400,7 @@ fn short_reasoning_stays_and_a_large_signature_goes() {
     assert_eq!(assistants(&outcome.messages)[0].content, [Content::text("Prior done.")]);
 }
 
-/// rust-only: anchors activeTurnBoundaryIndex on the latest summary so batch removal never splices
-/// across compactionSummary
+/// ts: anchors activeTurnBoundaryIndex on the latest summary so batch removal never splices across compactionSummary
 #[test]
 fn removed_batches_never_reach_back_past_the_checkpoint() {
     let batch = |id: &str, letter: &str| said(vec![Content::text(letter.repeat(20_000)), read_call(id)], 30.0);
@@ -431,8 +425,7 @@ fn removed_batches_never_reach_back_past_the_checkpoint() {
     assert!(!ids.contains(&"after-1") && ids.contains(&"after-3"), "{ids:?}");
 }
 
-/// rust-only: compactGenerationContext respects dynamic mediaLimits across user attachments and
-/// Design Mode canvas images
+/// ts: compactGenerationContext respects dynamic mediaLimits across user attachments and Design Mode canvas images
 #[test]
 fn media_limits_that_tighten_mid_turn_apply_to_attachments_and_tool_images() {
     let image = |data: &str| Content::Image(ImageContent { data: data.to_owned(), mime_type: "image/png".to_owned() });

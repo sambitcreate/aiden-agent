@@ -11,8 +11,8 @@
     ],
     "reason": "Every v0.2 case is ported and passes. App path: both actions are implemented by the desktop settings hosts over the ported aiden_mcp_oauth::handlers logic, which requires the live trusted document and returns only the approval state. SettingsHost::mcp_provider_auth checks the saved config snapshot, disconnects, fences the configuration leases and writes the grant; ProvidersHost::set_connector_key_sharing records or forgets the provider opt-in and answers connectorKeySharing. Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_provider_auth.rs through Settings → Providers and Settings → Connectors. aiden serve rejects authProvider servers, matching the TS CLI.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "fad1734bf6391d1265966045eacff40fb7e3786da9521cc8147de2492c199e3b"
+      "commit": "c99113fb02",
+      "sha256": "344904ac98fc4806ac46cbe21b754bb361789d3685764e7cb28c67520a5b0b6a"
     }
   },
   {
@@ -27,8 +27,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "08a6151772b64fa60e08de84d9011bc925c20f0888359ce9e3c50c02e6472068"
+      "commit": "c99113fb02",
+      "sha256": "19904f568c8ab1519e90f6966237db5917a3b65f71fc98fe7f0da1daf5afdcae"
     }
   },
   {
@@ -43,8 +43,8 @@
     ],
     "reason": "The TS desktop host and aiden serve both serve GET /models (and the desktop POST /providers); iOS/Android call both, so it is part of v0.3 \"full desktop Remote host parity\". All 20 cases ported 1:1: the catalog through aiden_remote_server::catalog::RemoteModels (artwork, Agent Slider revision-70 projection, fitted last-stop default level, harness and transcription-only Gemini refusals with the pinned-chat exception, now enforced by ChatService turns/context pressure through ModelsPort::refuse_selection), provider creation through aiden_remote_server::providers::RemoteProviderService, served on the desktop via apps/aiden-desktop/src/remote_providers.rs over save_with_key.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "dcd592754dc70c0f7a6025e23b4d173f3efa5c775e0640525200d027599e0b9f"
+      "commit": "c99113fb02",
+      "sha256": "cc120fd71ab8e72f408dfc50e20dcf59586f7ba769d7f205a256dbe6c7fa275b"
     }
   },
   {
@@ -59,8 +59,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2dca915ba259cf86eeaf205c4dc7895483163d6f55d55a075c10c9885ea73ea9"
+      "commit": "c99113fb02",
+      "sha256": "e226ef80765c81abfd11ba32259946b86ae2f9df96c3d991d8af866d376e3ba1"
     }
   },
   {
@@ -74,8 +74,8 @@
       "rust/crates/aiden-acp/tests/parity/antigravity_auth.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "b51176bbd5a0a52cde8093ba737d44e1d9677a2f9fcfad8bd1f9f8eead559631"
+      "commit": "c99113fb02",
+      "sha256": "3742d75a106bdae261e1e7b106948b59c30ca513c85f481d8cf5c9ea5bd6bd8e"
     }
   },
   {
@@ -89,8 +89,8 @@
       "rust/crates/aiden-acp/tests/parity/antigravity_definition.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "6ad4477fa0cb78d75c1d04b3ccf909f7096be30aec56b4ebcf305e6116e9fb28"
+      "commit": "c99113fb02",
+      "sha256": "2e736ddef280d5b3619fde01ddd7e77401c578805c55ea63ace83f7a3dd218eb"
     },
     "reason": "9/9 cases; AntigravityDefinition (validate_initialize at install-time validation, prepare_launch for every launch) is reached from Settings → Providers → Install (R-subtools)."
   },
@@ -105,8 +105,8 @@
       "rust/crates/aiden-acp/tests/parity/antigravity_service.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
-      "sha256": "e44114624f9281e1cb3d03d6d11db8a9878d1c75f2783bf7c111361ada7dbd0c"
+      "commit": "c99113fb02",
+      "sha256": "817abe7992325e820f33ac3cc247702e4ab4eea2a3e42473bed519f9fe8abdf8"
     }
   },
   {
@@ -121,8 +121,8 @@
     ],
     "reason": "V7-4: every case ported. The provider stream is a fake where TS stubs fetch under Pi's transport; the desktop has no ChatGPT sign-in or openai-codex-responses adapter yet.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "cdf87bd4f1537dcf067af52c0415539361b11b78b7ebd5b4b0a4c4038be3c599"
+      "commit": "c99113fb02",
+      "sha256": "4fa081c3999edc7b27a7534da4db621c1d04c6619827945cca933d623e32be12"
     }
   },
   {
@@ -153,8 +153,8 @@
     ],
     "reason": "V7-4: every case ported. The desktop offers no Foundation Models connection (plan D27).",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "7f219dbbdc477a72cbeed31139b07a617ae65a829895f575d52f2df840207d3a"
+      "commit": "c99113fb02",
+      "sha256": "377a32876e1e9ca264072c01fdca78c4ef67a9fec079e1a7e8aa6b023a4b6a17"
     }
   },
   {
@@ -169,8 +169,8 @@
     ],
     "reason": "V7-4: every case ported. The desktop offers no Foundation Models connection (plan D27).",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "0e4e4530d0781013d4fbdca812dc6ac830e35c55c7bb854115d4c1f5bf54c025"
+      "commit": "c99113fb02",
+      "sha256": "dfba8eac09a25893f955e6edb92182288ac181e375854184c4eb4399c1f66f99"
     }
   },
   {
@@ -184,8 +184,8 @@
       "rust/crates/aiden-github/tests/parity/github_credentials.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "5ac9c6be64c7f58ea9b6fe402cb46992241c9b47547e7eca00dcdceb4d97d25e"
+      "commit": "c99113fb02",
+      "sha256": "eef87c08270fb6780a4a53f914f71e81665f10badd73f0d2629c613867984d1e"
     },
     "reason": "Ported 1:1 in aiden_github::credentials; wired into aiden-desktop DesktopGitHubState."
   },
@@ -201,8 +201,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "e0977d7cd4fd16d56539a66c1cd450f039f35e0618de8a75779120b58a599daa"
+      "commit": "c99113fb02",
+      "sha256": "d79b9bbc4a8ad6e987f8b391c8936b1345909766ba96256d7ee7e732061dbcb0"
     }
   },
   {
@@ -233,9 +233,16 @@
     ],
     "reason": "Every v0.2 case is ported and passes. App path: the durable pending-cleanup journal is wired end to end. A save writes pending_mcp_credential_cleanup_for_save to <userData>/pending-mcp-credential-cleanup.json before the portable-config publication (McpManager::save_with_field_secrets, inside the credential snapshot lock) and reconciles afterwards; Remove journals pending_mcp_credential_cleanup_for_remove before publishing the removal and reconciles afterwards (McpSettingsControls::remove); and App::new replays whatever a crash left behind (McpManager::reconcile_pending_credential_cleanup: parse_pending_mcp_credential_cleanup, mcp_credential_cleanup_after_config, clear the OAuth sign-in/provider grant/preset key, prune unreferenced field secrets, then clear the journal). Driven by rust/apps/aiden-desktop/tests/e2e/mcp_credential_cleanup.rs (a crash between the config publication and the deletion is finished at the next launch; a Settings Remove leaves no journal) and rust/crates/aiden-chat-orchestration/tests/mcp_credential_cleanup_journal.rs (journal written inside the publication; replay of an interrupted replace/remove). The file is in aiden-profile's write allowlist and plan 4.7. aiden serve has no journal, matching TS (desktop main only).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "b15be3087fbb05e5f7f171111c47cd6389193b5f3633271ef0c725c91b6020dd"
-    }
+      "commit": "c99113fb02",
+      "sha256": "277691723eaf769094627270764c93ae8844d3e67d30a067809926b153090837"
+    },
+    "excludedCases": [
+      {
+        "title": "reconcileExternalMcpTransition refreshes connect cards on added servers and enablement/exposure edits without live clients",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/mcp-field-secrets-core.test.ts",
@@ -249,8 +256,8 @@
     ],
     "reason": "Every v0.2 case is ported and passes. App path: Settings → Connectors save seals header/env values into aiden-secrets (McpManager::save_configured_server over aiden_mcp::secrets) and turn connections resolve them (ManagerCredentialDeps::resolve_field_secrets → resolve_stored_field_secrets). Save/Remove now clear stale credentials through the durable journal: the save writes the pending cleanup before publishing and reconciles after, Remove journals the removal, and App::new replays a journal left by a crash; the reconciliation prunes stored field values the configured record no longer references (all of them once the server is gone). Driven by rust/apps/aiden-desktop/tests/e2e/mcp_credential_cleanup.rs (sealed value removed by the launch replay and by a Settings Remove) and rust/crates/aiden-chat-orchestration/tests/mcp_credential_cleanup_journal.rs.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "cc216d5a2976abda137b8cca8a630de11f9b19819ff438524bf13532f96d6e29"
+      "commit": "c99113fb02",
+      "sha256": "e9d27502cccffd697cba58ac2e6e8befc38f0f2bebb79881db037f36eda098bd"
     }
   },
   {
@@ -265,8 +272,34 @@
     ],
     "reason": "Every v0.2 case is ported and passes. App path: browser sign-in is wired, and provider-key sharing is now wired too. aiden_chat_orchestration::mcp::provider_auth::McpProviderAuthService (installed by App::new over aiden_mcp_oauth::provider_auth) reads and writes the device-local opt-in record and the per-connection grant in aiden-secrets; Settings → Providers opts the exact saved key in (ProvidersHost::set_connector_key_sharing), Settings → Connectors approves the connection (SettingsHost::mcp_provider_auth), and McpManager::make_transport connects an authProvider server over McpHttpTransport::with_auth(ProviderAuthHeader), which re-checks the grant and resolves the key on every request. Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_provider_auth.rs (UI opt-in plus Allow the key, Bearer <key> on the wire, then Stop sharing / key replacement / opt-out stop it before any request) and rust/crates/aiden-chat-orchestration/tests/mcp_provider_auth_wiring.rs. A built-in provider logout action is not ported yet; the fingerprint and key checks already stop sharing when the key is replaced or removed.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "5ceca1ba381b20f02531fc71206173bd991ccedd8a5e7226b59956ef105112e1"
+      "commit": "c99113fb02",
+      "sha256": "cbd4aeb40d9e7cc8a19f2a9b0c767f1ffdfc7c47bf5ddf2d385bd60c7dc923f4"
+    }
+  },
+  {
+    "ts": "main/services/media-limit.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/media_limits.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "learned zero caps are rejected and never disable images process-wide",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_agent_runtime::parity::media_limits::per_message_and_zero_caps_stay_a_guess_for_one_chat"
+        ]
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "59dbc018e644ac15edac7e223f31c0a021ee32982bc30e6e26d15111addaab51"
     }
   },
   {
@@ -280,10 +313,17 @@
       "rust/crates/aiden-providers/tests/parity/models_dev_cache_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "307fe3d5e69ef6e5614c82cc761789a223f358490277c6a50f9de3fb01db1580"
+      "commit": "c99113fb02",
+      "sha256": "3df75390cf62379d76e0f1c0088b73f854a39c60e924cfbbd1fc0a537a725241"
     },
-    "reason": "V7-11 (verified 2026-12-19): all cases ported 1:1 and passing in the aiden-providers parity suite; the TS sha256 is unchanged. Moved from later, where the row sat although its port was complete."
+    "reason": "V7-11 (verified 2026-12-19): all cases ported 1:1 and passing in the aiden-providers parity suite; the TS sha256 is unchanged. Moved from later, where the row sat although its port was complete.",
+    "excludedCases": [
+      {
+        "title": "foreground fetch cancels oversized and stalled bodies without waiting on pending cleanup",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/models-dev-live-app-policy.test.ts",
@@ -296,8 +336,8 @@
       "rust/crates/aiden-providers/tests/parity/models_dev_live_app_policy.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "b2719a585ba7c6cc8d552532bfc90ff6543176770c42c733f0100d255ca5530e"
+      "commit": "c99113fb02",
+      "sha256": "bbcb3cccd868bf4f987f7afd349e8c3651cd30bd5c8914642bf2ae1433511b28"
     },
     "reason": "V7-11 (verified 2026-12-19): all cases ported 1:1 and passing in the aiden-providers parity suite; the TS sha256 is unchanged. Moved from later, where the row sat although its port was complete."
   },
@@ -313,8 +353,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "622939325c999c43921f251a4a20ff487be99f1ac001dc8a8eb282109403a3b2"
+      "commit": "c99113fb02",
+      "sha256": "5bd40e1fd4e9db6ca0eda0ade44c1a008bfb7badf24242fa425676c3f47ed14b"
     }
   },
   {
@@ -329,8 +369,8 @@
     ],
     "reason": "V7-4: every case ported. The desktop offers no classify tool until a local classifier registry exists (main/services/pi-local-classifier).",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2fe49d3ba3e6c2116ac7ee9a6b1245e2885ec42c7227f61cb0895d4206702b51"
+      "commit": "c99113fb02",
+      "sha256": "5a7209975a06d984de5fec048af6f994543e86e1c13ac9e7554a206c08acc2d0"
     }
   },
   {
@@ -361,8 +401,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "594de70f3735976c162e5866aeae97fa64b59d9ca7ccbcfd9242234e7c51e8a8"
+      "commit": "c99113fb02",
+      "sha256": "1dafab7fe4a5c2691aa29b706e82a013e668e1accf14c24bd75f8009859dcfea"
     }
   },
   {
@@ -377,8 +417,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "9bee5cd4a818b6850abc6ff9266928f1dec4fa44188dfc65265839e1cebe608c"
+      "commit": "c99113fb02",
+      "sha256": "f4b2a914092ae88e63dc6027c6127445d645501ccffdf8712750677cfd9c8cbc"
     }
   },
   {
@@ -393,8 +433,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "045e997d2ab46a519efaaddc759d87dedad5d73476161191fcac8381d52646ca"
+      "commit": "c99113fb02",
+      "sha256": "eb03ac43aaf36672dfe50f4492e838f74fb6c50345bc27eb0d3489fe812691eb"
     }
   },
   {
@@ -409,8 +449,8 @@
     ],
     "reason": "V7-4: every case ported. The desktop runs its sign-ins and sign-outs through this coordinator (aiden_providers::sign_ins, e2e slash_commands::sign_out).",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "81521b909d182e6d3efd7f0024d1930d4152fe1b507b958d004e5c371c9d8524"
+      "commit": "c99113fb02",
+      "sha256": "d0716ab2900188b43480dce8dba9939ab9794373303a99228ef59b89f1c5209d"
     }
   },
   {
@@ -440,10 +480,39 @@
       "rust/crates/aiden-config/tests/parity/provider_config_migration_core.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "53fc060946cb6c7c3b9a3b6c5effba1d78de0cc7e9c7b08fc14f425576965820"
+      "commit": "c99113fb02",
+      "sha256": "fa734e7313d548ecdc0f2132554da0068883ada0574e9b90a9f7d95fa929acd9"
     },
-    "reason": "migratePiProviderConfig is aiden_config::provider_migration; ConfigStore::ensure_seeded (aiden-settings-service) runs it at every launch from aiden-desktop Services::new and aiden-server Host::open."
+    "reason": "migratePiProviderConfig is aiden_config::provider_migration; ConfigStore::ensure_seeded (aiden-settings-service) runs it at every launch from aiden-desktop Services::new and aiden-server Host::open.",
+    "excludedCases": [
+      {
+        "title": "keeps an edited legacy Google preset as a custom connection",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_provider_prefs::parity::google_provider_migration::moves_an_edited_legacy_provider_selection_into_its_reserved_custom_identity"
+        ]
+      },
+      {
+        "title": "retires an untouched legacy Anthropic preset and keeps an edited one custom",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_settings_service::parity::config_store_core::an_untouched_legacy_preset_is_still_retired_when_seeding_follows_the_split"
+        ]
+      },
+      {
+        "title": "retires untouched legacy Google and Gemini presets using the live catalog",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_settings_service::parity::config_store_core::an_untouched_legacy_preset_is_still_retired_when_seeding_follows_the_split"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/provider-credential-rotation-core.test.ts",
@@ -478,6 +547,20 @@
     }
   },
   {
+    "ts": "main/services/provider-manage-tool.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_chat_orchestration::parity::app_tools::providers::a_moved_provider_needs_a_new_key_and_an_unmoved_one_does_not",
+      "aiden_chat_orchestration::parity::app_tools::providers::keys_in_an_address_are_refused_and_never_listed"
+    ]
+  },
+  {
     "ts": "main/services/retired-model-scoring-cleanup-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
@@ -489,8 +572,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "6117ad57a7187d37ccc2fd88290e8b44aea422460fcd2a5df551962145deae91"
+      "commit": "c99113fb02",
+      "sha256": "afb05d5da7ed00a4f7f409f1245481a1188195bc6ba8afee5340ec79dfbd4445"
     }
   },
   {
@@ -505,8 +588,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2ac1637f5c040c0abebfa3cd2566b49114afe3d793f3dad649c1384bbee8f838"
+      "commit": "c99113fb02",
+      "sha256": "af53fd9dfda03c56310faa3dd689212888598fc7c26d1d23214c3a671d4c4e8f"
     }
   },
   {
@@ -554,8 +637,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "80cfe81f82856bb6f4648ed0e7035e7ecd593293819876429d7f73dc0a3a30bf"
+      "commit": "c99113fb02",
+      "sha256": "0c603fb501ffec384abf3afc6e7cbdcf055d0d4164e483bce8718cb902d7d10f"
     }
   },
   {
@@ -569,8 +652,8 @@
       "rust/features/models/tests/parity/model_hover_details.rs"
     ],
     "portedAgainst": {
-      "commit": "224ae7598",
-      "sha256": "91f2acd5c9c4d8bf7d12475851a2495030df1ceb77a4df44cbdbef8415260694"
+      "commit": "c99113fb02",
+      "sha256": "66f0788b5c60237dd5f29a70661b6a7cf00bd4c1ac977476df3283e1161d890f"
     },
     "reason": "All 4 cases ported against the real detail card (features/models list::detail_card), which the composer's Other models list and the Bot picker show."
   },
@@ -601,8 +684,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "938c30f46269b77dc4c3e54d8d1119f64c9663a192849a57bb2451bd88185433"
+      "commit": "c99113fb02",
+      "sha256": "885ed42cd5471dc0e993fbce572475a686894a4afbf9f796e1db3acdb2feeae5"
     }
   },
   {
@@ -617,8 +700,8 @@
     ],
     "reason": "Desktop Settings -> Context & Limits renders aiden_feature_settings::limits::page (hosts/settings.rs limits_page; the old desktop limits_settings.rs page is gone, its keys re-exported) over real providers, settings:set and ConfigStore::set_compaction_model_budget; all 21 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "33efd057c",
-      "sha256": "04eb65d4397619989bed4965bc3c456bb3e4ed9f39cab8d6e3f7164036200596"
+      "commit": "c99113fb02",
+      "sha256": "5992716f6cb1e1181fd8d63f07ea844ad6078501072e9206769cdea6f898ec8b"
     }
   },
   {
@@ -649,8 +732,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "a237ede0e954692964afdf41f9f150a79b689292acda71292ecb7ba196000e3a"
+      "commit": "c99113fb02",
+      "sha256": "c21110fdc91ea71a87ec77ec098464658663950e030055b95f642b50a672d7c4"
     }
   },
   {
@@ -681,8 +764,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "d6e0b76f6515d7c36360eb88d90c497155f2599bdacb0b30daf6e4190d6e4048"
+      "commit": "c99113fb02",
+      "sha256": "72c7e52279796005d47a096a690c775b4ea972e30972051bd1067c2012d56ef3"
     }
   },
   {
@@ -744,8 +827,8 @@
       "rust/crates/aiden-devices/tests/parity/d3_bundled_models.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "b5c37a02da3f0ec2b3d2b36173ba0fa2b6c52be2217f834579c4bab7a4062555"
+      "commit": "c99113fb02",
+      "sha256": "a1bc73490ee3adade7e0c6d2b1ceea21580fc5ce27c0f6a81452b9fa882bfeab"
     }
   },
   {
@@ -759,8 +842,8 @@
       "rust/crates/aiden-devices/tests/parity/d3_device_models.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2b534b9eeba9d3f9ed83a9fa3c8f0935f522b54e7020f716234f0a655ad6f6a5"
+      "commit": "c99113fb02",
+      "sha256": "e82cca36d917de6c213d8db37e33748921c71bb5fb996558d4c7fbc89c761244"
     }
   },
   {
@@ -774,8 +857,8 @@
       "rust/crates/aiden-devices/tests/parity/d3_hardware_models.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "0ca6e69078695b0a7af1edd93a959977392f2a5a36606da2491e4174048b2a45"
+      "commit": "c99113fb02",
+      "sha256": "0b6828d37b39e35692ff6109b5c06c97b8bf315135fa6fd88bb8b4343bbf5066"
     }
   },
   {
@@ -791,8 +874,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "2b8a7ebbf869da82d1b1a10c0b1c6e8023ff01f99325fd35aa57ba00889bbb62"
+      "commit": "c99113fb02",
+      "sha256": "2fc95371de22b278debbe98bdb15172ea3b981803eb271e440ffaf96aafc7223"
     }
   },
   {
@@ -855,8 +938,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "3c4050a18db4c7c606582a360b2dc0bed04e81bda25fdee92744935073bfe23f"
+      "commit": "c99113fb02",
+      "sha256": "a38b2d385e45a40a332e6f4be4048c670acff16f63465d0016280fe829f57ee6"
     }
   },
   {
@@ -871,8 +954,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "53444ffaedc6d8adda9a3010d449fa57b11ffb6ca80ed1369c93b2f371b23fc9"
+      "commit": "c99113fb02",
+      "sha256": "375fe084bd988ec29783dc9850a2f0a50fc93f7beb9f9041b41a5e6343474072"
     }
   },
   {
@@ -888,9 +971,16 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "098323798aaf06d8e55f2ad9775fe5b92108c715bcd9e89558c9688f64fd8ea0"
-    }
+      "commit": "c99113fb02",
+      "sha256": "d8b44d8d8a2ffec3fa978d77cb8bed735cc3981f670893c062154c682f57e584"
+    },
+    "excludedCases": [
+      {
+        "title": "a proposed hidden list keeps the transcription-only gate and other providers' choices",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/shared/provider-deployment.test.ts",
@@ -904,8 +994,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "2e21b8587",
-      "sha256": "d1471551be233345c334cf1baffd85dee67c26fe8f0b0950c83e82358caac545"
+      "commit": "c99113fb02",
+      "sha256": "90608dc234131fd6e99f28cd6416f4fd12086d8483e294226799c39df718fe3e"
     }
   },
   {
@@ -920,8 +1010,8 @@
     ],
     "reason": "cargo xtask model-catalog-check (rust/xtask/src/model_catalog_check.rs) renders the advisory catalog report",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "0cc3b3355d440fe155a74ce42db39e53e6840e7609267ec2fc1b5dbff1b27270"
+      "commit": "c99113fb02",
+      "sha256": "936212989548fd309e2a2519a0a275b4bf0cdcc53693201e533e7caae0ed83e0"
     }
   },
   {
@@ -936,8 +1026,8 @@
     ],
     "reason": "cargo xtask catalog validates resources/model-capabilities.json through rust/xtask/src/model_snapshot.rs",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "c2f2c7dc1c2f6d4ca0b0259cb92b7c2f391f9729e5cfb50e20430b023568f3e6"
+      "commit": "c99113fb02",
+      "sha256": "878c4129095054166a256cb0cf85833e5f590e31b2cc1dfd4463cf6ac497ff70"
     }
   },
   {
@@ -991,9 +1081,26 @@
     ],
     "reason": "cargo xtask catalog update fetches the fixed models.dev endpoint and writes the snapshot atomically via rust/xtask/src/update_model_capabilities.rs",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "5db39a229de6d52616cab24053d13e1dee6ec8a048ceb383d5c3e99ccc978fe9"
-    }
+      "commit": "c99113fb02",
+      "sha256": "83121e7930a30245d099ff2f81fbef45e697a5d697c07f41ca06f22761dba2a5"
+    },
+    "excludedCases": [
+      {
+        "title": "invalid responses and non-retryable HTTP errors fail immediately without retrying",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "refreshing against an upstream fixture without gpt-6.2-sol or gpt-6.2-astra preserves curated 1,050,000 context limits",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "transient HTTP 503, 429, and timeout errors are retried with bounded backoff",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "tests/e2e/custom-model-options.spec.ts",
@@ -1007,8 +1114,8 @@
     ],
     "reason": "All 3 cases ported on AppHarness. The Configure dialog's Model options (features/providers/src/model_options.rs, desktop providers/mod.rs save/load) and the composer thinking radiogroup (App::active_thinking_levels) are reached from Settings -> Providers -> Manage and New Agent. Tool calling off is read by ModelCatalog::tool_calling_off for every turn of a chat (desktop providers/book.rs, aiden-server runtime.rs).",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "687c16089322e00a4afa851a134d1836a2f53436d49c9d36b1c34daf788ec00b"
+      "commit": "c99113fb02",
+      "sha256": "1ddd688a402b1b50155220a5a8dd75900b43a4d450ae607ea6abe0a461ab9812"
     }
   },
   {
@@ -1023,8 +1130,8 @@
     ],
     "reason": "Save-time artwork recovery (apps/aiden-desktop/src/providers/artwork.rs) runs inside save_with_key/save_provider, the providers:save path; load_custom_providers re-validates on relaunch.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "887cfe68fadbf34b35c7640f27a1e147038e9593c026e30f2f58096e2444b83f"
+      "commit": "c99113fb02",
+      "sha256": "bfb703961826e9a7416e8cc6b57e34e03bb337af4897b78c79df376141f5c7fe"
     }
   },
   {
@@ -1039,8 +1146,8 @@
     ],
     "reason": "PiRuntime (turns/generation.rs UsageLimitWaitBridge) waits provider requests on the aiden-limits UsageLimitGate (429 classify/decide, held limits, Retry now, spending re-check before each retry); desktop admission refuses only spending limits.",
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "39abaf67672714dd3c53c33c0a22d696961486eaaf04cf0d1426bd2e88b943f0"
+      "commit": "c99113fb02",
+      "sha256": "85ba5fa4ff00eaed2efb27c3a65870115d5810e4ac90c08f1740b9dfc86bd2cc"
     }
   }
 ]

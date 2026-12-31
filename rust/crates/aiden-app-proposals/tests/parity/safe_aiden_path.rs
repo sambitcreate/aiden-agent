@@ -1,4 +1,6 @@
 //! `main/services/app-proposals/safe-aiden-path.test.ts`.
+//!
+//! port-of: main/services/app-proposals/safe-aiden-path.test.ts
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -6,6 +8,7 @@ use std::os::unix::fs::symlink;
 use aiden_app_proposals::resolve_safe_aiden_file_path;
 use pretty_assertions::assert_eq;
 
+/// ts: resolveSafeAidenFilePath enforces segment validation, symlink confinement, and regular-file leaf checks
 #[test]
 fn enforces_segment_validation_symlink_confinement_and_regular_file_leaf_checks() {
     let root = tempfile::tempdir().unwrap();

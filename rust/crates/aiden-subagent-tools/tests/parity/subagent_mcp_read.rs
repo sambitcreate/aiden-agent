@@ -791,6 +791,7 @@ async fn assemble(
     .map(|tools| tools.into_iter().map(|tool| tool.label).collect())
 }
 
+/// ts: read scope assembly validates all scopes synchronously before opening any network session
 /// Main #1117: read scope assembly validates all scopes before opening any network session.
 #[tokio::test]
 async fn an_invalid_scope_is_refused_before_any_server_is_contacted() {
@@ -801,6 +802,7 @@ async fn an_invalid_scope_is_refused_before_any_server_is_contacted() {
     assert_eq!(host.connections.load(Ordering::SeqCst), 0);
 }
 
+/// ts: read scope assembly inspects distinct servers concurrently in deterministic order and aborts siblings on error
 /// Main #1117: distinct servers are inspected concurrently, once each, in deterministic order.
 #[tokio::test(start_paused = true)]
 async fn distinct_servers_are_inspected_at_once_and_keep_their_order() {
@@ -824,6 +826,7 @@ async fn distinct_servers_are_inspected_at_once_and_keep_their_order() {
     assert_eq!(host.connections.load(Ordering::SeqCst), 3);
 }
 
+/// ts: unified inspection reports the earliest scoped failure deterministically even when a later server fails first
 /// Main #1117: one server's drift ends its siblings' sessions and is what the child reports.
 #[tokio::test(start_paused = true)]
 async fn a_failed_inspection_ends_its_siblings_and_names_the_real_cause() {

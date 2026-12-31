@@ -3,6 +3,8 @@
 //!
 //! `draws_own_heading` is `false` for all Settings pages (`#1137`): the single `<h1>` heading is
 //! owned by `SettingsPage` in `shell.rs`.
+//!
+//! port-of: renderer/components/settings/experiments-settings.test.tsx
 
 use aiden_icons::lucide;
 use aiden_theme::ChatViewStyle;
@@ -144,6 +146,7 @@ mod tests {
     use super::*;
     use crate::fake::FakeSettingsHost;
 
+    /// ts: Chat bubbles experiment defaults off and toggles chatViewStyle between cards and classic
     #[test]
     fn experiments_chat_bubbles_defaults_off_and_toggles_between_cards_and_classic() {
         let host = FakeSettingsHost::new(aiden_settings_core::SettingsSection::Experiments);

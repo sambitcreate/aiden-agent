@@ -307,8 +307,7 @@ fn iso(offset_ms: i64) -> String {
     format!("2026-10-03T{hour}:{:02}:{:02}.{:03}Z", ms / 60_000, ms / 1_000 % 60, ms % 1_000)
 }
 
-/// rust-only: v0.75.0 "host freeze notice distinguishes CPU overload from a busy Aiden main process and
-/// enforces 5-minute freshness"
+/// ts: host freeze notice distinguishes CPU overload from a busy Aiden main process and enforces 5-minute freshness
 #[test]
 fn host_freeze_notice_distinguishes_cpu_overload_from_a_busy_app_and_enforces_five_minutes() {
     let studio = host(|_| {});
@@ -343,7 +342,7 @@ fn host_freeze_notice_distinguishes_cpu_overload_from_a_busy_app_and_enforces_fi
     assert_eq!(said(stall(&iso(-300_001), 6_000.0, None)), None);
 }
 
-/// rust-only: v0.75.0 "host freeze tracker emits at most one warning per (hostId, detectedAt) key"
+/// ts: host freeze tracker emits at most one warning per (hostId, detectedAt) key
 #[test]
 fn host_freeze_tracker_emits_at_most_one_warning_for_each_pause_of_a_host() {
     let mut tracker = HostFreezeNoticeTracker::default();

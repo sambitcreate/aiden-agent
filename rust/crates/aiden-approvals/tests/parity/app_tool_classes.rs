@@ -2,6 +2,8 @@
 //! chat-manage-tool.test.ts, mcp-manage-tool.test.ts, bot-bridge-tool.test.ts
 //! github/pull-request-tool.test.ts, terminal-panel-tool.test.ts,
 //! voice-control-tool.test.ts and aiden-utility-tools.test.ts.
+//!
+//! port-of: main/services/aiden-utility-tools.test.ts
 
 use aiden_approvals::app_tool_classes::{AppToolApproval, app_tool_approval};
 use aiden_approvals::approval_mode::{ApprovalMode, MacGrantClass};
@@ -102,6 +104,7 @@ fn a_terminal_session_needs_the_shell_grant_and_answers_to_the_shell_rule() {
     assert_eq!(shell_rule_tool("run_command", &json!({"action": "send"})), None);
 }
 
+/// ts: create_images_studio is in DISCLOSURE_TOOL_NAMES so Always-allow rules cannot bypass run_workflow
 /// port: "create_images_studio is in DISCLOSURE_TOOL_NAMES so Always-allow rules cannot bypass run_workflow"
 #[test]
 fn no_always_allow_rule_can_be_made_for_the_images_studio() {

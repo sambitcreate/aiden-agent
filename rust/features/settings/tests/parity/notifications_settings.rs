@@ -1,7 +1,7 @@
 //! port-of: renderer/components/settings/notifications-settings.test.tsx
 //!
 //! Port of main's `renderer/components/settings/notifications-settings.test.tsx` (#1197,
-//! 949c8031c2), which this branch's TypeScript does not have yet.
+//! 949c8031c2).
 
 use aiden_feature_settings::SettingsHost;
 use aiden_feature_settings::fake::FakeSettingsHost;

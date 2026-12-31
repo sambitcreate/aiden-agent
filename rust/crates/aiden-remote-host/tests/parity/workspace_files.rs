@@ -336,7 +336,7 @@ fn lazy_listing_preserves_supplied_root_and_directory_identities_across_replacem
     assert!(list_workspace_directory(&root, "", Some((&root_identity, whole))).is_err());
 }
 
-/// ts: Linux recovery inspection detects current-user open descriptors
+/// rust-only: a case main had until v0.75.0, "Linux recovery inspection detects current-user open descriptors"
 #[test]
 #[cfg(target_os = "linux")]
 fn linux_recovery_inspection_detects_current_user_open_descriptors() {
@@ -350,7 +350,7 @@ fn linux_recovery_inspection_detects_current_user_open_descriptors() {
     assert_eq!(linux_recovery_use(&file, Path::new("/proc")), RecoveryUse::Clear);
 }
 
-/// rust-only: v0.75.0: workspace editor uses native recovery probe to clean clear saves and retain open handles
+/// ts: workspace editor uses native recovery probe to clean clear saves and retain open handles
 #[test]
 fn workspace_editor_uses_native_recovery_probe_to_clean_clear_saves_and_retain_open_handles() {
     let (_root, root) = workspace();
@@ -372,7 +372,7 @@ fn workspace_editor_uses_native_recovery_probe_to_clean_clear_saves_and_retain_o
     drop(held);
 }
 
-/// rust-only: v0.75.0: macOS native --check-open probe detects clear and open files, fails closed on symlinks and exit 11, and falls back on exit 12
+/// ts: macOS native --check-open probe detects clear and open files, fails closed on symlinks and exit 11, and falls back on exit 12
 ///
 /// Here without the helper, as in a development build; the helper and its exit codes are in
 /// `workspace_files/recovery_use.rs`.

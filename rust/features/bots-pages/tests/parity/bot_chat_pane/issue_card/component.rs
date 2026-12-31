@@ -126,7 +126,7 @@ fn an_access_issue_has_a_not_now_exit_that_sends_only_dismissal() {
     assert_eq!(h.state().actions, vec![BotIssueAction::DismissAccess]);
 }
 
-/// rust-only (a main v0.74 title): in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed
+/// ts: in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed
 #[test]
 fn in_chat_execution_cost_cards_replace_open_chat_with_resume_or_dismissed_hint() {
     let mut cost_issue = sample_issue();

@@ -233,7 +233,7 @@ fn approval_questionnaire_and_unknown_channels_are_left_to_the_caller() {
     }
 }
 
-// rust-only: main's "chat:command-output is ignored and never enters durable run journals"
+/// ts: chat:command-output is ignored and never enters durable run journals
 #[test]
 fn command_output_never_enters_a_journal() {
     let frame = json!({

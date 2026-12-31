@@ -1,6 +1,8 @@
 //! `aiden serve` memory writes: a person approves each exact change whatever the workspace's
 //! access is, and a turn nobody can approve on only recalls
 //! (`packages/cli/tests/daemon-turns.test.mjs`).
+//!
+//! port-of: packages/cli/tests/daemon-turns.test.mjs
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,7 +104,7 @@ fn last_result(f: &DaemonFixture) -> String {
     tool_result_seen(f.server.request_bodies().last().unwrap())
 }
 
-/// rust-only: remember_fact and forget_fact require explicit approval in full workspaces and record model_proposal provenance
+/// ts: remember_fact and forget_fact require explicit approval in full workspaces and record model_proposal provenance
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remember_fact_and_forget_fact_require_explicit_approval_in_full_workspaces_and_record_provenance() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;
@@ -183,7 +185,7 @@ async fn remember_fact_and_forget_fact_require_explicit_approval_in_full_workspa
     f.daemon.stop().await;
 }
 
-/// rust-only: a PreToolUse hook ask reason is appended to the memory approval summary
+/// ts: a PreToolUse hook ask reason is appended to the memory approval summary
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pre_tool_use_hook_ask_reason_is_appended_to_the_memory_approval_summary() {
     let output = json!({ "hookSpecificOutput": {
@@ -209,7 +211,7 @@ async fn a_pre_tool_use_hook_ask_reason_is_appended_to_the_memory_approval_summa
     f.daemon.stop().await;
 }
 
-/// rust-only: a turn with no approval channel is recall-only and never waits on a memory approval
+/// ts: a turn with no approval channel is recall-only and never waits on a memory approval
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_with_no_approval_channel_is_recall_only_and_never_waits_on_a_memory_approval() {
     let unattended = |source: &str| BeginTurnOpts { usage_source: source.to_owned(), ..BeginTurnOpts::default() };
@@ -233,7 +235,7 @@ async fn a_turn_with_no_approval_channel_is_recall_only_and_never_waits_on_a_mem
     }
 }
 
-/// rust-only: a chat without a user anchor message stays recall-only (omits remember_fact and forget_fact)
+/// ts: a chat without a user anchor message stays recall-only (omits remember_fact and forget_fact)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_without_a_user_anchor_message_stays_recall_only() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;

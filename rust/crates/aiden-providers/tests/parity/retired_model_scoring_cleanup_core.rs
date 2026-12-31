@@ -140,7 +140,7 @@ fn a_second_run_after_a_full_cleanup_removes_nothing_and_fails_nothing() {
     assert_eq!(store.ids(), ["telegram"]);
 }
 
-/// Rust-only (origin/main #1124): Telegram tokens and state go, and Telegram chats stay.
+/// ts: Telegram tokens and state go, and Telegram chats stay
 #[test]
 fn telegram_tokens_and_state_go_and_telegram_chats_stay() {
     let root = TempRoot::new();
@@ -179,8 +179,7 @@ fn telegram_tokens_and_state_go_and_telegram_chats_stay() {
     assert_eq!(names(&directory.join("chats")), ["telegram-runtime.json"]);
 }
 
-/// Rust-only (origin/main #1124): a Telegram token that cannot be deleted is reported and its
-/// state files still go.
+/// ts: a Telegram token that cannot be deleted is reported and its state files still go
 #[test]
 fn a_telegram_token_that_cannot_be_deleted_is_reported_and_its_state_files_still_go() {
     let root = TempRoot::new();

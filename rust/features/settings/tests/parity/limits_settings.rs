@@ -505,7 +505,7 @@ fn only_alert(h: &Harness<FakeSettingsHost>) -> String {
     text_under(h, &alerts[0])
 }
 
-/// rust-only: a failed usage limit save rolls back and renders an inline retry banner
+/// ts: a failed usage limit save rolls back and renders an inline retry banner
 #[test]
 fn a_failed_usage_limit_save_rolls_back_and_renders_an_inline_retry_banner() {
     let mut h = mount_with_held_controls(base_host(json!({})));
@@ -524,7 +524,7 @@ fn a_failed_usage_limit_save_rolls_back_and_renders_an_inline_retry_banner() {
     assert!(combobox_text(&h, "Longest wait for a usage limit").contains("Up to 1 hour"));
 }
 
-/// rust-only: failures across Context & Limits groups coalesce into one banner and Retry replays all of them
+/// ts: failures across Context & Limits groups coalesce into one banner and Retry replays all of them
 #[test]
 fn failures_across_context_and_limits_groups_coalesce_into_one_banner_and_retry_replays_all_of_them() {
     let mut h = mount_with_held_controls(base_host(json!({ "compactionEngine": "llm" })));

@@ -1,5 +1,6 @@
-//! Cases of `main/services/bot-runtime/bot-session-service.test.ts` that main added in #1145; the TypeScript in this tree does not have
-//! them yet, so they carry `rust-only` with main's title until it lands.
+//! Cases of `main/services/bot-runtime/bot-session-service.test.ts` that main added in #1145.
+//!
+//! port-of: main/services/bot-runtime/bot-session-service.test.ts
 
 use std::sync::{Arc, Mutex};
 
@@ -41,7 +42,7 @@ fn running(submission_id: &str) -> BotSessionState {
     BotSessionState::Running { submission_id: submission_id.to_owned() }
 }
 
-/// rust-only: #1145: stop with preserveQueued aborts a stalled turn, preserves queued follow-ups, and spares a successor turn
+/// ts: stop with preserveQueued aborts a stalled turn, preserves queued follow-ups, and spares a successor turn
 #[tokio::test]
 async fn stopping_one_submission_keeps_queued_follow_ups_and_spares_a_successor_turn() {
     let profile = tempfile::tempdir().unwrap();
@@ -74,7 +75,7 @@ async fn stopping_one_submission_keeps_queued_follow_ups_and_spares_a_successor_
     service.shutdown().await.unwrap();
 }
 
-/// rust-only: #1145: stop with preserveQueued leaves a mixed-input turn running without calling onStopped
+/// ts: stop with preserveQueued leaves a mixed-input turn running without calling onStopped
 #[tokio::test]
 async fn stopping_one_submission_leaves_a_turn_another_input_joined_running() {
     let profile = tempfile::tempdir().unwrap();
@@ -106,7 +107,7 @@ async fn stopping_one_submission_leaves_a_turn_another_input_joined_running() {
     service.shutdown().await.unwrap();
 }
 
-/// rust-only: #1145: explicit stop without preserveQueued still withdraws queued follow-ups
+/// ts: explicit stop without preserveQueued still withdraws queued follow-ups
 #[tokio::test]
 async fn a_persons_stop_still_withdraws_queued_follow_ups() {
     let profile = tempfile::tempdir().unwrap();
@@ -219,7 +220,7 @@ impl StalledRoutine {
     }
 }
 
-/// rust-only: #1145: a preserved follow-up running after a stall stop still leaves the routine stalled mark intact
+/// ts: a preserved follow-up running after a stall stop still leaves the routine stalled mark intact
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_answered_beside_a_stalled_routine_leaves_the_routine_recorded_as_stalled() {
     let routine = StalledRoutine::start(vec![say("Follow-up answer")]).await;
@@ -234,7 +235,7 @@ async fn a_message_answered_beside_a_stalled_routine_leaves_the_routine_recorded
     service.shutdown().await.unwrap();
 }
 
-/// rust-only: #1145: a person's Stop that wins the queue clears the stall mark so the routine is not reported stalled
+/// ts: a person's Stop that wins the queue clears the stall mark so the routine is not reported stalled
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_persons_stop_that_gets_there_first_is_not_reported_as_a_stall() {
     let routine = StalledRoutine::start(Vec::new()).await;

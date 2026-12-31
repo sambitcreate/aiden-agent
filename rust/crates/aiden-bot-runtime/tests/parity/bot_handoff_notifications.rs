@@ -454,7 +454,7 @@ fn _unused(
 ) {
 }
 
-/// rust-only (a main v0.75 title): when previewsEnabled is false, handoff and access request banners emit only the Bot name and fixed phrase
+/// ts: when previewsEnabled is false, handoff and access request banners emit only the Bot name and fixed phrase
 #[tokio::test]
 async fn with_previews_off_both_cards_show_only_the_bots_name_and_the_phrase() {
     let setup = Setup::with(Overrides { previews: Some(Arc::new(|| false)), ..Overrides::default() });
@@ -480,7 +480,7 @@ async fn with_previews_off_both_cards_show_only_the_bots_name_and_the_phrase() {
     assert_eq!(*setup.opened.lock().unwrap(), ["bot:ada"]);
 }
 
-/// rust-only (a main v0.75 title): when previewsEnabled is true, handoff actions strip Markdown and scrub secrets
+/// ts: when previewsEnabled is true, handoff actions strip Markdown and scrub secrets
 #[tokio::test]
 async fn with_previews_on_an_action_has_neither_markdown_nor_a_key() {
     let setup = Setup::new();

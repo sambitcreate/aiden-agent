@@ -1,0 +1,3129 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/shell-core/keybindings.mjs",
+    "tsCommit": "c99113fb0",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures shell-core`."
+  },
+  "commandIds": [
+    "composer.focus",
+    "quickChat.toggle",
+    "dictation.toggle",
+    "assistant.open",
+    "commandPalette.toggle",
+    "chat.new",
+    "chat.search",
+    "chat.newIn",
+    "chat.previous",
+    "chat.next",
+    "chat.jump.1",
+    "chat.jump.2",
+    "chat.jump.3",
+    "chat.jump.4",
+    "chat.jump.5",
+    "chat.jump.6",
+    "chat.jump.7",
+    "chat.jump.8",
+    "chat.jump.9",
+    "model.change",
+    "agentSlider.previous",
+    "agentSlider.next",
+    "provider.manage",
+    "settings.search",
+    "settings.open",
+    "images.open",
+    "workspace.openPreferredEditor",
+    "workspace.openFolder",
+    "sidebar.toggle",
+    "terminal.toggle",
+    "environment.toggle",
+    "quick-view.toggle",
+    "design.toggle",
+    "design.expand",
+    "subagents.toggleTray",
+    "file.save",
+    "navigate.back",
+    "navigate.forward",
+    "bots.open",
+    "bots.search",
+    "bots.bubble",
+    "scheduled.open",
+    "profile.open",
+    "focus.sidebar",
+    "focus.chat",
+    "focus.panel",
+    "tools.review",
+    "tools.files",
+    "tools.browser",
+    "tools.devices",
+    "tools.context",
+    "tools.subagents",
+    "tools.artifacts",
+    "chat.rename",
+    "chat.duplicate",
+    "chat.delete",
+    "chat.export",
+    "chat.compact",
+    "chat.fork",
+    "chat.moveToWorkspace",
+    "chat.copyLatest",
+    "chat.copyLink",
+    "chat.details",
+    "chat.stop",
+    "designCanvas.find",
+    "chat.find",
+    "composer.attach",
+    "workspace.access",
+    "workspace.settings",
+    "shortcuts.show"
+  ],
+  "commands": [
+    {
+      "id": "composer.focus",
+      "title": "Focus composer",
+      "category": "Aiden",
+      "scope": "global",
+      "global": true,
+      "defaultBinding": "Command+Alt+Space",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Alt+Space",
+      "darwin": {
+        "electron": "Command+Alt+Space",
+        "pretty": "⌘⌥Space",
+        "aria": "Meta+Alt+Space"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Alt+Space",
+        "pretty": "Ctrl+Alt+Space",
+        "aria": "Control+Alt+Space"
+      }
+    },
+    {
+      "id": "quickChat.toggle",
+      "title": "Toggle Quick Chat",
+      "category": "Aiden",
+      "scope": "global",
+      "global": true,
+      "defaultBinding": "Command+Shift+Space",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+Space",
+      "darwin": {
+        "electron": "Command+Shift+Space",
+        "pretty": "⌘⇧Space",
+        "aria": "Meta+Shift+Space"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+Space",
+        "pretty": "Ctrl+Shift+Space",
+        "aria": "Control+Shift+Space"
+      }
+    },
+    {
+      "id": "dictation.toggle",
+      "title": "Start or stop dictation",
+      "category": "Aiden",
+      "scope": "global",
+      "global": true,
+      "defaultBinding": "Command+Shift+D",
+      "defaultEnabled": false,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "assistant.open",
+      "title": "Open Aiden",
+      "category": "Aiden",
+      "scope": "global",
+      "global": true,
+      "defaultBinding": "Command+Alt+A",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Alt+A",
+      "darwin": {
+        "electron": "Command+Alt+A",
+        "pretty": "⌘⌥A",
+        "aria": "Meta+Alt+A"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Alt+A",
+        "pretty": "Ctrl+Alt+A",
+        "aria": "Control+Alt+A"
+      }
+    },
+    {
+      "id": "commandPalette.toggle",
+      "title": "Open command palette",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+K",
+      "defaultEnabled": null,
+      "nativeMenu": true,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+K",
+      "darwin": {
+        "electron": "Command+K",
+        "pretty": "⌘K",
+        "aria": "Meta+K"
+      },
+      "linux": {
+        "electron": "CommandOrControl+K",
+        "pretty": "Ctrl+K",
+        "aria": "Control+K"
+      }
+    },
+    {
+      "id": "chat.new",
+      "title": "New chat",
+      "category": "Chat",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+N",
+      "defaultEnabled": null,
+      "nativeMenu": true,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+N",
+      "darwin": {
+        "electron": "Command+N",
+        "pretty": "⌘N",
+        "aria": "Meta+N"
+      },
+      "linux": {
+        "electron": "CommandOrControl+N",
+        "pretty": "Ctrl+N",
+        "aria": "Control+N"
+      }
+    },
+    {
+      "id": "chat.search",
+      "title": "Search chats",
+      "category": "Chat",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+F",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+F",
+      "darwin": {
+        "electron": "Command+Shift+F",
+        "pretty": "⌘⇧F",
+        "aria": "Meta+Shift+F"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+F",
+        "pretty": "Ctrl+Shift+F",
+        "aria": "Control+Shift+F"
+      }
+    },
+    {
+      "id": "chat.newIn",
+      "title": "New chat in…",
+      "category": "Chat",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+N",
+      "defaultEnabled": null,
+      "nativeMenu": true,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+N",
+      "darwin": {
+        "electron": "Command+Shift+N",
+        "pretty": "⌘⇧N",
+        "aria": "Meta+Shift+N"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+N",
+        "pretty": "Ctrl+Shift+N",
+        "aria": "Control+Shift+N"
+      }
+    },
+    {
+      "id": "chat.previous",
+      "title": "Previous chat",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+Shift+[",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+[",
+      "darwin": {
+        "electron": "Command+Shift+[",
+        "pretty": "⌘⇧[",
+        "aria": "Meta+Shift+["
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+[",
+        "pretty": "Ctrl+Shift+[",
+        "aria": "Control+Shift+["
+      }
+    },
+    {
+      "id": "chat.next",
+      "title": "Next chat",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+Shift+]",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+]",
+      "darwin": {
+        "electron": "Command+Shift+]",
+        "pretty": "⌘⇧]",
+        "aria": "Meta+Shift+]"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+]",
+        "pretty": "Ctrl+Shift+]",
+        "aria": "Control+Shift+]"
+      }
+    },
+    {
+      "id": "chat.jump.1",
+      "title": "Open chat 1",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+1",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+1",
+      "darwin": {
+        "electron": "Command+1",
+        "pretty": "⌘1",
+        "aria": "Meta+1"
+      },
+      "linux": {
+        "electron": "CommandOrControl+1",
+        "pretty": "Ctrl+1",
+        "aria": "Control+1"
+      }
+    },
+    {
+      "id": "chat.jump.2",
+      "title": "Open chat 2",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+2",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+2",
+      "darwin": {
+        "electron": "Command+2",
+        "pretty": "⌘2",
+        "aria": "Meta+2"
+      },
+      "linux": {
+        "electron": "CommandOrControl+2",
+        "pretty": "Ctrl+2",
+        "aria": "Control+2"
+      }
+    },
+    {
+      "id": "chat.jump.3",
+      "title": "Open chat 3",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+3",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+3",
+      "darwin": {
+        "electron": "Command+3",
+        "pretty": "⌘3",
+        "aria": "Meta+3"
+      },
+      "linux": {
+        "electron": "CommandOrControl+3",
+        "pretty": "Ctrl+3",
+        "aria": "Control+3"
+      }
+    },
+    {
+      "id": "chat.jump.4",
+      "title": "Open chat 4",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+4",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+4",
+      "darwin": {
+        "electron": "Command+4",
+        "pretty": "⌘4",
+        "aria": "Meta+4"
+      },
+      "linux": {
+        "electron": "CommandOrControl+4",
+        "pretty": "Ctrl+4",
+        "aria": "Control+4"
+      }
+    },
+    {
+      "id": "chat.jump.5",
+      "title": "Open chat 5",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+5",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+5",
+      "darwin": {
+        "electron": "Command+5",
+        "pretty": "⌘5",
+        "aria": "Meta+5"
+      },
+      "linux": {
+        "electron": "CommandOrControl+5",
+        "pretty": "Ctrl+5",
+        "aria": "Control+5"
+      }
+    },
+    {
+      "id": "chat.jump.6",
+      "title": "Open chat 6",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+6",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+6",
+      "darwin": {
+        "electron": "Command+6",
+        "pretty": "⌘6",
+        "aria": "Meta+6"
+      },
+      "linux": {
+        "electron": "CommandOrControl+6",
+        "pretty": "Ctrl+6",
+        "aria": "Control+6"
+      }
+    },
+    {
+      "id": "chat.jump.7",
+      "title": "Open chat 7",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+7",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+7",
+      "darwin": {
+        "electron": "Command+7",
+        "pretty": "⌘7",
+        "aria": "Meta+7"
+      },
+      "linux": {
+        "electron": "CommandOrControl+7",
+        "pretty": "Ctrl+7",
+        "aria": "Control+7"
+      }
+    },
+    {
+      "id": "chat.jump.8",
+      "title": "Open chat 8",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+8",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+8",
+      "darwin": {
+        "electron": "Command+8",
+        "pretty": "⌘8",
+        "aria": "Meta+8"
+      },
+      "linux": {
+        "electron": "CommandOrControl+8",
+        "pretty": "Ctrl+8",
+        "aria": "Control+8"
+      }
+    },
+    {
+      "id": "chat.jump.9",
+      "title": "Open chat 9",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+9",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+9",
+      "darwin": {
+        "electron": "Command+9",
+        "pretty": "⌘9",
+        "aria": "Meta+9"
+      },
+      "linux": {
+        "electron": "CommandOrControl+9",
+        "pretty": "Ctrl+9",
+        "aria": "Control+9"
+      }
+    },
+    {
+      "id": "model.change",
+      "title": "Change model",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+M",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+M",
+      "darwin": {
+        "electron": "Command+Shift+M",
+        "pretty": "⌘⇧M",
+        "aria": "Meta+Shift+M"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+M",
+        "pretty": "Ctrl+Shift+M",
+        "aria": "Control+Shift+M"
+      }
+    },
+    {
+      "id": "agentSlider.previous",
+      "title": "Previous Agent Slider stop",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+Alt+[",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Alt+[",
+      "darwin": {
+        "electron": "Command+Alt+[",
+        "pretty": "⌘⌥[",
+        "aria": "Meta+Alt+["
+      },
+      "linux": {
+        "electron": "CommandOrControl+Alt+[",
+        "pretty": "Ctrl+Alt+[",
+        "aria": "Control+Alt+["
+      }
+    },
+    {
+      "id": "agentSlider.next",
+      "title": "Next Agent Slider stop",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+Alt+]",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Alt+]",
+      "darwin": {
+        "electron": "Command+Alt+]",
+        "pretty": "⌘⌥]",
+        "aria": "Meta+Alt+]"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Alt+]",
+        "pretty": "Ctrl+Alt+]",
+        "aria": "Control+Alt+]"
+      }
+    },
+    {
+      "id": "provider.manage",
+      "title": "Manage providers",
+      "category": "Settings",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "settings.search",
+      "title": "Search settings",
+      "category": "Settings",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "settings.open",
+      "title": "Open Settings",
+      "category": "Settings",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+,",
+      "defaultEnabled": null,
+      "nativeMenu": true,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+,",
+      "darwin": {
+        "electron": "Command+,",
+        "pretty": "⌘,",
+        "aria": "Meta+,"
+      },
+      "linux": {
+        "electron": "CommandOrControl+,",
+        "pretty": "Ctrl+,",
+        "aria": "Control+,"
+      }
+    },
+    {
+      "id": "images.open",
+      "title": "Open Create Images",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": "createImages",
+      "showInPalette": true,
+      "showInSettings": false,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "workspace.openPreferredEditor",
+      "title": "Open workspace in preferred editor",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+O",
+      "defaultEnabled": null,
+      "nativeMenu": true,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+O",
+      "darwin": {
+        "electron": "Command+O",
+        "pretty": "⌘O",
+        "aria": "Meta+O"
+      },
+      "linux": {
+        "electron": "CommandOrControl+O",
+        "pretty": "Ctrl+O",
+        "aria": "Control+O"
+      }
+    },
+    {
+      "id": "workspace.openFolder",
+      "title": "Open folder…",
+      "category": "Chat",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+O",
+      "defaultEnabled": null,
+      "nativeMenu": true,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+O",
+      "darwin": {
+        "electron": "Command+Shift+O",
+        "pretty": "⌘⇧O",
+        "aria": "Meta+Shift+O"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+O",
+        "pretty": "Ctrl+Shift+O",
+        "aria": "Control+Shift+O"
+      }
+    },
+    {
+      "id": "sidebar.toggle",
+      "title": "Toggle sidebar",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+B",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+B",
+      "darwin": {
+        "electron": "Command+B",
+        "pretty": "⌘B",
+        "aria": "Meta+B"
+      },
+      "linux": {
+        "electron": "CommandOrControl+B",
+        "pretty": "Ctrl+B",
+        "aria": "Control+B"
+      }
+    },
+    {
+      "id": "terminal.toggle",
+      "title": "Toggle terminal",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+J",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+J",
+      "darwin": {
+        "electron": "Command+J",
+        "pretty": "⌘J",
+        "aria": "Meta+J"
+      },
+      "linux": {
+        "electron": "CommandOrControl+J",
+        "pretty": "Ctrl+J",
+        "aria": "Control+J"
+      }
+    },
+    {
+      "id": "environment.toggle",
+      "title": "Toggle Environment",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+E",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+E",
+      "darwin": {
+        "electron": "Command+Shift+E",
+        "pretty": "⌘⇧E",
+        "aria": "Meta+Shift+E"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+E",
+        "pretty": "Ctrl+Shift+E",
+        "aria": "Control+Shift+E"
+      }
+    },
+    {
+      "id": "quick-view.toggle",
+      "title": "Toggle Quick View",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "design.toggle",
+      "title": "Toggle design mode",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+L",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": "designMode",
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+L",
+      "darwin": {
+        "electron": "Command+Shift+L",
+        "pretty": "⌘⇧L",
+        "aria": "Meta+Shift+L"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+L",
+        "pretty": "Ctrl+Shift+L",
+        "aria": "Control+Shift+L"
+      }
+    },
+    {
+      "id": "design.expand",
+      "title": "Expand design canvas",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+\\",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": "designMode",
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+\\",
+      "darwin": {
+        "electron": "Command+Shift+\\",
+        "pretty": "⌘⇧\\",
+        "aria": "Meta+Shift+\\"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+\\",
+        "pretty": "Ctrl+Shift+\\",
+        "aria": "Control+Shift+\\"
+      }
+    },
+    {
+      "id": "subagents.toggleTray",
+      "title": "Show running subagents",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+S",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+S",
+      "darwin": {
+        "electron": "Command+Shift+S",
+        "pretty": "⌘⇧S",
+        "aria": "Meta+Shift+S"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+S",
+        "pretty": "Ctrl+Shift+S",
+        "aria": "Control+Shift+S"
+      }
+    },
+    {
+      "id": "file.save",
+      "title": "Save file",
+      "category": "Tools",
+      "scope": "fileEditor",
+      "global": false,
+      "defaultBinding": "Command+S",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+S",
+      "darwin": {
+        "electron": "Command+S",
+        "pretty": "⌘S",
+        "aria": "Meta+S"
+      },
+      "linux": {
+        "electron": "CommandOrControl+S",
+        "pretty": "Ctrl+S",
+        "aria": "Control+S"
+      }
+    },
+    {
+      "id": "navigate.back",
+      "title": "Go back",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+[",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+[",
+      "darwin": {
+        "electron": "Command+[",
+        "pretty": "⌘[",
+        "aria": "Meta+["
+      },
+      "linux": {
+        "electron": "CommandOrControl+[",
+        "pretty": "Ctrl+[",
+        "aria": "Control+["
+      }
+    },
+    {
+      "id": "navigate.forward",
+      "title": "Go forward",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+]",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+]",
+      "darwin": {
+        "electron": "Command+]",
+        "pretty": "⌘]",
+        "aria": "Meta+]"
+      },
+      "linux": {
+        "electron": "CommandOrControl+]",
+        "pretty": "Ctrl+]",
+        "aria": "Control+]"
+      }
+    },
+    {
+      "id": "bots.open",
+      "title": "Go to Bots",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "bots.search",
+      "title": "Open a Bot…",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "bots.bubble",
+      "title": "Bubble this Bot",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Alt+B",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Alt+B",
+      "darwin": {
+        "electron": "Command+Alt+B",
+        "pretty": "⌘⌥B",
+        "aria": "Meta+Alt+B"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Alt+B",
+        "pretty": "Ctrl+Alt+B",
+        "aria": "Control+Alt+B"
+      }
+    },
+    {
+      "id": "scheduled.open",
+      "title": "Go to Scheduled",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "profile.open",
+      "title": "Go to Profile",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "focus.sidebar",
+      "title": "Focus sidebar",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "focus.chat",
+      "title": "Focus conversation",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "focus.panel",
+      "title": "Focus side panel",
+      "category": "Navigate",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.review",
+      "title": "Open Changes",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.files",
+      "title": "Open Files",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.browser",
+      "title": "Open Browser",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.devices",
+      "title": "Open Device",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.context",
+      "title": "Open Context",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.subagents",
+      "title": "Open Subagents",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "tools.artifacts",
+      "title": "Open Artifacts",
+      "category": "Tools",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.rename",
+      "title": "Rename chat…",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.duplicate",
+      "title": "Duplicate chat",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.delete",
+      "title": "Delete chat…",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.export",
+      "title": "Export chat",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.compact",
+      "title": "Compact chat",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.fork",
+      "title": "Fork chat…",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.moveToWorkspace",
+      "title": "Move to workspace…",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.copyLatest",
+      "title": "Copy last reply",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.copyLink",
+      "title": "Copy chat link",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.details",
+      "title": "Chat details",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "workspace.access",
+      "title": "Change folder access",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": null,
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": null,
+      "darwin": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      },
+      "linux": {
+        "electron": null,
+        "pretty": "Unassigned",
+        "aria": null
+      }
+    },
+    {
+      "id": "chat.stop",
+      "title": "Stop reply",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+.",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+.",
+      "darwin": {
+        "electron": "Command+.",
+        "pretty": "⌘.",
+        "aria": "Meta+."
+      },
+      "linux": {
+        "electron": "CommandOrControl+.",
+        "pretty": "Ctrl+.",
+        "aria": "Control+."
+      }
+    },
+    {
+      "id": "designCanvas.find",
+      "title": "Find a frame",
+      "category": "Tools",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+F",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": "designLive",
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+F",
+      "darwin": {
+        "electron": "Command+F",
+        "pretty": "⌘F",
+        "aria": "Meta+F"
+      },
+      "linux": {
+        "electron": "CommandOrControl+F",
+        "pretty": "Ctrl+F",
+        "aria": "Control+F"
+      }
+    },
+    {
+      "id": "chat.find",
+      "title": "Find in chat",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+F",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+F",
+      "darwin": {
+        "electron": "Command+F",
+        "pretty": "⌘F",
+        "aria": "Meta+F"
+      },
+      "linux": {
+        "electron": "CommandOrControl+F",
+        "pretty": "Ctrl+F",
+        "aria": "Control+F"
+      }
+    },
+    {
+      "id": "workspace.settings",
+      "title": "Workspace settings",
+      "category": "Settings",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+Shift+,",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+Shift+,",
+      "darwin": {
+        "electron": "Command+Shift+,",
+        "pretty": "⌘⇧,",
+        "aria": "Meta+Shift+,"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Shift+,",
+        "pretty": "Ctrl+Shift+,",
+        "aria": "Control+Shift+,"
+      }
+    },
+    {
+      "id": "shortcuts.show",
+      "title": "Keyboard shortcuts",
+      "category": "Aiden",
+      "scope": "app",
+      "global": false,
+      "defaultBinding": "Command+/",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+/",
+      "darwin": {
+        "electron": "Command+/",
+        "pretty": "⌘/",
+        "aria": "Meta+/"
+      },
+      "linux": {
+        "electron": "CommandOrControl+/",
+        "pretty": "Ctrl+/",
+        "aria": "Control+/"
+      }
+    },
+    {
+      "id": "composer.attach",
+      "title": "Attach files…",
+      "category": "Chat",
+      "scope": "chat",
+      "global": false,
+      "defaultBinding": "Command+U",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": true,
+      "showInSettings": true,
+      "effective": "Command+U",
+      "darwin": {
+        "electron": "Command+U",
+        "pretty": "⌘U",
+        "aria": "Meta+U"
+      },
+      "linux": {
+        "electron": "CommandOrControl+U",
+        "pretty": "Ctrl+U",
+        "aria": "Control+U"
+      }
+    }
+  ],
+  "menus": {
+    "darwin": [
+      {
+        "label": "Aiden Agent",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": null,
+            "role": "about",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Check for Updates…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "action:checkForUpdates",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Command Palette…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+K",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "commandPalette.toggle",
+            "submenu": null
+          },
+          {
+            "label": "Settings…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+,",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "settings.open",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "services",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "hide",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "hideOthers",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "unhide",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "quit",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": "File",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "New Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+N",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "chat.new",
+            "submenu": null
+          },
+          {
+            "label": "New Chat in…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+N",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "chat.newIn",
+            "submenu": null
+          },
+          {
+            "label": "Open Folder…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+O",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "workspace.openFolder",
+            "submenu": null
+          },
+          {
+            "label": "Open Workspace in Preferred Editor",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+O",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "workspace.openPreferredEditor",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "close",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": null,
+        "role": "editMenu",
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": null
+      },
+      {
+        "label": "View",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Toggle Sidebar",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+B",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "sidebar.toggle",
+            "submenu": null
+          },
+          {
+            "label": "Toggle Terminal",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+J",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "terminal.toggle",
+            "submenu": null
+          },
+          {
+            "label": "Toggle Environment",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+E",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "environment.toggle",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Focus Sidebar",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "focus.sidebar",
+            "submenu": null
+          },
+          {
+            "label": "Focus Conversation",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "focus.chat",
+            "submenu": null
+          },
+          {
+            "label": "Focus Side Panel",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "focus.panel",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Reload",
+            "role": null,
+            "separator": false,
+            "accelerator": "CmdOrCtrl+R",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "action:reload:false",
+            "submenu": null
+          },
+          {
+            "label": "Force Reload",
+            "role": null,
+            "separator": false,
+            "accelerator": "CmdOrCtrl+Shift+R",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "action:reload:true",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "toggleDevTools",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "resetZoom",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "zoomIn",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "zoomOut",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "togglefullscreen",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": "Go",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Back",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+[",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "navigate.back",
+            "submenu": null
+          },
+          {
+            "label": "Forward",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+]",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "navigate.forward",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Previous Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+[",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.previous",
+            "submenu": null
+          },
+          {
+            "label": "Next Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+]",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.next",
+            "submenu": null
+          },
+          {
+            "label": "Search Chats…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+F",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.search",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Bots",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "bots.open",
+            "submenu": null
+          },
+          {
+            "label": "Open a Bot…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "bots.search",
+            "submenu": null
+          },
+          {
+            "label": "Scheduled",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "scheduled.open",
+            "submenu": null
+          },
+          {
+            "label": "Profile",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "profile.open",
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": "Chat",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Change Model…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+Shift+M",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "model.change",
+            "submenu": null
+          },
+          {
+            "label": "Attach Files…",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+U",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "composer.attach",
+            "submenu": null
+          },
+          {
+            "label": "Find in Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+F",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.find",
+            "submenu": null
+          },
+          {
+            "label": "Stop Reply",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+.",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.stop",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Rename…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.rename",
+            "submenu": null
+          },
+          {
+            "label": "Duplicate",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.duplicate",
+            "submenu": null
+          },
+          {
+            "label": "Fork…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.fork",
+            "submenu": null
+          },
+          {
+            "label": "Compact",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.compact",
+            "submenu": null
+          },
+          {
+            "label": "Export",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.export",
+            "submenu": null
+          },
+          {
+            "label": "Copy Last Reply",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.copyLatest",
+            "submenu": null
+          },
+          {
+            "label": "Copy Chat Link",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.copyLink",
+            "submenu": null
+          },
+          {
+            "label": "Chat Details",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.details",
+            "submenu": null
+          },
+          {
+            "label": "Change Folder Access",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "workspace.access",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Delete…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.delete",
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": null,
+        "role": "windowMenu",
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": null
+      },
+      {
+        "label": null,
+        "role": "help",
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Keyboard Shortcuts",
+            "role": null,
+            "separator": false,
+            "accelerator": "Command+/",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "shortcuts.show",
+            "submenu": null
+          }
+        ]
+      }
+    ],
+    "linux": [
+      {
+        "label": "File",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "New Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+N",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "chat.new",
+            "submenu": null
+          },
+          {
+            "label": "New Chat in…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+N",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "chat.newIn",
+            "submenu": null
+          },
+          {
+            "label": "Open Folder…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+O",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "workspace.openFolder",
+            "submenu": null
+          },
+          {
+            "label": "Open Workspace in Preferred Editor",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+O",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "workspace.openPreferredEditor",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Settings…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+,",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "settings.open",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "quit",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": null,
+        "role": "editMenu",
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": null
+      },
+      {
+        "label": "View",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Toggle Sidebar",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+B",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "sidebar.toggle",
+            "submenu": null
+          },
+          {
+            "label": "Toggle Terminal",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+J",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "terminal.toggle",
+            "submenu": null
+          },
+          {
+            "label": "Toggle Environment",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+E",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "environment.toggle",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Focus Sidebar",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "focus.sidebar",
+            "submenu": null
+          },
+          {
+            "label": "Focus Conversation",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "focus.chat",
+            "submenu": null
+          },
+          {
+            "label": "Focus Side Panel",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "focus.panel",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Reload",
+            "role": null,
+            "separator": false,
+            "accelerator": "CmdOrCtrl+R",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "action:reload:false",
+            "submenu": null
+          },
+          {
+            "label": "Force Reload",
+            "role": null,
+            "separator": false,
+            "accelerator": "CmdOrCtrl+Shift+R",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "action:reload:true",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "toggleDevTools",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "resetZoom",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "zoomIn",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "zoomOut",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "togglefullscreen",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": "Go",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Back",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+[",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "navigate.back",
+            "submenu": null
+          },
+          {
+            "label": "Forward",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+]",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "navigate.forward",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Previous Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+[",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.previous",
+            "submenu": null
+          },
+          {
+            "label": "Next Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+]",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.next",
+            "submenu": null
+          },
+          {
+            "label": "Search Chats…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+F",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.search",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Bots",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "bots.open",
+            "submenu": null
+          },
+          {
+            "label": "Open a Bot…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "bots.search",
+            "submenu": null
+          },
+          {
+            "label": "Scheduled",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "scheduled.open",
+            "submenu": null
+          },
+          {
+            "label": "Profile",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "profile.open",
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": "Chat",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Change Model…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+Shift+M",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "model.change",
+            "submenu": null
+          },
+          {
+            "label": "Attach Files…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+U",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "composer.attach",
+            "submenu": null
+          },
+          {
+            "label": "Find in Chat",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+F",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.find",
+            "submenu": null
+          },
+          {
+            "label": "Stop Reply",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+.",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.stop",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Rename…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.rename",
+            "submenu": null
+          },
+          {
+            "label": "Duplicate",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.duplicate",
+            "submenu": null
+          },
+          {
+            "label": "Fork…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.fork",
+            "submenu": null
+          },
+          {
+            "label": "Compact",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.compact",
+            "submenu": null
+          },
+          {
+            "label": "Export",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.export",
+            "submenu": null
+          },
+          {
+            "label": "Copy Last Reply",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.copyLatest",
+            "submenu": null
+          },
+          {
+            "label": "Copy Chat Link",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.copyLink",
+            "submenu": null
+          },
+          {
+            "label": "Chat Details",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.details",
+            "submenu": null
+          },
+          {
+            "label": "Change Folder Access",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "workspace.access",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": "Delete…",
+            "role": null,
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "chat.delete",
+            "submenu": null
+          }
+        ]
+      },
+      {
+        "label": null,
+        "role": "windowMenu",
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": null
+      },
+      {
+        "label": "Help",
+        "role": null,
+        "separator": false,
+        "accelerator": null,
+        "registerAccelerator": null,
+        "enabled": null,
+        "click": null,
+        "submenu": [
+          {
+            "label": "Keyboard Shortcuts",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+/",
+            "registerAccelerator": false,
+            "enabled": true,
+            "click": "shortcuts.show",
+            "submenu": null
+          },
+          {
+            "label": "Command Palette…",
+            "role": null,
+            "separator": false,
+            "accelerator": "CommandOrControl+K",
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": "commandPalette.toggle",
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": null,
+            "separator": true,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          },
+          {
+            "label": null,
+            "role": "about",
+            "separator": false,
+            "accelerator": null,
+            "registerAccelerator": null,
+            "enabled": null,
+            "click": null,
+            "submenu": null
+          }
+        ]
+      }
+    ]
+  }
+}

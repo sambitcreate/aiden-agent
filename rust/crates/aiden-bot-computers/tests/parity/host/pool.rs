@@ -5,7 +5,7 @@ use super::*;
 
 const SHARED: &str = BOT_COMPUTER_SHARED_ID;
 
-/// main: shared computer is the default: multiple Bots share one VM, keep per-Bot folders beside Shared, and deleting one Bot keeps the shared VM
+/// ts: shared computer is the default: multiple Bots share one VM, keep per-Bot folders beside Shared, and deleting one Bot keeps the shared VM
 #[tokio::test]
 async fn bots_share_one_computer_by_default_and_pausing_or_deleting_one_leaves_it_to_the_others() {
     with_host(Overrides::default(), |context| async move {
@@ -49,7 +49,7 @@ async fn bots_share_one_computer_by_default_and_pausing_or_deleting_one_leaves_i
     .await;
 }
 
-/// main: first-class VM pool supports create, rename, assign existing/new, refuse busy delete, force delete, and resetComputer
+/// ts: first-class VM pool supports create, rename, assign existing/new, refuse busy delete, force delete, and resetComputer
 #[tokio::test]
 async fn computers_are_made_renamed_assigned_reset_and_deleted_on_their_own() {
     with_host(Overrides::default(), |context| async move {
@@ -84,7 +84,7 @@ async fn computers_are_made_renamed_assigned_reset_and_deleted_on_their_own() {
     .await;
 }
 
-/// main: assignComputerWithProvenance guards deleteComputer with creationToken and shared-owner checks
+/// ts: assignComputerWithProvenance guards deleteComputer with creationToken and shared-owner checks
 #[tokio::test]
 async fn undoing_a_change_deletes_only_the_computer_it_made_and_only_while_nobody_is_on_it() {
     with_host(Overrides::default(), |context| async move {
@@ -112,7 +112,7 @@ async fn undoing_a_change_deletes_only_the_computer_it_made_and_only_while_nobod
     .await;
 }
 
-/// main: removeEverything racing a shared give and a later deleteComputer settles without deadlocking
+/// ts: removeEverything racing a shared give and a later deleteComputer settles without deadlocking
 #[tokio::test]
 async fn give_remove_everything_and_delete_at_once_all_finish() {
     with_host(Overrides::default(), |context| async move {
@@ -126,7 +126,7 @@ async fn give_remove_everything_and_delete_at_once_all_finish() {
     .await;
 }
 
-/// main: concurrent deleteComputer and assignComputer serialize cleanly without leaving dangling assignments
+/// ts: concurrent deleteComputer and assignComputer serialize cleanly without leaving dangling assignments
 #[tokio::test]
 async fn a_bot_is_never_left_on_a_computer_deleted_at_the_same_moment() {
     with_host(Overrides::default(), |context| async move {
@@ -159,7 +159,7 @@ async fn a_bot_is_never_left_on_a_computer_deleted_at_the_same_moment() {
     .await;
 }
 
-/// main: concurrent give/assignComputer('shared') and deleteComputer('shared') serialize cleanly inside vm:shared
+/// ts: concurrent give/assignComputer('shared') and deleteComputer('shared') serialize cleanly inside vm:shared
 #[tokio::test]
 async fn a_bot_put_on_the_shared_computer_as_it_is_deleted_ends_up_on_one() {
     with_host(Overrides::default(), |context| async move {
@@ -188,7 +188,7 @@ async fn a_bot_put_on_the_shared_computer_as_it_is_deleted_ends_up_on_one() {
     .await;
 }
 
-/// main: reconcile skips marking a VM stale while its vm turn is active (e.g. concurrent reset)
+/// ts: reconcile skips marking a VM stale while its vm turn is active (e.g. concurrent reset)
 #[tokio::test]
 async fn the_startup_check_doesnt_call_a_computer_being_reset_broken() {
     with_host(Overrides::default(), |context| async move {
@@ -209,7 +209,7 @@ async fn the_startup_check_doesnt_call_a_computer_being_reset_broken() {
     .await;
 }
 
-/// main: ensureRunning re-reads assignment after waiting on a Bot turn and starts the new VM
+/// ts: ensureRunning re-reads assignment after waiting on a Bot turn and starts the new VM
 #[tokio::test]
 async fn a_call_during_a_switch_starts_the_new_computer_and_never_the_old_one() {
     with_host(Overrides::default(), |context| async move {
@@ -242,7 +242,7 @@ async fn a_call_during_a_switch_starts_the_new_computer_and_never_the_old_one() 
     .await;
 }
 
-/// main: assignComputerWithProvenance rejects instead of returning stale status when the target VM is force-deleted mid-switch
+/// ts: assignComputerWithProvenance rejects instead of returning stale status when the target VM is force-deleted mid-switch
 #[tokio::test]
 async fn a_switch_to_a_computer_deleted_meanwhile_fails() {
     with_host(Overrides::default(), |context| async move {

@@ -1,4 +1,6 @@
 //! The Git state of many managed worktrees at once, as main v0.74 (#1101) reads it for Storage.
+//!
+//! port-of: main/services/git.test.ts
 
 use std::path::PathBuf;
 
@@ -53,7 +55,7 @@ fn state(uncommitted: u64, unpushed: u64) -> Option<WorktreeState> {
     Some(WorktreeState { uncommitted, unpushed })
 }
 
-/// rust-only: main v0.74's "managedWorktreeStates batches worktrees per repository, matches single-worktree counts, and fails closed on missing branches"
+/// ts: managedWorktreeStates batches worktrees per repository, matches single-worktree counts, and fails closed on missing branches
 #[test]
 fn managed_worktree_states_batches_worktrees_per_repository_and_fails_closed_on_missing_branches() {
     let fixture = Worktrees::new();
@@ -91,7 +93,7 @@ fn managed_worktree_states_batches_worktrees_per_repository_and_fails_closed_on_
     assert_eq!(fixture.calls().len(), calls.len(), "a cancelled read starts no Git");
 }
 
-/// rust-only: main v0.74's "managedWorktreeStates isolates an interior worktree probe failure without dropping neighbours"
+/// ts: managedWorktreeStates isolates an interior worktree probe failure without dropping neighbours
 #[test]
 fn managed_worktree_states_isolates_an_interior_worktree_probe_failure() {
     let fixture = Worktrees::new();
@@ -102,7 +104,7 @@ fn managed_worktree_states_isolates_an_interior_worktree_probe_failure() {
     assert_eq!(states, [state(0, 0), None, state(1, 0)]);
 }
 
-/// rust-only: main v0.74's "managedWorktreeStates falls back to per-worktree probes when a repository ref listing overflows"
+/// ts: managedWorktreeStates falls back to per-worktree probes when a repository ref listing overflows
 #[test]
 fn managed_worktree_states_falls_back_to_per_worktree_probes_when_a_ref_listing_overflows() {
     let fixture = Worktrees::new();

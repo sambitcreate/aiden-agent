@@ -412,7 +412,7 @@ fn authoritative_llm_types_override_heuristics_while_any_non_chat_type_fails_clo
     assert_eq!(chat_models(&[local], &info), ["ordinary-embedding-discussion-chat", "acme/gte-chat"]);
 }
 
-/// ts: face-generation selection excludes embeddings and never reroutes stale providers
+/// rust-only: a case main had until v0.75.0, "face-generation selection excludes embeddings and never reroutes stale providers"
 #[test]
 fn face_generation_selection_excludes_embeddings_and_never_reroutes_stale_providers() {
     let local = Provider {

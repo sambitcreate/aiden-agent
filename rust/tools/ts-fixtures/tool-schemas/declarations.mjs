@@ -6,7 +6,7 @@
 // the golden keeps one variant, `default`. Tools whose declaration follows named switches are built
 // for each of them. Nothing is executed: no network, no files outside a new temp folder.
 //
-// Run `coding-tools.mjs` with the same arguments after it: that one writes the variants of the
+// Run `workspace-tools.mjs` with the same arguments after it: that one writes the variants of the
 // reading and writing tools into the file this one makes anew. This one also writes the image and
 // classifier tools of three hosts to `crates/aiden-extensions/tests/fixtures/`.
 //

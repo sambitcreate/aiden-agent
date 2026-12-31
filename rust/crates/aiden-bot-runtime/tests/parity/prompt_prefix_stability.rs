@@ -502,7 +502,7 @@ async fn a_bots_own_memory_save_keeps_the_next_turns_prefix() {
     chat.close().await;
 }
 
-/// ts: a Bot chat: a routine turn, a person's turn and a Telegram turn
+/// ts: a Bot chat: a routine turn, a person's turn and a paired device's turn
 #[tokio::test]
 async fn a_bot_chat_a_routine_turn_a_persons_turn_and_a_telegram_turn() {
     let chat = BotChat::open(

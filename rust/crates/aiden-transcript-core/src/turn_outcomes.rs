@@ -3,6 +3,8 @@
 //!
 //! Reads only host-confirmed `GenerationTimeline` steps, attachments, and subagent references;
 //! never parses prose to guess file changes or tool results.
+//!
+//! port-of: renderer/lib/turn-outcomes.test.ts
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -802,6 +804,7 @@ mod tests {
         }
     }
 
+    /// ts: normalizes leading ./, backslashes, duplicate slashes, and trailing slashes
     #[test]
     fn normalizes_workspace_relative_paths() {
         assert_eq!(normalize_workspace_relative_path(Some("./src\\main.rs")), Some("src/main.rs".to_owned()));
@@ -809,6 +812,7 @@ mod tests {
         assert_eq!(normalize_workspace_relative_path(Some("a//b/./c.ts")), Some("a/b/c.ts".to_owned()));
     }
 
+    /// ts: suppresses read-only exploration, thinking steps, and non-verification commands
     #[test]
     fn derives_priority_ordered_outcomes_without_parsing_prose() {
         let mut edit_z = tool_step("s1", "edit_file", AgentStepStatus::Completed);
@@ -851,6 +855,7 @@ mod tests {
         assert!(matches!(outcomes[2], TurnOutcome::Check { count: 1, .. }));
     }
 
+    /// ts: coalesces tool calls into calm coarse phases without leaking raw tool names or counting failed edits
     #[test]
     fn resolves_calm_human_working_bubble_phases() {
         let mut edit = tool_step("e1", "edit_file", AgentStepStatus::Running);
@@ -870,6 +875,7 @@ mod tests {
         assert_eq!(phase_wait.tone, WorkingBubbleTone::Warning);
     }
 
+    /// ts: keeps substantive pre-tool/pre-visual prose visible while suppressing brief filler
     #[test]
     fn extracts_final_answer_and_tucks_brief_pre_tool_filler() {
         let filler = "Let me check composer.rs first.";

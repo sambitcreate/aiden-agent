@@ -1,6 +1,8 @@
 //! Behavioral tests for zero-token JS/codemode checks, AST/scope scanner, SHA-256 approval
 //! binding, and Remote `?includeTriggers=1`
 //! + `POST /scheduled-tasks/{taskId}/test-check` (B-21, PR #1084).
+//!
+//! port-of: main/services/scheduled-codemode.test.ts
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -31,6 +33,7 @@ use serde_json::{Value, json};
 
 const NOW: i64 = 1_780_000_000_000;
 
+/// ts: scanScheduledCodemodeAst extracts deduplicated static tool calls in first-seen order and computes sha256
 #[test]
 fn ast_scanner_extracts_dotted_tools_respects_shadowing_and_rejects_unsafe_constructs() {
     // Valid dotted tool reference with shadowed local `tools` inside helper function.
@@ -91,6 +94,7 @@ fn ast_scanner_extracts_dotted_tools_respects_shadowing_and_rejects_unsafe_const
     }
 }
 
+/// ts: createScheduledCodemodeBinding and assertScheduledCodemodeBinding verify digest and approved tools
 #[test]
 fn codemode_binding_pins_sha256_and_rejects_missing_tampered_or_tool_drifted_code() {
     let code = "const x = await tools.linear.list({}); return null;";
@@ -120,6 +124,7 @@ fn codemode_binding_pins_sha256_and_rejects_missing_tampered_or_tool_drifted_cod
     assert!(assert_scheduled_codemode_binding(code, Some(&missing_tool)).is_err());
 }
 
+/// ts: decodeScheduledCodemodeResult validates structure, aliases, sizes, and rejects invalid shapes
 #[test]
 fn return_value_decoder_enforces_strict_contract_and_size_caps() {
     assert_eq!(decode_scheduled_codemode_result(None).unwrap(), None);
@@ -190,6 +195,7 @@ impl ScheduledCodemodeToolExecutor for NoopToolExec {
     }
 }
 
+/// ts: runScheduledCodemodeCheck runs pure checks, passes input bindings, and handles state/wake/send/done
 #[tokio::test]
 async fn run_scheduled_codemode_check_exposes_only_approved_tools_and_flags_unavailable() {
     let code = "await tools.mail.unread({}); return { state: { n: 2 }, wake: { prompt: '2 unread' } };";

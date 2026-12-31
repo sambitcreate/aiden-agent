@@ -1,5 +1,7 @@
 //! Behavioral + benchmark tests for B-39 `#1106` (incremental sanitize cache & step offset cache
 //! in `SubagentTranscriptRecorder`).
+//!
+//! port-of: main/services/subagents/subagent-transcript-recorder.test.ts
 
 use std::future::Future;
 use std::pin::Pin;
@@ -30,6 +32,7 @@ impl SubagentTranscriptSink for CaptureSink {
     }
 }
 
+/// ts: incremental sanitize cache fails closed on split-secret redaction and gates retries on uncacheable text
 #[tokio::test]
 async fn incremental_sanitize_matches_full_sanitization_including_secrets_and_pem_blocks() {
     let sink = Arc::new(CaptureSink::default());

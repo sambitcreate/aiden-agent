@@ -1070,7 +1070,7 @@ async fn retired_insights_cleanup_and_serve_command_analytics_lifecycle() {
     let _ = (out_buf, err_buf);
 }
 
-/// rust-only (a main v0.74 title): linuxMdnsInstallHint gives distro-aware Arch/Omarchy, Fedora, Debian, and fallback guidance
+/// ts: linuxMdnsInstallHint gives distro-aware Arch/Omarchy, Fedora, Debian, and fallback guidance
 #[test]
 fn the_mdns_install_hint_fits_the_distribution() {
     let starts = |os_release: &str, command: &str| {

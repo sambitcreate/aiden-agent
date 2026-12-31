@@ -1,6 +1,8 @@
 //! Behavioral tests for `aiden-bot-runtime` B-30 (SQLite preflight, fault isolation, max_page_count,
 //! idle compaction) and B-20 (`routine_no_update`, `await_event`, direct routines, `approvedReadActions`,
 //! `owner_words_of`, `bot_tool_verdict`, `live_projection` silent notice targeting).
+//!
+//! port-of: main/services/bot-settings-changes/tool.test.ts
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -1053,6 +1055,7 @@ async fn b20_a_failed_routines_call_can_be_put_right() {
     assert!(bot.routines.list().is_empty());
 }
 
+/// ts: updateBotReadOutside detects non-toolResult untrusted inputs and scopes to current turn
 /// rust-only: main's "updateBotReadOutside detects non-toolResult untrusted inputs and scopes to
 /// current turn" (bot-settings-changes/tool.test.ts); this tree's copy of that file is older
 #[test]

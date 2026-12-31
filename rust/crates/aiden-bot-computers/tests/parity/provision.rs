@@ -106,7 +106,7 @@ impl LinuxProvisionContext for Context {
     }
 }
 
-/// main: guest passwords are 32 unambiguous characters
+/// ts: guest passwords are 32 unambiguous characters
 #[test]
 fn guest_passwords_are_32_unambiguous_characters() {
     let password = generate_guest_password();
@@ -115,7 +115,7 @@ fn guest_passwords_are_32_unambiguous_characters() {
     assert_ne!(password, generate_guest_password());
 }
 
-/// main: Linux provisioning pins the host key, configures desktop/aiden-bot/virtiofs without password in argv, omits permissions, and shuts down
+/// ts: Linux provisioning pins the host key, configures desktop/aiden-bot/virtiofs without password in argv, omits permissions, and shuts down
 #[tokio::test]
 async fn every_step_runs_in_order_and_the_password_only_travels_on_stdin() {
     let context = Context::new(|_| exit(0));
@@ -252,7 +252,7 @@ impl LinuxBaseBuild for Build {
     }
 }
 
-/// main: a failing Linux provisioning step stops immediately; buildLinuxBaseVm cleans the seed ISO and keeps the image on failure
+/// ts: a failing Linux provisioning step stops immediately; buildLinuxBaseVm cleans the seed ISO and keeps the image on failure
 #[tokio::test]
 async fn a_half_made_base_goes_and_its_download_stays() {
     let fails = Build { calls: Mutex::default(), provisions: false };
@@ -264,7 +264,7 @@ async fn a_half_made_base_goes_and_its_download_stays() {
     );
 }
 
-/// ts: a failing step stops provisioning there
+/// rust-only: a case main had until v0.75.0, "a failing step stops provisioning there"
 #[tokio::test]
 async fn a_failing_step_stops_provisioning_there() {
     let context = Context::new(|command| exit(i32::from(command.contains("useradd"))));
@@ -273,7 +273,7 @@ async fn a_failing_step_stops_provisioning_there() {
     assert!(!context.events().contains(&Event::Stop), "no later step ran");
 }
 
-/// ts: the restore image is deleted only after the base is complete
+/// rust-only: a case main had until v0.75.0, "the restore image is deleted only after the base is complete"
 #[tokio::test]
 async fn the_image_is_deleted_only_after_the_base_is_complete() {
     let works = Build { calls: Mutex::default(), provisions: true };
@@ -281,7 +281,7 @@ async fn the_image_is_deleted_only_after_the_base_is_complete() {
     assert_eq!(*works.calls.lock().unwrap(), ["delete", "create", "start", "remove-seed", "remove-image"]);
 }
 
-/// main: Linux guest VNC unit disables TCP (-rfbport -1), binds a mode-0600 Unix socket with VncAuth, and refreshes its password on stdin
+/// ts: Linux guest VNC unit disables TCP (-rfbport -1), binds a mode-0600 Unix socket with VncAuth, and refreshes its password on stdin
 #[test]
 fn the_guests_screen_server_listens_on_a_private_socket_with_this_runs_password() {
     let unit = linux_guest_vnc_unit();
@@ -299,7 +299,7 @@ fn the_guests_screen_server_listens_on_a_private_socket_with_this_runs_password(
     assert!(script.contains(&format!("[ -S '{BOT_COMPUTER_LINUX_VNC_SOCKET}' ]")));
 }
 
-/// main: Linux shared_folder verifies VirtioFS host-to-guest and guest-to-host file round trips for both users and fails on 0700 or failed mount
+/// ts: Linux shared_folder verifies VirtioFS host-to-guest and guest-to-host file round trips for both users and fails on 0700 or failed mount
 #[cfg(unix)]
 #[tokio::test]
 async fn the_shared_folder_step_proves_files_cross_both_ways_and_leaves_none_behind() {

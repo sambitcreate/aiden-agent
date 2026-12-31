@@ -1,5 +1,7 @@
 //! rust-only: the media-recovery cases of `main/services/pi-compaction-core.test.ts` as of main
-//! `c4eed4f557` (#1147); this checkout's TypeScript does not have them yet.
+//! `c4eed4f557` (#1147).
+//!
+//! port-of: main/services/pi-compaction-core.test.ts
 
 use std::sync::Arc;
 
@@ -59,8 +61,7 @@ fn then(messages: Option<Vec<AgentMessage>>, failed: &AssistantMessage) -> Vec<A
     messages.unwrap_or_default().into_iter().chain([AgentMessage::Assistant(failed.clone())]).collect()
 }
 
-/// rust-only: staged media recovery learns explicit and fallback image caps and retries without
-/// compaction
+/// ts: staged media recovery learns explicit and fallback image caps and retries without compaction
 #[tokio::test(start_paused = true)]
 async fn an_image_cap_is_learned_and_the_request_retried_without_compaction() {
     let fixture = fixture(DEFAULT_COMPACTION_SETTINGS);
@@ -84,8 +85,7 @@ async fn an_image_cap_is_learned_and_the_request_retried_without_compaction() {
     assert_eq!(fixture.faux.completions().len(), 0, "no summary is asked for");
 }
 
-/// rust-only: HTTP 413 with inline images halves the route byte budget, restores it when a
-/// text-only retry still 413s, and falls back to compaction
+/// ts: HTTP 413 with inline images halves the route byte budget, restores it when a text-only retry still 413s, and falls back to compaction
 #[tokio::test(start_paused = true)]
 async fn a_413_drops_images_first_then_restores_the_budget_and_compacts() {
     let fixture = fixture(TIGHT);
@@ -143,7 +143,7 @@ async fn media_recovery_stops_after_three_retries_in_a_row() {
     assert_eq!(recovered, [true, true, true, false]);
 }
 
-/// rust-only: learned fallback media bounds survive threshold compaction
+/// ts: learned fallback media bounds survive threshold compaction
 #[tokio::test(start_paused = true)]
 async fn learned_bounds_survive_a_compaction() {
     let fixture = fixture(TIGHT);
@@ -158,7 +158,7 @@ async fn learned_bounds_survive_a_compaction() {
     assert_eq!(fixture.limits_for(CHAT).max_images, 2, "the same refusal is not learned again");
 }
 
-/// rust-only: media recovery still retries when compaction is disabled
+/// ts: media recovery still retries when compaction is disabled
 #[tokio::test(start_paused = true)]
 async fn media_recovery_works_with_compaction_off() {
     let fixture = fixture(CompactionSettings { enabled: false, ..DEFAULT_COMPACTION_SETTINGS });
@@ -169,7 +169,7 @@ async fn media_recovery_works_with_compaction_off() {
     assert_eq!(fixture.limits_for(CHAT).max_images, 4);
 }
 
-/// rust-only: a token/context overflow 413 compacts instead of stripping images as a payload 413
+/// ts: a token/context overflow 413 compacts instead of stripping images as a payload 413
 #[tokio::test(start_paused = true)]
 async fn a_token_overflow_compacts_and_never_costs_images() {
     let fixture = fixture(TIGHT);

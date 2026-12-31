@@ -619,7 +619,8 @@ fn arrow_keys_move_between_approval_choices_without_changing_them_enter_chooses(
     assert_eq!(h.state().approval_patches, [ComposerApprovalsPatch { approval_mode: Some(None), permission: None }]);
 }
 
-/// ts: approvals menu ignores stationary post-mount pointer events and opens only on real hover movement
+/// ts: approvals menu opens only on explicit click or key press, never on pointer hover
+/// rust-only: a case main had until v0.75.0, "approvals menu ignores stationary post-mount pointer events and opens only on real hover movement"
 /// (updated for origin/main #1128: approvals menu opens only on explicit click or key press, never on pointer hover)
 #[test]
 fn approvals_menu_ignores_stationary_post_mount_pointer_events_and_opens_only_on_real_hover_movement() {

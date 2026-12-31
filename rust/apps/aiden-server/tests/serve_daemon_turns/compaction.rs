@@ -34,8 +34,7 @@ fn keep_only_the_newest_message(f: &DaemonFixture) {
     atomic_json(&f.dir.join("settings.json"), &json!({ "compaction": { "keepRecentTokens": 1 } })).unwrap();
 }
 
-/// rust-only: main's "a serve compaction in the middle of a turn keeps a tool result the model
-/// has not read".
+/// ts: a serve compaction in the middle of a turn keeps a tool result the model has not read
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compaction_in_the_middle_of_a_turn_keeps_an_unread_tool_result() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;
@@ -58,7 +57,7 @@ async fn a_compaction_in_the_middle_of_a_turn_keeps_an_unread_tool_result() {
     f.daemon.stop().await;
 }
 
-/// rust-only: main's "a serve compaction that keeps no message continues from its summary alone".
+/// ts: a serve compaction that keeps no message continues from its summary alone
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compaction_that_keeps_no_message_continues_from_its_summary() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;
@@ -80,7 +79,7 @@ async fn a_compaction_that_keeps_no_message_continues_from_its_summary() {
     f.daemon.stop().await;
 }
 
-/// rust-only: main's "a serve compaction on a small window keeps the recent turn that fits". Pi's
+/// ts: a serve compaction on a small window keeps the recent turn that fits
 /// default budgets exceed this window, so its trigger is always met there; here the budgets are
 /// fitted to the window first, so the replies report the context they fill.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,5 +1,15 @@
 [
   {
+    "ts": "main/handlers/app-bootstrap.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for."
+  },
+  {
     "ts": "main/handlers/bot-access-requests.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
@@ -10,8 +20,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_access_requests.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "b1db772e5c6da84434c3bda73e318cca2a5760240970b45cf6e4e61ac5351e20"
+      "commit": "c99113fb02",
+      "sha256": "cd0ae9d2ca54015360c44c393b29b4ba8710a9151f03e99880fe518323553bf9"
     }
   },
   {
@@ -25,9 +35,40 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_access.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "644081c6dae6043cbd1c3e964e24d429df57e499d324e406eebb2207ec29631b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7a086007129b6c1977871a81de81213af6867601de1960a834da3feda945ced8"
+    },
+    "excludedCases": [
+      {
+        "title": "reopened onboarding reads a review-first choice and finishing keeps it instead of accepting Full access",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_onboarding::parity::onboarding_flow::step_three_bot_access_disclosure_fails_closed_when_notice_unread_or_review_first"
+        ]
+      },
+      {
+        "title": "a template Bot given Full access the person confirmed accepts the notice over a review-first choice, as New bot does",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a template Bot made after a review-first choice starts with only a model, so it can still introduce itself",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "onboarding with no Bot access decision reads an unanswered notice and finishing accepts Full access",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "template Bot creation acknowledges Full access for the active desktop document before starting and introducing",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/handlers/bot-allowed.test.ts",
@@ -40,8 +81,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_allowed.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "1fb1bb8c055ad78e72ee04c9288b1b1aafa58e67b865f588f50abebc7c4c99fb"
+      "commit": "c99113fb02",
+      "sha256": "0d7a4207a68140b0c41a0a63c66ab02b568c8f196dd1f111c79656ada7eb74a7"
     }
   },
   {
@@ -55,8 +96,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_browser.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "55a8e5374d92b09ffa673fa21e67d06ae76db7d6cabb75de201dc80883443302"
+      "commit": "c99113fb02",
+      "sha256": "e0c0727fb8af06c7867b936b1b6f3ada28ef33f5cb05267fb9ebab87cc3baf30"
     }
   },
   {
@@ -70,8 +111,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_bubbles.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "afbc91e4ed193447eb56e99bf2021bcb68b5d3b8cab062e84d3eeed046b68c78"
+      "commit": "c99113fb02",
+      "sha256": "8c118f303c5a3dca951390585dd1b6958f4fc23cab3e346817a7ef50245ac8dd"
     }
   },
   {
@@ -85,15 +126,15 @@
       "rust/crates/aiden-bot-computers/tests/parity/handlers.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "7e72e140f0e5ff558bf63864435d1f999ab5257c89962633ad38ff5db3ec415f"
+      "commit": "c99113fb02",
+      "sha256": "1f0542d5e18541bc4e8bd113863c0e8640b676daccd1359ef6cd6e0b8e511ec3"
     },
     "excludedCases": [
       {
-        "title": "element control starts at once; while it waits, Settings can see the base, check again or skip",
+        "title": "the lazy IPC group routes exactly the channels the registrar handles",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
         "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+        "naCategory": "js-runtime-only"
       }
     ]
   },
@@ -108,8 +149,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_connector_watches.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "f6d5f59a8c021843ea8c7e2d43a7ffababb1b68800c16cc80d1af517eacc3b06"
+      "commit": "c99113fb02",
+      "sha256": "4155da67e90a2b2535e77551a1eb004cbcafd6071210c485533a2784a62875ba"
     }
   },
   {
@@ -123,8 +164,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_event_routines.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "36b719d42333ea619f34ccef6f8cadd9ae93f4f4aac11365528912cd33dd11ea"
+      "commit": "c99113fb02",
+      "sha256": "f8ecc62cda88b251f59ddfddf766228fe38ae4c6546431e1982cbf8b65fd64c7"
     }
   },
   {
@@ -138,8 +179,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_files.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "a8cec9e7816a68bad20f93a07b3c0a89652949ae69aaaf9a6cfda5baac5bea39"
+      "commit": "c99113fb02",
+      "sha256": "352dbfcc6ec7ca9eb2424834ce64191392ac9806925b0df06352157a01942fa7"
     }
   },
   {
@@ -153,8 +194,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_handoffs.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "85b4b5604b7e5c7bb3fbb50cf64e761fd3183d3fabc3c66da2b0d5c14893ac80"
+      "commit": "c99113fb02",
+      "sha256": "4e66b86b41d855ed9b492e731cf7735769b0f2f985c293800ff21c68a9e1972b"
     }
   },
   {
@@ -168,9 +209,19 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_health.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "53758289730fb0349e819bcfe3cbfbc78cf5b8d2a6e110ef19ebbd244a7f9a36"
+      "commit": "c99113fb02",
+      "sha256": "17e81a430b25fcc31310a2ce3a501cbf4eab0cc05bac423524f231f611be8fbf"
     }
+  },
+  {
+    "ts": "main/handlers/bot-ipc-coverage.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for."
   },
   {
     "ts": "main/handlers/bot-issues.test.ts",
@@ -183,8 +234,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_issues.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "ba817f002c079cc704324debf9df707242a4623e6da434ef30860a63ff8e21b4"
+      "commit": "c99113fb02",
+      "sha256": "6ed33e1c594220f57006b8b5fb1a7aebede561754ea2d0eae5e7f7a8dee5217c"
     }
   },
   {
@@ -198,8 +249,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_live.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "28ae58a01a7e787ea3f21bdc1f7c7d19d2adab8fd235baec8a45bf169b246a47"
+      "commit": "c99113fb02",
+      "sha256": "a3ec46f36b37f91843692a70608bf2192bb35cb07258ec1861b34d9c25ebd396"
     }
   },
   {
@@ -213,8 +264,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_memory.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "b2ec7e768239424dc6a08524c1b86cb397f6b61adf89511cdd20c25e9df40164"
+      "commit": "c99113fb02",
+      "sha256": "4066460b64d15279bf60f02eeefe7298bfaa6239bc2962c473a1b50c80f8726a"
     }
   },
   {
@@ -228,8 +279,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_open_work.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "c8a9513e80f3d4e1881d00ef7e92f18c367c15bd5921a580bd7862c75e012349"
+      "commit": "c99113fb02",
+      "sha256": "fad27b3ef878861ff0c0fb1d1c9330b503cb841e3ba75df13232854b45f9e530"
     }
   },
   {
@@ -243,8 +294,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_params.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "9baae2ed4fee38ccea6170c1986bf3809871925c64f5c6533d33e61cbecf7260"
+      "commit": "c99113fb02",
+      "sha256": "21664c970152639d43c5c7b4abf7c55b5cd76e25e510b3eeac55d70f3aa0671c"
     }
   },
   {
@@ -258,8 +309,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_pause.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "3c6afa30cc4b8a86c29ba8c6f020dea14a3770609bff4e114cea3e21a050b227"
+      "commit": "c99113fb02",
+      "sha256": "626ba11a9ea7005d66810f4ff6a489a59e64a22d6aead9683f218ba91b3359eb"
     }
   },
   {
@@ -273,8 +324,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_peers.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "5f08d8ede21161214f839041d16b413413b7c4548403b1108f53de32d0bb0cdd"
+      "commit": "c99113fb02",
+      "sha256": "8bf6a959bfcae720c0b4d0ac54fa0c67bc8673ba40bf0975e3155539e1677059"
     }
   },
   {
@@ -288,8 +339,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_pending_changes.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "07eeeebb5dd67248dda7ad1688d0916b604f41b40eef564b4d3a724829369d5a"
+      "commit": "c99113fb02",
+      "sha256": "0f39ce3781a961a71dfb7e6223912baa07fe5ad595616ee6828ccef00e2c38bc"
     }
   },
   {
@@ -303,8 +354,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_plans.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "f77cd775b34ff11dfc1b9726478a0b9b2a840826505ab0b427c7d3890fcdfc80"
+      "commit": "c99113fb02",
+      "sha256": "4d2784ab86e4ed250546850afeea9ba68d0f93c499e5b582df36e0a45c4a3993"
     }
   },
   {
@@ -318,8 +369,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_questions.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "bd662292d2e0e088f6946f944b3bf25fced8ab11bac4bf809cb89156bff93ca6"
+      "commit": "c99113fb02",
+      "sha256": "a3cdd08fc8c7fa4e63c228afa7b94a3e8680bffafb1a7c5ef990f70938db28ec"
     }
   },
   {
@@ -333,9 +384,20 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_renderer_errors.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "c2c9ef22834025a54646771c7fb947bd0fb8458aa9d78fca22d6e6e179852d53"
-    }
+      "commit": "c99113fb02",
+      "sha256": "9e6772a5d66bdb273fdc19fb03b5040882edda6ef6c262e010bd86d074ae0daf"
+    },
+    "excludedCases": [
+      {
+        "title": "Secret Service failure classifications map to distinct safe user guidance without leaking internals",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots::parity::bot_sidebar::bubbles_and_load_error::bot_sidebar_secret_service_load_error_shows_safe_guidance_without_try_again"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/handlers/bot-routine-models.test.ts",
@@ -348,8 +410,8 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_routine_models.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "31816efbf53e9ce74958894a88734ac49aa795c1dcae39851974f04248010d97"
+      "commit": "c99113fb02",
+      "sha256": "ce02e1a541a73a2694347c597471fb65c0d5fb05afef5b08d927881210256f8f"
     }
   },
   {
@@ -363,19 +425,9 @@
       "rust/crates/aiden-bot-handlers/tests/parity/bot_rules.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "ee9edcdb934930ab77678aa3bbed8df6a07355f1605ab7dc59559be541c8597a"
+      "commit": "c99113fb02",
+      "sha256": "475e2261a5caf7bedf8895d7dfd0839aab4185a7073c0d21b6a8791106f586d0"
     }
-  },
-  {
-    "ts": "main/handlers/bot-telegram.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/handlers/bots-platform-contract.test.ts",
@@ -389,9 +441,16 @@
       "rust/apps/aiden-desktop/tests/e2e/bots_platform_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "84a5bd576936cb766b556634bcd2f37482beef43afca5c27cb0f7289200e8546"
-    }
+      "commit": "c99113fb02",
+      "sha256": "8d5089baeef365fc8d3b709a2acdf44d68669f7c57a19686c4160d4e81852d10"
+    },
+    "excludedCases": [
+      {
+        "title": "hasPersistedBotState skips empty profiles and fails closed on persisted state or non-ENOENT errors",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-application-service.test.ts",
@@ -404,9 +463,16 @@
       "rust/crates/aiden-bots/tests/parity/bot_application_service.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "9b30ac49ef2fdee889bf22dab8bcc076e7c2b160a0a437c13691a1e87d60db70"
-    }
+      "commit": "c99113fb02",
+      "sha256": "83b2e5fa15dc341ca90d9ff0faaa77ac41003655700e132c5327f24245d83b77"
+    },
+    "excludedCases": [
+      {
+        "title": "sealed initialize skips catalog snapshotForRuntime unless custom canonical chat drifts, and createBot invokes onBotCreated",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-avatar-store.test.ts",
@@ -419,8 +485,23 @@
       "rust/crates/aiden-bots/tests/parity/bot_avatar_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "96f789a40ed1c5eb32c4e7815219a2c6b23e5fa6e0fa570ca80469ff19d6db4a"
+      "commit": "c99113fb02",
+      "sha256": "5566a39d07a599c43b81184233f3cf2ae8e76c0d357d1362c3a95a59ae3bc17c"
+    }
+  },
+  {
+    "ts": "main/services/bot-bridge-tool.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_bridge_turns.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "f4305bdb51b27da7b9df0271584cebcaf942aebefdb01722308593f1bfb5b0de"
     }
   },
   {
@@ -431,8 +512,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "cef1f1c5252431742a2cf6483af2f2cf81c74df182caaed26ed2ff365c2867bd"
+      "commit": "c99113fb02",
+      "sha256": "1db3a29f32b1ba02982f483cd87e75d663e8d801fb7fce945e5be1e8d5d6f1be"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubbles_core.rs"
@@ -446,8 +527,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "79e885e9e45ce9e40e84c0d477980033c55ebcaf75814e5c1bf6be50117001ff"
+      "commit": "c99113fb02",
+      "sha256": "b6b6719285a5e067c6bed4778ae48217f5a5e778ba149c033a348436da0912f4"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubbles_service.rs"
@@ -464,8 +545,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_bindings.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ad6e3c807436f1431e1048077e1a8fbf7254ccf7e72987cc33ba37ed06560f83"
+      "commit": "c99113fb02",
+      "sha256": "4e2b703898382625f2c817a37d481ddbf807ed7c35497df4688b5ab5ee141d08"
     }
   },
   {
@@ -479,8 +560,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_catalog_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "69db37bd0a6073202f336e502a2378482871e98c4bc1ae45575a8962aacff6f9"
+      "commit": "c99113fb02",
+      "sha256": "aca601b5cd9f9f98af673cefc70d6fc1aa5b5321059ff7a8a730472ae13575b8"
     }
   },
   {
@@ -494,8 +575,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_incarnation_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "215b2756144f11b3d2342b82199ac81d5418fc842a22b01ea9d8fb0982b5097e"
+      "commit": "c99113fb02",
+      "sha256": "2e62f560a067dd9f19c20bf1ecbd432cfbbea0b619ed58623c2bbb9465022452"
     }
   },
   {
@@ -509,8 +590,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_inventory_ports.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "e37df4b648ad4b831046e0044cf87e6ad94dbdafcfb8995bbbe026ff91dd362a"
+      "commit": "c99113fb02",
+      "sha256": "9df8c9c315339bf0fe97a90d0d17c935d1f9bd900348716a6441f58c86f42dc7"
     }
   },
   {
@@ -539,8 +620,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_keychain_anchor.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "eeb93444326471f2fbbcde6a54da06ef80a927fc360a7cd71356faa35ac13896"
+      "commit": "c99113fb02",
+      "sha256": "2f4018c316666ce1808f55f4fd10c3dcd532505acab814fb0d4e4f1cdef89b20"
     }
   },
   {
@@ -584,8 +665,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_production_shape.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "8d6c2b3f74dc76b490e383f57e5b8c4727fd4490a71a1cf12e795ffc600f7243"
+      "commit": "c99113fb02",
+      "sha256": "e4c5ed4f26cc318b443bf646777947166fb1b894693ca961f4fcbbfc6114214f"
     }
   },
   {
@@ -599,9 +680,20 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_secret_service_anchor.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "6f38aa60efe2ac6d4fc09a02b9c719cfa93bf11cd1eb1fb07f57fc403130f1c6"
-    }
+      "commit": "c99113fb02",
+      "sha256": "1874e95b6292e7b51b5fb1f7be69155bf3601559e6fb67763ec3b92fae8bd986"
+    },
+    "excludedCases": [
+      {
+        "title": "linuxDesktopBusEnvironment derives unix:path=${XDG_RUNTIME_DIR}/bus when unset and a real socket exists",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_capability_secret_service_anchor::linux_bus_env_falls_back_to_xdg_runtime_dir_socket_and_classifies_secret_service_exits"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-capability-state-checkpoint.test.ts",
@@ -614,8 +706,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_state_checkpoint.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "cf078ab575e0e81fd6c08c1f4291a4c56eab77bb006db9103d35e5aee3a1fb1d"
+      "commit": "c99113fb02",
+      "sha256": "077bf965a9863f54f2cc97dba2809b81f8cbe98280d0a023fc57f30afb059a4c"
     }
   },
   {
@@ -629,9 +721,16 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_store_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "b91f7522b1514b42f1c81b9f4d7bc9de5b0523685d3498e439ed6382eb072427"
-    }
+      "commit": "c99113fb02",
+      "sha256": "daeb0953f88e1c7abe4d090b858d15ced1ed9b4d090e9cfbcb4825ebb3485353"
+    },
+    "excludedCases": [
+      {
+        "title": "sealed legacy migration skips catalog revision requirement while preserving inventory and authority checks",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-capability-store.test.ts",
@@ -644,9 +743,16 @@
       "rust/crates/aiden-bots/tests/parity/bot_capability_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "74b833a0d4b0ffb65b7dd061c20cab31cca2b58653f63c74c43a02e109e4e27e"
-    }
+      "commit": "c99113fb02",
+      "sha256": "3e0978c7b2387da8385d771365147b3a10e6cb85ba3c9fc009c6dca95bf76e0e"
+    },
+    "excludedCases": [
+      {
+        "title": "isLegacyMigrationSealed reports seal state and sealed restart skips catalogRevision",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-chat-store.test.ts",
@@ -659,8 +765,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_chat_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ba4c7f18bb02dbd61e965e3d2ffa54880560ed39f6ac4b6b92d5bfed4412432b"
+      "commit": "c99113fb02",
+      "sha256": "65c75f6f0c51aa53f2b76bdf3615bff28470ece1985ae0505b8dc8a59a30bdb5"
     }
   },
   {
@@ -674,8 +780,38 @@
       "rust/crates/aiden-bots/tests/parity/bot_commitments_proposer.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "0ce42d25e86b9844b5ac7d45ea5c90bd60e5db1415f85d3f00ab5e06bf272ce3"
+      "commit": "c99113fb02",
+      "sha256": "bbaea4501442598b9a29894b69d5e2fae3f313caec83c0dd3fa78d269fb26929"
+    }
+  },
+  {
+    "ts": "main/services/bot-computers/cloud-init-iso.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/linux.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "61b261eec089ea411f0cd95c0c27ae7bad6d95ff19b798f8ef162751479fe39c"
+    }
+  },
+  {
+    "ts": "main/services/bot-computers/computer-elements.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/computer_tool/elements.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "2d304fbb48585989da77d7b71059dd60395a53e416f92847d556b375b243bd4d"
     }
   },
   {
@@ -690,8 +826,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/computer_shell_tool/linux.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "a371495de94d8678b16dd3cbf5a7176fd89b6ccd2759b0cb269cd6d04f4dfa08"
+      "commit": "c99113fb02",
+      "sha256": "a6b81d87cc2f979e1c896486f1e8570478fa69233cbf86085e2476dbc94acb10"
     }
   },
   {
@@ -706,8 +842,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/computer_tool/linux.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "025bcbc9a7050e1fcd5f1c8e59593bdd2e981b4ac95a7c5d74029093e188f0df"
+      "commit": "c99113fb02",
+      "sha256": "3cb7b123cf2e97433cdeb6c79c401c3cdf65dd82ddabfdd8a1916bbe76262f4c"
     }
   },
   {
@@ -721,8 +857,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/control.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "1c7b34503a6ead7da4d7aae1a6263c049dfa78a9e76dee83cc1932e4e0a3734c"
+      "commit": "c99113fb02",
+      "sha256": "a272bdd2d6733f630b83594e66a87bce3e55c7919b1cc773e85bb3b9556054ae"
     }
   },
   {
@@ -737,101 +873,9 @@
       "rust/crates/aiden-bot-computers/tests/parity/guest_driver_install.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "64182d71bdb70fbae47802b1a6242db7f9640547b49b827236a9028d37f8893a"
-    },
-    "excludedCases": [
-      {
-        "title": "a copy with the right hash still isn't placed unless its signature checks out",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::a_copy_is_placed_only_when_its_hash_is_the_pinned_one"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the guest deletes a copy whose hash doesn't match the pin",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::a_copy_is_placed_only_when_its_hash_is_the_pinned_one"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "a failed guest check stops the install and says which one",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::a_driver_that_isnt_the_pinned_one_stops_the_install"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "install locates the guest home, streams the vendored file, verifies it there, then loads the agent",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::install_copies_the_vendored_driver_checks_it_and_starts_its_service"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the driver's licence notice is copied beside it once the copy passed its checks",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::install_copies_the_vendored_driver_checks_it_and_starts_its_service"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "suspending removes the enabled file so the agent isn't kept alive, and leaves no dead daemon's socket behind",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the bridge starts a stopped daemon, waits for its socket, then runs the pinned driver with a clean environment",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "without the daemon's socket the bridge gives up, bounded, with exit 69",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the agent runs the daemon from absolute paths in the GUI session, kept alive only while enabled",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::the_service_runs_on_the_desktop_session_from_absolute_paths_without_telemetry"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the guest location must be a plain home under /Users",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::guest_driver_install::only_a_plain_home_under_home_is_a_guest_location"
-        ],
-        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "937d952a22fee44c85cd75b4474a8ae1b9a24d639c5ad6c699a5cd68e87a0f7a"
+    }
   },
   {
     "ts": "main/services/bot-computers/guest-driver.test.ts",
@@ -845,9 +889,20 @@
       "rust/crates/aiden-bot-computers/tests/parity/guest_driver.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ee79146525f69fe5d1b48fb10035b5da44dd3132d4b691bb05971be8af50c78b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "de956f83730c1142f711b800ac244d8077a8d4ea7149e327ec2d3c00fe3f4584"
+    },
+    "excludedCases": [
+      {
+        "title": "Linux check_permissions x11 and atspi booleans map to readiness and veto when either is false",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::the_driver_needs_both_the_display_and_the_accessibility_bus"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/host.test.ts",
@@ -870,51 +925,27 @@
       "rust/crates/aiden-bot-computers/tests/parity/host/workspaces.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ecf6041635d1af74d1e8c998e43865fe15bce6bf71aa4968fb848f11d077829c"
+      "commit": "c99113fb02",
+      "sha256": "70f6b802c3f68a68ceb2726133aa6587c8fdd5c86de6d8b18bb1d742b2d089d2"
     },
     "excludedCases": [
       {
-        "title": "Set up installs the guest driver, waits in the base's live view for the grants, and records element control",
+        "title": "Linux Update base builds aiden-base-next, swaps cleanly, and marks existing Bot computers outdated until Reset",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
         "milestone": "n/a",
-        "naCategory": "removed-feature",
+        "naCategory": "replaced",
         "coveredBy": [
-          "aiden_bot_computers::parity::host::driver::set_up_installs_and_checks_the_driver_and_every_computer_made_from_the_base_has_it"
-        ],
-        "reason": "main #946 (f50cd3847e, host.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+          "aiden_bot_computers::parity::host::set_up::update_base_builds_the_newer_pinned_base_beside_the_old_one"
+        ]
       },
       {
-        "title": "a guest driver that can't be installed leaves a working base that acts on the screen only",
+        "title": "the migration note writer rejects while Bot memory refuses the note, so the Bot stays pending, and never duplicates it",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
         "milestone": "n/a",
-        "naCategory": "removed-feature",
+        "naCategory": "replaced",
         "coveredBy": [
-          "aiden_bot_computers::parity::host::driver::without_a_working_driver_set_up_still_finishes_and_bots_use_the_screen"
-        ],
-        "reason": "main #946 (f50cd3847e, host.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "Skip during the probe after the grants also finishes without element control",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      },
-      {
-        "title": "Skip ends the permission step at once, even while the guest is still answering the first check",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      },
-      {
-        "title": "element control setup waits for a computer still being copied from the base before it boots the base",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      },
-      {
-        "title": "skipping the grants keeps the screen-only lane, and element control can be set up later on the ready base",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+          "aiden_bot_computers::parity::host::migration::a_password_or_note_that_failed_is_tried_again_and_set_up_never_reuses_the_old_password"
+        ]
       }
     ]
   },
@@ -929,8 +960,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/integration.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "691cbc26bb4576b87f2723def7dd6aa917b8dac3168935f3e039d3523f0c777c"
+      "commit": "c99113fb02",
+      "sha256": "e57c224b8f8232cc97216ce2ff054bc41bd16b349f939e7c7f44f225e6471d34"
     }
   },
   {
@@ -944,9 +975,22 @@
       "rust/crates/aiden-bot-computers/tests/parity/keysyms.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "eb8c84f603bb7b1f4c1ce100db030222db1f4b9b7d8b242a3cbd9d579247aba0"
+      "commit": "c99113fb02",
+      "sha256": "b1ee8d8c966d1aff2923c15f88bc188458fb7cce4e3192810cd94f4f4658b72e"
     }
+  },
+  {
+    "ts": "main/services/bot-computers/linux-base.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_bot_computers::parity::linux::the_base_disk_is_the_image_grown_sparsely"
+    ]
   },
   {
     "ts": "main/services/bot-computers/lume-binary.test.ts",
@@ -960,8 +1004,8 @@
     ],
     "reason": "Cases ported; reached via SystemLumeResolver wired in DesktopBotComputers production dependencies.",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "e7b3ea7342a1996f426495db1030c3758e9e7d4437cc28f26f6cea6092d85d82"
+      "commit": "c99113fb02",
+      "sha256": "d4fb8d490ad15e478c7233438a63e57d0fe6120d40bccd04d008ceb7bc089360"
     }
   },
   {
@@ -976,9 +1020,21 @@
     ],
     "reason": "Cases ported; reached via SystemLumeRunner wired in DesktopBotComputers production dependencies (Lume isolation env, storage, bounded runs).",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "899b1eee657fdfb8b00d514fe4abfabf774b809dbc0313092efb800096f0e33e"
-    }
+      "commit": "c99113fb02",
+      "sha256": "ac9fac403c055d7db986d3e77606b170fc1d481a96977fd7e054875eeabc9a1e"
+    },
+    "excludedCases": [
+      {
+        "title": "Linux create omits macOS-only flags and run accepts --mount and --disk-path",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "lumeArgs supports --vnc disabled without --vnc-password for Linux VMs and keeps all security flags",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/lume-output.test.ts",
@@ -992,8 +1048,8 @@
     ],
     "reason": "Cases ported 1:1; now parsed by the wired host backend in the desktop.",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2c8ac4f898fc08335dc022d23bfa67de3ed3ff37feb1b1f3d69e1f40f4663bde"
+      "commit": "c99113fb02",
+      "sha256": "26a1f2d1b24ef20300541e1a0f7f7988d9af6732475be8a04ff8420cc70e52ea"
     }
   },
   {
@@ -1007,8 +1063,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/packaged_acceptance_tools.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "fb0177e3cc69d149e9036d232ceded9454738713402534072383a0aa082486ff"
+      "commit": "c99113fb02",
+      "sha256": "c9d1974f23c5653cd5a0c5b8e5374f3c120d98cd73afcd5477c0d99fc758e78c"
     }
   },
   {
@@ -1023,47 +1079,9 @@
     ],
     "reason": "Cases ported; reached during Set up through the wired desktop host provisioning pipeline.",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ef262510acbdd3b4a58c15c5cb44ee0a31f86ab4b26850dda76b4b4b55ded585"
-    },
-    "excludedCases": [
-      {
-        "title": "guest passwords are 32 unambiguous characters and kcpassword pads with a terminator",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::provision::guest_passwords_are_32_unambiguous_characters"
-        ],
-        "reason": "main #946 (f50cd3847e, provision.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title. A Linux guest has no kcpassword."
-      },
-      {
-        "title": "the guest driver installs and waits for its grants with the rotated password, before the base shuts down",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::host::driver::set_up_installs_and_checks_the_driver_and_every_computer_made_from_the_base_has_it"
-        ],
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      },
-      {
-        "title": "the new password is stored before the guest changes, travels only on stdin, and unlocks sudo afterwards",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::provision::every_step_runs_in_order_and_the_password_only_travels_on_stdin"
-        ],
-        "reason": "main #946 (f50cd3847e, provision.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the steps run in order: key and host key over lume ssh, the rest over Aiden's ssh, then shut down",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_computers::parity::provision::every_step_runs_in_order_and_the_password_only_travels_on_stdin"
-        ],
-        "reason": "main #946 (f50cd3847e, provision.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "78e02c3e6a01ebf958e6b8622923c0d68cc720af3d391ac4a67cbcf62b33dc2d"
+    }
   },
   {
     "ts": "main/services/bot-computers/release.test.ts",
@@ -1090,8 +1108,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/resources.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "476b8ba119adcfd1fbc2080e57c47b20fd9fb8abe5ded05764dcd7c13a4452e9"
+      "commit": "c99113fb02",
+      "sha256": "7d74ca939d5b7a99ec9504a6a2b4ae0d7296dcb50bccc35de2fb7e78b2fdf8ba"
     }
   },
   {
@@ -1106,9 +1124,16 @@
     ],
     "reason": "Cases ported 1:1; review F2/F10 fixed (per-read stall timeout and cancel polling); injectable fetcher seam added for host tests; UreqRestoreImageFetcher is wired by DesktopBotComputers Set up.",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9eb73fa48eb3075a139e9c9da2ce1d8ffbc712743d8528e3b4fa5890cba1aaf7"
-    }
+      "commit": "c99113fb02",
+      "sha256": "6125db447567daa7b408aae4669ca596215646d3cc17b5dbc3e68c94be505e6e"
+    },
+    "excludedCases": [
+      {
+        "title": "Linux downloader follows bounded HTTPS redirects to mirrors, keeps Range, and refuses HTTP downgrades or loops",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/rfb-client.test.ts",
@@ -1121,8 +1146,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/rfb_client.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "049472fb88f0d7988c22d5de6b95306aca8ea27e4d72328427de60519ef81af5"
+      "commit": "c99113fb02",
+      "sha256": "66e0427bc94603c84376ed92f4d88422d1fce5a64e982d437b9dc4dc8e24308f"
     }
   },
   {
@@ -1136,8 +1161,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/rfb_screen_main.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d3a896764ac7acd1ae95ea64e346cb7bf54a7ecd2c8717bd732d914d6077c0e6"
+      "commit": "c99113fb02",
+      "sha256": "712fb170ffa44b8e224414fbdcb950ac7c8fb16162b34107df1d443f7cc4038f"
     }
   },
   {
@@ -1151,8 +1176,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/rfb_screen.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "03a8ae57a299eee8169bcb0234704ceb10fbed387707c7662b07b4f82a33e4ac"
+      "commit": "c99113fb02",
+      "sha256": "75e276c15cddf9c41335fd70043421da9e097da500f02fff0fdd5b3252d0655e"
     }
   },
   {
@@ -1168,9 +1193,25 @@
     ],
     "reason": "Cases ported; reached via SystemProcessRunner and the wired host provisioning/guest commands in the desktop.",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "bfff6386f4152d957095ce64165540356e51e44d17c762571e909a88c8ea1964"
-    }
+      "commit": "c99113fb02",
+      "sha256": "a79a4c46db9dc413e5fe5defd3dee847aed2da18c1c9bbb67ff40b8aae3376ef"
+    },
+    "excludedCases": [
+      {
+        "title": "openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopback) and terminates cleanly on close",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_computers::parity::host::screens::a_screen_goes_through_a_loopback_tunnel_that_closes_with_the_computer_or_when_it_is_exposed"
+        ]
+      },
+      {
+        "title": "openGuestVncTunnel releases its loopback port when the tunnel can't be built or spawned",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/store.test.ts",
@@ -1183,8 +1224,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "f5621c286801f018d6d665c13780af54989a1d5e1c884bedb0b761df5e3c4b70"
+      "commit": "c99113fb02",
+      "sha256": "81a4901998b7debec82ceb49df300c6aeb8fb5bcfc714491b954a721bd010ca8"
     }
   },
   {
@@ -1198,8 +1239,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/viewer_hub.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9025d9e3be239afa43eebcee2cbe489c0bae3b263000f4ca514936080578cfa6"
+      "commit": "c99113fb02",
+      "sha256": "3cb37bb1b93ae17defdb107fba5a82480be3e5f77cba03df5ccb7f3bf8a1e943"
     }
   },
   {
@@ -1213,17 +1254,9 @@
       "rust/crates/aiden-bot-computers/tests/parity/viewer_main.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "47a4be878e9ad4dc52bc485d8659a94eac8e2e0f3a20bf4f30585774289039a8"
-    },
-    "excludedCases": [
-      {
-        "title": "Settings sees the base computer only while setup waits for the person, and its view ends with that step",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
-      }
-    ]
+      "commit": "c99113fb02",
+      "sha256": "62465be9a88c41da7fe84a32aa13ea3db82d7d87df8b7e2c07476f26a5240f02"
+    }
   },
   {
     "ts": "main/services/bot-computers/vnc-des.test.ts",
@@ -1236,8 +1269,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/vnc_des.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "e67310387624030af649f653fa9b50b04c165dae7532fc284a6dfca0d3043ddc"
+      "commit": "c99113fb02",
+      "sha256": "1d41caa761fd9f1890aa31cd26d0168854778d8d96a392f51607180210c0b525"
     }
   },
   {
@@ -1252,8 +1285,8 @@
     ],
     "reason": "Cases ported 1:1; host now calls vnc_reachable_beyond_loopback through SystemVncExposureProbe wired in DesktopBotComputers.",
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "4bae950f9d0e5c5ea16321a5401ef614d563d76d2b21458f715651446b626db2"
+      "commit": "c99113fb02",
+      "sha256": "0d4e69add3b2cf437048d3e65c2bae4e58f7a67a102983ad9180dbed48890429"
     }
   },
   {
@@ -1282,9 +1315,21 @@
       "rust/crates/aiden-bots/tests/parity/bot_connection_setup_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "bfc6ca52d65f7decb84c5130257d2ddfaaaae6fac057f66ef1c175da69a73c44"
-    }
+      "commit": "c99113fb02",
+      "sha256": "7db9237bb6e5fa54ccec89602adc9a709fd88161d7f46cc146999372dff38250"
+    },
+    "excludedCases": [
+      {
+        "title": "focus tracker attaches browser-window-focus listener and removes it on disposer or dispose()",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "focus tracker refuses to attach browser-window-focus listener once shutdown is committed",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-delivery/funnel.test.ts",
@@ -1296,29 +1341,9 @@
     "rust": [
       "rust/crates/aiden-bots/tests/parity/bot_delivery_funnel.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "a Telegram failure retries only Telegram, never the Mac banner again",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram Bot delivery channel was removed per origin/main #1124 (B-31); Mac banner retry and legacy macSentAt compatibility are covered by Rust-only tests in bot_delivery_funnel.rs."
-      },
-      {
-        "title": "an away digest whose Telegram keeps failing shows one Mac banner and keeps one Telegram identity",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram Bot delivery channel was removed per origin/main #1124 (B-31); away digest Mac banner retry is covered by Rust-only tests in bot_delivery_funnel.rs."
-      },
-      {
-        "title": "a message for a Bot whose chat is in front of the person pings nowhere and does not count toward the day",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "main v0.74 (#1130) replaced this case: a chat in front skips only the computer's banner and paired phones still hear the message (funnel.test.ts:117-162 at f50cd3847e), ported in bot_delivery_funnel.rs as rust-only until main is merged."
-      }
-    ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "b7f097f74b45a562fdcaa9f81e2ca15e3393a08da50d621fb771d2ff69d8add8"
+      "commit": "c99113fb02",
+      "sha256": "6527598053114264285061c9f070c646c87b867c32a411339cce6d6dc8087a04"
     }
   },
   {
@@ -1332,8 +1357,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_delivery_gate.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "dd72d6f74f403f639ce551edef97090e78f9a19af3b38569eb73112c1b06d909"
+      "commit": "c99113fb02",
+      "sha256": "7160cfe2e1cb6beefe62df920648d5f8340d0064bf14d0dcd765bab78709b07b"
     }
   },
   {
@@ -1347,8 +1372,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_file_tool_router.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "18914f356155a9b581d0d8eabbbc9ad1fb98ff320dc20eb5c5d8689de7eba1bf"
+      "commit": "c99113fb02",
+      "sha256": "7daa630150d5e89f440467f132f3e210adaf29eaa49140199d2c8aeea68abc92"
     }
   },
   {
@@ -1362,8 +1387,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_generation_preparation.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "c02a2a3705ef56748644c5c8b971bc83ac132d4d5fe88c8bf1ab796f21159d9f"
+      "commit": "c99113fb02",
+      "sha256": "9ae4adb1173df181c52f2d7662e81bb0c5f1148f7777eac3e4c23c508a1a770c"
     }
   },
   {
@@ -1377,8 +1402,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_health_checks.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "519331b97553464e9ab7e132dddec7936e2009759d0861ec0014e319174b932e"
+      "commit": "c99113fb02",
+      "sha256": "0045a919a6bbdac81c77e030e3fe3c9878c21ef9e4fcb867fc03aca800bf5b84"
     }
   },
   {
@@ -1392,32 +1417,16 @@
       "rust/crates/aiden-bots/tests/parity/bot_health_preflight.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "521833c6ac3612b54c5f096b4484043ef6c81246504b682999688583b870a9bc"
-    }
-  },
-  {
-    "ts": "main/services/bot-inbound-attachment-home.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/bot-inbound-attachment-inbox.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "platforms": [
-      "macos"
-    ],
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+      "commit": "c99113fb02",
+      "sha256": "182eaa8603a57a6289c3b14828a1e2dbd03a80e744d5b15be8aef1435f6fb10a"
+    },
+    "excludedCases": [
+      {
+        "title": "onRearmed reports whether any enabled Bot routines exist",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-inbox-projection.test.ts",
@@ -1430,8 +1439,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_inbox_projection.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "a27d58676a76a0e7fd21db95b0d020e85fcab5d72be03a36708c46aeee846e29"
+      "commit": "c99113fb02",
+      "sha256": "4a29981a9f84c102be7bd1a084ed1bcedfeab6c1bf4b9a3cc53fbd91180ab907"
     }
   },
   {
@@ -1445,8 +1454,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_issues_service.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2dca486ff7fbd478003efc4dd5b384b935ee3a475e22380139ce04fd44749c1c"
+      "commit": "c99113fb02",
+      "sha256": "cc99a306b8a5cc262ecf1ae6fb49d893d8794f0c24e778ac7ac925ffba40bebd"
     }
   },
   {
@@ -1460,9 +1469,16 @@
       "rust/crates/aiden-bots/tests/parity/bot_learning.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "b31a0ed06483805673b9f9f6a4ce2cbe2998c05d8e4d67bcdd0bdea0ab75617f"
-    }
+      "commit": "c99113fb02",
+      "sha256": "ae1aea939cde2296df9446179ffe2bbb6e4863a4a0f6a396a406c59b01546d8c"
+    },
+    "excludedCases": [
+      {
+        "title": "undoing a skill with an unquoted colon in description revokes its approval",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-lifecycle-journal-core.test.ts",
@@ -1490,8 +1506,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_managed_workspace_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d972f26a204a4dbfbe4fe2d1e8116545f69e1aa7c390579fb3b142ba8b8122b4"
+      "commit": "c99113fb02",
+      "sha256": "91391fe65ead85719dce0970e084186de9e143ad9e9eef4acec54d5b63781e02"
     }
   },
   {
@@ -1505,8 +1521,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_mcp_inventory.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2f6360eef9395faf55c23128cec103cae1ee0cc5d2842a68345559c3dcc2f7a9"
+      "commit": "c99113fb02",
+      "sha256": "065f3b9aec99999324346b16137258535bd8ae121a08ad7441b612fa7fa16c83"
     }
   },
   {
@@ -1520,8 +1536,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_memory_compaction.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d02d2a675d6f90f9dcefeae21f3e36a67176010ec0c1b70404044131649afa1d"
+      "commit": "c99113fb02",
+      "sha256": "dd426c1b4fa97493a29e4b3d43f640d681b247214fcbd6337124f256f6478375"
     }
   },
   {
@@ -1535,8 +1551,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_memory_recall.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "bee02745a1152af2562d9b404af1ec9c4fd2edf06fbdb71e746bfbae05cff000"
+      "commit": "c99113fb02",
+      "sha256": "3b07ac04c99f4bab2c2c09ae6c00ea6355c24df3f78f85269333d4a43f5b3bd8"
     }
   },
   {
@@ -1550,8 +1566,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_memory_review.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "04042c851984d0838c142e5e26e3b2c0d56e1acc81822a17b48efffc13c265f4"
+      "commit": "c99113fb02",
+      "sha256": "9edc46d2ade1e527eb7d8c586114c2d822ed396b4f22f15952a745048f99c10a"
     }
   },
   {
@@ -1565,8 +1581,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_memory_scan.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "58d71ccbbd24d8232cd554d54318e7657772bb229f43420a5eef15f127ce8793"
+      "commit": "c99113fb02",
+      "sha256": "b2a917a71d2257d6de801f8bbdc10c53589adae11ba9a147b09acb329aa02a43"
     }
   },
   {
@@ -1580,8 +1596,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_memory_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "bebe1418a3eab5f26182dc6dffa71224e19e74e450a280823a8698a4a22dabf6"
+      "commit": "c99113fb02",
+      "sha256": "24e2e68c6871321fcd8cb324638c1660bad3641a76a00112db15018782e2b966"
     }
   },
   {
@@ -1595,8 +1611,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_memory_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9d38b90af7deab84e2c52ed6e37a03d90ffc4ce3589465c111f5ad44b8ff86aa"
+      "commit": "c99113fb02",
+      "sha256": "e9eabe9db5c68481433950e261ff1080d57c37134b7131d9ef07d014b8d3f194"
     }
   },
   {
@@ -1611,8 +1627,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_messages_courier/silent_replies.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "7be651278a8e430065d0ff75730123e77d7a5ed68280e6b9b1e67a3768576161"
+      "commit": "c99113fb02",
+      "sha256": "f910377e81e010aeadf4a56710b09ff0f09d261d8d4089c321cc6c5b551bd3ba"
     }
   },
   {
@@ -1626,8 +1642,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_messages_framing.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "f2d968287310a39999d648e1ba65c40a37b9dbf06beed047282e5c0c9d43ab06"
+      "commit": "c99113fb02",
+      "sha256": "0e70575206c579a26066fb7b315ac5859616d7e02c07b6527d30150d457ed995"
     }
   },
   {
@@ -1641,8 +1657,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_messages_ledger.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "7f047249c17121e79201934123e1bc493268593a922c395cab3a1dc61876f3d9"
+      "commit": "c99113fb02",
+      "sha256": "a88680bc36710c4169ef289ec39f410e1c8c45ef98297b2078b157a652d0b705"
     }
   },
   {
@@ -1656,8 +1672,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_messages_lifecycle.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "08a9506c6792457fe4219f6da8d8d83e6576641254f946ef02deaf98abd19755"
+      "commit": "c99113fb02",
+      "sha256": "4b6e9f3f9409174300ef87dc5496e58d52baf58736c9db534fc96b86c43c4b3e"
     }
   },
   {
@@ -1671,8 +1687,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_messages_real_courier.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ef36dc13e64e4b76c3bef67d114d0eebc63f5bc2da33d0d0b6974e7bef2c30b6"
+      "commit": "c99113fb02",
+      "sha256": "f845fb56d3afb57dc6ed6df18bfdabe9074e5aa810414a3dbce0cee5722456c1"
     }
   },
   {
@@ -1686,8 +1702,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_messages_roster.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "4a3b8f517701b39115dcdd2ca0a1cd4cd74a21295bf07fcfcb5bca47a5c779fb"
+      "commit": "c99113fb02",
+      "sha256": "48ee76d490b702a7a207421567d9d8b53b7afc8dde6eddede92e79447bafa851"
     }
   },
   {
@@ -1701,8 +1717,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_messages_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "23cbb75ca9a925fbaa45e9f02c1f692d615e2f87213f4d44ff5c52fd8349b33f"
+      "commit": "c99113fb02",
+      "sha256": "3ccf54220743432f90333a5e95713b61a94fc285868fb67a58f9792ded27008a"
     }
   },
   {
@@ -1731,8 +1747,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_open_work_host_origin.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "8cb1d3a1a247a45f42af7dff01fc7aadcf73477d506b85581718f1288384705a"
+      "commit": "c99113fb02",
+      "sha256": "92f846830e0a7bac9b786c100336dd2ba2ee1553c152d65bd99edbd821240b25"
     }
   },
   {
@@ -1746,8 +1762,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_open_work_provenance.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "afe5ef90f185420cd9a5e000cc777754e0838a47d9d95fbea202a1ef408137bc"
+      "commit": "c99113fb02",
+      "sha256": "94cf4827d8a7c2912c12489fde1d8251b2ee17c831dda03223cba32607145e52"
     }
   },
   {
@@ -1761,8 +1777,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_open_work_service.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "3d70444b65ff1517dd29af4e736ebc8cd75715780c51553fa03b1d243bf8ba43"
+      "commit": "c99113fb02",
+      "sha256": "b6a4f10f2303f7f602cb0435ce0adf02656b1d7e4ec22ef0b8bc20fd21f311a9"
     }
   },
   {
@@ -1776,8 +1792,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_open_work_stop.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "91abeae653c2419a8a94ed6282ddf65a35b6ac446c8ee39afaad38d4e70b0265"
+      "commit": "c99113fb02",
+      "sha256": "06253af3e1973ecfc0953a6e8614876b8842b4c25e07969312d0a3763193ca49"
     }
   },
   {
@@ -1791,8 +1807,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_open_work_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "aee905794175d4907d93c27cef3c940d0bf6ae2471d3d95d6ff264345430c2e9"
+      "commit": "c99113fb02",
+      "sha256": "4424893429107427b760cda349c20054f417ebc5ed458225311f965f8d1b20fa"
     }
   },
   {
@@ -1806,8 +1822,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_open_work_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d58a99252c2cdd9feb8c185150c583693e9bf55f57240c0429465b35985e40ac"
+      "commit": "c99113fb02",
+      "sha256": "ae531b73ebeee0b13a4b9f33d80e2495729d75e634c27427380cb450961bb9a4"
     }
   },
   {
@@ -1821,8 +1837,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_pause_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "04c34b0a3132dff2a9d39f8003856f080f80c2eab47d8e03c953374c7267b242"
+      "commit": "c99113fb02",
+      "sha256": "d998957adac96e3ef4cd8abebf35e3985bdbbfe8250c4254f67fc72e23dd1ae1"
     }
   },
   {
@@ -1836,8 +1852,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_peers_actor.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ad1aee8040da97ce8323af10a3f252f2e8077c18df7c12823d03c2339a31dc77"
+      "commit": "c99113fb02",
+      "sha256": "2c311a6da576c61495f0aa55137c5f2090f278105a1dafa083717fa4bc1a1464"
     }
   },
   {
@@ -1851,8 +1867,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_peers_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "678d47cb89d3211d9b2e260c9eee5f10badddc42b34167dceccb66f4ccddcf5a"
+      "commit": "c99113fb02",
+      "sha256": "d0cc0fcd6673c0982b869f542aafd021eac8f4d8d0f4f19be14c15f23eac4e4d"
     }
   },
   {
@@ -1866,8 +1882,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_peers_service.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "39a6c831567522666dd6f632a64cea4ea311b9ae828ecaf2c701e7339e218cb4"
+      "commit": "c99113fb02",
+      "sha256": "658145bbfe76c9b3f513b5ec1c908333968f9d4595ae5fb0f95c199ff5759305"
     }
   },
   {
@@ -1881,8 +1897,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_plans_authority.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "386b1f80b30d007df16fbc1654a86b893e502c61bc24fde2bc1449c3e99c26a1"
+      "commit": "c99113fb02",
+      "sha256": "9d22a201e8b130790bb173275904bd8bdf1a5f48c17c2edd22849d53ffee46eb"
     }
   },
   {
@@ -1896,8 +1912,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_plans_lifecycle.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "4c488a0a821631efb3389989cc9be014b0ab0228be81f37c7992519cabfee4d1"
+      "commit": "c99113fb02",
+      "sha256": "93ffa47b675178f1dce4b7f2a7bd845079f8ab3605b3117d9bd0a96cf8da7596"
     }
   },
   {
@@ -1911,8 +1927,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_plans_plans.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "57048823188206d82a0a9f82617d415725ae9bface052de1e53344d03dd975a2"
+      "commit": "c99113fb02",
+      "sha256": "8fb48e48e4d71fd203ef5be5a67e7166cb87f1b036431b7dc29416acb2a394ba"
     }
   },
   {
@@ -1926,8 +1942,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_plans_validate.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d46fbcdb65d9818dcf535d3f54cfd6ab9a6720c68c5eccc739243fb7c96044c5"
+      "commit": "c99113fb02",
+      "sha256": "fe3520ad3cb47629c2ba13ed418d480c9a0c9c6e733b24f8df38b01a87f19b34"
     }
   },
   {
@@ -1941,8 +1957,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_calendar_contract.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "c7cb0f5527fd04a9522714aea466baa0c31a5454adc74d18a6aa70ede3224f35"
+      "commit": "c99113fb02",
+      "sha256": "3791abf2b7f4f12797ef22fac0fa0e9d0aee8c74d50d180b45175e63c8fad35e"
     }
   },
   {
@@ -1956,9 +1972,16 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_calendar_host.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "a6a0eec98efd8b453d6a1c8db6f8d802f73066cdabe5db49f561d7bc440fe35a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "319b94a9d18d9b6b870f09b3e5b464d40a5b0abd4787b9d393b5ede7cbe3945e"
+    },
+    "excludedCases": [
+      {
+        "title": "Calendar host releases a late admission immediately when aborted before admit resolves",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-routine-events/composio-calendar-read-check.test.ts",
@@ -1971,8 +1994,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_calendar_read_check.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d57f205ada1c3821a7bf46cdb5e35779d2a9cdc2b7a98db6a4851d0c7f36e7e8"
+      "commit": "c99113fb02",
+      "sha256": "d382f172142357af139ff5dd74fefca060f09ccfd1f6947c9a253aa94b88e638"
     }
   },
   {
@@ -1986,8 +2009,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_calendar_transport.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "1a10b4e62357585d917dd5f92c14cd350f325cabafe2c279fb604834dc96b3f3"
+      "commit": "c99113fb02",
+      "sha256": "cce159582dbec7a8dd837662f540df084b4f26ef49f02943a1a638634162005f"
     }
   },
   {
@@ -2001,8 +2024,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_inspection_file.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "1a970119b0af25f68fcd5d35b327684c50d628fcf46aece6bcd4f294ed33729d"
+      "commit": "c99113fb02",
+      "sha256": "bd4af3cfb23c5d01656c640ebfb2141812d95cb25173dc614531667d13222677"
     }
   },
   {
@@ -2016,9 +2039,16 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_settings_calendar_check.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "38bd29768175ef26042aa9975d26cdc107805ef14c31f6b9313bba075a6e4bfc"
-    }
+      "commit": "c99113fb02",
+      "sha256": "355cc010f949ba107a0c6b80824098a45b43f2fa04ffd97a8fa2af230a109b4b"
+    },
+    "excludedCases": [
+      {
+        "title": "Calendar proof writer preserves corrupt JSON and refuses publication on directory realpath drift",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-routine-events/composio-settings-inspection.test.ts",
@@ -2031,9 +2061,16 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_settings_inspection.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "cbad196c71a6a8269a0aa01b6b55db84cbdeb68066d9a4b5aa6a217240aae339"
-    }
+      "commit": "c99113fb02",
+      "sha256": "1308070ad3f0d14d2b25a30fef68c29961b72464087487412e7df335e329fbd6"
+    },
+    "excludedCases": [
+      {
+        "title": "Settings inspection writer normalizes incoming payloads and rejects corrupt JSON or directory realpath drift",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-routine-events/composio-source-inspection.test.ts",
@@ -2046,8 +2083,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/composio_source_inspection.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "b6a4e82d0865025f5279166bf37df52e4dff9623b38a2722e5afff3ae86378c8"
+      "commit": "c99113fb02",
+      "sha256": "f19f3ad1e22eedb6fb92cbe5435acedc43230334906e3ff2fa5eaa83f3261633"
     }
   },
   {
@@ -2061,8 +2098,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/connector_bindings.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "02508faf284c0f24cfbcb1b60f9d25c9643123e7a9320e49935d96fbcc3bdd1c"
+      "commit": "c99113fb02",
+      "sha256": "50f020f2581696f6a69e50fd80aad500c81e6bb2c1d047e1337f22b2e6dc3bd2"
     }
   },
   {
@@ -2076,8 +2113,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/connector_service.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "1628b87dbcbb7f6e3fe270d2499b228e976617438b483078a41eaebc0cb58e44"
+      "commit": "c99113fb02",
+      "sha256": "a052d1a094786fcfe20039fd02d7df708cb0410cac882aea37ff04cd976f51e6"
     }
   },
   {
@@ -2091,8 +2128,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/connector_watch_composio_probe.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "2601d835448889ee9a2dd12925c9cdf14693a8e7e44a644c58a062ec40ff0568"
+      "commit": "c99113fb02",
+      "sha256": "85f5c48347d98caa115c70400313928f2f81ce7c0f640b355b936405a321a10b"
     }
   },
   {
@@ -2106,8 +2143,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/connector_watch_composio.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "700d8e0d6a473988190f69eaf0b74dac0ad642996b32e3dea30ac756f8aefe78"
+      "commit": "c99113fb02",
+      "sha256": "555592593e55f59e99d4105c6daaaf121ae498a0caf222b8cfc91f7411a6d876"
     }
   },
   {
@@ -2121,8 +2158,8 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/connector_watch_imcp.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ccabbe38e433d940a551cb7dfb46c54ac49df1352cc30d493ceeede813f23cf2"
+      "commit": "c99113fb02",
+      "sha256": "91c0842f0616d4f6c8df76e60ce6465795bf342bcecccf97e49490e036c6a6d3"
     }
   },
   {
@@ -2136,9 +2173,21 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/events.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "8d68190ec4c6596d98e042f06ea9d56634e7b85d1b72fd1b2efc1a724581f2e6"
-    }
+      "commit": "c99113fb02",
+      "sha256": "f20c99b401f612594bdf222178d2ab23c96ec23258ac9961fc28d00ce0cc5896"
+    },
+    "excludedCases": [
+      {
+        "title": "BotEventRoutineStore coalesces no_change watch heartbeats for 30 minutes while enforcing guards and invalidation",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "BotEventRoutineStore ephemeral watch checks respect guard order, external disk updates, ENOENT cleanup, and flush()",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-routine-events/imcp-mail-host.test.ts",
@@ -2151,9 +2200,16 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/imcp_mail_host.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "18045709b60346afcc59725c2b9c85754a7484a141e10a2782478caed82d162e"
-    }
+      "commit": "c99113fb02",
+      "sha256": "03d4329542e2e1a76fcc767aed1f14c6c4701762a9601c7366b0410f314375be"
+    },
+    "excludedCases": [
+      {
+        "title": "Mail host releases a late admission immediately when aborted before admit resolves",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-routine-events/watch.test.ts",
@@ -2166,9 +2222,16 @@
       "rust/crates/aiden-bot-routine-events/tests/parity/watch.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "aae5f5242335fa411115a0b3a430c369dd5a82b07dc0931a7a67a39eb05d671a"
-    }
+      "commit": "c99113fb02",
+      "sha256": "667dfa49164a709df0f6f2d24737f03b1016bc94de6254294b6bd0d13b271e7f"
+    },
+    "excludedCases": [
+      {
+        "title": "URL watch cancels redirected, non-OK, oversized, and stalled bodies without awaiting cleanup",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-routine-models.test.ts",
@@ -2182,9 +2245,22 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_routine_models_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "2d0af651112c2fad0badce10b8a60361a248f908f0d8b86c19e2a59fe7a01fd4"
+      "commit": "c99113fb02",
+      "sha256": "7fe2b5fad90ec269adc5c6f06ffe99dd0998adc4251057b069725450e757bf42"
     }
+  },
+  {
+    "ts": "main/services/bot-routine-no-update.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_bot_runtime::proactive_bots::b20_routine_no_update_await_event_direct_routines_and_projection"
+    ]
   },
   {
     "ts": "main/services/bot-routine-notes.test.ts",
@@ -2197,8 +2273,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_routine_notes.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "640b7798d68d618f4953e9db0d82ae19b13cf57c6c5e18d35a2a2b785dc93eba"
+      "commit": "c99113fb02",
+      "sha256": "029880fdc228959592a408432d5a8bb4ae867a88ae71cebc16dd05619de85f80"
     }
   },
   {
@@ -2212,8 +2288,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_routine_notifications.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "5a5b1b4290d22c9fc14304216af24a85be2b4b5c1f9bd8cbcf53e1540c5e1de0"
+      "commit": "c99113fb02",
+      "sha256": "0f8c63bf1d141c6ed6cb9ac83500d8c5899e43a6f588c2ed7c3a1fb33437949e"
     }
   },
   {
@@ -2228,8 +2304,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_routine_proposals_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "b2a0137cc98a74cf458798c1737ad4fae3ed171d2a1e2c8f98a99b7da87f65f4"
+      "commit": "c99113fb02",
+      "sha256": "039fccfd87b771bcbf6e0af819a33c8c457e37f05fc4074674530caa0552bdf6"
     }
   },
   {
@@ -2243,9 +2319,38 @@
       "rust/crates/aiden-bots/tests/parity/bot_routine_recovery.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "ac373901442f171392e0bd0ce0515ead429da0fa9e2d5ae292e807fe78bead67"
-    }
+      "commit": "c99113fb02",
+      "sha256": "12bfaeecaff94f97c198f4cfb232f599e0cfe6efad086c6b31c0c54a807f8d04"
+    },
+    "excludedCases": [
+      {
+        "title": "a stale stall mark for an earlier submission does not mark a later routine run as stalled",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::bot_session_service::stall_stop::a_stall_mark_of_an_earlier_submission_does_not_mark_a_later_run"
+        ]
+      },
+      {
+        "title": "a stalled routine fire records stalled and gets a retry outside the recovery path",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_routine_recovery::a_stalled_routine_records_stalled_and_gets_a_retry"
+        ]
+      },
+      {
+        "title": "idle scheduler start does not arm wall-clock polling timers when no tasks or pending fires exist",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_schedule::parity::wall_clock::start_arms_unified_timer_for_enabled_cron_and_stop_clears_it"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-rules/classify.test.ts",
@@ -2258,8 +2363,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_rules_classify.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d7cc429c84519af95055ef991991e0ed435cb5cbdc0fcac4a496f6482b16d4b6"
+      "commit": "c99113fb02",
+      "sha256": "5b466045bf138187be0d775b8359fa35085496deb2bb6474cf78eebf3497fcbc"
     }
   },
   {
@@ -2273,8 +2378,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_rules_decide.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "f99e1a38066d4826c5c5be333b28826ad525df16edc1101465fc577d37e0a3dc"
+      "commit": "c99113fb02",
+      "sha256": "c004822aec80f90e0a69e8e60e329c72c799274e85047af9d29f1c591919a8d4"
     }
   },
   {
@@ -2288,8 +2393,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_rules_mcp_action.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "b241c7f69b6eb44a24c435f15cd4d7819e74abe42daf0eac36873fc34ee7dcfb"
+      "commit": "c99113fb02",
+      "sha256": "4385660d79f5ff0d46f2bd3a9d7492f5362a516b35da027e9024ddf10b9acd82"
     }
   },
   {
@@ -2303,8 +2408,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_rules_prompt.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "1d50d5f8630c0102196252e9cff8c4c355a9cf41453ec5e57cc5baddf2f1e324"
+      "commit": "c99113fb02",
+      "sha256": "e360070fbbb0858ad3a5f7758e852a94ce64a524f0ea88b90703984528475737"
     }
   },
   {
@@ -2318,8 +2423,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_rules_store.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9ea1694022a3bb1a229610648e8baa86c4cb356d2690f3e11a520c8e28a2e3cf"
+      "commit": "c99113fb02",
+      "sha256": "c3dfe585bc5ba1c680867853303e6f39592945f62912c34ceabf6cf679006aaf"
     }
   },
   {
@@ -2333,8 +2438,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_runtime_authority.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "1e8e539719de4691fbbbf8ed50c53be916a1dfbdfb3f3dd0681f6dc2730e09c9"
+      "commit": "c99113fb02",
+      "sha256": "cb922eda87175253be47c34cdf7a90edd50499521f44b84db9be7998609437aa"
     }
   },
   {
@@ -2363,8 +2468,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_runtime_inventory_publication.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "41a8eb755b5f562c806f8cf55022dd47480f0942eca9f2156dcf3e0790d124eb"
+      "commit": "c99113fb02",
+      "sha256": "3caf70cb49d6de9b1b39d124d037e7c0786292fec4a8896c71a19a873bfb0925"
     }
   },
   {
@@ -2378,8 +2483,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_runtime_tools_suggest_connection.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "5db74895a4e6faf6209a13130e1df30dd98e949b4579ea6bc2660c2273d4dbf6"
+      "commit": "c99113fb02",
+      "sha256": "0b6d76c2925a37e9490da6d6df9170aa35c26e3e6b0443c4e49b2662d956d3f2"
     }
   },
   {
@@ -2390,8 +2495,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "554e9ddd26ed206227aa18d82525506d9467f0f8960693cc1e79a89c2f82aa84"
+      "commit": "c99113fb02",
+      "sha256": "0c152eff27ed0dd45f49abe7c11880beb4440cfdca870826d936b7ab7e8ad6a5"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/active_transcript_watch.rs"
@@ -2405,8 +2510,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "f10cbca5241d58b4c39e522fbc0da3ea0144d7f5ea85d245c9ad07917a917073"
+      "commit": "c99113fb02",
+      "sha256": "40a8b24e272a32b1dea5fa13e25dfc6676e39d3773bc1faabfecca8d43f03732"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_access_request_tool.rs"
@@ -2420,8 +2525,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "b9135709eb3373b5a7dbda9a9758abb8bb3a3a8ed8b3ea4d83ad100d87d301e1"
+      "commit": "c99113fb02",
+      "sha256": "1fc768c24014de06c594faa8f845342a68a7a7503d648a4ef006da5e4c74f4f0"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_access_requests.rs"
@@ -2435,8 +2540,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "7f876c65e6f41e2be0097a279f87d78844e539879754a0ccd8062d6f4b4734ea"
+      "commit": "c99113fb02",
+      "sha256": "2b95768a333c7917358e1ea2a2b36ae6e4c150721d14bd50c3b362f080fa0784"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_access_target.rs"
@@ -2450,8 +2555,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "9fd5ec848007179cab7504d6f72b9987fb2601316890fbb217c86c822cfd0ac6"
+      "commit": "c99113fb02",
+      "sha256": "f95518946e2c616bbc20b91b4e7b898e76febe30fb3bd39cc2a232d811387390"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_activity_detail.rs"
@@ -2465,8 +2570,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "71aea1ff4b9144e5f24b73ec29fc59cc26c482de204fa0603917cf9291e01b35"
+      "commit": "c99113fb02",
+      "sha256": "5f6ecd5d12350d1f1271187ae6cfb3be56a50df14f56aad3cf7d71dc7dc05755"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_allow_list.rs"
@@ -2480,8 +2585,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "133e950c97f38798fd89b870bfd9abf61333fc2a00ce3b793412036f3d65023a"
+      "commit": "c99113fb02",
+      "sha256": "f4dbd3c9153b0e2a41b01aeb25a1cbfa92e6c545c2161175ca585f12695f528d"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_allow_target.rs"
@@ -2495,8 +2600,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "9c536230f1eef581a91b540b937df4915730673450109b390426b524c5578bcd"
+      "commit": "c99113fb02",
+      "sha256": "2372ca5057d2156e2bba1cc553d1ae77624747c1154d4e082093e3faa9532dfa"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_approval_judge.rs"
@@ -2510,8 +2615,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "a3b5fb6a7f744f841d1183e674cc47c90904890610f690b4319a68953bf791e8"
+      "commit": "c99113fb02",
+      "sha256": "1bc4c9702f310446d3d5e499445675a0f064da1624cb8f632d531a98eff1ead3"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_approval_tallies.rs"
@@ -2525,8 +2630,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "e166a8ff76b0db78ecf2b937b74ba4dddfbd181ddf142f31bebebde5dfdd7228"
+      "commit": "c99113fb02",
+      "sha256": "5fb2e041515b44299338e366b805e89f5f0218fc62054f3d445151756b06903b"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_approvals.rs"
@@ -2540,8 +2645,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "4952ad04ab8e2033637dfc200681395cdfb9291629d93f162c03083152253928"
+      "commit": "c99113fb02",
+      "sha256": "737fdc478fe4b05d0b955d1392ab5a129b0634cb3bd59c09d8db1309fa9d1111"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_attention.rs"
@@ -2555,8 +2660,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "2a05210fa11af818a1650422c2efb1cc148ee5cbbdcc24058b36cc6def2b954c"
+      "commit": "c99113fb02",
+      "sha256": "0b9f43ae608cacef666fff60bccbb13b2640ebc80d3479ec53b033c4c62e3c13"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_browser_handoff.rs"
@@ -2570,10 +2675,11 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "27c6f13b7e0e2ff4cff9f7a326856984b4f713f352dc8efa653f63d5a898ff17"
+      "commit": "c99113fb02",
+      "sha256": "d7e2ebb9967255aa913569f03e8862b9add8e9bcd4cedfdbd57fa8e1ddae1930"
     },
     "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/bot_live_chat/browser_actions.rs",
       "rust/crates/aiden-bot-runtime/tests/parity/bot_browser_tools.rs"
     ]
   },
@@ -2585,8 +2691,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "b667820687df7aa89f6b81f673d47f56b270e7b129821c7e2638d2f25bc6739a"
+      "commit": "c99113fb02",
+      "sha256": "90ae4ae6de91517f654a6b94d26d442c9852539d892c66b5376f85be15106aaf"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_claim_check.rs"
@@ -2600,8 +2706,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "c8413fd6454ad65fe8b447306cb89e482113d1ff951de42b3f03ab0d5e4ec991"
+      "commit": "c99113fb02",
+      "sha256": "69773ce1ca6a97e47c12133c13a863789febd925449840f086ba92de9c98e889"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_computer_candidates.rs"
@@ -2615,30 +2721,21 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "8359cdfae4d5c1780026b041962e974e971eb89e52639f75c921d5eb33daf6eb"
+      "commit": "c99113fb02",
+      "sha256": "bfefdb82a6dee95a47783cdb99c7e5a4b669f18e9a0009264229989366165300"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_computer_handoff.rs"
     ],
     "excludedCases": [
       {
-        "title": "Open takes the computer over, stops the screen helper, then opens the site in Safari",
+        "title": "if stopping aiden-bot processes fails, Chromium never opens and control returns to the Bot",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
         "milestone": "n/a",
-        "naCategory": "removed-feature",
+        "naCategory": "replaced",
         "coveredBy": [
-          "aiden_bot_runtime::parity::bot_computer_handoff::open_takes_the_computer_over_stops_what_the_bot_left_running_then_opens_the_site"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computer-handoff.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
-      },
-      {
-        "title": "the open command passes the site to Safari as one argument",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_runtime::parity::bot_computer_handoff::the_open_script_starts_chromium_on_the_guests_desktop_with_the_url_as_one_argument"
-        ],
-        "reason": "main #946 (f50cd3847e, bot-computer-handoff.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+          "aiden_bot_runtime::parity::bot_computer_handoff::if_the_helper_cant_be_stopped_or_the_page_cant_open_nothing_opens_and_the_bot_gets_its_computer_back"
+        ]
       }
     ]
   },
@@ -2650,11 +2747,12 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "0e95d896d51c643ea49c12667fe97c0e616a9f8f485881875dc561f58359896d"
+      "commit": "c99113fb02",
+      "sha256": "05f07070dcf67d1796b358b7800e5b9cecf3c46e5c8c9e21dc9117dc8e979660"
     },
     "rust": [
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_computer_tools.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_computer_tools.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_computer_tools/linux.rs"
     ]
   },
   {
@@ -2668,8 +2766,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_delete.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "869863dfe95740d753e344f5ebcb05befd57a76e8d17ea90cc276dc1bbf30a79"
+      "commit": "c99113fb02",
+      "sha256": "4966e02065f75f8743956757daa58259838c18a54ed547c91b0ce3bd62bdb99a"
     }
   },
   {
@@ -2678,11 +2776,10 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.7",
-    "status": "ts-ahead",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_execution/error_summary.rs"
     ],
-    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "241ff4d2d0ba9323ca0244a275c39c76c6f193f5e5800b9777fdf448f3e2a70d"
@@ -2696,8 +2793,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d6f9bc5d0d4ccf9360611ddb0662ba1082cd4a7e684e916b2af96bd35abe43e0"
+      "commit": "c99113fb02",
+      "sha256": "b9024cacd6fd63092c3793e2fe259de74cc2c11ff520fd61580943a03f39f439"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_execution_issues.rs"
@@ -2711,11 +2808,12 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_execution.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_execution.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_execution/full_turn_parity/provider_errors.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "e1104b94e78c832072006318ed0abf585b0fae0f734c0e1919c98a81967f5b99"
+      "commit": "c99113fb02",
+      "sha256": "0e6b577f3813044de0fd05330b5cf7cc060cef8eb028eb3ed77455aeb26e350e"
     }
   },
   {
@@ -2727,12 +2825,21 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_extension.rs",
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_extension/reply_language.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_extension/reply_language.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/images/requests.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "5fef571e3907a834bd641e5c925fe3b7e5302faf195d204418cfa257d0ac4b0b"
-    }
+      "commit": "c99113fb02",
+      "sha256": "0b27efbad494ec9893a49e2744caa4985f0c522b76657d7aa9afd011d64a50f1"
+    },
+    "excludedCases": [
+      {
+        "title": "runInputIds incremental cache skips rescanning prior entries via minEntryId",
+        "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "main/services/bot-runtime/bot-file-candidates.test.ts",
@@ -2742,8 +2849,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "505e33fd0f4848567abfaeb96eb1999471c81698f2eb135d2ffc22be2186862f"
+      "commit": "c99113fb02",
+      "sha256": "c611bb6f022780c27b466386781140cb97c364edbd6521afcb35b37a1cb760ae"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_file_candidates.rs"
@@ -2757,8 +2864,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "a2ba2ae95af0329bc3cf33f412732b5b6c66b737a894beab07638c5d225b3ff8"
+      "commit": "c99113fb02",
+      "sha256": "e7249450f5c2edcb7c4d44989ea6c06fcbfacb86ccfe3b5befc807c05a7aadf8"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_handoff_notifications.rs"
@@ -2773,8 +2880,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "c82abda6d325d76d3c8bb36a19a23fdf42da7e15232ffdadfbecda888a0976dc"
+      "commit": "c99113fb02",
+      "sha256": "8351f565528ba2f86663725b4b6b184d3656bc45fb15e25562b9316eea1dd1cc"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_handoff_open.rs"
@@ -2788,8 +2895,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "3b060ce9b2cffcc8757a2c858e6403acede502696b3a71c7560872e3cfca0629"
+      "commit": "c99113fb02",
+      "sha256": "f9298ffba0d225f760b88bc07746aa2f7f8917fc3419a6d6204a530de0b5bc40"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_handoff_tool.rs"
@@ -2803,8 +2910,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "6490a80608339df7663caaad898fcaf6a3fc4d18bdf9090e93014b12eb377bbd"
+      "commit": "c99113fb02",
+      "sha256": "76f4a0d5687f3bf0d540214396d3faeb100f2dcf4d1be5039747fd49892babae"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_handoffs.rs"
@@ -2818,11 +2925,18 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "68249edf00ad453c0afa4c083252f219a17cdaef6507a0c6e0684c3cc2c26f77"
+      "commit": "c99113fb02",
+      "sha256": "2516553755a43e212bee3275b6870c8ac6478f426855baaa03b18ce85d9afb2a"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_owner_request.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a routine with a model-authored unreviewed prompt never counts as owner-written words",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -2836,8 +2950,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_pause.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "b72ac728a0b0911627ec460678a6b92dba65797c22c66ae25a1136bedea6ae25"
+      "commit": "c99113fb02",
+      "sha256": "1c017f2c3414a79a9232eb02b0a40590541df849e35bb973a8f4f8b7eece3963"
     }
   },
   {
@@ -2848,8 +2962,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "bfd440c1978d98ed2ac57fbaffa68944df9cd92c2c5de514e2921108a80e1b75"
+      "commit": "c99113fb02",
+      "sha256": "ec8c32ff57a29a69a2c05c3dcc5ade59db6c43ad7dba4e842baea2e7db68ee90"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_plan_tools.rs"
@@ -2863,8 +2977,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "2d4766fbffd868e75ce61f180fced42572c55b4f8ba72fbd9c2a1384b96838c3"
+      "commit": "c99113fb02",
+      "sha256": "118a580716b05c35a6acbaccb67270110a164b77a77f0a00d3532f87b908cbdb"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_question_tool.rs"
@@ -2878,8 +2992,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "55ffba4415ecdedb81084abaab31a67dd10def4d3a5ce02ac29feaca0c1b5622"
+      "commit": "c99113fb02",
+      "sha256": "76cb695227399ca3f3fb76083ac2f3ae496968ed777644f43004049bcf6e0c82"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_questions.rs"
@@ -2893,12 +3007,27 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "7d0659e7caf1c48c131d4ddebdc1721087f4d06c79e827685d01ee4b38b4fddc"
+      "commit": "c99113fb02",
+      "sha256": "e2d18a461ff9f60be1073e3e1d216937af7fff94365011eef37576d34658da8b"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_reply_silence.rs"
     ]
+  },
+  {
+    "ts": "main/services/bot-runtime/bot-rules-tool.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_rules/tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "9513b3259131ff001a222817cd71cdab97a2be60ec55d3d2122646d467b8a531"
+    }
   },
   {
     "ts": "main/services/bot-runtime/bot-run-access.test.ts",
@@ -2908,8 +3037,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "9e12675cc7f354ef0ed8bb1437951ff87f968d6c77bf8473f0f911e7d1c111be"
+      "commit": "c99113fb02",
+      "sha256": "1c6258d7d6e0cea111d2b73f90bc6f78c65b3d914fb213e12774b6dafc9d75cf"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_run_access.rs"
@@ -2923,12 +3052,49 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "5ae8a72087c61abff8f815886b080614ef898c7134f1822a9cfe645db1f3a6a3"
+      "commit": "c99113fb02",
+      "sha256": "66f3b39132092c34bb341bc87ae446078d992bd015217aa35ed1268e07f5421c"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_run_watchdog.rs"
     ]
+  },
+  {
+    "ts": "main/services/bot-runtime/bot-session-lifecycle-core.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service/quit_fence.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "shutdownBotSessionRuntime latches permanently and blocks late botSessionRuntime() calls",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "shutdownBotSessionRuntime drains in-flight initializeBotSessionRuntime and aborts before starting services",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "shutdownBotSessionRuntime before any runtime exists still latches permanently",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "shutdownBotSessionRuntime runs every disposer even when earlier steps reject",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "fe294e1b5c107399484a9c00e45ed75aeaa4d96246160ee8b459aa8e6d544b85"
+    }
   },
   {
     "ts": "main/services/bot-runtime/bot-session-service.test.ts",
@@ -2939,12 +3105,51 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service.rs",
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service/routine_conversations.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service/routine_conversations.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_session_service/stall_stop.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "75d64871224f00fab29ffb37f0fd6e0e2da9cf567c36ce5dcddfa89a4a652854"
-    }
+      "commit": "c99113fb02",
+      "sha256": "9e928c186001d41db44786962b2290acd0f5766525b799c693ba92efbdc5c4a4"
+    },
+    "excludedCases": [
+      {
+        "title": "preserveQueued requires expectedSubmissionId",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::bot_session_service::stall_stop::stopping_one_submission_leaves_a_turn_another_input_joined_running"
+        ]
+      },
+      {
+        "title": "consumeRoutineNoUpdate atomically consumes persisted markers once so retries with the same requestId are not silenced",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure"
+        ]
+      },
+      {
+        "title": "initialize isolates per-bot state publication errors and still publishes remaining interrupted bots",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b30_sqlite_preflight_quarantines_only_definite_corrupt_and_isolates_startup"
+        ]
+      },
+      {
+        "title": "initialize reports a worker timeout or crash on one bot through onReport and succeeds for other interrupted bots",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b30_sqlite_preflight_quarantines_only_definite_corrupt_and_isolates_startup"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-runtime/bot-sign-in-tool.test.ts",
@@ -2954,11 +3159,22 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "c58489fd4b14beeb41335ebb28a62637b5f9bc22213a7483566494fee25f594c"
+      "commit": "c99113fb02",
+      "sha256": "1a12072a5666d2dcb5f62a9447eab2406ac574d5859b15306f0eaf5afd6b9160"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_sign_in_tool.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "sign_in description names Chromium on Linux computers and never Safari",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_computers::parity::computer_tool::linux::the_tool_describes_a_linux_computer_and_maps_command_to_ctrl"
+        ]
+      }
     ]
   },
   {
@@ -2969,8 +3185,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d7c87ea31cbac0a8c7a0635690d9c3e4e27cbeaaebb9f3e0747328c617993fb8"
+      "commit": "c99113fb02",
+      "sha256": "cca56f736cba6d8b2198ca657ece7d1829104eec060b5dd99cc2b8494dd0c9c4"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_starter.rs"
@@ -2984,8 +3200,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "598b78053f00d65b0052396d908ff164bd880399676d98953c42be499bc28111"
+      "commit": "c99113fb02",
+      "sha256": "fd75b78849501d863efb6c8123754e959161178548836d8fb42fe08ba42da825"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_suggestion_budget.rs"
@@ -3002,8 +3218,8 @@
       "rust/crates/aiden-bot-runtime/tests/parity/bot_tool_assembly.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "6b55bfd19756c5bd5399c85f811829ce198cbb8ee699f7c494ba8660a1503887"
+      "commit": "c99113fb02",
+      "sha256": "56e851658650b35c50dc2de36392876a9689c671cb358dec0957c888df4488bc"
     }
   },
   {
@@ -3014,11 +3230,22 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "2b8a1e8acd25d186349865b62a22ff2b91238182961fdfca758513484045bcb5"
+      "commit": "c99113fb02",
+      "sha256": "99ca4ba4c6c0fc91a22e60fdacb795f9a396311f5c3bab5385b2fa2bdaa513d6"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_tool_policy.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "routine_no_update is restricted to real routine turns and await_event refuses chat-ending, peer, and retired turns",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b20_routine_no_update_await_event_direct_routines_and_projection"
+        ]
+      }
     ]
   },
   {
@@ -3029,11 +3256,88 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "4bcf6b610b069af7d38fe6247f74b0def95dd47c135f0b85a0d7db568843030b"
+      "commit": "c99113fb02",
+      "sha256": "67beaee11b317145593d2721941f050f0bc308600a093b581cc2ce94c8fe51d6"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/harness_host.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "openRoutine isolates each routine's SQLite database, closes idle routines, and cleans up on destroy",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::bot_session_service::routine_conversations::every_routine_has_its_own_file_that_closes_when_idle_and_goes_with_the_routine"
+        ]
+      },
+      {
+        "title": "interruptedBots quarantines a session.sqlite failing PRAGMA quick_check(20) in the worker without aborting startup recovery",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b30_sqlite_preflight_quarantines_only_definite_corrupt_and_isolates_startup"
+        ]
+      },
+      {
+        "title": "interruptedBots isolates worker timeouts and crashes, reports via onReport, and enforces bounded concurrency",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b30_sqlite_preflight_quarantines_only_definite_corrupt_and_isolates_startup"
+        ]
+      },
+      {
+        "title": "interruptedBots returns all healthy interrupted bots when one bot directory has a permission error",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b30_sqlite_preflight_quarantines_only_definite_corrupt_and_isolates_startup"
+        ]
+      },
+      {
+        "title": "a delayed scan-time corrupt verdict does not quarantine a session database recovered meanwhile",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b30_sqlite_preflight_quarantines_only_definite_corrupt_and_isolates_startup"
+        ]
+      },
+      {
+        "title": "a preflight timeout releases its concurrency slot even when the worker cannot be terminated",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "a timed-out preflight still recovers a corrupt session through the in-process open",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "interruptedBots preflight fan-out honors the default 4-worker concurrency bound",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "open falls back to in-process checks when the preflight worker times out, crashes, or is missing",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "openHarness applies PRAGMA trusted_schema = OFF and PRAGMA max_page_count without breaking pi-durable operations",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "opening an existing Bot database already above max_page_count raises its limit instead of failing writes",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -3045,31 +3349,42 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/live_projection/full_live_parity/cards.rs",
       "rust/crates/aiden-bot-runtime/tests/parity/live_projection/full_live_parity/routines.rs",
       "rust/crates/aiden-bot-runtime/tests/parity/live_projection/full_live_parity/stream.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "57541ea1648ebe2c0a75158e7eadcb3a252b40865182b7b02d4beac904513e7c"
+      "commit": "c99113fb02",
+      "sha256": "1b97c18763c2dd5121ea370061c024545615ea04a8da29c6a30a491842a35e97"
     },
     "excludedCases": [
       {
-        "title": "a durable pending connect card that resolved to connected still re-resolves when status reverts on streaming frames or late subscribe",
+        "title": "streaming frames with unchanged entries invoke connectCardStatus zero times even with connect cards present",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
         "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "coveredBy": [
-          "aiden_bot_runtime::parity::live_projection::full_live_parity::cards::a_durable_pending_connect_card_that_resolved_to_connected_still_re_resolves_on_late_subscribe_and_refresh_connect_cards"
-        ],
-        "reason": "main v0.74 (f50cd3847e, live-projection.test.ts, #1105) no longer reads a card's status again on every streaming frame; a connection or access change says when. The replacement cases run under their new titles."
-      },
-      {
-        "title": "a pending connect card picks up its new status from a frame that only streams reply text",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
+        "naCategory": "replaced",
         "coveredBy": [
           "aiden_bot_runtime::parity::live_projection::full_live_parity::cards::a_pending_connect_card_ignores_unchanged_streaming_frames_and_updates_via_refresh_connect_cards_mid_reply"
-        ],
-        "reason": "main v0.74 (f50cd3847e, live-projection.test.ts, #1105) no longer reads a card's status again on every streaming frame; a connection or access change says when. The replacement cases run under their new titles."
+        ]
+      },
+      {
+        "title": "markSilent targets its own submissionId/entryId and never hides a newer person turn",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bot_runtime::proactive_bots::b20_routine_no_update_await_event_direct_routines_and_projection"
+        ]
+      },
+      {
+        "title": "resolveCards deduplicates lookups by pluginId and resolves distinct plugins in parallel",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "transient connectCardStatus lookup failure is not permanently memoized and retries on subsequent frames",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
       }
     ]
   },
@@ -3081,11 +3396,24 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "7076d1736431337d543fb0e69a1cafe14f8bec7620be1f56f60578e41a938a41"
+      "commit": "c99113fb02",
+      "sha256": "e90acb1e9b908e1b1853c578bf13d1c57bd3fc148f72f0ea3cbf4ef2a14647ba"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/profile_lock.rs"
+    ]
+  },
+  {
+    "ts": "main/services/bot-runtime/session-compaction.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"compactSessionBatch refuses to compact when active Pi Durable tasks or unfinished submissions exist\"; \"runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and runs reclaimSqlitePages\"; \"runSessionCompaction accurately reports reclaimed=false on auto_vacuum=0 when conversion is disabled\"; \"createBotHarnessHost and createBotSessionService keep idle compaction opt-in by default\"; \"createBotSessionService forwards explicit idleCompaction policy to compact safely after idle close\".",
+    "coveredBy": [
+      "aiden_bot_runtime::proactive_bots::b30_idle_compaction_prunes_only_latest_revisions_and_unreferenced_terminal_tasks"
     ]
   },
   {
@@ -3096,11 +3424,23 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "2b6bba34518b051d9d3c97e3c7c8b904de23f7387bd7a4d76ec356fa702603b2"
+      "commit": "c99113fb02",
+      "sha256": "fa097238286876a3cd8747445eb7b15fe96b7a0611a3d8d86ef6e9d69fe4f288"
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/tool_adapter.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "command_output_chunk deltas append verbatim without extra newlines, redact secrets, and skip per-chunk details writes",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "command_output_chunk deltas marked redacted: true forward verbatim without re-redacting",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -3111,12 +3451,24 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_settings_changes_computer.rs",
       "rust/crates/aiden-bots/tests/parity/bot_settings_changes_ports.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "36a49afc25e27a33cb7001d1a19401ece61bd1eb1e705d92108c63063f4d6620"
-    }
+      "commit": "c99113fb02",
+      "sha256": "48f4276045bd5d7f5300a37cca759fb50998952d2c011c09d9681e57cfe04238"
+    },
+    "excludedCases": [
+      {
+        "title": "rollback restores prior assignment before non-forced deleteComputer and preserves VM when another Bot attached",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_settings_changes_computer::a_refused_change_puts_the_bot_back_and_deletes_only_the_computer_it_made"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-settings-changes/service.test.ts",
@@ -3129,9 +3481,47 @@
       "rust/crates/aiden-bots/tests/parity/bot_settings_changes_service.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "e0d1b4d325a06e042929dc0f63509994317ed7898b2f679836fb80f111593f58"
-    }
+      "commit": "c99113fb02",
+      "sha256": "63aecaaa7aec1cb9817a0f0818358ebfd15d9dfbeca1b15730140a8b262b057e"
+    },
+    "excludedCases": [
+      {
+        "title": "update_bot computer selection always waits for the person to apply, while computerMode stays person-only",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_settings_changes_computer::a_computer_change_always_waits_for_the_person"
+        ]
+      },
+      {
+        "title": "update_bot schedules: true always holds on a card and enables Schedules when the person applies",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_settings_changes_computer::schedules_wait_for_the_person_and_say_what_else_they_turn_on"
+        ]
+      },
+      {
+        "title": "update_bot schedules: true discloses when applying will also enable global Scheduled tasks",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_settings_changes_computer::schedules_wait_for_the_person_and_say_what_else_they_turn_on"
+        ]
+      },
+      {
+        "title": "update_bot scopes listed computers per calling Bot and refuses attaching to another Bot's dedicated VM",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::bot_settings_changes_computer::another_bots_own_computer_is_neither_listed_nor_taken"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-settings-changes/tool.test.ts",
@@ -3141,12 +3531,13 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bots/tests/parity/bot_settings_changes_tool.rs",
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_settings_changes_tool.rs"
+      "rust/crates/aiden-bot-runtime/tests/parity/bot_settings_changes_tool.rs",
+      "rust/crates/aiden-bot-runtime/tests/proactive_bots.rs",
+      "rust/crates/aiden-bots/tests/parity/bot_settings_changes_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "300d1121789bb0ec42827c78916b5fd6fa2c455b307145a9ede72ef12fb4cb0d"
+      "commit": "c99113fb02",
+      "sha256": "db44ce5814f503c6a3eb4cae5411567ca7bb4bb1146828db3d1aed8190a1c6d6"
     }
   },
   {
@@ -3160,9 +3551,20 @@
       "rust/crates/aiden-bots/tests/parity/bot_share_image_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "39a6e530e3719734e6b48867d3f8f66745f1ad924f76641745e76476f66c25c2"
-    }
+      "commit": "c99113fb02",
+      "sha256": "688970c02f7d6174e6ba72ce7689821c764fc5253f7101fef3b54b2fbbc47b82"
+    },
+    "excludedCases": [
+      {
+        "title": "share_image enforces timeout, Stop abort, background FD cleanup, and cross-owner fencing without firing share side effects",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_tools::parity::foreground_reads::a_stuck_image_ends_by_time_or_by_stop_shares_nothing_and_holds_up_only_its_owner"
+        ]
+      }
+    ]
   },
   {
     "ts": "main/services/bot-skill-content-watcher.test.ts",
@@ -3175,8 +3577,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_skill_content_watcher.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "9e67f42cb584a96db114c2ab1f2e0836f825c8fc216d64d4168675892de8758c"
+      "commit": "c99113fb02",
+      "sha256": "5cda47b61739a1fbc348d5571fbbd727bf48a5fcef7fe6d13a1511bef7fc83cb"
     }
   },
   {
@@ -3190,8 +3592,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_skill_inventory.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "f6c89e00135b450a1fc268420a7dfd9a867e8649e2b2b177779a687eb09edf57"
+      "commit": "c99113fb02",
+      "sha256": "451cd0ac046c402d480843b0a0d6cba125880a39b319aabff330982238e2b9ac"
     }
   },
   {
@@ -3205,9 +3607,19 @@
       "rust/crates/aiden-bots/tests/parity/bot_skills.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "71414cd576b211af6f0261dc6c2747742a98430af4269c27b4af10999eef925d"
+      "commit": "c99113fb02",
+      "sha256": "5a8dae1a3080065bb5af1c39e317733afaeb9a6287042432f20756353b4e2183"
     }
+  },
+  {
+    "ts": "main/services/bot-startup-core.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Observes a JavaScript helper, promise, stream, module load or string that Rust has no counterpart for."
   },
   {
     "ts": "main/services/bot-store-core.test.ts",
@@ -3220,8 +3632,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_store_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "62d828593bd0a4c86350424eab3257ccb450c79a5f38321015173296962877c3"
+      "commit": "c99113fb02",
+      "sha256": "274e1fb58b3a93fc70feceed97719e7b6fdbb5e12b291e16ac7a89c66fe565e7"
     }
   },
   {
@@ -3234,17 +3646,9 @@
     "rust": [
       "rust/crates/aiden-bots/tests/parity/bot_system_prompt.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "bot-bound generations cannot use cross-target Telegram delivery tools",
-        "milestone": "n/a",
-        "naCategory": "removed-feature",
-        "reason": "Telegram direct delivery tools were removed per origin/main #1124 (B-31)."
-      }
-    ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "a73ba0b510c32586ba7b0a14b4114f81a5d8c326fe69267a3b4082e836f0f5c8"
+      "commit": "c99113fb02",
+      "sha256": "a912279eb452d67c56bd76913fd59640f21e6771f599389eda8b7a77da8433cb"
     }
   },
   {
@@ -3258,9 +3662,23 @@
       "rust/crates/aiden-bots/tests/parity/bot_tool_authority.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "91c549870da9abffcf41b7bc5fc51b1852f76b6b831ea400779d17a3a44afad7"
+      "commit": "c99113fb02",
+      "sha256": "a9f5ecd04b9da57daa44e27e534b35b727cecdd8c3563e3a3eeb0a86dd447762"
     }
+  },
+  {
+    "ts": "main/services/bot-waits/waits.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files.",
+    "coveredBy": [
+      "aiden_bot_runtime::proactive_bots::b20_routine_no_update_await_event_direct_routines_and_projection",
+      "aiden_bots::proactive_bots::bot_waits_store_lifecycle_ttl_limit_and_fencing"
+    ]
   },
   {
     "ts": "main/services/bot-wake-ups/wake-ups.test.ts",
@@ -3273,8 +3691,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_wake_ups.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "0081eab1d2c1b4d80e31194e597bb8d143e1e85d1dc3f4bf341a8468cacdd9a6"
+      "commit": "c99113fb02",
+      "sha256": "10c96fac2de72dc7e224b3020de67f616384e7aef513e945df2442be2691c734"
     }
   },
   {
@@ -3288,8 +3706,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_workspace_chats_places.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "5820883098b5492b69c4b4d101bde63365f1bca8b67540ccf98117c550ec6f94"
+      "commit": "c99113fb02",
+      "sha256": "8f16bcae3204ed6a17a439d2c5e24549639e7f41df098e2513386a27629a4773"
     }
   },
   {
@@ -3303,8 +3721,8 @@
       "rust/crates/aiden-bots/tests/parity/bot_workspace_chats_tool.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2d8654841dd88973a3227447da8472b277b9c5cdff92c105b51f9b914fa2257a"
+      "commit": "c99113fb02",
+      "sha256": "072a10ea540691e06779a7fc670dfd4a6d5486b75f773d94e1aa6fe0510192d6"
     }
   },
   {
@@ -3323,6 +3741,16 @@
     }
   },
   {
+    "ts": "main/services/event-loop-monitor.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Holds the event-loop pause monitor of the Electron app's one JavaScript thread. The Rust app has no such loop and measures no pauses."
+  },
+  {
     "ts": "main/services/scheduled-bot-routines.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
@@ -3335,9 +3763,61 @@
       "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines/own_conversations.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ba28ea14d04868646df740b822cd82007df2b2d34b3c8c672172e930b6642706"
-    }
+      "commit": "c99113fb02",
+      "sha256": "be4780e0771e5cda1e4b78424a06ab5c50379898b9e14744c85c36486a682c94"
+    },
+    "excludedCases": [
+      {
+        "title": "person-configured approvedReadActions round-trips through parse and service create/update while rejecting unsafe slugs",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::person_configured_approved_read_actions_round_trip_through_parse_and_service"
+        ]
+      },
+      {
+        "title": "Bot routine executor decouples recordRun failures from delivery, settleRoutineFire, and broadcast",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::parity::scheduled_bot_routines::run_ledger::a_run_that_cannot_be_recorded_still_reaches_the_person"
+        ]
+      },
+      {
+        "title": "consumeNoUpdate collapses a non-[SILENT] reply to silent and skips delivery",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure"
+        ]
+      },
+      {
+        "title": "model-authored prompt rewrite clears approvedReadActions, marks modelAuthoredPrompt, and enable/updateDirect do not deadlock on routineResumed",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::direct_routine_activation_tracks_model_authored_prompt_and_read_scope"
+        ]
+      },
+      {
+        "title": "botRoutinePromptOf strips open waits envelope before returning the saved routine prompt",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/startup-fast-path-checks.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending",
+    "reason": "New in v0.75.0. Not compared with the Rust app by the sync with v0.75.0."
   },
   {
     "ts": "main/services/subagents/subagent-bot-runtime.test.ts",
@@ -3350,249 +3830,50 @@
       "rust/crates/aiden-bot-runtime/tests/parity/subagent_bot_runtime.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "89ae82a164b0756bbe8263f94926176748a2a5f3b47a978544715caa6a7e51dd"
+      "commit": "c99113fb02",
+      "sha256": "665a08e95116836993c0f74a2d78a70db2ed62a8332ac73c5f1ef1e3921dcf30"
     }
   },
   {
-    "ts": "main/services/telegram/bot-reply-outbox.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-activity.test.ts",
+    "ts": "main/teardown-registry.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-agent-tools.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-api.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-binding-authority.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-binding-platform.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "source-contract",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-binding-reconciliation.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-binding-store.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-binding-validation.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-bot-chat-lifecycle.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-controls.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-extension-registry.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-inbound.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-markdown.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-outbound.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-ownership.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-profile-config.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-profile-mutation-fence.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-queue.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-service-core.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-session.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "source-contract",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-thread-store.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "integration",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-turn.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
-  },
-  {
-    "ts": "main/services/telegram/telegram-workspace-core.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-kernel/tests/teardown.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "TeardownRegistry inserts mid-run registrations by numeric order before remaining phases",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_kernel::teardown::a_step_registered_during_the_teardown_still_runs_in_order"
+        ]
+      },
+      {
+        "title": "TeardownRegistry whenDrained awaits tail steps registered while draining",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TeardownRegistry hook and outcome failures never reject runAll or skip later steps",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      },
+      {
+        "title": "TeardownRegistry supports unregister disposer and fail-closed abort()",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "96fdf5b100e06b6c4adacd21bb611e9024762d7074f707e99064db055804e64a"
+    }
   },
   {
     "ts": "renderer/components/bot-avatar.test.tsx",
@@ -3605,8 +3886,8 @@
       "rust/features/bots/tests/parity/bot_avatar.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "aa28468b8bfe32d545ae83dc74e15ee98dae078672372d798741791cb84265b5"
+      "commit": "c99113fb02",
+      "sha256": "43dd026316b37bc211e9abaef2081f8101993b92d0051fdac35b413908567ccf"
     }
   },
   {
@@ -3620,8 +3901,8 @@
       "rust/features/bots/tests/parity/access_request_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "a422c66311841e7b3a9f3e7655e108300b3c453d5b25ab7dc5ced1e9b3b2835f"
+      "commit": "c99113fb02",
+      "sha256": "c870e781e318e48def8b7efa5f886fe91723b5c25366f59d1bc959cdc8b50a59"
     }
   },
   {
@@ -3635,8 +3916,8 @@
       "rust/features/bots/tests/parity/bot_connection_ui.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "4163e60c3baab647c889cf0f5d5b033e098dcc691c87fcd17f8f20d0acfb9d8e"
+      "commit": "c99113fb02",
+      "sha256": "4f0da2bb6bab338533478e8f1c24c0d549d790d14f8e44eb75cb693ec690a53b"
     }
   },
   {
@@ -3650,8 +3931,8 @@
       "rust/features/bots-pages/tests/parity/bot_chat_pane/issue_card/component.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "823d5f8c903e6380f16cee10e4674be83785039729b23900ec17e7f5a613bf63"
+      "commit": "c99113fb02",
+      "sha256": "e65a76eabd8cf9c39cb8afd9162c5c4e04775f3632f6cff1417fd8bd543c9bfb"
     }
   },
   {
@@ -3665,9 +3946,20 @@
       "rust/features/bots/tests/parity/handoff_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "19f34456716b205b0ef428808859d886665fb32fdea7971fda0d1de6ec1faeb0"
-    }
+      "commit": "c99113fb02",
+      "sha256": "ec3e3fa436272ca865215394cee0b0d3386d1b344d5eb49c4fbc939d5b8f4d3c"
+    },
+    "excludedCases": [
+      {
+        "title": "a computer sign-in card on a shared VM warns that other Bots share the desktop and Chromium sign-ins",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::linux_computer_cards::a_computer_sign_in_card_on_a_shared_vm_warns_that_other_bots_share_the_desktop_and_chromium_sign_ins"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/bots/needs-you-slot.test.tsx",
@@ -3680,8 +3972,8 @@
       "rust/features/bots/tests/parity/needs_you_slot.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "dd5dba41759cbbf5a5765de7ab6f4c1fb0c9b0cad39e7223e8b5d6b85ccaeb3b"
+      "commit": "c99113fb02",
+      "sha256": "70e6a1626c994beec908fe67ea88be929662da487c2b4240020798404e65a6de"
     }
   },
   {
@@ -3695,8 +3987,8 @@
       "rust/features/bots/tests/parity/plan_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "47e3af98b025ec51279c1247659bad85fc55d5715dedd4cb5b02cb5261967d7f"
+      "commit": "c99113fb02",
+      "sha256": "620331cbfa23c1b8616043a0a6b4b3af118175077a3a168b6b42503a6bb93de2"
     }
   },
   {
@@ -3710,8 +4002,8 @@
       "rust/features/bots/tests/parity/routine_proposal_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "49640c79dd49e5042d7de610b7ac510d612d0acab95e1c575519931694eba322"
+      "commit": "c99113fb02",
+      "sha256": "290e773d4ab712092b89970a4402c2aca425a61559b0107d52442a5d418d5169"
     }
   },
   {
@@ -3722,11 +4014,12 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
+      "rust/features/bots-pages/tests/parity/linux_computer_cards.rs",
       "rust/features/bots/tests/parity/settings_change_cards.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "422a2e5ea610021712435d1f89f1d16fc972607e1b81b45c5ff62390614c9105"
+      "commit": "c99113fb02",
+      "sha256": "bfe30322dd445f557ab1537f0418eb5d85949e068fbe41f786592e2440010ca4"
     }
   },
   {
@@ -3740,8 +4033,8 @@
       "rust/features/bots/tests/parity/skill_proposal_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "0bc0f30b605d0ef8ccf632704313668122d939cb65928d550960c5379072994b"
+      "commit": "c99113fb02",
+      "sha256": "862f63f7c5d56ee9461e036121827c9545fbc6b06d8c86287633cdb63d128fe8"
     }
   },
   {
@@ -3755,8 +4048,8 @@
       "rust/features/bots/tests/parity/wake_up_chip.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ea388e137575e7707797266a9edd33dd17e9e4c81a70cf8b9a45ac08034f5a6a"
+      "commit": "c99113fb02",
+      "sha256": "f4cac7262e934828275bf477940c025c99051a8963cd20fdc6f788b4f088ec1a"
     }
   },
   {
@@ -3770,19 +4063,9 @@
       "rust/crates/aiden-shared/tests/parity/bot_notifications_sync.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "b1f08a5fe253601156aa6e4eb6b93b9a41019009d9a545c7cd9a7081a10e4de3"
+      "commit": "c99113fb02",
+      "sha256": "f25c7c61071552abfa512ca3042fe54fb75a8f967779dfe952598fdcf02c61f4"
     }
-  },
-  {
-    "ts": "renderer/lib/telegram-workspace-options.test.ts",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port-plan.md",
-    "kind": "unit",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "renderer/main/bots-view.test.tsx",
@@ -3795,9 +4078,20 @@
       "rust/features/bots/tests/parity/bots_view.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "8c730bc8ecca1140604a749ce3c73077d5395538b35d9e2343edf6168b84d29c"
-    }
+      "commit": "c99113fb02",
+      "sha256": "018ccb7acaed46b02c49651e57ebcacb1bc4b1c8368d57a3de8f3cd25c7e6bb9"
+    },
+    "excludedCases": [
+      {
+        "title": "BotsView surfaces safe Secret Service guidance and hides raw internal errors",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots::parity::bot_sidebar::bubbles_and_load_error::bot_sidebar_secret_service_load_error_shows_safe_guidance_without_try_again"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/main/bots/bot-access-draft.test.ts",
@@ -3810,8 +4104,8 @@
       "rust/features/bots/tests/parity/bot_access_draft.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e78b39c183a71ea2b972ca0172e2319971a4ad242c3d5061c07d551c6bbc2561"
+      "commit": "c99113fb02",
+      "sha256": "ec59001c88c2ba7161e7a5c3accecfbf395b130abe9c33cd3fad95e77042c8fd"
     }
   },
   {
@@ -3822,8 +4116,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "5fab57b4d11b06553ec3d4d444745149a9a90788949655b41cf2987c1e7a2d62"
+      "commit": "c99113fb02",
+      "sha256": "ee7a4e6212ccd2d0662c7fdf91027b1e32a0f8b20b7c889f6b1a5e7843b4ae41"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_activity_log.rs"
@@ -3837,8 +4131,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "684b7feb50038a4bbaf4e24168aee9e6a4a1591e5f0b964d680cbbe633602aa3"
+      "commit": "c99113fb02",
+      "sha256": "8329621bed43854b1c6eada6ab3cac84959a90e0672a6d0bb29e7159eb905e13"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_activity_recap.rs"
@@ -3852,8 +4146,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "363f42e0cefa80fcd1eb1753c999304db39d52cc611a5025e2c8482a29f2be6a"
+      "commit": "c99113fb02",
+      "sha256": "1efd8061b5f35019d099dcf9721c9640392f91bd2eef009f9770de374f7e99dc"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_advanced.rs",
@@ -3869,8 +4163,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "9eb304e502a976ccb6d5d0ba20981613912af3a18fe22151c1499eb7cb7a6cb6"
+      "commit": "c99113fb02",
+      "sha256": "cb9b9de3fe6240daa65a0a9d3e24f4d37c4fbed9ed2244800c90bfb021b09fba"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_approvals.rs"
@@ -3884,8 +4178,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ce526545cfd8e4c0b8c2ce5315a22c8f95ac5b7242c77a82f8fb4b1656645031"
+      "commit": "c99113fb02",
+      "sha256": "fd5c953c2833559fdf09cbbac65a7c4f24eab3941a746401c6b0e0e2ebc279aa"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_browser_tab.rs",
@@ -3904,8 +4198,8 @@
       "rust/features/bots/tests/parity/bot_bubble_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "8652ce75ea2b90e6c68a05d2efc3f11b3ce847c79f00b8703a5773c8fa2d2926"
+      "commit": "c99113fb02",
+      "sha256": "dac9ddc73aa5bfb9b05e9192249e8dd30541162554d288f419b2becab46451c4"
     }
   },
   {
@@ -3919,8 +4213,8 @@
       "rust/features/bots/tests/parity/bot_character_card.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "5971f513ea46e7a73c1e5aaaf9f1caa5daf9378466fa860dbd24ec80e95f1bf6"
+      "commit": "c99113fb02",
+      "sha256": "c8e310be57eb82db078ce1e8d9ce0f2b3bbe7a91c1622c32722ed3b25285103e"
     }
   },
   {
@@ -3931,8 +4225,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "33bece117df5a5752120358d6170a2aceafa9fb1e6a4a2a1cd3b0896b8d9ea75"
+      "commit": "c99113fb02",
+      "sha256": "3487c895e2b34b93acaa57762731fb5ae8dfe26ac3b13e17eae5dcaf096906e4"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_chat_header.rs"
@@ -3946,8 +4240,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d64e90081ea632c09db9c2c5397d5b4e92759d1d1a0a68ef8b20df1656d324d1"
+      "commit": "c99113fb02",
+      "sha256": "b588b1a8b0ddcef1266a2339bd6f9f390767a3e6d30b250bbcb93c346a604159"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_chat_mode.rs"
@@ -3961,8 +4255,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "979dc30e6eb727f4e8d5d2ed106849e4dfa7de441348fae904c868bb7bfd6ca8"
+      "commit": "c99113fb02",
+      "sha256": "e179c38f5d71177e3af53dec25ee3eb3a06a4cce8ac372992f5f0ca88bc0771e"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_chat_pane.rs"
@@ -3976,6 +4270,12 @@
           "aiden_feature_bots_pages::parity::bot_chat_pane::a_working_bots_box_offers_queue_alone_and_every_way_to_send_queues"
         ],
         "reason": "The runtime refuses every steer to a working Bot (bot-session-service.ts:1327, bot-session-main.ts:1843), so the Rust app does not offer it: a Bot message box has Queue alone and shows the message as Queued at once (ELECTRON-DEFECTS.md)."
+      },
+      {
+        "title": "streaming partial bursts coalesce per frame, flush synchronously on completion, isolate settled rows, and contain long transcripts",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
       }
     ]
   },
@@ -3987,8 +4287,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ab27c3850f9dabbbb84e8ff6d07c5802e204abaa8e4286ed1e4d117b7c165996"
+      "commit": "c99113fb02",
+      "sha256": "0e0f80debd83b18f0096096002bb6f11edccd5537fb6c0bb068d9972e22657dd"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_chat_pause.rs"
@@ -4002,8 +4302,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "fe176921f14d8fdf7b964c8c63fe021070f18292e2ae547dac7bcbfe1185e537"
+      "commit": "c99113fb02",
+      "sha256": "8c9052aecb3ac5fe0013d7af1e3b643d732f992ccc25c6ebdef3ee11d762e3f4"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_chat_places.rs"
@@ -4017,8 +4317,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "04beeed97ec8cca75faa133744c3d68862f5f7845cac42a2220ca8462915d4b2"
+      "commit": "c99113fb02",
+      "sha256": "0fe34cf36ca7deeeb9dbb415580cb43e0ac97fe759d28cef6c413207fe8210c1"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_computer_section.rs"
@@ -4032,8 +4332,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "c1c31a3faafaf41cb1bb7945653bad857239ae01fbe08305f2b219169fd69e6b"
+      "commit": "c99113fb02",
+      "sha256": "1a7843e4d81945ab7cc72fa56696e92901ee23b7db31985dda77760b6b7639f6"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_computer_tab.rs"
@@ -4047,8 +4347,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "637fedb52d12eeca419d9aa4025321df70e19fbb03b7359a719c49183f561ea2"
+      "commit": "c99113fb02",
+      "sha256": "004bdea2a3944ccdb96f193b4b365d177027b36e5fd6bea4185aac4e35a65f77"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_connector_watches.rs"
@@ -4065,9 +4365,16 @@
       "rust/features/bots/tests/parity/bot_create_flow.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "65467f47091ac4482a06d32331d90b28a16999a3d8c35e5b27510bec2aa9c371"
-    }
+      "commit": "c99113fb02",
+      "sha256": "f667bac78480b90f2d843bce22c0df661390a816fd447a73caaac9c17c1fc16f"
+    },
+    "excludedCases": [
+      {
+        "title": "after a review-first choice, a template's detail says its Bot starts with only its model",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/main/bots/bot-delete-dialog.test.tsx",
@@ -4080,8 +4387,8 @@
       "rust/features/bots/tests/parity/bot_delete_dialog.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "06e3441fe058944e6976098d8b12088acb835c71484f6e334b1fffb99f3ea4d1"
+      "commit": "c99113fb02",
+      "sha256": "ac4e58c635708a481db2c5c72e9bff2911ac0c0261426407af19b0bd841bcb25"
     }
   },
   {
@@ -4092,8 +4399,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "b93ce79faa6604cd02022baddc5db13866f14663981fa84e222ceec053953093"
+      "commit": "c99113fb02",
+      "sha256": "5d3ac2e77c0013273fb759fdd4df898e6a723ffd400a7287311f2e3521705ef2"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_event_routines.rs"
@@ -4107,8 +4414,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "f7fc646e22209feff5b82fe48aac6355c98c301d9b0387d43cafa3167dc996d7"
+      "commit": "c99113fb02",
+      "sha256": "7fbf1dac5131a11796e071ef0ec1c57b958181a3ea4900e1c47815e4f8a1b293"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_health_section.rs"
@@ -4122,8 +4429,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "388efc7b4cd5583685be054a3f3863003b70a3beeeaccc248d120374a5e47351"
+      "commit": "c99113fb02",
+      "sha256": "8008b53c736b4b8e8856d24fdca6c14fbc4dc23c437e66dd8c9a5f079e6e905c"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_interruptions_page.rs"
@@ -4137,8 +4444,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "451f083d3fb3db4516cf803a28d0208da3c2894fd91365ed0639492ae575b8b2"
+      "commit": "c99113fb02",
+      "sha256": "9014e5bda6c363f7d3adf8308ed6fb61a8cffe3ef3b25d3df563d4c04ff6e6e3"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_learning_page.rs"
@@ -4152,8 +4459,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "49e1c52b5fc70d4d6691057dd680510544f4214f7249428d7528b658b828d8db"
+      "commit": "c99113fb02",
+      "sha256": "160a76ec8a1359b884c4bdb45d9fb19a5baac3d65d3d37727c34f1c5afe8c381"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_memory_page.rs",
@@ -4171,8 +4478,8 @@
       "rust/features/bots/tests/parity/bot_model_choice.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "fca5d042b8278b53146123a52c5bd4ea9ebb6ecad6e01f92129d4dfb63624d93"
+      "commit": "c99113fb02",
+      "sha256": "7fe5311d1491bf9bad589bb5eba33aea539f4070aae1b41c8492dd25f83dbb93"
     }
   },
   {
@@ -4186,8 +4493,8 @@
       "rust/features/bots/tests/parity/bot_model_picker.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e1d1cebd289d2ca5d9f90c8ba49a44da47bb20464dc4358b67da76718e49667b"
+      "commit": "c99113fb02",
+      "sha256": "3512ed618772e8d6dd1b162b8f428ca052c41c90486e717b3e632fe860562480"
     }
   },
   {
@@ -4198,11 +4505,18 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "6e300e873b7ce34f690d43a58a39b191951c5d6769c16b01465707b6a9028818"
+      "commit": "c99113fb02",
+      "sha256": "f4a80dc9fc75ab71b7f883fc95bdccc08047c2a21d474d0c1e9482398ea34df8"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_open_work_page.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "the State field keeps its label association when Waiting adds a second control",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
     ]
   },
   {
@@ -4213,17 +4527,18 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/features/bots/tests/parity/bot_panel.rs",
-      "rust/features/bots-pages/tests/parity/panel_overview.rs",
-      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/mod.rs",
+      "rust/apps/aiden-desktop/src/bots/live/tests.rs",
       "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/chat.rs",
       "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/library.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/mod.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/routines.rs",
       "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/saved.rs",
-      "rust/apps/aiden-desktop/src/bots/live/tests.rs"
+      "rust/features/bots-pages/tests/parity/panel_overview.rs",
+      "rust/features/bots/tests/parity/bot_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "3dad745f6624b1ca57cfe6dbbe6706eb6164f78ef3bdbe9964a3cc9385a8b9ee"
+      "commit": "c99113fb02",
+      "sha256": "5226cada50551f3eafe16ed7e6b8743b505a29ed9d5cb3efe31ca546d5f807dc"
     },
     "excludedCases": [
       {
@@ -4311,6 +4626,21 @@
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
         "reason": "Counts React renders. Rune draws a frame from the state as it is, so there is no component to leave out."
+      },
+      {
+        "title": "Activity keeps the focus return when bots:changed refetches routines before the cancel frame",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::bot_side_panel::routines::activity_restores_a_refused_wake_up_cancel_and_still_returns_focus_to_add_routine"
+        ]
+      },
+      {
+        "title": "BotPanelHandoff and BotComputerSignInReveal do not re-render on repeated partial text updates",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
       }
     ]
   },
@@ -4325,8 +4655,8 @@
       "rust/features/bots/tests/parity/bot_profile_photo.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "2405195f7ebf67c2a232c2114516f1dd7683da149773106c7b9a79c4793df69b"
+      "commit": "c99113fb02",
+      "sha256": "f43756a3f09936e4d44b9206a0651f65249844887322182a3760cfaf18442d9a"
     }
   },
   {
@@ -4337,8 +4667,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "c9971617e7e8e1990050c27b7cd7c38966576bd373a54a5c8cbb7b0b39f1279f"
+      "commit": "c99113fb02",
+      "sha256": "665f0a4d22f89815e37e2e3ec64fe53c712bdebc39b7235a2559f2731b49a81b"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_routine_models.rs"
@@ -4352,12 +4682,32 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "1517d534882d10b48201a40c6c0d8d7bd3ef6fce8095253ea5233ca263558f26"
+      "commit": "c99113fb02",
+      "sha256": "bcc5b2d263eb4274edb71d56207d93f667180d01249bd1f51665b92eef70892f"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_routines.rs",
       "rust/features/bots-pages/tests/parity/running_routines.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "cancelling a wake-up sends its revision and returns focus even when main refuses",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_desktop::e2e::bot_side_panel::routines::activity_restores_a_refused_wake_up_cancel_and_still_returns_focus_to_add_routine"
+        ]
+      },
+      {
+        "title": "Fix with Aiden uses a custom onFixWithAiden callback instead of bots:send",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::bot_routines::only_a_failed_routine_offers_fix_with_aiden_and_asks_once"
+        ]
+      }
     ]
   },
   {
@@ -4372,8 +4722,8 @@
       "rust/features/bots/tests/parity/bot_sidebar/bubbles_and_load_error.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "183b79b647d1bfad0bf9dabe92ce7e3b1b8f12b9cf4481ea9c5cf39655d532c0"
+      "commit": "c99113fb02",
+      "sha256": "a6fd949e1577b707a0c56cb40ac2211eab2b52d6ac658e8d804c31c65578b904"
     }
   },
   {
@@ -4384,8 +4734,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e853b65411ca51a672255f2257737095a2fc96c1935768d7975502779a58d3b6"
+      "commit": "c99113fb02",
+      "sha256": "d5da4cffe1ba3d7a2a4f6b7868197190ab4eb7e8192686fc7466a2912d8228e3"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_spending_section.rs"
@@ -4402,9 +4752,26 @@
       "rust/features/bots/tests/parity/bot_status_line.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "bfa7cac6f36fae2b208fb98406bb0b48727704861e2d3be6f3b1268c2a0fee41"
-    }
+      "commit": "c99113fb02",
+      "sha256": "0a638effe4601bace32faff5997552a90415dc6bd71ca1dab051d73cb867131f"
+    },
+    "excludedCases": [
+      {
+        "title": "BotActiveRoutinesLine renders active routines and invokes per-run Stop",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::running_routines::the_chat_lists_the_routines_that_run_and_stops_one"
+        ]
+      },
+      {
+        "title": "liveProgressBotId tracks progress via ref+timer without parent re-renders and flips only after 10 quiet minutes",
+        "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/main/bots/bot-status-slot.test.ts",
@@ -4417,8 +4784,8 @@
       "rust/features/bots/tests/parity/bot_status_slot.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "1d352f0cf5d726f56ac5250c43e60763565a9d9e5880743d3f63cd08f9d959dc"
+      "commit": "c99113fb02",
+      "sha256": "5a05d45226e53f645e01ec141041dd23252a953f35686c98c246864b0d0c9290"
     }
   },
   {
@@ -4429,11 +4796,22 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d1221cec424914adcd4401786bad8992aa06f7a8a3310106f2cbc1c574d62771"
+      "commit": "c99113fb02",
+      "sha256": "2e3093518a43999efb0b890ed3106312d84682167f5ba16ddea2594654bddb2d"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_transcript_rows.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "routine_report entries map to routine_report rows with routine metadata",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::running_routines::a_report_makes_one_row_with_all_it_says"
+        ]
+      }
     ]
   },
   {
@@ -4444,8 +4822,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "3959ec4a21eabcc6c6b591887d910fdf686ae7a701675f7909a66633f860f0df"
+      "commit": "c99113fb02",
+      "sha256": "576974a1da062d375becdea63d467e99562002f3c36ff601426997b4db776db9"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_wake_ups.rs"
@@ -4462,8 +4840,8 @@
       "rust/features/bots/tests/parity/bots_home.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "703b182da495336b913dd9ab49b0f7d9927ae53e10f567416267b5446caa925f"
+      "commit": "c99113fb02",
+      "sha256": "ac3fb06bdc67911fbd955e461e71c54ca0f82887cc0fad64bdcdc5d3af67e59f"
     }
   },
   {
@@ -4477,8 +4855,8 @@
       "rust/features/bots/tests/parity/use_bot_access_request_actions.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e7d702749a699ebfc3ecb564bb686b716ae76674fb61b66c4823ab91514b35a1"
+      "commit": "c99113fb02",
+      "sha256": "7700f5ba302956e2d936d538515ead469003c007b64167f6c8ac3c115e00228c"
     }
   },
   {
@@ -4492,8 +4870,8 @@
       "rust/features/bots/tests/parity/use_bot_sidebar_preferences.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "fd5a731a84235cad5d9460c1f30150cc5f9ce68ad4dea7b93930584c9634753e"
+      "commit": "c99113fb02",
+      "sha256": "e871b18d7a0aec18f44e314fc59077f2dbae1a188ab2aa006dfc68b003b01d17"
     }
   },
   {
@@ -4507,8 +4885,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_access_requests.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "8cbad1b765496555fa2cb65368635a72e537111e4b29550d0d96c7f37b731e53"
+      "commit": "c99113fb02",
+      "sha256": "76caf3e74ac04d15a7dd653e79e2d2fd54d0a0d89f4630f62439c0f36ea7cb25"
     }
   },
   {
@@ -4522,8 +4900,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_activity.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "3971a34bad7eb5370bd7de1641466f81d321e1277b65c1c5abd9b4aaa739d43b"
+      "commit": "c99113fb02",
+      "sha256": "a6a0f9dea197a89c662f55955535a243062baa28c7cc40557eb74a7e180bfc2c"
     }
   },
   {
@@ -4537,8 +4915,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_capabilities.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "5654a7330b30b6bd08e85a26789291fb54d096a5b2435d19860ea2745c7c82bb"
+      "commit": "c99113fb02",
+      "sha256": "dd9bf528afc93b90eb49d8bc406096c666d6f2418081b0d5268d151c61355633"
     }
   },
   {
@@ -4552,8 +4930,8 @@
       "rust/crates/aiden-bot-computers/tests/parity/shared_bot_computers.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d92e4240808d3e1e8fb466b3afb98f9b3f6c96fdfb0e1cd39179661b2af83e70"
+      "commit": "c99113fb02",
+      "sha256": "b579520c7f90a27630f332e1efbf87f1cc013640c027c581d892569279e5ea82"
     }
   },
   {
@@ -4567,8 +4945,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_connections.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "990b80c588056de810c4acc4c878928adbc3271a5ed8c75358c30e6ac0ce525c"
+      "commit": "c99113fb02",
+      "sha256": "094f4016932ae3e110a993ed7969de403f20f342b3845237204919042206a719"
     }
   },
   {
@@ -4582,8 +4960,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_handoffs.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "cbcb5d15fb1f6acae6a75a606681bb314cfbeabcb3d5c2b883e129757b265fa7"
+      "commit": "c99113fb02",
+      "sha256": "9f5d014bfd6a1e16933ed1d52f010438c7bea630b222cc731030ae11254bac69"
     }
   },
   {
@@ -4597,8 +4975,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_messages.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "a1ea1963416c2578a8b4f46ceba2e02dabeb13af71ceb53f1d65405e2dc5bd89"
+      "commit": "c99113fb02",
+      "sha256": "d79a1e4fe793be83823202cd16fddee723e406fa5184f5b2c3ebb076641122d3"
     }
   },
   {
@@ -4612,8 +4990,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_open_work.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "56c39d0422b21b12e76be4ebcfadd814437caeec92a04e7eece2d22d0f9b77d2"
+      "commit": "c99113fb02",
+      "sha256": "e98cf4ffa632251ebe17d1bcd7a192caf8298666fae6450b35feb9ea5c715bdb"
     }
   },
   {
@@ -4627,8 +5005,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_plans.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "ac97aca3589b6dd78fc3baefc6f16b064c9d9e5b978b204e740ca1250e04a1ea"
+      "commit": "c99113fb02",
+      "sha256": "33dd6ac79d60b6236739fe153e28e18200b0a045439d75f9625a985a3a5d77b8"
     }
   },
   {
@@ -4642,8 +5020,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_presets.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "e3e1d3883b95f23c09179a2e25188b86381992eebf60ca098471de62d0accd9a"
+      "commit": "c99113fb02",
+      "sha256": "0d76202e1f291feae446f0fe730de657f3f3cca42219fb2175481abc2afbcf88"
     }
   },
   {
@@ -4657,8 +5035,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_routine_failure.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "1761012929a7dc59368ace9a9405b0cc67291eab4d9ad1ad3c0aab4065247d8d"
+      "commit": "c99113fb02",
+      "sha256": "939573ad12e5422646333e3d89d1af3ed4f46709e7d8e1fb4eabb0d77ae2b7f4"
     }
   },
   {
@@ -4672,8 +5050,52 @@
       "rust/crates/aiden-shared/tests/parity/bot_routine_label.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "d606927310fe5393a0c0e9f2c744c3a9ff4e3b807ab4e2ae4b7022335e63c544"
+      "commit": "c99113fb02",
+      "sha256": "657b520148dcda9e03bdaa7caf7ac64ce873133f86eaa8bc2e8317e39f2bef0c"
+    }
+  },
+  {
+    "ts": "renderer/shared/bot-routine-read-scope.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/proactive_bots.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "parseBotRoutineApprovedReadActions normalizes, deduplicates, and rejects unsafe slugs",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::person_configured_approved_read_actions_round_trip_through_parse_and_service"
+        ]
+      },
+      {
+        "title": "routineApprovedReadCallAllowed verifies the Composio gateway envelope and prevents non-Composio smuggling",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::person_configured_approved_read_actions_round_trip_through_parse_and_service"
+        ]
+      },
+      {
+        "title": "camelCase read-only action slugs survive parse normalization and runtime matching",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_bots::proactive_bots::person_configured_approved_read_actions_round_trip_through_parse_and_service"
+        ]
+      }
+    ],
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "cd426a8d8a14e83e3ce2ea1843e2ecd34961216e0006121332ec730fa040c4e1"
     }
   },
   {
@@ -4687,8 +5109,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_rules.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "0c7aea7b3b2e40313e705d896aed99e78df6da54d1f938d13ba15e7e98cc979a"
+      "commit": "c99113fb02",
+      "sha256": "69b2edf93c72fb208b501b628e7a3619449844bf2266edfd300ff41e553c5315"
     }
   },
   {
@@ -4702,8 +5124,8 @@
       "rust/crates/aiden-shared/tests/parity/bot_sprite.rs"
     ],
     "portedAgainst": {
-      "commit": "7aaa78340",
-      "sha256": "cb32cc59964f8d45f00f7cfb158ecd304a83d83e6f54f08aa4435d211040e51a"
+      "commit": "c99113fb02",
+      "sha256": "e99682e44e79c9adc689a4d4d7a87067c3eaef28fd85659ab8ab51296a9a3f2f"
     }
   },
   {
@@ -4717,22 +5139,9 @@
       "rust/crates/aiden-bot-computers/tests/parity/packaged_acceptance_core.rs"
     ],
     "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "49952426d7a2a81a75e818ecba0528129844d1c1d0bdf3ef3f6dc720a2676b93"
+      "commit": "c99113fb02",
+      "sha256": "72507ca9a94825ac754a68f12366f680abadd841e2e3b9f0ccfddc113286428f"
     }
-  },
-  {
-    "ts": "scripts/bot-inbox-writer.test.mjs",
-    "area": "bots",
-    "spec": "docs/plans/rust-rune-port/tests.md",
-    "kind": "policy",
-    "milestone": "v0.5",
-    "status": "not-applicable",
-    "platforms": [
-      "macos"
-    ],
-    "naCategory": "removed-feature",
-    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "tests/e2e/bot-access-requests.spec.ts",
@@ -4745,8 +5154,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_access_requests.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "bd2d999fba52e83cb0285c649cc89828121fbe659f3d73496e9dd609872f27b4"
+      "commit": "c99113fb02",
+      "sha256": "8d72e401f48231a617078617c66a1a8caa933421cb7ac348cacda0e49f0bf0a7"
     }
   },
   {
@@ -4760,8 +5169,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_browser.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "20a8be83df66f1d656997822cab9b3f302c1a99c14205ded09adde605a2e90ff"
+      "commit": "c99113fb02",
+      "sha256": "41ffeb88d9c0e72bb22763025847a6bfd656e98183ad2b9b91cd7f2490ecea97"
     }
   },
   {
@@ -4777,8 +5186,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_computers/screen.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "2b8ee19fae96379e83680c2e34986efd233f008e0bfd578ce2bedb337f1c0f37"
+      "commit": "c99113fb02",
+      "sha256": "a09ed8165d0e6a52db629decb2bcb919b434e645553ad80e8ac4ebda4c3937f8"
     }
   },
   {
@@ -4792,8 +5201,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_connect_card.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "1896dd211320d79412776ca57af6f2fd59b4978b40bb3133809a33bce8e560f3"
+      "commit": "c99113fb02",
+      "sha256": "0f9f2eae13b9d5aeef84d83eab82d44b3a5f53b5fb40b6985fa092cd4f29d34b"
     }
   },
   {
@@ -4807,8 +5216,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_connector_watches.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "c7fd452b76897f2d1139da7816b7ceebdcbf7aa8f2451ee61337a2b8860bcadf"
+      "commit": "c99113fb02",
+      "sha256": "90223e5fc2c2986dc78bd984d260f6450cffdcac16a2d7c2df6ea4d5d2ac5c50"
     }
   },
   {
@@ -4822,8 +5231,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_handoff_own_screen.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "3943f3bbb8183f9422b11ee2d366e6f369a2bbcf0ffd7511d867ff7d97c27cd8"
+      "commit": "c99113fb02",
+      "sha256": "947d233f3329db7401f79fbc7b4f4d429881cce8734e309c269129fd83cce99c"
     }
   },
   {
@@ -4837,8 +5246,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_messaging.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "a7f08249e1a298a69327332a5cf8984588253171c2ecf8318ae4f42fe2b71de9"
+      "commit": "c99113fb02",
+      "sha256": "3673196dbe1c1e74cec143a4436e9facfa24ecda22020fd27e4b0829237415ba"
     }
   },
   {
@@ -4852,8 +5261,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_open_work.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "fea1cf6e1e75f7a7a538fdb5a916a2bd813e7ae1ef1f2f912ab519f661891636"
+      "commit": "c99113fb02",
+      "sha256": "ea44302a3d7406e77cb22a06a462fad800a8b7ea7a85f402aaa23a23a09b3ed2"
     }
   },
   {
@@ -4867,8 +5276,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_plans.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "49935b18ab518acf4ee556d9744d76ab5b52f74611ab966997fdae561f9fe583"
+      "commit": "c99113fb02",
+      "sha256": "df9070c43db213ae356658f71fdfad82a7f2ef33d281f0e42b59d10749916411"
     }
   },
   {
@@ -4882,8 +5291,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_routine_models.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "f8bf9c2e9fb62082448cd46a7ddbc931c04b599b06cf7356fd0cff5974bedc94"
+      "commit": "c99113fb02",
+      "sha256": "927a3c2168edc039728201cf070031121475c7534fd6daebbfc36b141b4cc737"
     }
   },
   {
@@ -4897,8 +5306,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_sign_in.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "0b4166b2cd0fcaf17557fc19b37226fc9a4f532e5b8b1eebc690e9e380f2cffe"
+      "commit": "c99113fb02",
+      "sha256": "43a7f5b2875213875489f19ad9ab5ca8466343c895a6c2f3dc59644a0f1c57fc"
     }
   },
   {
@@ -4912,8 +5321,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bots_persistence.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "37bfed284946cf9b033a965e5ae72932e179e5791a3c9a9b433a52d4d1ae47e0"
+      "commit": "c99113fb02",
+      "sha256": "697869523dc1778810f650c3c8d567f4dfdb71523b44ef4875664005ffa6e4ac"
     }
   },
   {
@@ -4927,8 +5336,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bots_sidebar_panel.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "ac09e8be3c02a55cfd53e908af01b49c397fcfcbe3e9a6bb304eccdd88c2a115"
+      "commit": "c99113fb02",
+      "sha256": "ac820aefb024a7805043726651ada755fe10b490e0cdeda6f65b660533143ffa"
     }
   },
   {
@@ -4942,8 +5351,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bots_starter.rs"
     ],
     "portedAgainst": {
-      "commit": "ca3c74642",
-      "sha256": "f1798e2484e9332508c235cbc19c5f6870ca741c1b5d14913518f735c1aa46b3"
+      "commit": "c99113fb02",
+      "sha256": "058818cc3d085c6042f301335d90fbece8a35ac174f68364f245ba769e85d837"
     }
   }
 ]

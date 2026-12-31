@@ -137,6 +137,7 @@ fn finish_case(usage: Option<UsageDataView>, displayed: bool) {
     assert!(!h.state().onboarding_ui().open);
 }
 
+/// ts: resuming onboarding directly on Step 3 without displaying Step 1 does not acknowledge the usage notice
 /// rust-only (`#1047`): resuming directly on Step 3 without displaying Step 1 never acknowledges
 /// the usage-data notice.
 #[test]

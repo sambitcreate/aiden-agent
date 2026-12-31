@@ -699,7 +699,7 @@ fn create_images_requests_persist_as_their_own_source() {
     assert_eq!(memory.buckets()[0].get("source").unwrap().as_str(), Some("create-images"));
 }
 
-/// Rust-only (origin/main #1124): usage recorded by the retired Telegram bridge still counts.
+/// ts: usage recorded by the retired Telegram bridge still counts
 #[test]
 fn usage_recorded_by_the_retired_telegram_bridge_still_counts() {
     let memory = Arc::new(Memory::default());

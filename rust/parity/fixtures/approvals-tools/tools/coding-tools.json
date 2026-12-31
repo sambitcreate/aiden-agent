@@ -6,7 +6,7 @@
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures approvals-tools`.",
     "parts": {
       "tools": {
-        "by": "rust/tools/ts-fixtures/tool-schemas/coding-tools.mjs",
+        "by": "rust/tools/ts-fixtures/tool-schemas/workspace-tools.mjs",
         "tsCommit": "c99113fb0",
         "node": "v22.23.4"
       }

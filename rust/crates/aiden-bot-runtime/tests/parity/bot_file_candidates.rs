@@ -160,7 +160,7 @@ async fn bound_file_tools_resolve_only_their_calling_runs_late_grant() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// v0.75: botFileCandidates threads ownerKey so a stalled Bot read fences only that Bot
+/// ts: botFileCandidates threads ownerKey so a stalled Bot read fences only that Bot
 #[tokio::test]
 async fn a_stalled_bot_read_fences_only_that_bot() {
     let (root_a, root_b) = (folder(), folder());

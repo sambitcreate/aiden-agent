@@ -1,5 +1,7 @@
 //! What a chat is told first (`main/services/coding-harness-assembly.ts`), and which coding tools go
 //! with it. What is the same for every chat comes first, so that a provider's prompt cache keeps it.
+//!
+//! port-of: main/services/chat-prompt-assembly.test.ts
 
 use std::path::Path;
 
@@ -86,7 +88,7 @@ mod tests {
         }
     }
 
-    /// v0.75: codingToolOptionsForAccess returns lean 4-tool full mode and search-enabled ask/read-only mode
+    /// ts: codingToolOptionsForAccess returns lean 4-tool full mode and search-enabled ask/read-only mode
     #[test]
     fn full_access_offers_four_tools_and_ask_all_seven_as_the_prompt_says() {
         let folder = tempfile::tempdir().unwrap();
@@ -107,7 +109,7 @@ mod tests {
         }
     }
 
-    /// v0.75: buildCoreCodingSystemPrompt keeps global static head byte-identical across workspaces and omits <model> unless provided
+    /// ts: buildCoreCodingSystemPrompt keeps global static head byte-identical across workspaces and omits <model> unless provided
     #[test]
     fn the_head_is_the_same_in_every_folder_and_names_the_model_once_before_the_folder() {
         let model = model("deepseek-v4.1-flash", "DeepSeek V4.1");

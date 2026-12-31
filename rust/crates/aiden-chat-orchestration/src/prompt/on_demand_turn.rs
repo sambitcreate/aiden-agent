@@ -4,6 +4,8 @@
 //! [`super::ON_DEMAND_TOOL_NAMES`] is declared from the step after the model loads or calls it, and
 //! stays declared for the chat. Nothing here grants a tool: the turn admits, approves and runs
 //! every tool as before.
+//!
+//! port-of: main/services/on-demand-tools.test.ts
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -269,7 +271,7 @@ mod tests {
         tools.iter().map(|tool| tool.name()).collect()
     }
 
-    /// v0.75: todo, web_search, and memory tools are on-demand and todo delivers its guidance on load
+    /// ts: todo, web_search, and memory tools are on-demand and todo delivers its guidance on load
     #[tokio::test]
     async fn todo_web_search_and_memory_wait_for_a_load_and_todo_is_explained_with_it() {
         let (held, todo) = turn();

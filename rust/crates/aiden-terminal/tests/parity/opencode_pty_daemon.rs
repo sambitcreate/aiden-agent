@@ -1,7 +1,9 @@
-//! rust-only: main #1159 (main/services/opencode-pty-daemon.test.ts), which this branch does not have yet.
+//! Written from main #1159 (main/services/opencode-pty-daemon.test.ts).
 //!
 //! Main bundles a third-party daemon and tests against a fake one. Aiden's helper is part of this
 //! crate, so these run the real `aiden-pty` with real shells, over sockets in private folders.
+//!
+//! port-of: main/services/opencode-pty-daemon.test.ts
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -245,7 +247,7 @@ fn adopted(helper: &PtyHelper) -> Vec<HandedSession> {
 
 // --- Restart ---------------------------------------------------------------------------------
 
-/// rust-only: main #1159 "protocol-faithful daemon keeps a live HTTP server alive across restart handoff and streams replay + live frames (runs in CI without vendored binary)"
+/// ts: protocol-faithful daemon keeps a live HTTP server alive across restart handoff and streams replay + live frames (runs in CI without vendored binary)
 #[test]
 fn a_shell_and_its_job_live_through_an_app_restart() {
     let profile = Profile::new();
@@ -294,7 +296,7 @@ fn a_shell_and_its_job_live_through_an_app_restart() {
     assert!(profile.is_empty(), "nothing is left behind");
 }
 
-/// rust-only: main #1159 "expired and malformed handoff descriptors are deleted immediately and ignored"
+/// ts: expired and malformed handoff descriptors are deleted immediately and ignored
 #[test]
 fn a_handoff_that_expired_or_is_not_whole_is_dropped_with_its_shells() {
     type Spoil = fn(&mut serde_json::Value, &Path);
@@ -331,7 +333,7 @@ fn a_handoff_that_expired_or_is_not_whole_is_dropped_with_its_shells() {
     assert!(profile.is_empty());
 }
 
-/// rust-only: main #1159 "transient handoff adoption failure preserves descriptor and daemon so retry succeeds, while expired handoff and stale dirs are reaped"
+/// ts: transient handoff adoption failure preserves descriptor and daemon so retry succeeds, while expired handoff and stale dirs are reaped
 #[test]
 fn an_adoption_that_could_not_connect_can_be_tried_again() {
     let profile = Profile::short();
@@ -462,7 +464,7 @@ fn an_app_that_dies_without_a_handoff_takes_its_shells_with_it() {
     assert!(profile.is_empty());
 }
 
-/// rust-only: main #1159 "shutdown stops daemon even after owner socket drops and escalates to SIGKILL when daemon ignores shutdown"
+/// ts: shutdown stops daemon even after owner socket drops and escalates to SIGKILL when daemon ignores shutdown
 #[test]
 fn a_helper_that_ignores_shutdown_is_killed() {
     let profile = Profile::new();
@@ -479,7 +481,7 @@ fn a_helper_that_ignores_shutdown_is_killed() {
     assert_eq!(refused, HelperError::Closed, "nothing starts after a quit");
 }
 
-/// rust-only: main #1159 "startup adoption reaps orphaned daemon and stale runtime directory left behind after SIGKILL without handoff.json"
+/// ts: startup adoption reaps orphaned daemon and stale runtime directory left behind after SIGKILL without handoff.json
 #[test]
 fn a_launch_cleans_up_after_a_helper_that_was_killed_or_forgotten() {
     // Killed: only its folder is left.
@@ -520,7 +522,7 @@ fn a_new_helper_takes_over_when_the_last_one_crashed() {
 
 // --- Trust -----------------------------------------------------------------------------------
 
-/// rust-only: main #1159 "verifyOpencodePtyBinary rejects missing, tampered, non-executable, and wrong-arch binaries"
+/// ts: verifyOpencodePtyBinary rejects missing, tampered, non-executable, and wrong-arch binaries
 #[test]
 fn only_a_helper_nobody_else_could_change_is_started() {
     let temp = tempfile::tempdir().unwrap();
@@ -547,7 +549,7 @@ fn only_a_helper_nobody_else_could_change_is_started() {
     assert!(matches!(error, HelperError::Binary(_)) && error.allows_fallback());
 }
 
-/// rust-only: main #1159 "discover refuses insecurely permissioned service.json before trusting or connecting"
+/// ts: discover refuses insecurely permissioned service.json before trusting or connecting
 #[test]
 fn a_registration_others_can_read_is_refused() {
     let profile = Profile::new();

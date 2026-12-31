@@ -1,5 +1,7 @@
 //! Concurrent sign-ins on the fixed loopback port and the `localhost` fallback (main #1148,
 //! `mcp-oauth-flow.test.ts`).
+//!
+//! port-of: main/services/mcp-oauth-flow.test.ts
 
 use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, Sender};
@@ -96,6 +98,7 @@ fn has_tokens(h: &Harness, id: &str) -> bool {
     h.store.get(id, &|| true).unwrap().tokens.is_some()
 }
 
+/// ts: two concurrent sign-ins for different servers share one loopback port and route callbacks by state
 #[test]
 fn sign_ins_for_two_servers_share_the_port_and_finish_in_any_order() {
     let _serial = crate::support::sockets_and_spawns();
@@ -115,6 +118,7 @@ fn sign_ins_for_two_servers_share_the_port_and_finish_in_any_order() {
     app.assert_released();
 }
 
+/// ts: repeated sign-in for the same server alternates to localhost after an unanswered redirect, commits winner, and aborts sibling
 #[test]
 fn a_repeated_sign_in_tries_localhost_after_an_unanswered_redirect_and_keeps_the_name_that_worked() {
     let _serial = crate::support::sockets_and_spawns();
@@ -137,6 +141,7 @@ fn a_repeated_sign_in_tries_localhost_after_an_unanswered_redirect_and_keeps_the
     assert_eq!(third.join().unwrap(), DONE);
 }
 
+/// ts: dynamic client registration retries once with localhost on HTTP 400 or invalid_redirect_uri, never on HTTP 403
 #[test]
 fn a_refused_redirect_registers_once_more_with_localhost_and_a_refused_app_does_not() {
     let refusing = |hosts: &[&'static str], status, body| {
@@ -167,6 +172,7 @@ fn a_refused_redirect_registers_once_more_with_localhost_and_a_refused_app_does_
     }
 }
 
+/// ts: pre-registered OAuth clients never switch away from MCP_OAUTH_REDIRECT_URI even after an unanswered redirect
 #[test]
 fn a_pre_registered_client_keeps_its_redirect_uri_after_an_unanswered_redirect() {
     let _serial = crate::support::sockets_and_spawns();
@@ -191,6 +197,7 @@ fn a_pre_registered_client_keeps_its_redirect_uri_after_an_unanswered_redirect()
     }
 }
 
+/// ts: cancelling or invalidating a server aborts every active attempt and frees the shared port
 #[test]
 fn cancelling_or_changing_a_server_ends_its_sign_ins_and_leaves_other_servers_waiting() {
     let _serial = crate::support::sockets_and_spawns();
@@ -218,6 +225,7 @@ fn cancelling_or_changing_a_server_ends_its_sign_ins_and_leaves_other_servers_wa
     app.assert_released();
 }
 
+/// ts: a late sibling attempt racing at commit cannot overwrite a newer committed session
 #[test]
 fn a_sign_in_racing_the_commit_never_overwrites_the_committed_session() {
     let _serial = crate::support::sockets_and_spawns();

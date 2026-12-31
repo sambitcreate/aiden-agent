@@ -261,8 +261,7 @@ fn image_count_enforcement_accepts_the_limit_and_rejects_excess_for_native_and_d
     assert!(assert_custom_model_image_limit(None, &messages, None).is_ok());
 }
 
-/// rust-only: main's "image count enforcement uses the default per-message budget when no override
-/// is configured" (#1147).
+/// ts: image count enforcement uses the default per-message budget when no override is configured
 #[test]
 fn image_count_enforcement_uses_the_default_budget_when_no_override_is_configured() {
     let message = |images: usize| ImageLimitMessage {

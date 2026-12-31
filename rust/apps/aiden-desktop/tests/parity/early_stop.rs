@@ -1,11 +1,12 @@
-//! Cases of `renderer/main/chat-transition.test.tsx` that main added in #1161; the TypeScript in this tree does not have
-//! them yet, so they carry `rust-only` with main's title until it lands.
+//! Cases of `renderer/main/chat-transition.test.tsx` that main added in #1161.
 //!
 //! Stopping a reply before it showed anything gives the prompt back to the composer. The held fake
 //! provider keeps the run silent, so each case stops a real run with nothing to show.
 //!
 //! The race of typing while `chats:takeBackUserMessage` is on its way has no Rust shape: the
 //! window takes the prompt out and fills the composer in one step.
+//!
+//! port-of: renderer/main/chat-transition.test.tsx
 
 use std::time::Duration;
 
@@ -67,7 +68,7 @@ fn draft(app: &AppHarness) -> &str {
     &app.state().composer.edit.text
 }
 
-/// rust-only: #1161: ChatPane early Stop opts in to take-back, pops the submitted prompt, restores it, and flushes localStorage
+/// ts: ChatPane early Stop opts in to take-back, pops the submitted prompt, restores it, and flushes localStorage
 ///
 /// The Rune port keeps drafts in memory only, so there is no storage to flush.
 #[test]
@@ -93,7 +94,7 @@ fn early_stop_takes_the_prompt_out_of_the_chat_and_back_into_the_composer() {
     assert_eq!(roles(&app, &chat), ["user", "assistant"]);
 }
 
-/// rust-only: #1161: ChatPane Stop after a committed steer does not arm take-back or pop the steer
+/// ts: ChatPane Stop after a committed steer does not arm take-back or pop the steer
 #[test]
 fn stop_after_a_committed_steer_takes_nothing_back() {
     let mut app = launched();
@@ -116,7 +117,7 @@ fn stop_after_a_committed_steer_takes_nothing_back() {
     assert_eq!(draft(&app), "");
 }
 
-/// rust-only: #1161: ChatPane typing before Stop omits takeBackOnEmpty and typing before chat:done skips take-back
+/// ts: ChatPane typing before Stop omits takeBackOnEmpty and typing before chat:done skips take-back
 #[test]
 fn typing_before_stop_or_before_the_reply_settles_keeps_the_prompt_in_the_chat() {
     let mut app = launched();

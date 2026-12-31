@@ -659,7 +659,7 @@ async fn stream_ended(stream: &mut TcpStream) -> bool {
     }
 }
 
-/// main: two Bots viewing one shared VM keep both streams alive without ping-ponging, and unassigning one keeps the other live
+/// ts: two Bots viewing one shared VM keep both streams alive without ping-ponging, and unassigning one keeps the other live
 #[tokio::test]
 async fn two_bots_viewing_one_shared_computer_keep_both_streams_and_taking_one_off_keeps_the_other() {
     const BEN: &str = "bot-ben";

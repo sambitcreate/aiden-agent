@@ -1,4 +1,6 @@
 //! A routine whose run cannot be written down (`main/services/scheduled-bot-routines.test.ts:2349`).
+//!
+//! port-of: main/services/schedule-execution-tool-policy.test.ts
 
 use aiden_schedule::store::ScheduleStoreGate;
 
@@ -13,6 +15,7 @@ impl ScheduleStoreGate for BrokenLedger {
     }
 }
 
+/// ts: a run-ledger recordRun failure still delivers notifications and broadcasts schedule:updated
 /// rust-only: a run the ledger refuses is still delivered and announced (v0.74
 /// scheduled-bot-routines.test.ts:2349)
 #[test]

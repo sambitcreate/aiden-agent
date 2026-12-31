@@ -388,7 +388,8 @@ async fn rejected_idempotent_actions_persist_a_bounded_safe_failure_instead_of_r
     );
 }
 
-/// ts: revision checks and durable operation ownership fail closed
+/// ts: revision checks fail closed
+/// rust-only: a case main had until v0.75.0, "revision checks and durable operation ownership fail closed"
 #[test]
 fn revision_checks_and_durable_operation_ownership_fail_closed() {
     assert_eq!(assert_revision("revision-2", "revision-2"), Ok(()));
@@ -404,7 +405,7 @@ fn revision_checks_and_durable_operation_ownership_fail_closed() {
     assert_eq!(restarted.assert_owner("operation-1", "device-2"), Err(ContractCode::CapabilityDenied));
 }
 
-/// ts: durable operation starts enforce the live 10,000-entry bound and owner completion frees capacity
+/// rust-only: a case main had until v0.75.0, "durable operation starts enforce the live 10,000-entry bound and owner completion frees capacity"
 #[test]
 fn durable_operation_starts_enforce_the_live_10_000_entry_bound_and_owner_completion_frees_capacity() {
     let mut operations = DurableOperationRegistry::new(&[]).unwrap();
@@ -424,7 +425,7 @@ fn durable_operation_starts_enforce_the_live_10_000_entry_bound_and_owner_comple
     assert_eq!(operations.snapshot().len(), MAX_ENTRIES);
 }
 
-/// ts: a full durable operation snapshot remains JSON-round-trip restorable
+/// rust-only: a case main had until v0.75.0, "a full durable operation snapshot remains JSON-round-trip restorable"
 #[test]
 fn a_full_durable_operation_snapshot_remains_json_round_trip_restorable() {
     let entries: Vec<(String, String)> =
@@ -859,7 +860,7 @@ fn restart_refuses_to_evict_active_idempotency_entries_when_a_snapshot_exceeds_c
     );
 }
 
-/// ts: durable operation registry restores only exact bounded identities and rejects duplicate IDs
+/// rust-only: a case main had until v0.75.0, "durable operation registry restores only exact bounded identities and rejects duplicate IDs"
 #[test]
 fn durable_operation_registry_restores_only_exact_bounded_identities_and_rejects_duplicate_ids() {
     let malformed = [

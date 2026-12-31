@@ -49,7 +49,7 @@ impl ProcessRunner for Keyscan {
     }
 }
 
-/// main: scanGuestHostKey extracts and validates an ed25519 key from ssh-keyscan and refuses bad hosts or output
+/// ts: scanGuestHostKey extracts and validates an ed25519 key from ssh-keyscan and refuses bad hosts or output
 #[tokio::test]
 async fn a_new_computers_host_key_comes_from_one_keyscan_of_its_address() {
     let scan = Keyscan::new(format!("# 192.168.64.22:22 SSH-2.0-OpenSSH_9.9p2 Debian-2\n192.168.64.22 {KEY}\n"));
@@ -65,7 +65,7 @@ async fn a_new_computers_host_key_comes_from_one_keyscan_of_its_address() {
     assert_eq!(other_key.scan("192.168.64.22").await.unwrap_err().code, BotComputerErrorCode::StartFailed);
 }
 
-/// main: guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts, and forwards only on 127.0.0.1
+/// ts: guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts, and forwards only on 127.0.0.1
 #[test]
 fn the_tunnels_ssh_keeps_every_guard_and_forwards_one_loopback_port() {
     let paths = guest_ssh_paths(Path::new("/Users/person/Library/Application Support/Aiden Agent/bot-computers"));

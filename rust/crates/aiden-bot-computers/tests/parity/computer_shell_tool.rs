@@ -285,7 +285,7 @@ async fn a_routine_starts_the_computer_for_the_routine() {
     assert_eq!(*host.start_reasons.lock().unwrap(), vec![BotComputerStartReason::Routine]);
 }
 
-/// ts: on a routine or Telegram turn, a command waits for the person only so long
+/// ts: on an unattended turn, a command waits for the person only so long
 #[tokio::test]
 async fn on_a_routine_or_telegram_turn_a_command_waits_for_the_person_only_so_long() {
     for (label, routine, unattended) in [("routine", true, None), ("telegram", false, Some(true))] {

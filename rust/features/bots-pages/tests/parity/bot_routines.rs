@@ -542,7 +542,7 @@ fn a_bot_with_only_a_wake_up_is_not_offered_a_first_routine() {
     assert!(all_text(&h).contains("Try a daily check-in"));
 }
 
-/// main: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight
+/// ts: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight
 #[test]
 fn only_a_failed_routine_offers_fix_with_aiden_and_asks_once() {
     let mut failed = default_weekly();

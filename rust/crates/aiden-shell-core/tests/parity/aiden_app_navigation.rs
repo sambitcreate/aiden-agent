@@ -43,7 +43,7 @@ fn acknowledges_only_requesting_document() {
     );
 }
 
-/// ts: the limits destination opens Context & Limits
+/// ts: the limits destination opens Context & Limits and extended destinations map to exact Settings sections
 #[test]
 fn limits_opens_context_and_limits() {
     let (clock, ids) = (FakeClock::new(0), SequentialIds::new(1, 0));

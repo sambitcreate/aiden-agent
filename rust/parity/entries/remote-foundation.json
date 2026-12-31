@@ -16,10 +16,32 @@
       "rust/crates/aiden-remote-proto/tests/parity/file_by_path.rs"
     ],
     "portedAgainst": {
-      "commit": "eface8d7bb",
-      "sha256": "12675adcab8b37db9b56b931d5eb602273292bda2a230c75fabf0d78017450ac"
+      "commit": "c99113fb02",
+      "sha256": "64183a35eb1f42709e7611dbf09d2bf0af74547c65c71a560471bf055552f66e"
     },
-    "reason": "Every v0.3-or-earlier case ported: contract fixture core, context pressure, task progress, schedule cards, pairing requests, provider creation, fork lineage/prefill, Continue in a new chat, new worktree, background jobs and revision-63 stopped jobs, revision-19 host health/feed/run/control, phone run events, revision-52 Inbox signals. The 12 agents-roster cases (agent interrupt, historical turn selectors, and the ten agents:* revision-73 sections) are the v0.4 subagent and agents-roster wire and are excluded to v0.4 with plan section 10 'Peers ..., subagents, child chats'. v0.5: the Bot, spending, simulator and voice wire cases run on the real aiden-remote-proto parsers; all 7 previously excluded fixture/OpenAPI cases are ported too on the real contract_fixture, mobile_simulators, live_voice, phone_direction and voice_input parsers."
+    "reason": "Every v0.3-or-earlier case ported: contract fixture core, context pressure, task progress, schedule cards, pairing requests, provider creation, fork lineage/prefill, Continue in a new chat, new worktree, background jobs and revision-63 stopped jobs, revision-19 host health/feed/run/control, phone run events, revision-52 Inbox signals. The 12 agents-roster cases (agent interrupt, historical turn selectors, and the ten agents:* revision-73 sections) are the v0.4 subagent and agents-roster wire and are excluded to v0.4 with plan section 10 'Peers ..., subagents, child chats'. v0.5: the Bot, spending, simulator and voice wire cases run on the real aiden-remote-proto parsers; all 7 previously excluded fixture/OpenAPI cases are ported too on the real contract_fixture, mobile_simulators, live_voice, phone_direction and voice_input parsers.",
+    "excludedCases": [
+      {
+        "title": "parseAidenRemoteJson rejects duplicate object keys including escaped spellings",
+        "reason": "The Rust test named here holds this behaviour, but carries the title of another case or stands in the port of another file.",
+        "milestone": "n/a",
+        "naCategory": "replaced",
+        "coveredBy": [
+          "aiden_remote_proto::parity::strict_json::scan_strict_json_rejects_literal_and_escaped_duplicate_object_keys_at_every_depth"
+        ]
+      },
+      {
+        "title": "OpenAPI generator emits protocol/aiden-remote/v1/openapi.json deterministically with zero drift",
+        "reason": "Holds a script of the Electron build and its CI, which stays TypeScript.",
+        "milestone": "n/a",
+        "naCategory": "build-tooling"
+      },
+      {
+        "title": "shared fixture phone negotiable capability membership matches the canonical desktop list",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-sealed-envelope.test.ts",
@@ -32,8 +54,8 @@
       "rust/crates/aiden-remote-crypto/tests/parity/aiden_remote_sealed_envelope.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "f0b59daa7f76be68289f653d0ea3458579649c77956b886874f3d74ecdf5ea94"
+      "commit": "c99113fb02",
+      "sha256": "29332f882f5a45858c0e3be193fbd88f1ccc325a078fc99a26444285aa33159a"
     }
   },
   {
@@ -47,8 +69,15 @@
       "rust/crates/aiden-remote-tls/tests/parity/aiden_remote_tls_identity.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "38f82fe679963db19eb45200d15a967de3674401bd325578550898364601a991"
-    }
+      "commit": "c99113fb02",
+      "sha256": "29f94b2ee919ba64ca5c3831b0069c45233e77770a06765d893f734106ee9f43"
+    },
+    "excludedCases": [
+      {
+        "title": "resolveOpensslPath prefers an executable default path and falls back to PATH openssl",
+        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
+        "milestone": "later"
+      }
+    ]
   }
 ]

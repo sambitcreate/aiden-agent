@@ -2,6 +2,8 @@
 //! `main/index.ts`): on Linux, closing Aiden's window while Aiden
 //! Remote runs leaves a tray icon, and the window that comes back takes it away and closes again.
 //! A recorder stands in for the desktop's tray; no icon is drawn.
+//!
+//! port-of: main/services/linux-background-tray.test.ts
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -97,6 +99,7 @@ fn closing_the_window_on_linux_with_remote_on_leaves_a_tray_icon_until_it_is_bac
     assert_eq!(shown.0.borrow().len(), 5, "the icon is back: {:?}", shown.0.borrow());
 }
 
+/// ts: non-Linux platforms never create a background keep-alive tray
 /// rust-only: a second close of a window reopened from the Dock was refused forever.
 #[test]
 fn a_reopened_window_on_a_mac_closes_again_and_never_shows_a_tray_icon() {

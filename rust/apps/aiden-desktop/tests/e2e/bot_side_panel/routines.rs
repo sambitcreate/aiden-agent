@@ -1,4 +1,6 @@
 //! Switches and wake-ups in the panel while a change is on its way, and when it is refused.
+//!
+//! port-of: renderer/main/bots/bot-panel.test.tsx
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,7 +69,7 @@ fn enabled_on_disk(app: &AppHarness) -> bool {
 }
 
 /// rust-only: v0.74's `bot-panel.test.tsx:1293`:
-/// "Activity rolls back a failed inline routine toggle to its saved state".
+/// ts: Activity rolls back a failed inline routine toggle to its saved state
 #[test]
 fn activity_rolls_back_a_failed_inline_routine_toggle_to_its_saved_state() {
     let mut app = with_a_routine();
@@ -133,7 +135,7 @@ fn a_step_shimmers_while_it_runs() {
 }
 
 /// rust-only: v0.74's `bot-panel.test.tsx:1378`:
-/// "Activity restores a refused wake-up cancel and still returns focus to Add routine".
+/// ts: Activity restores a refused wake-up cancel and still returns focus to Add routine
 #[test]
 fn activity_restores_a_refused_wake_up_cancel_and_still_returns_focus_to_add_routine() {
     let mut app = planner();

@@ -1,7 +1,9 @@
-//! rust-only: main #1159 (renderer/components/workspace-terminal-provider.test.tsx), which this branch does not have yet.
+//! Written from main #1159 (renderer/components/workspace-terminal-provider.test.tsx).
 //!
 //! Terminals whose shells run in `aiden-pty`, through the app: they stay when the window shows
 //! another workspace or restarts for an update, and end with a plain quit.
+//!
+//! port-of: renderer/components/workspace-terminal-provider.test.tsx
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -80,7 +82,7 @@ pub(crate) fn is_running(shell: u32) -> bool {
     aiden_worktrees::managed_worktree_session_has_members(i64::from(shell)).expect("audit")
 }
 
-/// rust-only: main #1159 "switching workspaces detaches active sessions so fallback PTYs close and daemon PTYs release cap slots"
+/// ts: switching workspaces detaches active sessions so fallback PTYs close and daemon PTYs release cap slots
 #[test]
 fn terminals_keep_running_behind_another_workspace_and_come_back() {
     let other = format!("{E2E_WORKSPACE_ID}-2");

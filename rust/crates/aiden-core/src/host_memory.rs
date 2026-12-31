@@ -1,5 +1,7 @@
 //! How much memory this computer can still give out, and whether that is little
 //! (`main/services/browser/idle-lifecycle.ts`, `main/services/bot-computers/resources.ts`).
+//!
+//! port-of: main/services/browser/idle-lifecycle.test.ts
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -92,8 +94,7 @@ fn ask(program: &str, args: &[&str]) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// main: main/services/browser/idle-lifecycle.test.ts:284 (v0.75.0) "platform memory parsers
-    /// extract available memory accurately"
+    /// ts: platform memory parsers extract available memory accurately
     #[test]
     fn available_memory_is_read_from_what_the_system_prints() {
         let vm_stat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\

@@ -4,8 +4,7 @@
 
 use aiden_remote_proto::{CONTRACT_REVISION, WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION};
 
-/// rust-only: v0.75.0 "revision 77 adds GET /workspaces/{workspaceId}/files/by-path without adding a server
-/// feature token"
+/// ts: revision 77 adds GET /workspaces/{workspaceId}/files/by-path without adding a server feature token
 #[test]
 fn revision_77_adds_the_file_by_its_path_without_adding_a_server_feature_token() {
     assert_eq!(WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION, 77);

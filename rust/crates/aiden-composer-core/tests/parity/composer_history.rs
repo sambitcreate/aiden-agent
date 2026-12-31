@@ -234,7 +234,7 @@ fn composerhistoryfrombotentries_handles_failed_turn_silent_replies_stopped_turn
     assert_eq!(history[0].fork_message_id, None);
 }
 
-/// rust-only: v0.75.0 "composerHistoryFromBotEntries ignores marker-shaped silent lookalikes while keeping genuine short replies"
+/// ts: composerHistoryFromBotEntries ignores marker-shaped silent lookalikes while keeping genuine short replies
 #[test]
 fn composerhistoryfrombotentries_ignores_marker_shaped_silent_lookalikes_while_keeping_genuine_short_replies() {
     let silent = ["[silent]", "[[SILENT]]", "[NO_UPDATE]", "(no update)", "[[]]"];

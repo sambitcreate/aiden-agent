@@ -1,4 +1,6 @@
 //! Settings → About → Reset and restart, through the real stores: setup goes, work stays.
+//!
+//! port-of: renderer/components/onboarding-get-started.test.tsx
 
 use aiden_desktop::providers::services::install_memory_keyring_for_test;
 use aiden_e2e::{AppHarness, Options, read_json};
@@ -67,6 +69,7 @@ fn a_running_git_operation_holds_the_reset_and_nothing_is_cleared() {
     app.wait_until("focus returns", |a| a.h.focused().as_deref() == Some(RESET_KEY));
 }
 
+/// ts: dismissing Get started hides all mounted strips immediately and reopening onboarding from About restores them
 /// Rust-only (B1 / m8): Settings → Storage & About → About → Show onboarding reopens onboarding
 /// in the ready state (never stuck on "Checking setup…"), pre-fills the saved profile name so
 /// Continue is enabled immediately, and clears Get started dismissal.

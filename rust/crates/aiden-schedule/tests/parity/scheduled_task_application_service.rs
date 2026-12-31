@@ -778,7 +778,7 @@ fn dry_run(code: &str, workspace: Option<&str>, servers: &[&str], full: bool) ->
     }
 }
 
-/// rust-only: v0.75.0: testCodemode short-circuits zero-tool scripts without touching workspace or MCP callbacks
+/// ts: testCodemode short-circuits zero-tool scripts without touching workspace or MCP callbacks
 #[tokio::test]
 async fn test_codemode_short_circuits_zero_tool_scripts_without_touching_workspace_or_mcp_callbacks() {
     let tmp = TempDir::new().unwrap();
@@ -794,7 +794,7 @@ async fn test_codemode_short_circuits_zero_tool_scripts_without_touching_workspa
     assert_eq!(*deps.tests.lock().unwrap(), vec![(None, vec![]); 3]);
 }
 
-/// rust-only: v0.75.0: testCodemode gates MCP access on Full permission, resolves ordered servers, and verifies bindings
+/// ts: testCodemode gates MCP access on Full permission, resolves ordered servers, and verifies bindings
 ///
 /// The bindings are compared where the connectors are (`mcp_tools`, desktop `codemode_tools.rs`).
 #[tokio::test]

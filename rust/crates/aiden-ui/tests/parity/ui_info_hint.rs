@@ -24,7 +24,7 @@ fn the_hint_button_is_named_after_its_topic_and_starts_closed() {
     assert!(!h.state().is_open());
 }
 
-/// ts: a click opens the hint, describes the button, and a second click closes it
+/// ts: a click opens the hint, describes the button once, and a second click closes it
 #[test]
 fn a_click_opens_the_hint_describes_the_button_and_a_second_click_closes_it() {
     let mut hint = InfoHintState::new();
@@ -35,7 +35,7 @@ fn a_click_opens_the_hint_describes_the_button_and_a_second_click_closes_it() {
     assert!(!hint.is_open());
 }
 
-/// ts: Enter and Space open the hint and Escape closes it, leaving focus on the button
+/// ts: Enter and Space open the hint with expanded state and Escape closes it, leaving focus on the button
 #[test]
 fn enter_and_space_open_the_hint_and_escape_closes_it_leaving_focus_on_the_button() {
     for key in [Key::Enter, Key::Text(" ".into())] {
@@ -90,7 +90,7 @@ fn key_from_inside_a_pressed_hint_closes_it_and_returns_focus_to_its_button() {
     }
 }
 
-/// ts: hovering opens the hint after a short delay and leaving closes an unpinned hint
+/// ts: hovering opens the hint after a short delay and leaving closes an unpinned hint after grace
 #[test]
 fn hovering_opens_the_hint_after_a_short_delay_and_leaving_closes_an_unpinned_hint() {
     let mut hint = InfoHintState::new();
@@ -161,6 +161,7 @@ fn info_hint_trigger_meets_24px_target_size_and_wires_expanded_and_described_by(
     assert!(h.all_by_role("tooltip").is_empty());
 }
 
+/// ts: SurfaceCovered suppresses the hint portal and resets pinned state so it does not reappear stale
 #[test]
 fn info_hint_respects_covered_restoring_focus_and_ime_composing() {
     let mut hint = InfoHintState::new();
@@ -210,6 +211,7 @@ fn page() -> aiden_rune_test::Harness<OpenHint> {
     )
 }
 
+/// ts: moving the pointer from the trigger into the tooltip content keeps it open until leaving content
 /// rust-only: through the rendered button, resting the pointer opens the hint after a delay and leaving closes it after a grace
 #[test]
 fn resting_the_pointer_opens_the_hint_after_a_delay_and_leaving_closes_it_after_a_grace() {

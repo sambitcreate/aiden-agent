@@ -22,7 +22,7 @@ fn mount(saved: Object, float_over_apps_available: bool) -> Harness<FakeSettings
     Harness::mount(host, view, (900.0, 600.0), false)
 }
 
-/// ts: both switches start on, and each saves its own setting
+/// ts: both bubble switches start on, and each saves its own setting
 #[test]
 fn both_switches_start_on_and_each_saves_its_own_setting() {
     let mut h = mount(Object::new(), true);
@@ -88,7 +88,7 @@ fn bots_tab_shows_messaging_related_links_and_inline_save_banner_with_retry() {
     assert_eq!(h.state().settings_saves.last(), Some(&json!({ "botBubblesEnabled": false })));
 }
 
-/// rust-only: Bot messaging starts on, saves botMessaging, and rolls back on failure
+/// ts: Bot messaging starts on, saves botMessaging, and rolls back on failure
 #[test]
 fn bot_messaging_starts_on_saves_bot_messaging_and_rolls_back_on_failure() {
     let checked = |h: &Harness<FakeSettingsHost>| {
@@ -112,7 +112,7 @@ fn bot_messaging_starts_on_saves_bot_messaging_and_rolls_back_on_failure() {
     assert!(checked(&h), "a refused change goes back");
 }
 
-/// rust-only: Related settings shows live monthly Bot spending cap and active approval mode and links to both pages
+/// ts: Related settings shows live monthly Bot spending cap and active approval mode and links to both pages
 #[test]
 fn related_settings_shows_the_cap_and_approval_mode_and_links_to_both_pages() {
     let mut saved = Object::new();
@@ -138,7 +138,7 @@ fn related_settings_shows_the_cap_and_approval_mode_and_links_to_both_pages() {
     }
 }
 
-/// rust-only: Bot spending limits is hidden when nothing costs money and no limit is set
+/// ts: Bot spending limits is hidden when nothing costs money and no limit is set
 #[test]
 fn bot_spending_limits_is_hidden_when_nothing_costs_money_and_no_limit_is_set() {
     let h = mount(Object::new(), true);

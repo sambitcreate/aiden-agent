@@ -307,7 +307,7 @@ fn _4c_with_design_live_find_a_frame_is_rebindable_and_tidy_up_and_copy_as_image
     assert!(h.by_role("button", "Change shortcut for Copy as image").is_none(), "they can't be changed");
 }
 
-/// rust-only: a failed shortcut update renders one dismissible inline alert without firing a duplicate toast
+/// ts: a failed shortcut update renders one dismissible inline alert without firing a duplicate toast
 #[test]
 fn a_failed_shortcut_update_renders_one_dismissible_inline_alert_without_firing_a_duplicate_toast() {
     let mut host = FakeSettingsHost::new(SettingsSection::Shortcut);

@@ -16,7 +16,7 @@ Aiden does not implement providers itself. **Pi (`@earendil-works/pi-ai` 1.6.0) 
 
 So the Rust port of this area is, at its core, **a Rust port of the subset of pi-ai Aiden uses** (types, event stream, 5 wire protocols, auth/OAuth, catalog) plus Aiden's wrappers (registry, credential stores, discovery, usage-limit wait, spending meter) plus the Rune UI. opencode-rune has no equivalent of the protocol layer (its OpenCode server does provider I/O), so that part is new; its patterns (explicit state machines, ureq on worker threads, `net-trust`, Connect dialog machine) are reused.
 
-**Pi 1.10.0 (2026-12-30).** The port follows the pin of the tag `v0.75.0` (`c99113fb02`, #1246); `1.6.0` below is what this branch's TypeScript still pins. Between 1.8.0 and 1.10.0 the wire forms this port uses did not change. What did, for `rust/`:
+**Pi 1.10.0 (2026-12-30).** The port follows the pin of the tag `v0.75.0` (`c99113fb02`, #1246); `1.6.0` below is the pin this page was first written against. Between 1.8.0 and 1.10.0 the wire forms this port uses did not change. What did, for `rust/`:
 
 - `aiden_pi_ai::PI_AI_VERSION`, the bundled model lists, their date in `pi_remote_catalog.rs` and the provider goldens (only their version and the `pi/1.10.0` user agent differ). Default models: `radius` is `deepseek-v4.1-flash`, and `google-ai-ultra` has `gemini-4-hydrogen`.
 - `google-ai-ultra` has a model list but is not in Pi's `builtinProviders()`, so neither app offers it. Three of its refusals are not tried again (`aiden-compaction/src/classify.rs`).
@@ -25,7 +25,7 @@ So the Rust port of this area is, at its core, **a Rust port of the subset of pi
 
 **Pi 1.8.0 (2026-12-23).** What that step (`22a9da363a`, #1085) changed for `rust/`:
 
-- `aiden_pi_ai::PI_AI_VERSION`, the bundled catalog, the five new defaults and the provider goldens moved together. The generators take them from a `main` checkout until this branch's packages catch up: `node --import tsx rust/tools/ts-fixtures/providers/pi-catalog.mjs --pi-ai-root <checkout> --ts-commit <sha>`, and the same flags for `provider-protocol/{pi-golden,google-golden}.mjs`. They refuse a checkout whose pi-ai is not `PI_AI_VERSION`.
+- `aiden_pi_ai::PI_AI_VERSION`, the bundled catalog, the five new defaults and the provider goldens moved together. When the port moves to a newer Pi than this repository has installed, the generators take them from another checkout: `node --import tsx rust/tools/ts-fixtures/providers/pi-catalog.mjs --pi-ai-root <checkout> --ts-commit <sha>`, and the same flags for `provider-protocol/{pi-golden,google-golden}.mjs`. They refuse a checkout whose pi-ai is not `PI_AI_VERSION`.
 - Google `xhigh` and `opencode-go`'s `openai-responses` are native, so `pi_provider_compatibility.rs` is a pass-through, as on `main`. Google's transport now feeds usage-limit waits.
 - OpenRouter image models split into `openrouter-chat-images` (`/chat/completions`, `image_config.aspect_ratio`) and `openrouter-images` (`/images`, top-level `aspect_ratio`), chosen by the bundled catalog.
 - `Usage.imageOutput`, `ModelCost.imageOutput` and `cost.totalFromProvider` (OpenRouter's billed total) are read, priced and stored.

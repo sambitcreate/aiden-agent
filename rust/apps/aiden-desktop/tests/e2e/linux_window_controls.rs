@@ -219,7 +219,7 @@ fn the_window_controls_stay_on_top_of_setups_own_dialogs() {
     assert!(app.state().onboarding_ui.open, "the setup dialog stays too");
 }
 
-/// ts: default to the system title bar
+/// ts: default to system chrome with an auto-hidden menu bar and in-bar Main menu button
 ///
 /// `#1079` (linux-window-controls.spec.ts:220-235 at v0.74): the desktop's menu bar is hidden there,
 /// and the main menu button opens the same menu.

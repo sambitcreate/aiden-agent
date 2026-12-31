@@ -124,7 +124,7 @@ fn a_connectors_page_takes_the_place_of_skills_and_connectors() {
     app.wait_until("the overview", |a| page_headings(a) == ["Skills & Connectors"]);
 }
 
-/// main: the Transcription models subpage replaces the parent Voice & Speech h1 and tab strip
+/// ts: the Transcription models subpage replaces the parent Voice & Speech h1 and tab strip
 /// (settings-page.test.tsx:695); opening Manage Models hides parent tabs and sibling Voice groups,
 /// focuses h1, restores focus on back, and resets on sidebar re-select (voice-settings.test.tsx:361)
 #[test]
