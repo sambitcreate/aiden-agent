@@ -2,6 +2,7 @@
 //! `mcp-preset-setup.tsx`, `mcp-mac-app-setup.tsx`, `mcp-exposure-controls.tsx`,
 //! `mcp-preset-icons.tsx`).
 
+mod confirm;
 pub mod detail;
 pub mod fields;
 pub mod icons;

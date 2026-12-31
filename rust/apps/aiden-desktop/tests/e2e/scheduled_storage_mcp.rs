@@ -1254,9 +1254,9 @@ fn enter_in_a_field_or_mod_enter_on_a_control_submits_the_scheduled_task_editor(
     app.fill("sched-editor-name", "Enter sweep");
     app.fill("sched-editor-prompt", "First line");
 
-    // Enter in the prompt never submits (Shift+Enter is Rune's line break).
+    // Enter in the prompt never submits: it starts a line, as in any `<textarea>`
+    // (`dialog-enter.ts` leaves multi-line text its plain Enter).
     app.press("Enter");
-    app.press("shift+Enter");
     app.type_text("Second line");
     app.pump();
     let prompt = app.state().scheduled_view_state().editor.as_ref().map(|ed| ed.prompt.text.clone()).unwrap();

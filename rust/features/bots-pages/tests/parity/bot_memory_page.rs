@@ -362,3 +362,16 @@ fn an_unchanged_memory_cannot_be_saved() {
     assert!(!super::states(&h, "button", "Save").iter().any(|state| state == "disabled"));
     assert!(memory_edit_error_message("over_budget", "About you", None).contains("“About you” too long"));
 }
+
+/// `maxLength={BOT_MEMORY_LIMITS.entryChars}` (renderer/main/bots/bot-memory-page.tsx:280).
+#[test]
+fn a_memory_takes_no_more_than_500_characters() {
+    let mut h = mount_with(make_state(make_view(vec![short_entry()], vec![], true)), view);
+    choose(&mut h, "u-short", "edit");
+    h.focus("bot-memory-edit-input");
+    h.type_text(&"a".repeat(600));
+    h.settle();
+    let draft = &h.state().page.edit_dialog.as_ref().expect("the editor").draft;
+    assert_eq!(draft.chars().count(), 500);
+    assert!(all_text(&h).contains("500 / 500"));
+}

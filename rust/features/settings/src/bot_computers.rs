@@ -22,10 +22,11 @@ use aiden_shared::js;
 use aiden_theme::generated::SETTINGS;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::progress;
-use aiden_ui::components::field::{Focus, SelectSize, input_submitting, select_trigger};
+use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, INFO_HINTS, MenuEntry, MenuHandlers,
-    MenuItem, alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    MenuItem, SubmitOnEnter, alert_dialog, dialog_footer, dialog_footer_explained, dialog_submitting,
+    info_hint_content, info_hint_trigger, menu,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, callout};
@@ -987,7 +988,6 @@ struct NameField<H> {
     placeholder: &'static str,
     edit: fn(&mut H) -> &mut TextEdit,
     focus: Focus<H>,
-    submit: fn(&mut H, &mut Tx),
 }
 
 /// A dialog that asks for a computer's name.
@@ -996,7 +996,8 @@ struct NameDialog<'a> {
     title: &'a str,
     description: Option<&'a str>,
     confirm: &'a str,
-    confirm_disabled: bool,
+    /// Why the name can't be saved yet; `None` while it can.
+    blocked: Option<&'a str>,
     cancel: Press,
     accept: Press,
 }
@@ -1006,32 +1007,33 @@ fn name_dialog<H: SettingsHost + 'static>(
     state: &DialogState,
     ask: NameDialog<'_>,
     name: &TextEdit,
-    input: NameField<H>,
+    entry: NameField<H>,
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let NameDialog { key, title, description, confirm, confirm_disabled, cancel, accept } = ask;
+    let NameDialog { key, title, description, confirm, blocked, cancel, accept } = ask;
     let too_long = !name_fits(js::trim(&name.text));
-    let body = col().w_full().child(input_submitting(
-        input.key,
+    let too_long_reason = format!("Use {MAX_NAME_UNITS} characters or fewer.");
+    let blocked = blocked.or(too_long.then_some(too_long_reason.as_str()));
+    let body = col().w_full().child(input(
+        entry.key,
         "Computer name",
         name,
-        input.edit,
-        input.placeholder,
+        entry.edit,
+        entry.placeholder,
         (too_long, state.busy),
-        input.focus,
-        Some(input.submit),
+        entry.focus,
         p,
         t,
     ));
     let opener = state.opener.clone();
-    let footer = dialog_footer(
+    let footer = dialog_footer_explained(
         DialogActions {
             key,
             cancel_label: Some("Cancel"),
             confirm_label: Some(confirm),
             confirm_hidden: false,
-            confirm_disabled: confirm_disabled || too_long,
+            confirm_disabled: blocked.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(move |h: &mut H, tx: &mut Tx| {
                 cancel(h, tx);
@@ -1039,11 +1041,15 @@ fn name_dialog<H: SettingsHost + 'static>(
             }),
             on_confirm: Box::new(move |h: &mut H, tx: &mut Tx| accept(h, tx)),
         },
+        blocked,
         state,
         p,
         t,
     );
-    dialog(
+    let submit = SubmitOnEnter::new(move |h: &mut H, tx: &mut Tx| accept(h, tx));
+    dialog_submitting(
+        (blocked.is_none() && !state.busy).then_some(submit),
+        None,
         DialogFrame {
             key,
             title,
@@ -1143,7 +1149,7 @@ fn dialogs<H: SettingsHost + 'static>(
             title: "New computer",
             description: Some("Creates a fresh Debian Linux computer cloned from the base."),
             confirm: "Create computer",
-            confirm_disabled: false,
+            blocked: None,
             cancel: close_create,
             accept: confirm_create,
         };
@@ -1152,7 +1158,6 @@ fn dialogs<H: SettingsHost + 'static>(
             placeholder: "Optional name (e.g. Research Linux)",
             edit: |h: &mut H| &mut ui_mut(h).create_name,
             focus: Focus { focused: page.create_focused, set: |h: &mut H, focused| ui_mut(h).create_focused = focused },
-            submit: |h: &mut H, tx: &mut Tx| confirm_create(h, tx),
         };
         open.push(name_dialog(host, &state, ask, &page.create_name, input, look));
     }
@@ -1165,7 +1170,7 @@ fn dialogs<H: SettingsHost + 'static>(
             title: &title,
             description: None,
             confirm: "Save name",
-            confirm_disabled: js::trim(&page.rename_name.text).is_empty(),
+            blocked: js::trim(&page.rename_name.text).is_empty().then_some("Enter a name to save."),
             cancel: close_rename,
             accept: confirm_rename,
         };
@@ -1174,7 +1179,6 @@ fn dialogs<H: SettingsHost + 'static>(
             placeholder: "",
             edit: |h: &mut H| &mut ui_mut(h).rename_name,
             focus: Focus { focused: page.rename_focused, set: |h: &mut H, focused| ui_mut(h).rename_focused = focused },
-            submit: |h: &mut H, tx: &mut Tx| confirm_rename(h, tx),
         };
         open.push(name_dialog(host, &state, ask, &page.rename_name, input, look));
     }

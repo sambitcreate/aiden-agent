@@ -10,6 +10,7 @@ pub mod voice_recorder;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use aiden_feature_settings::save_banner::SaveOptions;
 use aiden_feature_transcript::host::{ReadAloudPhase, ReadAloudUiState, TranscriptSnapshot};
 use aiden_feature_voice::tts_settings::{
     TtsSettingsAction, TtsSettingsSnapshotView, TtsSettingsState, clear_generated_audio,
@@ -663,38 +664,69 @@ pub fn sync_voice_ui(app: &mut App) {
     app.tts.refresh_chat_status();
 }
 
+/// The scope of the page's save banner.
+pub const SAVES: &str = "tts";
+const DEDICATED_CREDENTIAL: &str = "dedicatedCredential";
+
+/// Saves one change of the page; a failure stays in its banner.
+fn save(app: &mut App, patch: aiden_json::Value, failure: &str) {
+    let mut state = app.settings_ui.saves.remove(SAVES).unwrap_or_default();
+    state.save_with(patch, failure, SaveOptions::default(), |patch| write(app, patch));
+    app.settings_ui.saves.insert(SAVES.to_owned(), state);
+}
+
+/// The banner's Retry.
+pub fn retry_saves(app: &mut App, scope: &'static str) {
+    let mut state = app.settings_ui.saves.remove(scope).unwrap_or_default();
+    state.retry_with(|patch| write(app, patch));
+    app.settings_ui.saves.insert(scope.to_owned(), state);
+}
+
+/// Writes `patch` on the settings as they are now, and shows what is stored.
+fn write(app: &mut App, patch: &aiden_json::Value) -> Result<(), String> {
+    let saved = match patch.get(DEDICATED_CREDENTIAL).and_then(aiden_json::Value::as_str) {
+        Some("save") => save_typed_key(app),
+        Some(_) => app.tts.clear_dedicated_key(),
+        None => write_settings(app, patch),
+    };
+    sync_voice_ui(app);
+    saved
+}
+
+fn save_typed_key(app: &mut App) -> Result<(), String> {
+    let key = app.voice_ui.tts.dedicated_key.text.trim().to_owned();
+    if key.is_empty() {
+        return Err("Paste a Google API key first.".to_owned());
+    }
+    app.tts.set_dedicated_key(&key)?;
+    app.voice_ui.tts.dedicated_key = TtsSettingsState::default().dedicated_key;
+    app.toast_now(ToastKind::Info, "Dedicated Text to Speech key saved.", None);
+    Ok(())
+}
+
+fn write_settings(app: &App, patch: &aiden_json::Value) -> Result<(), String> {
+    let Some(revision) = app.voice_ui.tts.snapshot.as_ref().map(|s| s.settings_revision.clone()) else {
+        return Ok(());
+    };
+    app.tts.service.update_settings(&app.tts.owner, &revision, &serde_json::Value::from(patch)).map(drop)
+}
+
 /// Handle a Settings → Voice & Speech → Text to Speech action.
 pub fn handle_settings_action(app: &mut App, action: TtsSettingsAction) {
     let info = |app: &mut App, message: &str| app.toast_now(ToastKind::Info, message, None);
     match action {
         TtsSettingsAction::Retry => refresh_settings(app),
         TtsSettingsAction::Patch(patch) => {
-            let Some(revision) = app.voice_ui.tts.snapshot.as_ref().map(|s| s.settings_revision.clone()) else {
-                return;
-            };
-            let saved = serde_json::to_value(&patch)
-                .map_err(|e| e.to_string())
-                .and_then(|patch| app.tts.service.update_settings(&app.tts.owner, &revision, &patch));
-            if let Err(error) = saved {
-                info(app, &error);
+            if let Ok(patch) = serde_json::to_value(&patch) {
+                save(app, aiden_json::Value::from(patch), "Could not save Text to Speech settings.");
             }
-            refresh_settings(app);
         }
-        TtsSettingsAction::SaveDedicatedKey(key) => {
-            match app.tts.set_dedicated_key(key.trim()) {
-                Ok(()) => {
-                    app.voice_ui.tts.dedicated_key = TtsSettingsState::default().dedicated_key;
-                    info(app, "Dedicated Text to Speech key saved.");
-                }
-                Err(error) => info(app, &error),
-            }
-            sync_voice_ui(app);
+        // The key itself stays in its field: the queue names only what is saved.
+        TtsSettingsAction::SaveDedicatedKey(_) => {
+            save(app, aiden_json::json!({ DEDICATED_CREDENTIAL: "save" }), "Could not save that API key.");
         }
         TtsSettingsAction::ClearDedicatedKey => {
-            if app.tts.clear_dedicated_key().is_err() {
-                info(app, "Could not remove the dedicated key.");
-            }
-            sync_voice_ui(app);
+            save(app, aiden_json::json!({ DEDICATED_CREDENTIAL: "clear" }), "Could not remove the dedicated key.");
         }
         TtsSettingsAction::Preview => {
             drop(app.tts.preview.preview());

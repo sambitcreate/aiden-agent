@@ -39,24 +39,39 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Value, ParseError> {
 
 /// [`parse`] with an explicit nesting limit.
 pub fn parse_with_max_depth(text: &str, max_depth: usize) -> Result<Value, ParseError> {
-    let mut parser = Parser { bytes: text.as_bytes(), text, pos: 0, max_depth };
-    parser.skip_ws();
-    let value = parser.value(0)?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(parser.error("Unexpected non-whitespace character after JSON"));
-    }
-    Ok(value)
+    Parser { bytes: text.as_bytes(), text, pos: 0, max_depth, object_read: None }.document()
 }
+
+/// [`parse_bytes`] for a large document of which little is kept: `object_read` gets each object once it is
+/// read, with its depth (1 is the outermost one), and may take entries out of it.
+pub fn parse_bytes_keeping(bytes: &[u8], object_read: &mut dyn FnMut(usize, &mut Object)) -> Result<Value, ParseError> {
+    let text = String::from_utf8_lossy(bytes);
+    let max_depth = DEFAULT_MAX_DEPTH;
+    Parser { bytes: text.as_bytes(), text: &text, pos: 0, max_depth, object_read: Some(object_read) }.document()
+}
+
+/// What [`parse_bytes_keeping`] tells its caller: an object's depth, and the object.
+type ObjectRead<'a> = dyn FnMut(usize, &mut Object) + 'a;
 
 struct Parser<'a> {
     bytes: &'a [u8],
     text: &'a str,
     pos: usize,
     max_depth: usize,
+    object_read: Option<&'a mut ObjectRead<'a>>,
 }
 
 impl Parser<'_> {
+    fn document(mut self) -> Result<Value, ParseError> {
+        self.skip_ws();
+        let value = self.value(0)?;
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return Err(self.error("Unexpected non-whitespace character after JSON"));
+        }
+        Ok(value)
+    }
+
     fn error(&self, message: &str) -> ParseError {
         let message = if self.pos >= self.bytes.len() { "Unexpected end of JSON input" } else { message };
         ParseError { message: message.to_owned(), position: self.pos }
@@ -130,6 +145,9 @@ impl Parser<'_> {
                 Some(b',') => self.pos += 1,
                 Some(b'}') => {
                     self.pos += 1;
+                    if let Some(object_read) = &mut self.object_read {
+                        object_read(depth, &mut object);
+                    }
                     return Ok(Value::Object(object));
                 }
                 _ => return Err(self.error("Expected ',' or '}' after property value")),
@@ -311,6 +329,19 @@ mod tests {
         let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["a", "b"]);
         assert_eq!(v.get("a"), Some(&Value::Number(3.0)));
+    }
+
+    #[test]
+    fn entries_can_be_left_out_as_soon_as_their_object_is_read() {
+        let text = br#"{"a":{"x":1,"y":[{"x":2}]},"x":3}"#;
+        let mut read = Vec::new();
+        let kept = parse_bytes_keeping(text, &mut |depth, object| {
+            read.push((depth, object.len()));
+            object.retain(|name, _| name != "x" || depth == 4);
+        });
+        assert_eq!(kept.unwrap(), parse(r#"{"a":{"y":[{"x":2}]}}"#).unwrap());
+        assert_eq!(read, [(4, 1), (2, 2), (1, 2)], "the innermost object comes first");
+        assert!(parse_bytes_keeping(b"{\"a\":1", &mut |_, _| {}).is_err());
     }
 
     #[test]

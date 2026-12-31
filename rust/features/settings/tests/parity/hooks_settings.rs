@@ -167,7 +167,7 @@ fn each_row_shows_its_command_and_status_grouped_by_where_it_applies() {
     let approve_btns = h
         .all_by_role("button")
         .into_iter()
-        .filter(|n| matches!(n.name(), Some("Approve") | Some("Re-approve")))
+        .filter(|n| n.name().is_some_and(|name| name.starts_with("Approve ") || name.starts_with("Re-approve ")))
         .count();
     assert_eq!(approve_btns, 2);
 }
@@ -190,7 +190,7 @@ fn a_refused_commands_direction_and_control_characters_show_as_escapes_not_reord
 #[test]
 fn approving_a_repo_hook_confirms_the_command_then_sends_the_digest_that_was_shown() {
     let mut h = mount(Some(overview(sample_hooks())));
-    let approve_key = h.by_role("button", "Approve").expect("Approve btn").key().to_owned();
+    let approve_key = h.by_role("button", "Approve Lint on edit").expect("Approve btn").key().to_owned();
     h.click(&approve_key);
     let dlg_key = h.by_role("alertdialog", "Approve Lint on edit?").expect("alertdialog").key().to_owned();
     assert!(subtree_text(&h, &dlg_key).contains("npm run lint --silent"));
@@ -237,7 +237,7 @@ fn the_approval_confirmation_shows_how_the_hook_runs_and_what_its_approval_cant_
 
     let mut h = mount(Some(overview(vec![bg, guard])));
 
-    let approve_key = h.by_role("button", "Approve").expect("Approve").key().to_owned();
+    let approve_key = h.by_role("button", "Approve Notify").expect("Approve").key().to_owned();
     h.click(&approve_key);
     let dlg_text = subtree_text(&h, "hooks-approve-dialog");
     assert!(dlg_text.contains("300 seconds"));
@@ -251,7 +251,7 @@ fn the_approval_confirmation_shows_how_the_hook_runs_and_what_its_approval_cant_
     h.click("hooks-approve-dialog-cancel");
     assert!(h.by_key("hooks-approve-dialog").is_none());
 
-    let reapprove_key = h.by_role("button", "Re-approve").expect("Re-approve").key().to_owned();
+    let reapprove_key = h.by_role("button", "Re-approve Strict guard").expect("Re-approve").key().to_owned();
     h.click(&reapprove_key);
     let dlg_text = subtree_text(&h, "hooks-approve-dialog");
     assert!(dlg_text.contains("30 seconds"));
@@ -486,8 +486,10 @@ fn an_agent_proposal_shows_exactly_what_will_run_and_its_edit_as_a_before_and_af
     assert!(edited_txt.contains("+ After: ~/.aiden/hooks/guard.sh --git"));
     assert!(!edited_txt.contains("Event"), "unchanged fields are left out");
 
-    h.click("hook-prop-approve-hp_aaaaaaaaaaaa");
-    h.click("hook-prop-reject-hp_bbbbbbbbbbbb");
+    let approve = h.by_role("button", "Approve Format on edit").expect("Approve").key().to_owned();
+    h.click(&approve);
+    let reject = h.by_role("button", "Reject Guard shell").expect("Reject").key().to_owned();
+    h.click(&reject);
     assert_eq!(
         h.state().hooks_calls,
         vec!["approve-proposal hp_aaaaaaaaaaaa".to_owned(), "reject-proposal hp_bbbbbbbbbbbb".to_owned(),]
@@ -508,8 +510,12 @@ fn add_hook_saves_a_global_pre_tool_use_hook_with_its_tools_timeout_and_block_if
         s.ui.hooks.add_form.timeout_edit = TextEdit::new("500");
     });
     assert!(is_disabled(&h, "hooks-add-dialog-confirm"), "timeout > 120 refused");
+    assert!(super::invalid(&h, "hooks-add-timeout"));
+    assert_eq!(super::described(&h, "hooks-add-timeout"), "Enter a whole number from 1 to 120. Seconds, up to 120.");
+    assert_eq!(super::alerts(&h), ["Enter a whole number from 1 to 120."]);
 
     h.update(|s, _| s.ui.hooks.add_form.timeout_edit = TextEdit::new("15"));
+    assert!(!super::invalid(&h, "hooks-add-timeout"));
     h.click("hooks-add-fail-closed");
     h.click("hooks-add-dialog-confirm");
 
@@ -521,6 +527,36 @@ fn add_hook_saves_a_global_pre_tool_use_hook_with_its_tools_timeout_and_block_if
     assert_eq!(saved.matcher.as_deref(), Some("Bash"));
     assert_eq!(saved.timeout, Some(15));
     assert_eq!(saved.fail_closed, Some(true));
+}
+
+/// ts: Add hook shows inline timeout validation, links confirmDisabledReason via aria-describedby, and submits on Enter
+#[test]
+fn add_hook_says_what_is_missing_beside_the_field_and_saves_on_enter() {
+    let mut h = mount(Some(overview(Vec::new())));
+    h.click("hooks-add-open");
+    let confirm = |h: &Harness<FakeSettingsHost>| {
+        (is_disabled(h, "hooks-add-dialog-confirm"), super::described(h, "hooks-add-dialog-confirm"))
+    };
+    assert_eq!(confirm(&h), (true, "Enter a command to add this hook.".to_owned()));
+
+    h.click("hooks-add-command");
+    h.type_text("~/.aiden/hooks/guard.sh");
+    // Enter in the command starts a line; it never saves.
+    h.press("Enter");
+    assert_eq!(h.state().ui.hooks.add_form.command_edit.text, "~/.aiden/hooks/guard.sh\n");
+    h.click("hooks-add-timeout");
+    h.type_text("999");
+    h.press("Enter");
+    assert!(h.state().hooks_saved.is_empty(), "Enter waits for the timeout to be right");
+    assert_eq!(super::alerts(&h), ["Enter a whole number from 1 to 120."]);
+    assert_eq!(confirm(&h), (true, "Fix the timeout value to add this hook.".to_owned()));
+
+    h.press("Cmd+a");
+    h.type_text("30");
+    assert_eq!(confirm(&h), (false, String::new()));
+    h.press("Enter");
+    assert_eq!(h.state().hooks_saved.len(), 1);
+    assert!(h.by_key("hooks-add-dialog").is_none());
 }
 
 /// ts: a refused save stays open with main's reason
@@ -749,19 +785,34 @@ fn a_hook_service_that_is_still_starting_says_so_and_keeps_pause_off() {
     assert!(is_disabled(&h, "hooks-pause-all"));
 }
 
-/// rust-only: a refused switch or pause is a toast that names the hook, and the switch stays as it was
+/// rust-only: a refused switch or pause is said in the banner over the page with its reason, the switch stays as it
+/// was, and Retry does both again
 #[test]
-fn a_refused_switch_or_pause_is_a_toast_that_names_the_hook() {
+fn a_refused_switch_or_pause_stays_in_the_banner_until_retry_saves_it() {
     let mut h = mount(Some(overview(sample_hooks())));
     h.update(|s, _| {
         s.hooks_enabled_error = Some("Hook not found.".to_owned());
         s.hooks_pause_error = Some("disk full".to_owned());
     });
     h.click("hook-switch-hk_guard");
+    h.settle();
     h.click("hooks-pause-all");
-    assert_eq!(h.state().errors(), ["Couldn’t turn off Guard shell.", "Couldn’t change Pause all hooks."]);
+    h.settle();
+    assert!(h.state().errors().is_empty(), "no toast");
+    let said = "Couldn’t turn off Guard shell. Hook not found. Couldn’t change Pause all hooks. disk full";
+    assert!(all_text(&h).contains(said), "{}", all_text(&h));
     assert!(is_checked(&h, "hook-switch-hk_guard"));
     assert!(!is_checked(&h, "hooks-pause-all"));
+
+    h.update(|s, _| {
+        s.hooks_enabled_error = None;
+        s.hooks_pause_error = None;
+    });
+    h.click("settings-save-banner-hooks-retry");
+    h.settle();
+    assert!(!all_text(&h).contains("Couldn’t"));
+    assert!(!is_checked(&h, "hook-switch-hk_guard"));
+    assert!(is_checked(&h, "hooks-pause-all"));
 }
 
 /// rust-only: what a workspace's hooks file gets wrong shows above its hooks
@@ -833,7 +884,7 @@ fn a_delete_proposal_says_what_stops_and_when_it_expires() {
     assert!(txt.contains("Expires Nov 1, 2026, 3:05 AM"));
 
     h.update(|s, _| s.hooks_decision_error = Some(String::new()));
-    let approve = h.by_role("button", "Approve delete").expect("Approve delete").key().to_owned();
+    let approve = h.by_role("button", "Approve delete for Guard shell").expect("Approve delete").key().to_owned();
     h.click(&approve);
     assert_eq!(h.state().hooks_calls, ["approve-proposal hp_dddddddddddd"]);
     assert_eq!(h.state().errors(), ["Couldn’t approve this hook."]);
@@ -990,7 +1041,7 @@ fn last_runs_lists_the_ten_latest_newest_first() {
 #[test]
 fn a_hook_that_changes_behind_its_approval_question_is_approved_as_it_was_shown() {
     let mut h = mount(Some(overview(sample_hooks())));
-    let approve = h.by_role("button", "Approve").expect("Approve").key().to_owned();
+    let approve = h.by_role("button", "Approve Lint on edit").expect("Approve").key().to_owned();
     h.click(&approve);
     h.update(|s, _| {
         let hook = &mut s.hooks_overview.as_mut().expect("overview").hooks[1];

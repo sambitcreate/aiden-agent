@@ -10,10 +10,10 @@ use aiden_hooks::{
 };
 use aiden_theme::generated::RADII;
 use aiden_ui::components::controls;
-use aiden_ui::components::field::{Density, Focus, SelectSize, input, select_trigger, textarea};
+use aiden_ui::components::field::{Density, Focus, SelectSize, field_error_key, input, select_trigger, textarea};
 use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, dialog,
-    dialog_footer, menu,
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, SubmitOnEnter,
+    dialog_footer_explained, dialog_submitting, menu,
 };
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, row, text};
@@ -24,6 +24,7 @@ use crate::{Look, SettingsHost};
 pub const ADD_DIALOG_KEY: &str = "hooks-add-dialog";
 const WHERE_KEY: &str = "hooks-add-where";
 const WHEN_KEY: &str = "hooks-add-when";
+const COMMAND_KEY: &str = "hooks-add-command";
 /// The sheet sets its paired fields side by side from this body width (`@[480px]`).
 const TWO_COLUMNS_FROM: f32 = 480.0;
 
@@ -200,8 +201,20 @@ fn save(host: &mut dyn SettingsHost) {
     }
 }
 
-/// `FormRow`: a label, its control and a hint.
-fn form_row(label: &str, control: El, hint: Option<&str>, look: &Look) -> El {
+/// `FormRow`: a label, its control and a hint. The text field `control_key` is read with the hint.
+fn form_row(label: &str, control: El, control_key: &str, hint: Option<&str>, look: &Look) -> El {
+    form_row_checked(label, control, control_key, None, hint, look)
+}
+
+/// [`form_row`] with what is wrong with the value, which is read out and before the hint.
+fn form_row_checked(
+    label: &str,
+    control: El,
+    control_key: &str,
+    error: Option<&str>,
+    hint: Option<&str>,
+    look: &Look,
+) -> El {
     let (p, t) = (&look.p, &look.t);
     let mut field = col()
         .key(format!("hooks-add-row-{}", label.to_lowercase()))
@@ -211,8 +224,11 @@ fn form_row(label: &str, control: El, hint: Option<&str>, look: &Look) -> El {
         .gap(6.0)
         .child(text(label.to_owned()).font(t.small).color(p.text))
         .child(control);
-    if let Some(hint) = hint {
-        field = field.child(text(hint.to_owned()).font(t.small).color(p.text2).wrap());
+    if error.is_some() || hint.is_some() {
+        let error =
+            error.map(|error| text(error.to_owned()).role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap());
+        let hint = hint.map(|hint| text(hint.to_owned()).font(t.small).color(p.text2).wrap());
+        field = field.child(col().key(field_error_key(control_key)).gap(6.0).children(error).children(hint));
     }
     field
 }
@@ -341,8 +357,8 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
     );
     let mut body = col().w_full().gap(16.0).child(pair(
         "hooks-add-place",
-        form_row("Where", place_select, None, look),
-        form_row("When", event_select, Some(hook_event_description(state.event)), look),
+        form_row("Where", place_select, WHERE_KEY, None, look),
+        form_row("When", event_select, WHEN_KEY, Some(hook_event_description(state.event)), look),
         wide,
     ));
 
@@ -361,12 +377,13 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
         body = body.child(form_row(
             "Tools",
             field.w_full(),
+            "hooks-add-tools",
             Some("A tool name such as Bash, a list such as Edit|Write, or a pattern. Leave blank for every tool."),
             look,
         ));
     }
     let command = textarea(
-        "hooks-add-command",
+        COMMAND_KEY,
         "Command",
         &state.command_edit,
         command_access::<H>,
@@ -380,7 +397,8 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
     body = body.child(form_row(
         "Command",
         command.w_full(),
-        Some("Runs with your shell in the workspace folder, or your home folder for chats outside one. It reads the event as JSON on stdin."),
+        COMMAND_KEY,
+        Some("Required. Runs with your shell in the workspace folder, or your home folder for chats outside one. It reads the event as JSON on stdin."),
         look,
     ));
     let name = input(
@@ -394,21 +412,30 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
         p,
         t,
     );
+    let timeout_invalid = parse_hook_timeout_field(&state.timeout_edit.text).is_err();
+    let timeout_error = format!("Enter a whole number from 1 to {HOOK_MAX_TIMEOUT_SECONDS}.");
     let timeout = input(
         "hooks-add-timeout",
         "Timeout",
         &state.timeout_edit,
         |s: &mut H| &mut form(s).timeout_edit,
         &HOOK_DEFAULT_TIMEOUT_SECONDS.to_string(),
-        (parse_hook_timeout_field(&state.timeout_edit.text).is_err(), false),
+        (timeout_invalid, false),
         focus!(state, "timeout"),
         p,
         t,
     );
     body = body.child(pair(
         "hooks-add-naming",
-        form_row("Name", name.w_full(), Some("Optional. Shown in chats when it runs."), look),
-        form_row("Timeout", timeout.w_full(), Some(&format!("Seconds, up to {HOOK_MAX_TIMEOUT_SECONDS}.")), look),
+        form_row("Name", name.w_full(), "hooks-add-name", Some("Optional. Shown in chats when it runs."), look),
+        form_row_checked(
+            "Timeout",
+            timeout.w_full(),
+            "hooks-add-timeout",
+            timeout_invalid.then_some(&timeout_error),
+            Some(&format!("Seconds, up to {HOOK_MAX_TIMEOUT_SECONDS}.")),
+            look,
+        ),
         wide,
     ));
 
@@ -452,22 +479,33 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
         body = body.child(note("hooks-add-error", None, &[error], Some(Tone::Red), look).role("alert"));
     }
 
-    let footer = dialog_footer(
+    let blocked = if timeout_invalid {
+        Some("Fix the timeout value to add this hook.")
+    } else if !state.ready() {
+        Some("Enter a command to add this hook.")
+    } else {
+        None
+    };
+    let footer = dialog_footer_explained(
         DialogActions {
             key: ADD_DIALOG_KEY,
             cancel_label: None,
             confirm_label: Some("Add hook"),
             confirm_hidden: false,
-            confirm_disabled: !state.ready(),
+            confirm_disabled: blocked.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(|s: &mut H, _: &mut Tx| form(s).dialog.open = false),
             on_confirm: Box::new(|s: &mut H, _: &mut Tx| save(s)),
         },
+        blocked,
         &state.dialog,
         p,
         t,
     );
-    Some(dialog(
+    let submit = SubmitOnEnter::except(|s: &mut H, _: &mut Tx| save(s), |key| key == COMMAND_KEY);
+    Some(dialog_submitting(
+        blocked.is_none().then_some(submit),
+        None,
         DialogFrame {
             key: ADD_DIALOG_KEY,
             title: "Add hook",

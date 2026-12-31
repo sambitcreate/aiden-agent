@@ -61,7 +61,9 @@ fn adds_validates_persists_and_removes_an_ssh_host_without_contacting_it() {
     app.wait_until("the Edit menuitem", |a| a.role("menuitem", "Edit…").is_some());
     app.click_role("menuitem", "Edit…");
     app.wait_until("the Edit SSH host dialog", |a| a.role("dialog", "Edit SSH host").is_some());
-    click_in_view(&mut app, "ssh-editor-confirm");
+    // Enter in a field saves, as the button does (`submitOnEnter`, simulator-ssh-hosts.tsx:409).
+    click_in_view(&mut app, "ssh-editor-port");
+    app.h.press("Enter");
     app.wait_until("the edit to save", |a| a.role("dialog", "Edit SSH host").is_none());
     assert_eq!(read_ssh_hosts(&app.h.state().devices.ssh_store_dir).hosts, persisted);
 

@@ -27,7 +27,7 @@ pub struct BackgroundJobToolOptions {
     pub workspace_root: std::path::PathBuf,
     /// The chat's registry.
     pub jobs: Arc<BackgroundJobs>,
-    /// Commands run with this environment.
+    /// Commands run with this environment and the non-interactive defaults.
     pub env: Vec<(String, String)>,
     /// Throws when the chat's folder access changed since the turn began.
     pub revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
@@ -169,7 +169,7 @@ fn run(options: &BackgroundJobToolOptions, input: &Value) -> Result<ToolResult, 
                     cwd: &options.workspace_root,
                     command,
                     description: argument(input, "description").and_then(Value::as_str),
-                    env: options.env.clone(),
+                    env: aiden_tools::bounded_shell::non_interactive_env(&options.env),
                     stop_when_chat_settles: argument(input, "stop_when_chat_settles").and_then(Value::as_bool)
                         == Some(true),
                 })

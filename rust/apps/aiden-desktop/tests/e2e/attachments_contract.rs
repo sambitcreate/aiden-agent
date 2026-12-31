@@ -1,5 +1,7 @@
 //! port-of: main/handlers/attachments.contract.test.ts
 
+pub(crate) mod by_path;
+
 use std::path::{Path, PathBuf};
 
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
@@ -30,6 +32,11 @@ fn icon() -> Vec<u8> {
 
 fn attached(app: &AppHarness) -> Vec<String> {
     app.state().composer.attachments.iter().map(|a| a.name.to_string()).collect()
+}
+
+/// Waits for the thread that reads a pasted, picked or dropped file.
+fn files_read(app: &mut AppHarness) {
+    app.wait_until("the files to be read", |a| !a.state().composer.attach_op.is_busy());
 }
 
 /// ts: attachment IPC combines native selection and bounded reading in main
@@ -64,7 +71,9 @@ fn every_attachment_ingestion_channel_uses_process_owned_owner_bound_admission()
     assert!(app.has_text(BUSY));
     let dropped = files.clone();
     app.h.update(move |s, _| s.attach_paths(&dropped));
+    files_read(&mut app);
     app.h.update(|s, _| s.paste_image(&icon()));
+    files_read(&mut app);
     assert!(attached(&app).is_empty());
 
     // Released, each channel reads again, and gives its own room back.

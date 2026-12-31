@@ -13,10 +13,13 @@
 //! port-of: renderer/lib/use-settings-save.test.tsx
 
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 
 use aiden_json::Value;
-use aiden_settings_core::{DEFAULT_SAVE_ERROR_TITLE, PARTIAL_APPLY_TITLE, settings_effects_failure_detail};
-use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
+use aiden_settings_core::{
+    DEFAULT_SAVE_ERROR_TITLE, PARTIAL_APPLY_TITLE, save_failure_message, settings_effects_failure_detail,
+};
+use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
 use rune::{El, Tx};
 
 use crate::Look;
@@ -44,10 +47,31 @@ impl SaveOptions {
     }
 }
 
+type WriteFn = dyn Fn(&mut dyn SettingsHost) -> Result<(), String>;
+
+/// A write that is more than a `settings:set` patch (`QueuedSaveTask`, `useSettingsSaveQueue`). It
+/// reads the latest settings when it runs, and Retry runs it again.
+#[derive(Clone)]
+pub struct SaveWrite(Rc<WriteFn>);
+
+impl std::fmt::Debug for SaveWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SaveWrite")
+    }
+}
+
+impl PartialEq for SaveWrite {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One queued write waiting to run in FIFO order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedSave {
+    /// What to save. A save with its own `write` names its keys here and nothing else.
     pub patch: Value,
+    pub write: Option<SaveWrite>,
     pub failure: String,
     pub options: SaveOptions,
     pub sequence: u64,
@@ -57,6 +81,7 @@ pub struct QueuedSave {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailedSave {
     pub patch: Value,
+    pub write: Option<SaveWrite>,
     pub failure: String,
     pub message: String,
     pub title: Option<String>,
@@ -95,11 +120,6 @@ fn keys_of_patch(patch: &Value) -> Vec<String> {
 
 fn failure_signature(keys: &[String]) -> String {
     keys.join("\0")
-}
-
-fn format_error_message(raw_error: &str, failure: &str) -> String {
-    let detail = raw_error.trim();
-    if detail.is_empty() || detail == failure { failure.to_owned() } else { format!("{failure} {detail}") }
 }
 
 impl SettingsSaveState {
@@ -162,12 +182,22 @@ impl SettingsSaveState {
 
     /// Enqueues a write into the FIFO queue without executing it yet.
     pub fn enqueue(&mut self, patch: Value, failure: impl Into<String>, options: SaveOptions) -> u64 {
+        self.enqueue_write(patch, None, failure, options)
+    }
+
+    fn enqueue_write(
+        &mut self,
+        patch: Value,
+        write: Option<SaveWrite>,
+        failure: impl Into<String>,
+        options: SaveOptions,
+    ) -> u64 {
         self.sequence += 1;
         let sequence = self.sequence;
         for key in keys_of_patch(&patch) {
             self.key_latest_sequence.insert(key, sequence);
         }
-        self.pending.push_back(QueuedSave { patch, failure: failure.into(), options, sequence });
+        self.pending.push_back(QueuedSave { patch, write, failure: failure.into(), options, sequence });
         self.saving = true;
         sequence
     }
@@ -177,6 +207,10 @@ impl SettingsSaveState {
     where
         F: FnMut(&Value) -> Result<(), String>,
     {
+        self.drain_writes(|item| runner(&item.patch))
+    }
+
+    fn drain_writes(&mut self, mut runner: impl FnMut(&QueuedSave) -> Result<(), String>) -> bool {
         let mut all_ok = true;
         while let Some(item) = self.pending.pop_front() {
             if !self.execute_item(item, &mut runner) {
@@ -199,8 +233,7 @@ impl SettingsSaveState {
     where
         F: FnMut(&Value) -> Result<(), String>,
     {
-        let seq = self.enqueue(patch, failure, options);
-        let _ = seq;
+        self.enqueue(patch, failure, options);
         self.drain(&mut runner)
     }
 
@@ -220,6 +253,7 @@ impl SettingsSaveState {
         let signature = failure_signature(&keys);
         self.record_failure(FailedSave {
             patch,
+            write: None,
             failure,
             message,
             title: Some(PARTIAL_APPLY_TITLE.to_owned()),
@@ -233,11 +267,11 @@ impl SettingsSaveState {
 
     fn execute_item<F>(&mut self, item: QueuedSave, runner: &mut F) -> bool
     where
-        F: FnMut(&Value) -> Result<(), String>,
+        F: FnMut(&QueuedSave) -> Result<(), String>,
     {
         let keys = keys_of_patch(&item.patch);
         let signature = failure_signature(&keys);
-        match runner(&item.patch) {
+        match runner(&item) {
             Ok(()) => {
                 self.clear_failures_covered_by(&keys);
                 true
@@ -250,6 +284,7 @@ impl SettingsSaveState {
                     );
                     self.record_failure(FailedSave {
                         patch: item.patch,
+                        write: item.write,
                         failure: item.failure,
                         message,
                         title: Some(PARTIAL_APPLY_TITLE.to_owned()),
@@ -261,9 +296,10 @@ impl SettingsSaveState {
                     });
                     return false;
                 }
-                let message = format_error_message(&raw_error, &item.failure);
+                let message = save_failure_message(&raw_error, &item.failure);
                 self.record_failure(FailedSave {
                     patch: item.patch,
+                    write: item.write,
                     failure: item.failure,
                     message,
                     title: None,
@@ -289,6 +325,10 @@ impl SettingsSaveState {
     where
         F: FnMut(&Value) -> Result<(), String>,
     {
+        self.retry_writes(|item| runner(&item.patch))
+    }
+
+    fn retry_writes(&mut self, mut runner: impl FnMut(&QueuedSave) -> Result<(), String>) -> bool {
         let retryable = self.retryable();
         if retryable.is_empty() {
             return false;
@@ -301,7 +341,13 @@ impl SettingsSaveState {
                 self.key_latest_sequence.insert(key.clone(), sequence);
             }
             let ok = self.execute_item(
-                QueuedSave { patch: entry.patch, failure: entry.failure, options: entry.options, sequence },
+                QueuedSave {
+                    patch: entry.patch,
+                    write: entry.write,
+                    failure: entry.failure,
+                    options: entry.options,
+                    sequence,
+                },
                 &mut runner,
             );
             if !ok {
@@ -351,12 +397,36 @@ pub fn save_patch(host: &mut dyn SettingsHost, scope: &str, patch: Value, failur
     ok
 }
 
-/// Replays all still-current failed saves in `ui.saves[scope]` through `host.save_settings`.
+fn run_write(host: &mut dyn SettingsHost, item: &QueuedSave) -> Result<(), String> {
+    match &item.write {
+        Some(write) => (write.0)(host),
+        None => host.save_settings(&item.patch),
+    }
+}
+
+/// Runs a write of `scope` that is more than a settings patch (`queue.enqueue`). `keys` name what
+/// it changes: a later write of the same keys takes its place. Returns whether it was saved.
+pub fn save_task(
+    host: &mut dyn SettingsHost,
+    scope: &str,
+    keys: &[&str],
+    failure: &str,
+    write: impl Fn(&mut dyn SettingsHost) -> Result<(), String> + 'static,
+) -> bool {
+    let mut state = host.settings_ui().save_state(scope).cloned().unwrap_or_default();
+    let patch = Value::Object(keys.iter().map(|key| (*key, Value::Null)).collect());
+    state.enqueue_write(patch, Some(SaveWrite(Rc::new(write))), failure, SaveOptions::default());
+    let ok = state.drain_writes(|item| run_write(host, item));
+    host.settings_ui_mut().saves.insert(scope.to_owned(), state);
+    ok
+}
+
+/// Replays all still-current failed saves in `ui.saves[scope]`.
 pub fn retry_scope(host: &mut dyn SettingsHost, scope: &str) -> bool {
     let Some(mut state) = host.settings_ui().save_state(scope).cloned() else {
         return false;
     };
-    let ok = state.retry_with(|p| host.save_settings(p));
+    let ok = state.retry_writes(|item| run_write(host, item));
     host.settings_ui_mut().saves.insert(scope.to_owned(), state);
     ok
 }
@@ -370,7 +440,18 @@ pub fn dismiss_scope(host: &mut dyn SettingsHost, scope: &str) {
 
 /// `<SettingsSaveBanner save={...} />` for `scope`, or nothing while its saves are clean.
 pub fn save_banner<H: SettingsHost + 'static>(host: &H, scope: &'static str, mb: f32, look: &Look) -> Option<El> {
-    save_banner_over(host, scope, vec![scope], mb, retry_scope_of::<H>, look)
+    save_banner_labelled(host, scope, mb, DISMISS_LABEL, look)
+}
+
+/// [`save_banner`] whose Dismiss button has its own name (`dismissLabel`).
+pub fn save_banner_labelled<H: SettingsHost + 'static>(
+    host: &H,
+    scope: &'static str,
+    mb: f32,
+    dismiss_label: &str,
+    look: &Look,
+) -> Option<El> {
+    banner_over(host, scope, vec![scope], (mb, dismiss_label), retry_scope_of::<H>, look)
 }
 
 /// How a banner replays one scope.
@@ -390,6 +471,17 @@ pub fn save_banner_over<H: SettingsHost + 'static>(
     retry: RetryScope<H>,
     look: &Look,
 ) -> Option<El> {
+    banner_over(host, key, scopes, (mb, DISMISS_LABEL), retry, look)
+}
+
+fn banner_over<H: SettingsHost + 'static>(
+    host: &H,
+    key: &str,
+    scopes: Vec<&'static str>,
+    (mb, dismiss_label): (f32, &str),
+    retry: RetryScope<H>,
+    look: &Look,
+) -> Option<El> {
     let states: Vec<&SettingsSaveState> =
         scopes.iter().filter_map(|scope| host.settings_ui().save_state(scope)).collect();
     let combined = combine_save_states(&states)?;
@@ -402,6 +494,7 @@ pub fn save_banner_over<H: SettingsHost + 'static>(
             can_retry: combined.can_retry,
             retrying: combined.saving,
             mb,
+            dismiss_label,
         },
         move |h: &mut H, _tx: &mut Tx| {
             for scope in scopes.iter().copied() {

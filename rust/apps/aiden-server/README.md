@@ -88,7 +88,8 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It
   looks again at the next chat, Bot turn or scheduled run, so no restart is needed.
-- `mcp login <id>` signs in one server entry. The sign-in counts only for that entry's address,
+- `mcp login <id>` signs in one server entry, as the desktop app does: with the scope and the resource
+  that the server names, and the scopes it had before. The sign-in counts only for that entry's address,
   authorization server and client id; after another of them changes, sign in again. Turns, Bots and
   scheduled runs use it and renew it. They read the entry and the sign-in again before each call, so one
   that `aiden mcp` removes, switches off, changes or signs out takes no more calls, also in a turn that
@@ -115,9 +116,11 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 
 - With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
 - The version in the `--json` session header is that of the Rust journal, 4.
-- An `apiKey` or a header in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
-  (`!command`). `headers`, `authHeader` and `compat` count for a provider and for a model; of
-  `modelOverrides`, only `headers` and `compat` do.
+- `models.json` may have comments and trailing commas. A model without limits gets 128,000 tokens of context
+  and 16,384 of output. An `apiKey` or a header can name a variable (`$NAME` or `${NAME}`), but not a command:
+  `!command` as a key is refused, never sent. `modelOverrides` count in full.
+- `SYSTEM.md` in the agent folder takes the place of the short system prompt and `APPEND_SYSTEM.md` is added to
+  it, for chats, tasks and Bots. A `~` at the start of `AIDEN_CODING_AGENT_DIR` is the home folder.
 - `compaction_end` carries the summary, the token counts and what the summary cost, but no
   `firstKeptEntryId`.
 

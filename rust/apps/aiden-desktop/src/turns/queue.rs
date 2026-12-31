@@ -32,6 +32,10 @@ use aiden_slash::core::SelectedSkillInvocation;
 
 use crate::app::App;
 
+/// Why a waiting message with pictures stays when the chat's model can't see
+/// (`renderer/main/chat-pane.tsx:3572`).
+const QUEUED_IMAGES_NEED_VISION: &str = "Switch to a vision-capable model before resuming these queued images.";
+
 /// The desktop's queues and their host-side state.
 #[derive(Default)]
 pub struct QueueState {
@@ -589,6 +593,13 @@ pub fn tick(app: &mut App) -> bool {
             && !app.open_chat_busy()
             && let Some(row) = app.queue.queue(&chat_id).claim()
         {
+            // The turn never sees the message: what is set for the next turn below must not be left over.
+            if crate::browser_grab::text_only_model(app) && aiden_feature_composer::grab::shows_image(&row.attachments)
+            {
+                app.turns.turn_errors.insert(chat_id.clone(), QUEUED_IMAGES_NEED_VISION.to_owned());
+                settle(app, &chat_id, &row.id, SettleOutcome::Failed);
+                return true;
+            }
             // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
             app.turns.next_grabbed_elements = row.grabbed_elements.clone().unwrap_or_default();
             app.turns.next_input_source = row.options.as_ref().and_then(|o| o.input_source.clone());
@@ -793,10 +804,13 @@ pub fn track_composer(app: &mut App, chat_id: &str) {
         .register(aiden_composer_core::attach::ImageReceiver { chat_id: chat_id.to_owned(), available: true });
 }
 
-/// Hands images to the one mounted composer that can take them (`deliver_composer_images`).
-pub fn deliver_images(app: &mut App, chat_id: &str, images: &[Attachment]) -> bool {
+/// Hands a PNG to `chat_id`'s composer, which takes it like a pasted one. False when that composer
+/// can't take one now.
+pub fn deliver_image(app: &mut App, chat_id: &str, name: &str, png: &[u8]) -> bool {
     let registry = app.queue.image_receivers.clone();
-    aiden_feature_composer::deliver_composer_images(app, &registry, chat_id, images, true)
+    aiden_feature_composer::deliver_composer_images(app, &registry, chat_id, 1, |app| {
+        app.read_image(png, Some(name));
+    })
 }
 
 /// Decodes and caches an image attachment for staged chips, queued rows, and transcript images

@@ -29,7 +29,7 @@ use aiden_peer::hosts::host_chat_adapter::{
     HostAvailability, HostChatAdapter as _, HostChatCapability, HostChatControlError, HostChatStatus, SavedChatIntent,
     Unsubscribe,
 };
-use aiden_peer::hosts::host_resources::HostBrowserRoot;
+use aiden_peer::hosts::host_resources::{HostBrowserRoot, find_offered_host_model};
 use aiden_peer::hosts::new_chat_targets::{
     NewChatMachine, RemoteProjectChoice, new_chat_machines, remote_project_choices,
 };
@@ -390,7 +390,7 @@ impl DesktopPeersHost {
         let remote_id_reg = Arc::clone(&remote);
         let local_instance_id: aiden_peer::registry::LocalInstanceIdFn = Arc::new(move || {
             let remote = Arc::clone(&remote_id_reg);
-            Box::pin(async move { Ok(remote.snapshot().instance_id) })
+            Box::pin(async move { Ok(remote.instance_id()) })
         });
         let wake_reg = Arc::clone(&ui_wake);
         let registry = Arc::new(PeerHostRegistry::new(PeerHostRegistryOptions {
@@ -1204,7 +1204,7 @@ impl DesktopPeersHost {
         };
         nc.models_loading = false;
         nc.models = models;
-        if aiden_peer::hosts::host_resources::find_offered_host_model(nc.models.as_ref(), nc.model.as_ref()).is_none() {
+        if find_offered_host_model(nc.models.as_ref(), nc.model.as_ref()).is_none() {
             nc.model = aiden_peer::hosts::host_resources::default_host_model(nc.models.as_ref());
         }
     }
@@ -1284,6 +1284,20 @@ pub fn composer_surfaces(app: &App) -> Option<aiden_feature_composer::ComposerSu
             .unwrap_or_default(),
     };
     Some(aiden_feature_composer::composer_surfaces_for(caps.iter().map(|c| c.as_str())))
+}
+
+/// `visionSupported` of a remote chat (`remote-chat-view.tsx:1206`, `remote-new-chat-view.tsx:228`):
+/// whether the model chosen on that computer reads pictures. `None` while that is not known.
+pub fn remote_model_sees_images(app: &App) -> Option<bool> {
+    match active_peer_route(app)? {
+        PeerRoute::Chat { .. } => {
+            app.peers.remote_ui.selection.as_ref()?.host_model.as_ref().map(|m| m.supports_images)
+        }
+        PeerRoute::NewChat { .. } => {
+            let nc = open_new_chat(app)?;
+            find_offered_host_model(nc.models.as_ref(), nc.model.as_ref()).map(|m| m.supports_images)
+        }
+    }
 }
 
 /// Sends the composer draft to the remote host when the window shows a remote route
@@ -1477,7 +1491,6 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                 question_refusal: None,
                 approval_refusal: None,
                 retry_refusal: None,
-                deciding_approval_id: None,
             });
             // NOTE R-peers: render the open session as it is now (saved window, live run,
             // reconciliation notices), not the snapshot taken when the route opened.

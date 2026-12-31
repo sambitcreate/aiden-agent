@@ -98,6 +98,9 @@ pub struct FakeSettingsHost {
     pub sidebar_persists: Vec<(String, String)>,
     /// `browser:link-preference`; `None` hides the v0.4 "Open chat links in" row (v0.1-v0.3 fixtures).
     pub browser_link_opening: Option<&'static str>,
+    /// Why the link choice can't be saved.
+    pub fail_link_save: Option<String>,
+    pub reduced_motion: bool,
     /// What `app_icon` answers.
     pub app_icon: Option<rune::Pixels>,
     /// Configured skills (`skills:list`), updated by `save_skill`/`remove_skill`.
@@ -106,6 +109,10 @@ pub struct FakeSettingsHost {
     pub discovered: Vec<crate::skills::DiscoveredSkillView>,
     /// `skills:save` rejects with this message.
     pub fail_skill_save: Option<String>,
+    /// `skills:remove` rejects with this message.
+    pub fail_skill_remove: Option<String>,
+    /// The next edit of an agent's notes rejects with this message.
+    pub fail_memory_edit: Option<String>,
     /// Workspaces with their memory switches (`MemorySettings`' Workspaces group).
     pub memory_switches: Vec<MemoryWorkspaceSwitchView>,
     /// Accepted `workspacesApi.update(id, { memoryEnabled })` calls.
@@ -196,6 +203,8 @@ pub struct FakeSettingsHost {
     pub form_fill_model_state: Option<String>,
     /// Dedicated `settings:setSubagentModels` payloads.
     pub subagent_models_saves: Vec<Option<Value>>,
+    /// Why changes of the two subagent pages can't be saved.
+    pub fail_subagent_save: Option<String>,
     /// Dedicated `settings:setSubagentWatchdog` payloads.
     pub subagent_watchdog_saves: Vec<Option<Value>>,
     /// Titles of Subagents success toasts that offered Undo (`subagent_undo_toast`).
@@ -300,10 +309,14 @@ impl FakeSettingsHost {
             left: 0,
             sidebar_persists: Vec::new(),
             browser_link_opening: None,
+            fail_link_save: None,
+            reduced_motion: true,
             app_icon: None,
             skills: Vec::new(),
             discovered: Vec::new(),
             fail_skill_save: None,
+            fail_skill_remove: None,
+            fail_memory_edit: None,
             memory_switches: Vec::new(),
             workspace_memory_updates: Vec::new(),
             approval_model_choices: Vec::new(),
@@ -351,6 +364,7 @@ impl FakeSettingsHost {
             computer_use_reset_cleared: 2,
             form_fill_model_state: None,
             subagent_models_saves: Vec::new(),
+            fail_subagent_save: None,
             subagent_watchdog_saves: Vec::new(),
             subagent_undo_toasts: Vec::new(),
             subagent_agents: crate::subagents::SubagentAgentsListView::default(),
@@ -448,7 +462,12 @@ fn apply_to_overrides(overrides: &mut FakeOverrides, mutation: &ShortcutMutation
                 .iter()
                 .map(|c| c.id)
                 .filter(|id| {
-                    *id != *command_id && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                    *id != *command_id
+                        && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                        && aiden_keymap::command_scopes_overlap(
+                            aiden_keymap::command(*command_id),
+                            aiden_keymap::command(*id),
+                        )
                 })
                 .collect();
             for owner in owners {
@@ -472,7 +491,7 @@ impl AppEnv for FakeSettingsHost {
     }
 
     fn reduced_motion(&self) -> bool {
-        true
+        self.reduced_motion
     }
 }
 
@@ -520,6 +539,9 @@ impl SettingsHost for FakeSettingsHost {
         Ok(())
     }
     fn remove_skill(&mut self, id: &str) -> Result<(), String> {
+        if let Some(message) = &self.fail_skill_remove {
+            return Err(message.clone());
+        }
         self.skills.retain(|s| s.id != id);
         Ok(())
     }
@@ -529,7 +551,7 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn settings_look(&self) -> Look {
-        Look::fallback(self.dark)
+        Look { m: aiden_ui::Motion::new(self.reduced_motion), ..Look::fallback(self.dark) }
     }
 
     fn experimental_text_renderer(&self) -> Option<aiden_ui::platform::TextRendererPref> {
@@ -1082,6 +1104,9 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn set_subagent_models(&mut self, payload: Option<Value>) -> Result<(), String> {
+        if let Some(message) = &self.fail_subagent_save {
+            return Err(message.clone());
+        }
         self.subagent_models_saves.push(payload.clone());
         let mut stored = self.stored.clone().unwrap_or_default();
         match payload {
@@ -1097,6 +1122,9 @@ impl SettingsHost for FakeSettingsHost {
     }
 
     fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
+        if let Some(message) = &self.fail_subagent_save {
+            return Err(message.clone());
+        }
         self.subagent_watchdog_saves.push(payload.clone());
         let mut stored = self.stored.clone().unwrap_or_default();
         match payload {
@@ -1150,6 +1178,7 @@ impl SettingsHost for FakeSettingsHost {
         action: crate::subagents::SubagentMemoryEditAction,
     ) -> Result<(), String> {
         match &action {
+            _ if self.fail_memory_edit.is_some() => return Err(self.fail_memory_edit.take().unwrap_or_default()),
             crate::subagents::SubagentMemoryEditAction::Add { content } => {
                 let next_id = format!("{:016x}", self.subagent_memory.entries.len() + 2);
                 self.subagent_memory
@@ -1270,6 +1299,13 @@ impl SettingsHost for FakeSettingsHost {
 
     fn browser_link_opening(&self) -> Option<&'static str> {
         self.browser_link_opening
+    }
+    fn set_browser_link_opening(&mut self, value: &str) -> Result<(), String> {
+        if let Some(message) = &self.fail_link_save {
+            return Err(message.clone());
+        }
+        self.browser_link_opening = ["browser", "external", "ask"].into_iter().find(|known| *known == value);
+        Ok(())
     }
     fn subagent_watchdog_revoke(&mut self, req: crate::subagents::RevokeWatchdogRequest) -> Result<(), String> {
         for item in &mut self.subagent_watchdog_guidance.items {

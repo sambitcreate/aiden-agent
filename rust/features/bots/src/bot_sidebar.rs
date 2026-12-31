@@ -9,6 +9,8 @@
 //! Bots on paired Macs; and Profile / Connect apps in the footer. Everything the desktop app needs
 //! arrives through [`BotSidebarHost`] and [`BotSidebarEvent`]; no app crate dependency.
 
+mod row_menu;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -1027,6 +1029,8 @@ pub struct OpenRowMenu {
     pub highlighted: Option<usize>,
     /// The trigger key focus returns to when the menu closes.
     pub trigger: String,
+    /// The point in the window that was right-clicked; none under the trigger.
+    pub at: Option<(i32, i32)>,
 }
 
 /// The Bot being deleted, with the rows around it in screen order for focus return.
@@ -1688,7 +1692,7 @@ impl BotSidebarState {
     }
 
     fn open_menu_at(&mut self, bot_id: &str, trigger: String) {
-        self.menu = Some(OpenRowMenu { bot_id: bot_id.to_owned(), highlighted: None, trigger });
+        self.menu = Some(OpenRowMenu { bot_id: bot_id.to_owned(), highlighted: None, trigger, at: None });
         self.delete = None;
         self.create_open = false;
     }
@@ -2442,8 +2446,11 @@ fn local_row<S: 'static>(
     let bid = bot_id.clone();
     button = button.on_press(m.act(move |s: &mut BotSidebarState, _tx| s.open_bot(&bid)));
     let bid = bot_id.clone();
-    button = button.on_secondary_press(m.at(move |s: &mut BotSidebarState, _at, tx| {
+    button = button.on_secondary_press(m.at(move |s: &mut BotSidebarState, at: rune::PointerPress, tx| {
         s.open_row_menu(&bid);
+        if let Some(menu) = &mut s.menu {
+            menu.at = Some((at.x as i32, at.y as i32));
+        }
         tx.focus(MENU_KEY, false);
     }));
     let bid = bot_id.clone();
@@ -2565,35 +2572,6 @@ fn local_row<S: 'static>(
         .children(hint);
     let row = row.key(place);
     if pinned { row.role("region").label("Pinned Bot").mb(8.0) } else { row.role("listitem") }
-}
-
-fn menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look) -> Option<El> {
-    let open = s.menu.as_ref()?;
-    let bot_id = open.bot_id.clone();
-    let mut entries = Vec::new();
-    let mut actions = Vec::new();
-    for item in s.menu_items_for(&open.bot_id) {
-        let mut row = MenuItem::new(&format!("item-{}", item.action.id()), &item.label);
-        row = row.icon(item.action.icon(s.is_pinned(&open.bot_id)));
-        if item.action == BotMenuAction::Delete {
-            entries.push(MenuEntry::Separator);
-            row = row.tone(MenuTone::StatusRed);
-        }
-        actions.push((row.id.clone(), item.action));
-        entries.push(MenuEntry::Item(row));
-    }
-    let handlers = m.menu(
-        move |s, id| {
-            if let Some((_, action)) = actions.iter().find(|(entry, _)| entry == id) {
-                s.perform_row_action(&bot_id, *action);
-            }
-        },
-        |s| s.menu.as_mut().map(|menu| &mut menu.highlighted),
-        BotSidebarState::close_menu,
-    );
-    let shown = menu(MENU_KEY, &open.trigger, &entries, open.highlighted, handlers, &look.m, &look.p, &look.t);
-    let align = if open.trigger == more_key(&open.bot_id) { Align::End } else { Align::Start };
-    Some(shown.focusable(true).anchored(open.trigger.clone(), Side::Bottom, align, 6.0))
 }
 
 fn create_menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look) -> El {
@@ -3183,7 +3161,7 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
     if s.create_open {
         root = root.child(create_menu_view(m, s, look));
     }
-    if let Some(menu) = menu_view(m, s, look) {
+    if let Some(menu) = row_menu::view(m, s, look) {
         root = root.child(menu);
     }
     if let Some(dialog) = delete_dialog_view(m, s, p, t) {

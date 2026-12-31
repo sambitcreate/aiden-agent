@@ -44,11 +44,11 @@ impl RemoteBotChatViewState {
         if self.composer_blocked() {
             return Ok(());
         }
-        if let Some(handoff) = self.handoff().cloned() {
-            return self.answer_handoff_with_note(&handoff);
-        }
         if self.nothing_to_send() {
             return Ok(());
+        }
+        if let Some(handoff) = self.handoff().cloned() {
+            return self.answer_handoff_with_note(&handoff);
         }
         if self.attachments.iter().any(|file| file.kind != "image" && file.kind != "text") {
             return Err("Bots take photos and text files for now.".to_owned());
@@ -68,7 +68,8 @@ impl RemoteBotChatViewState {
         if photo_count > MAX_REMOTE_BOT_PHOTOS {
             return Err(format!("You can send up to {MAX_REMOTE_BOT_PHOTOS} photos at a time."));
         }
-        let draft = std::mem::take(&mut self.draft);
+        // Without the space around it (composer.tsx:3343).
+        let draft = std::mem::take(&mut self.draft).trim().to_owned();
         let attachments = std::mem::take(&mut self.attachments);
         self.send(draft, attachments, queue);
         Ok(())
@@ -193,5 +194,22 @@ impl RemoteBotChatViewState {
             }
         }
         self.absorb(Vec::new())
+    }
+
+    /// Answers the access card with `wait_id`. Another request may have taken its place since the card was
+    /// drawn, and that one is not answered.
+    pub(super) fn answer_access(&mut self, wait_id: String, choice: &str) {
+        self.access_menu_open = false;
+        let request = self.access_request().filter(|request| request.wait_id == wait_id).cloned();
+        let Some(request) = request.filter(|_| !self.is_busy(RemoteBotOperation::Access)) else { return };
+        self.answering_access = Some(request);
+        self.started(RemoteBotOperation::Access);
+        self.outbox.push(RemoteBotChatEffect::AnswerAccess {
+            host_id: self.host_id.clone(),
+            resource_id: self.bot_id.clone(),
+            item_id: wait_id,
+            idempotency_key: Self::new_key(),
+            body: serde_json::json!({ "choice": choice }),
+        });
     }
 }

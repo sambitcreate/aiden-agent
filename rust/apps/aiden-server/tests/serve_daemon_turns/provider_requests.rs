@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 use aiden_core::EnvSnapshot;
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::provider_env::ProviderEnv;
-use aiden_pi_ai::types::{API_ANTHROPIC_MESSAGES, API_OPENAI_COMPLETIONS};
+use aiden_pi_ai::types::{API_ANTHROPIC_MESSAGES, API_AZURE_OPENAI_RESPONSES, API_OPENAI_COMPLETIONS};
 use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
 use aiden_providers::pi_remote_catalog::AIDEN_PI_CATALOG_GENERATED_AT;
 use aiden_server::daemon_turns::{
     CliModelRuntime, DaemonChats, DaemonChatsOptions, atomic_json, cli_remote_models, refresh_model_lists,
+    resolve_cli_agent_dir,
 };
 use aiden_shared::command_output::redact_command_output_line;
 use aiden_testkit::net::{FakeHttp, Response};
@@ -226,6 +227,34 @@ async fn a_providers_own_key_never_goes_to_a_custom_address_in_place_of_a_missin
     let both = EnvSnapshot::from_pairs([own[0], ("GONE", "a-key-of-the-gateway")]);
     assert!(models_on_the_phone(&f.dir, &both).contains("house-model"));
     f.daemon.stop().await;
+}
+
+/// Pi reads a provider's settings from the environment whatever the provider is called in `models.json`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_with_a_name_of_its_own_reads_the_settings_of_its_api() {
+    let env = EnvSnapshot::from_pairs([("AZURE_OPENAI_API_VERSION", "2031-02-03")]);
+    let f = DaemonFixture::new(FixtureOptions { env: Some(env), ..FixtureOptions::default() }).await;
+    let azure = FakeHttp::start(|_| Response::text(400, "no"));
+    let company = json!({ "api": API_AZURE_OPENAI_RESPONSES, "baseUrl": format!("{}/openai/v1", azure.url()),
+        "apiKey": "company-key", "models": [{ "id": "house-model" }] });
+    save_providers(&f.dir, json!({ "company": company }));
+    turn(&f, &f.daemon, "azure", "company", "house-model").await;
+    let asked: Vec<String> = azure.requests().iter().map(|request| request.path.clone()).collect();
+    assert!(asked.iter().any(|path| path.contains("api-version=2031-02-03")), "{asked:?}");
+    f.daemon.stop().await;
+}
+
+/// The agent folder can be named with `~` where no shell fills it in, as in a service file.
+#[test]
+fn a_tilde_in_the_agent_folders_name_is_the_home_folder() {
+    let folder = |named: &str| {
+        let env = EnvSnapshot::from_pairs([("HOME", "/home/ada"), ("AIDEN_CODING_AGENT_DIR", named)]);
+        resolve_cli_agent_dir(&env)
+    };
+    assert_eq!(folder("~/work/agent"), Path::new("/home/ada/work/agent"));
+    assert_eq!(folder("~"), Path::new("/home/ada"));
+    assert_eq!(folder("/srv/~agent"), Path::new("/srv/~agent"));
+    assert_eq!(folder(""), Path::new("/home/ada/.aiden/agent"));
 }
 
 /// With a key for every provider: what the phone and `aiden run` are offered can be sent.

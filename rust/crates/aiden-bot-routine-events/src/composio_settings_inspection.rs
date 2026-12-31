@@ -26,7 +26,6 @@ pub const COMPOSIO_SETTINGS_INSPECTION_FILE: &str = "composio-watch-inspection.j
 static SERIAL: LazyLock<KeyedSerial> = LazyLock::new(KeyedSerial::new);
 
 const SETTINGS_RECORD: RecordRules = RecordRules {
-    canonical: false,
     folder_unavailable: "Inspection storage is unavailable.",
     folder_changed: "Inspection storage changed.",
     target_unsafe: "Inspection storage is unavailable.",

@@ -158,6 +158,29 @@ fn a_message_a_paired_mac_refuses_while_history_is_open_is_not_lost() {
     assert_eq!(boxed(&h), "A long message");
 }
 
+/// A message that is only looked at with the up arrow is nobody's draft when the person leaves.
+#[test]
+fn a_message_that_was_only_looked_at_does_not_become_the_paired_bots_draft() {
+    let (_dir, mut h) = opened("idle");
+    h.focus(crate::bots::composer_sync::REMOTE_BOX);
+    h.press("ArrowUp");
+    h.settle();
+    assert_eq!(boxed(&h), "Second ask");
+    h.update(|s, _| {
+        s.navigate(Route::NotFound { pathname: "/bots".to_owned() });
+        s.sync();
+    });
+    h.settle();
+    assert!(h.state().bots_ui.remote_bot.is_none(), "the chat was left");
+    h.update(|s, _| {
+        s.navigate(Route::NotFound { pathname: "/host/host-studio/bots/bot-remote-1/chat".to_owned() });
+        s.sync();
+    });
+    h.settle();
+    follow(&mut h, "idle");
+    assert_eq!(boxed(&h), "");
+}
+
 /// rust-only (the effect at renderer/components/composer.tsx:1373-1385): history follows the Bot's
 /// conversation when another device changes it.
 #[test]

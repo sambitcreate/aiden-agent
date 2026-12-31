@@ -1,11 +1,11 @@
-//! Settings → Keyboard shortcuts (`shortcut-settings.tsx`): the search, the Global and In-app
-//! groups with each command's runtime and source badges, its chord recorder, Reset and
+//! Settings → Keyboard shortcuts (`shortcut-settings.tsx`): the search, the Global, Composer and
+//! In-app groups with each command's runtime and source badges, its chord recorder, Reset and
 //! enable switch, the "Shortcut not changed" callout (with "Replace existing shortcut" for a
 //! conflict), and the read-only Built-in keys group (`BUILT_IN_KEYS`).
 
 use aiden_core::Platform;
 use aiden_keymap::{
-    BUILT_IN_KEYS, BuiltInKey, COMMANDS, CommandCategory, CommandDefinition, CommandId, KeyboardPlatform,
+    BUILT_IN_KEYS, BuiltInKey, COMMANDS, CommandCategory, CommandDefinition, CommandId, CommandScope, KeyboardPlatform,
     aria_key_shortcut_for_platform, pretty_accelerator_for_platform,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -24,6 +24,7 @@ pub mod copy {
     pub const SEARCH_NOUN: &str = "keyboard shortcuts";
     pub const SEARCH_PLACEHOLDER: &str = "Search shortcuts…";
     pub const GLOBAL: &str = "Global shortcuts";
+    pub const COMPOSER: &str = "Composer";
     pub const IN_APP: &str = "In-app shortcuts";
     pub const IN_APP_BADGE: &str = "In app";
     pub const GLOBAL_ACTIVE: &str = "Global · Active";
@@ -38,6 +39,8 @@ pub mod copy {
     pub const RESET: &str = "Reset";
     pub const PRESS_KEYS: &str = "Press keys…";
     pub const RECORDING_HINT: &str = "Press a modifier and key. Escape cancels; Tab moves on.";
+    /// The hint for a message box key, which may be a bare Return.
+    pub const COMPOSER_RECORDING_HINT: &str = "Press Return or a modifier and key. Escape cancels; Tab moves on.";
     pub const NOT_CHANGED: &str = "Shortcut not changed";
     pub const REPLACE: &str = "Replace existing shortcut";
     pub const DISMISS_ERROR: &str = "Dismiss error";
@@ -64,6 +67,19 @@ pub const PAGE_KEY: &str = "shortcuts-page";
 pub const SEARCH_KEY: &str = "shortcuts-search";
 pub const EMPTY_KEY: &str = "shortcuts-no-match";
 pub const BUILT_IN_GROUP_KEY: &str = "shortcuts-built-in";
+
+const GLOBAL_GROUP_KEY: &str = "shortcuts-global";
+pub const COMPOSER_GROUP_KEY: &str = "shortcuts-composer";
+const IN_APP_GROUP_KEY: &str = "shortcuts-in-app";
+
+/// The group a command's row is in.
+fn group_of(command: &CommandDefinition) -> &'static str {
+    match command.scope {
+        _ if command.global => GLOBAL_GROUP_KEY,
+        CommandScope::Composer => COMPOSER_GROUP_KEY,
+        _ => IN_APP_GROUP_KEY,
+    }
+}
 
 /// A command row's key.
 pub fn row_key(command: &CommandDefinition) -> String {
@@ -146,9 +162,9 @@ fn dispatch_mutation(host: &mut dyn SettingsHost, mutation: ShortcutMutation) {
 }
 
 /// `acceleratorFromKeyboardEvent` for a Rune key press, through the one Rune→DOM key adapter.
-fn recorded_accelerator(ev: &KeyEvent, tx: &Tx, platform: Platform) -> Option<String> {
+fn recorded_accelerator(scope: CommandScope, ev: &KeyEvent, tx: &Tx, platform: Platform) -> Option<String> {
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, platform);
-    aiden_keymap::accelerator_from_keyboard_event(&dom.event, keyboard_platform(platform))
+    aiden_keymap::accelerator_from_keyboard_event_in(scope, &dom.event, keyboard_platform(platform))
 }
 
 /// A command row's Reset button key.
@@ -168,7 +184,7 @@ pub fn built_in_row_key(entry: &BuiltInKey) -> String {
     format!("shortcut-builtin-{}", entry.id)
 }
 
-fn keyboard_platform(platform: Platform) -> KeyboardPlatform {
+pub(crate) fn keyboard_platform(platform: Platform) -> KeyboardPlatform {
     match platform {
         Platform::MacOs => KeyboardPlatform::Darwin,
         Platform::Linux => KeyboardPlatform::Linux,
@@ -340,8 +356,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             );
         page = page.child(callout);
     }
-    for (key, title, global) in [("shortcuts-global", copy::GLOBAL, true), ("shortcuts-in-app", copy::IN_APP, false)] {
-        let commands: Vec<_> = visible.iter().filter(|c| c.global == global).collect();
+    for (key, title) in
+        [(GLOBAL_GROUP_KEY, copy::GLOBAL), (COMPOSER_GROUP_KEY, copy::COMPOSER), (IN_APP_GROUP_KEY, copy::IN_APP)]
+    {
+        let commands: Vec<_> = visible.iter().filter(|c| group_of(c) == key).collect();
         let last = commands.len().saturating_sub(1);
         let rows: Vec<El> = commands.iter().enumerate().map(|(i, c)| shortcut_row(host, c, i < last, look)).collect();
         if !rows.is_empty() {
@@ -405,7 +423,7 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
     let kp = keyboard_platform(host.platform());
     let pretty = pretty_accelerator_for_platform(binding.as_deref(), kp);
     let recording = host.settings_ui().shortcut_editor.recording == Some(command.id);
-    let id = command.id;
+    let (id, scope) = (command.id, command.scope);
     let title = row()
         .items_center()
         .gap(8.0)
@@ -456,7 +474,7 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
                 set_recording(s, None);
                 return false;
             }
-            if let Some(accel) = recorded_accelerator(ev, tx, s.platform()) {
+            if let Some(accel) = recorded_accelerator(scope, ev, tx, s.platform()) {
                 dispatch_mutation(s, ShortcutMutation::SetBinding { command_id: id, binding: Some(accel) });
             }
             // `preventDefault` for every other key while recording.
@@ -479,6 +497,7 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
     if overridden {
         controls = controls.child(
             Button::new(reset_key(id), copy::RESET)
+                .aria_label(format!("Reset shortcut for {}", command.title))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::ROTATE_CCW)
@@ -497,7 +516,8 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
         .child(controls.child(recorder).child(toggle));
     let mut body = col().key(row_key(command)).w_full().px(16.0).py(14.0).child(line);
     if recording {
-        body = body.child(text(copy::RECORDING_HINT).role("status").font(t.small).color(p.text2).mt(8.0).wrap());
+        let hint = if scope.allows_bare_return() { copy::COMPOSER_RECORDING_HINT } else { copy::RECORDING_HINT };
+        body = body.child(text(hint).role("status").font(t.small).color(p.text2).mt(8.0).wrap());
     }
     if let GlobalShortcutState::Unavailable(Some(why)) = host.global_shortcut_state(id) {
         let ink = p.status(aiden_ui::pal::Tone::Red).ink;

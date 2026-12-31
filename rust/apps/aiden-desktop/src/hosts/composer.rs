@@ -44,6 +44,17 @@ fn chat_task_chip(app: &App, p: &Pal, t: &Type) -> Option<El> {
     )
 }
 
+impl App {
+    /// The message box keys as saved, for every message box: a change is live at the next press.
+    pub(crate) fn composer_keys_now(&self) -> aiden_kernel::composer_keys::ComposerKeys {
+        use aiden_kernel::composer_keys::{ComposerKeys, ComposerShortcutBindings};
+        ComposerKeys {
+            bindings: ComposerShortcutBindings::from_effective(self.bindings()),
+            platform: self.env.platform,
+        }
+    }
+}
+
 impl ComposerHost for App {
     fn appearance(&self) -> Option<&aiden_theme::AppliedAppearance> {
         Some(&self.applied)
@@ -55,6 +66,12 @@ impl ComposerHost for App {
         let binding = self.bindings().get(aiden_keymap::CommandId::WorkspaceOpenFolder)?;
         let platform = aiden_keymap::accelerator::KeyboardPlatform::from_host(self.env.platform);
         Some(aiden_keymap::accelerator::pretty_accelerator_for_platform(Some(binding), platform))
+    }
+    fn composer_keys(&self) -> aiden_kernel::composer_keys::ComposerKeys {
+        self.composer_keys_now()
+    }
+    fn window_key(&mut self, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        crate::commands::dispatch_key(self, ev, tx)
     }
     fn context_details(&self) -> Option<fn(&mut Self, &mut Tx)> {
         Some(|s: &mut App, tx: &mut Tx| {
@@ -884,7 +901,7 @@ impl ComposerHost for App {
     }
 
     fn paste_image(&mut self, png_bytes: &[u8]) {
-        self.read_pasted_image(png_bytes);
+        self.read_image(png_bytes, None);
     }
 
     fn attach_paths(&mut self, paths: &[PathBuf]) {

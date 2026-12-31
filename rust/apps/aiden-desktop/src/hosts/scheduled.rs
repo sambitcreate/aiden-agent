@@ -185,8 +185,11 @@ impl ScheduledSettingsHost for App {
     }
 
     /// NOTE R-sched-A2: Current tasks → Delete, through the scheduler like the Scheduled view.
-    fn scheduled_settings_delete_task(&mut self, task_id: String) {
-        ScheduledViewHost::scheduled_delete_task(self, task_id);
+    fn scheduled_settings_delete_task(&mut self, task_id: String) -> Result<(), String> {
+        let updated_at = self.scheduled_task_updated_at(&task_id);
+        let result = crate::scheduled_handlers::schedule_remove(self, &task_id, updated_at);
+        crate::scheduled_ext::view::refresh_tasks(self);
+        result
     }
 
     /// The kill switch (`scheduledTasksEnabled`): saved, then the scheduler stops or re-arms.
@@ -654,8 +657,8 @@ impl ScheduledViewHost for App {
         crate::scheduled::rotate_task_trigger_link(self, task_id)
     }
 
-    fn scheduled_start_find_connector_sources(&mut self) {
-        crate::scheduled_ext::view::start_find_sources(self);
+    fn scheduled_start_find_connector_sources(&mut self, run: u64) {
+        crate::scheduled_ext::view::start_find_sources(self, run);
     }
 
     fn scheduled_start_codemode_test(&mut self, target: CodemodeTarget, run: u64, input: AppTestCodemodeInput) {

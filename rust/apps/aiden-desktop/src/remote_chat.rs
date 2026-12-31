@@ -13,10 +13,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_composer_core::context_pressure::{ChatContextPressure, ContextPressureSource};
+use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, ReplyMachine};
 use aiden_feature_composer::ComposerSlot;
 use aiden_feature_peers::remote_chat_view::{
-    RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_dock_with_cause, remote_chat_header,
-    remote_composer_line, remote_fork_error_message, remote_load_older,
+    RemoteChatViewHandlers, RemoteChatViewSnapshot, answerable_approval, remote_chat_dock_with_cause,
+    remote_chat_header, remote_composer_line, remote_fork_error_message, remote_load_older,
 };
 use aiden_feature_peers::remote_fork_lineage::RemoteForkLineage;
 use aiden_feature_transcript::{AttachmentImage, FailureActions, TranscriptSnapshot};
@@ -47,6 +48,7 @@ use aiden_ui::toast::ToastKind;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col};
 
+mod approval;
 pub mod background;
 mod empty;
 pub mod hold;
@@ -139,6 +141,8 @@ struct ImageReadStats {
 pub struct RemoteChatUi {
     /// The remote chat the state belongs to.
     pub key: Option<String>,
+    /// The approval card of the chat's run ([`approval`]).
+    pub approvals: ApprovalsState,
     /// The transcript as the shared list draws it.
     pub transcript: TranscriptSnapshot,
     /// Set by background reads; the next poll re-projects.
@@ -264,6 +268,7 @@ fn leave_chat(app: &mut App) {
     let Some(left) = app.peers.remote_ui.key.take() else { return };
     crate::turns::queue::release_if_idle(app, &left);
     app.peers.remote_ui.menu = None;
+    app.peers.remote_ui.approvals = ApprovalsState::default();
     if app.peers.remote_ui.dialog.is_some() {
         dismiss_dialog(app);
     }
@@ -422,8 +427,10 @@ pub fn refresh(app: &mut App) {
         question_refusal: ctrl.refusal(HostChatCapability::AnswerQuestion),
         approval_refusal: ctrl.refusal(HostChatCapability::RespondApproval),
         retry_refusal,
-        deciding_approval_id: control.deciding_approval_id.clone(),
     });
+    if let Some(pane) = app.peers.remote_ui.pane.as_ref() {
+        approval::present_remote_approvals(&mut app.peers.remote_ui.approvals, answerable_approval(pane));
+    }
     app.peers.remote_ui.selection = Some(selection);
 }
 
@@ -1460,15 +1467,57 @@ pub fn view(
         remote_composer_line("remote-send-unsupported", line.trim(), &p, &t)
     };
     let lead = remote_load_older(pane, handlers().on_load_older, &p, &t);
-    let dock = remote_chat_dock_with_cause::<App>(pane, cause, Some(composer_slot), handlers(), &p, &t);
-    let chrome =
-        aiden_feature_transcript::TranscriptChrome { toolbar: Some(header), footer: Some(frame.dock.wrap(dock)), lead };
+    let approval_card = app.remote_approvals().filter(|state| state.pending.is_some());
+    let handlers = RemoteChatViewHandlers {
+        approval_card: approval_card.map(|_| aiden_feature_approvals::view_with(app, &p, &t)),
+        ..handlers()
+    };
+    let dock = remote_chat_dock_with_cause::<App>(pane, cause, Some(composer_slot), handlers, &p, &t);
+    // `keyboardShortcuts`: ⌘↩ and ⌘⌫ answer the card here as in a chat of this computer.
+    let footer = aiden_feature_approvals::approval_keys::<App>(frame.dock.wrap(dock));
+    let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: Some(header), footer: Some(footer), lead };
     Some(
         col().key(aiden_feature_peers::remote_chat_view::REMOTE_CHAT_VIEW_KEY).w_full().h_full().min_h(0.0).child(
             crate::view::conversation_region()
                 .child(aiden_feature_transcript::view_with_chrome(app, cx, chrome).grow(1.0).min_h(0.0)),
         ),
     )
+}
+
+/// Sends the answer of the approval card to the computer the chat runs on (`decide` in
+/// `remote-chat-view.tsx`). The card stays until that computer takes the approval off its run.
+pub(crate) fn answer_approval(app: &mut App, reply: &ApprovalReply, form_fill_excluded: &[usize]) {
+    let Some((host_id, chat_id, _, session, ctrl)) = open_binding(app) else { return };
+    if !form_fill_excluded.is_empty() {
+        // The answer has no place for them, and that computer would fill the fields left out here.
+        let label = app.peers.live_host(&host_id).label;
+        app.peers.remote_ui.approvals.reply = ReplyMachine::default();
+        app.toast_error_now(&format!("Leave fields out on {label}, or allow them all here."), None);
+        return;
+    }
+    let run = session.get_snapshot().run;
+    let approval_id = reply.approval_id.clone();
+    let input = HostChatApprovalInput {
+        saved_intent: None,
+        run_id: run.run_id.filter(|_| !run.ended),
+        approval_id: approval_id.clone(),
+        decision: if reply.decision == Decision::Allow { "allow" } else { "deny" }.to_owned(),
+        scope: reply.scope,
+        source: None,
+        form_fill_excluded_orders: None,
+        idempotency_key: None,
+    };
+    let key = chat_key(&host_id, &chat_id);
+    background::run(app, async move { ctrl.respond_approval(input).await }, move |s, _tx, result| {
+        let state = &mut s.peers.remote_ui.approvals;
+        if state.waits_for(&approval_id) {
+            state.reply = ReplyMachine::default();
+        }
+        if let Err(err) = result {
+            report_control_error(s, &key, &err, "Aiden could not send that decision.");
+        }
+    });
+    refresh(app);
 }
 
 /// What the buttons of a remote chat do. Each request runs off the window's thread.
@@ -1520,27 +1569,7 @@ pub(crate) fn handlers() -> RemoteChatViewHandlers<App> {
                 refresh(s);
             }
         }),
-        on_approve: Box::new(|s, approval_id, allow, _tx| {
-            let Some((host_id, chat_id, _, session, ctrl)) = open_binding(s) else { return };
-            let live = session.get_snapshot();
-            let input = HostChatApprovalInput {
-                saved_intent: None,
-                run_id: live.run.run_id.clone().filter(|_| !live.run.ended),
-                approval_id: approval_id.to_owned(),
-                decision: if allow { "allow" } else { "deny" }.to_owned(),
-                scope: None,
-                source: None,
-                form_fill_excluded_orders: None,
-                idempotency_key: None,
-            };
-            let key = chat_key(&host_id, &chat_id);
-            background::run(s, async move { ctrl.respond_approval(input).await }, move |s, _tx, result| {
-                if let Err(err) = result {
-                    report_control_error(s, &key, &err, "Aiden could not send that decision.");
-                }
-            });
-            refresh(s);
-        }),
+        approval_card: None,
         on_dismiss_fork: Box::new(|s, _tx| {
             if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
                 background::run(s, async move { ctrl.dismiss_fork().await }, |_, _, ()| {});

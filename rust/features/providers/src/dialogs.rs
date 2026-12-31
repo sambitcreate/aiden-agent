@@ -5,13 +5,13 @@
 use aiden_provider_prefs::model_display::resolve_model_display;
 use aiden_provider_prefs::types::{ModelInfo, Provider};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::field::{Focus, field_error_key, input};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, SubmitOnEnter, alert_dialog, dialog,
+    dialog_footer, dialog_footer_explained, dialog_submitting,
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::components::text::callout;
-use aiden_ui::dialog_enter::{DialogEnterTarget, should_submit_dialog_on_enter};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
@@ -378,21 +378,6 @@ fn mark_editor_stale<H: ProvidersHost>(s: &mut H) {
     }
 }
 
-/// `submitOnEnter` (`shouldSubmitDialogOnEnter`): Cmd/Ctrl+Return saves from anywhere in the editor
-/// (plain Return from a text field reaches Save as the default button, see `editor_view`); Shift or
-/// Option+Return never does, and nothing happens while a discovery or save runs.
-fn editor_enter<H: ProvidersHost>(s: &mut H, ev: &rune::KeyEvent) -> bool {
-    if !should_submit_dialog_on_enter(ev, false, DialogEnterTarget::Other) {
-        return false;
-    }
-    let Some(e) = s.providers_ui().editor.as_ref() else { return false };
-    if e.discover.is_some() || e.save.is_some() || e.dialog.busy {
-        return false;
-    }
-    save_editor(s);
-    true
-}
-
 fn close_editor<H: ProvidersHost>(s: &mut H, tx: &mut Tx) {
     if let Some(e) = s.providers_ui_mut().editor.take() {
         tx.focus(e.return_focus.unwrap_or_else(|| crate::page::CONNECT_KEY.to_owned()), true);
@@ -740,7 +725,7 @@ fn key_dialog_view<H: ProvidersHost + 'static>(d: &KeyDialogUi, viewport: (f32, 
         t,
     ));
     if let Some(e) = error {
-        body = body.child(alert("provider-key-error", e, look));
+        body = body.child(alert(&field_error_key(KEY_INPUT), e, look));
     }
     let footer = dialog_footer(
         DialogActions {
@@ -1349,32 +1334,41 @@ fn editor_view<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, viewport: (f3
         t,
     )
     .mb(0.0);
-    let body = col().child(connection).child(advanced).on_key(|s: &mut H, ev, _| editor_enter(s, ev));
-    // `dialog_footer`'s buttons, with Save as the window's default button while one of the
-    // editor's text fields has focus: `submitOnEnter` submits from a single-line input only, and
-    // Return on a focused button stays that button's.
-    let confirm_disabled =
-        e.name.text.trim().is_empty() || e.base_url.text.trim().is_empty() || e.discover.is_some() || e.dialog.busy;
-    let mut save = Button::new(format!("{EDITOR_DIALOG}-confirm"), "Save")
-        .variant(Variant::Accent)
-        .disabled(confirm_disabled)
-        .on_press(|s: &mut H, _| save_editor(s))
-        .build(p, t);
-    if e.focused.is_some() && !confirm_disabled {
-        save = save.default_button();
-    }
-    let footer = row()
-        .gap(8.0)
-        .child(
-            Button::new(format!("{EDITOR_DIALOG}-cancel"), "Cancel")
-                .variant(Variant::Filled)
-                .disabled(e.dialog.dismiss_blocked())
-                .on_press(close_editor::<H>)
-                .build(p, t),
-        )
-        .child(save);
+    let body = col().child(connection).child(advanced);
+    let saving = e.save.is_some() || e.dialog.busy;
+    // An empty name or address is refused by name here; main only finds out from the provider save.
+    let blocked = if e.discover.is_some() {
+        Some("Wait for the connection test to finish.")
+    } else if saving {
+        Some("Saving provider settings…")
+    } else if e.name.text.trim().is_empty() {
+        Some("Enter a name to save.")
+    } else if e.base_url.text.trim().is_empty() {
+        Some("Enter a server URL to save.")
+    } else {
+        None
+    };
+    let footer = dialog_footer_explained(
+        DialogActions {
+            key: EDITOR_DIALOG,
+            cancel_label: None,
+            confirm_label: Some("Save"),
+            confirm_hidden: false,
+            confirm_disabled: blocked.is_some(),
+            confirm_destructive: false,
+            on_cancel: Box::new(close_editor::<H>),
+            on_confirm: Box::new(|s: &mut H, _| save_editor(s)),
+        },
+        blocked,
+        &e.dialog,
+        p,
+        t,
+    );
+    let submit = SubmitOnEnter::new(|s: &mut H, _: &mut Tx| save_editor(s));
     let title = format!("Configure {}", e.provider.label);
-    dialog(
+    dialog_submitting(
+        blocked.is_none().then_some(submit),
+        None,
         DialogFrame {
             key: EDITOR_DIALOG,
             title: &title,

@@ -38,7 +38,7 @@
               "states": [],
               "children": [
                 {
-                  "role": "searchbox",
+                  "role": "combobox",
                   "name": "Search settings",
                   "states": [],
                   "children": [
@@ -253,19 +253,6 @@
                     {
                       "role": "StaticText",
                       "name": "Notifications",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "button",
-                  "name": "Experiments",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Experiments",
                       "states": [],
                       "children": []
                     }
@@ -810,7 +797,7 @@
                                   "children": [
                                     {
                                       "role": "StaticText",
-                                      "name": "Enter and the Send button use this default while a response runs.",
+                                      "name": "↩ and the Send button use this default while a response runs.",
                                       "states": [],
                                       "children": []
                                     }
@@ -876,16 +863,74 @@
                                   ]
                                 }
                               ]
+                            },
+                            {
+                              "role": "group",
+                              "name": "Chat bubbles Experimental",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Chat bubbles",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Experimental",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "button",
+                                  "name": "About Chat bubbles",
+                                  "states": [],
+                                  "children": []
+                                },
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "StaticText",
+                                      "name": "Show one prompt and reply per magnetic card instead of the classic chat stream.",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "generic",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "switch",
+                                      "name": "Chat bubbles",
+                                      "states": [],
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ]
                             }
                           ]
                         },
                         {
-                          "role": "group",
+                          "role": "generic",
                           "name": "",
                           "states": [],
                           "children": [
                             {
-                              "role": "DisclosureTriangle",
+                              "role": "button",
                               "name": "Chat details On completion · Tool activity off · Context usage shown",
                               "states": [],
                               "children": [
@@ -906,12 +951,12 @@
                           ]
                         },
                         {
-                          "role": "group",
+                          "role": "generic",
                           "name": "",
                           "states": [],
                           "children": [
                             {
-                              "role": "DisclosureTriangle",
+                              "role": "button",
                               "name": "Quick Chat Temporary · Stays open",
                               "states": [],
                               "children": [

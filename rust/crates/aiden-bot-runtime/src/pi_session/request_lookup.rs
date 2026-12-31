@@ -18,6 +18,8 @@ pub(crate) struct SavedRequest {
     pub(crate) record: SubmissionRecord,
     /// What was said after it was placed; for a `done` one only its answer.
     pub(crate) answers: Vec<EntryRecord>,
+    /// Everything between the request and the end of its run, its tool calls too.
+    pub(crate) run: Vec<EntryRecord>,
     /// It was given up because the app closed while it ran, not because somebody stopped it.
     pub(crate) cut_off: bool,
     /// The Bot called `routine_no_update` for it, and nobody has used that yet.
@@ -67,7 +69,15 @@ pub(crate) fn saved_request(path: &Path, request_id: &str) -> Result<Option<Save
     if record.status == "done" && answers.is_empty() {
         return Err(unreadable("an answer"));
     }
-    Ok(Some(SavedRequest { answers, cut_off: gave_up.is_some(), no_update: no_update(&conn, request_id)?, record }))
+    let run = match (record.status.as_str(), record.entry, record.answer) {
+        ("done", Some(entry), Some(answer)) => {
+            let bounds = [entry.cast_signed(), answer.cast_signed()];
+            entry_page(&conn, &names, conversation, "id > ? AND id <= ?", &bounds, false, None)?
+        }
+        _ => answers.clone(),
+    };
+    let no_update = no_update(&conn, request_id)?;
+    Ok(Some(SavedRequest { answers, run, cut_off: gave_up.is_some(), no_update, record }))
 }
 
 /// The entry that says the app closed while `submission` ran (`notice: "interrupted"`).

@@ -128,7 +128,7 @@ fn settings_hooks_discovers_and_approves_a_workspace_repo_hook() {
     assert!(app.has_text("echo lint-ok"));
     assert!(app.has_text("Waiting for approval"));
 
-    let approve_key = app.h.by_role("button", "Approve").expect("Approve button").key().to_owned();
+    let approve_key = app.h.by_role("button", "Approve echo").expect("Approve button").key().to_owned();
     app.h.click(&approve_key);
     app.pump();
     assert!(app.h.by_key("hooks-approve-dialog").is_some());

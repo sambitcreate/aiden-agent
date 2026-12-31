@@ -1,8 +1,6 @@
 //! The environment every Git command runs with (`gitEnvironment`, `agentCommandEnvironment`,
 //! `gitCommandConfigEnvironment`), built from an injected snapshot rather than the process.
 
-use std::collections::BTreeMap;
-
 use aiden_core::EnvSnapshot;
 
 use crate::error::{GitError, GitErrorCode};
@@ -22,39 +20,23 @@ pub const GIT_ROUTING_ENV: &[&str] = &[
 /// At most this many per-command config entries.
 pub const MAX_COMMAND_CONFIG_ENTRIES: usize = 32;
 
+use aiden_shared::agent_command_environment as agent_environment;
 /// An environment as name → value.
-pub type Environment = BTreeMap<String, String>;
+pub use aiden_shared::agent_command_environment::Environment;
 
-/// `agentCommandEnvironment`: GUI launches on macOS often inherit launchd's short `PATH`, so the
-/// usual tool folders are appended when missing.
-pub fn agent_command_environment(parent: &EnvSnapshot, platform: ExecPlatform) -> Environment {
-    let mut env: Environment = parent.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-    if platform != ExecPlatform::Darwin {
-        return env;
-    }
-    let mut candidates = Vec::new();
-    if let Some(home) = parent.get("HOME").filter(|h| h.starts_with('/')) {
-        candidates.push(format!("{}/.local/bin", home.trim_end_matches('/')));
-    }
-    candidates.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(str::to_owned));
-    let inherited: Vec<String> =
-        parent.get("PATH").unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin").split(':').map(str::to_owned).collect();
-    let missing: Vec<String> = candidates.into_iter().filter(|c| !inherited.contains(c)).collect();
-    env.insert("PATH".to_owned(), [inherited, missing].concat().join(":"));
-    env
+fn environment(snapshot: &EnvSnapshot) -> Environment {
+    snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
-/// `agentShellCommandEnvironment`: the environment for shell commands the agent runs. Aiden's own
-/// credentials (`AIDEN_*` names containing KEY, SECRET, TOKEN, PASSWORD or CREDENTIAL, any case)
-/// authorize only Aiden, so they are withheld; tooling credentials such as `GH_TOKEN` stay.
+/// `agentCommandEnvironment`: the environment of `parent` with the usual macOS tool folders on `PATH`.
+pub fn agent_command_environment(parent: &EnvSnapshot, platform: ExecPlatform) -> Environment {
+    agent_environment::agent_command_environment(environment(parent), platform == ExecPlatform::Darwin)
+}
+
+/// `agentShellCommandEnvironment`: the environment for shell commands the agent runs, without Aiden's
+/// own credentials and with the non-interactive defaults.
 pub fn agent_shell_command_environment(parent: &EnvSnapshot, platform: ExecPlatform) -> Environment {
-    let mut env = agent_command_environment(parent, platform);
-    env.retain(|name, _| {
-        let upper = name.to_uppercase();
-        !(upper.starts_with("AIDEN_")
-            && ["KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL"].iter().any(|word| upper.contains(word)))
-    });
-    env
+    agent_environment::agent_shell_command_environment(environment(parent), platform == ExecPlatform::Darwin)
 }
 
 fn is_config_key_var(name: &str) -> bool {

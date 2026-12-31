@@ -19,6 +19,7 @@ use aiden_web::search::key_pool::web_search_key_pool_supported;
 use aiden_web::search::registry::{ConfigurationStatus, CostClass, RouteEntry, Selection};
 use rune::{El, Key, TextEdit, Tx, col, icon, row, text};
 
+use crate::save_banner::{save_banner_labelled, save_task};
 use crate::web_search::model::{
     DEFAULT_FALLBACK_ON, WebSearchDialogUi, WebSearchFilter, WebSearchProviderView, WebSearchSettingsView,
     WebSearchSnapshot, cost_label, credential_label, credential_mode_label, default_credential_mode, fallback_label,
@@ -342,26 +343,18 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
         enabled,
         move |s: &mut H| {
             let next_enabled = !enabled;
-            match s.web_search_set_enabled(next_enabled) {
-                Ok(next) => {
-                    let ws = &mut s.settings_ui_mut().web_search;
-                    ws.snapshot = Some(next);
-                    ws.error = None;
-                    ws.notice = Some(if next_enabled {
-                        "Web Search is on. No request is made until an eligible chat uses search.".to_owned()
-                    } else {
-                        "Web Search is off. Your route and credentials are preserved.".to_owned()
-                    });
-                    if let Some(wf) = s.web_fetch_snapshot() {
-                        s.settings_ui_mut().web_search.web_fetch_snapshot = Some(wf);
-                    }
+            let notice = if next_enabled {
+                "Web Search is on. No request is made until an eligible chat uses search."
+            } else {
+                "Web Search is off. Your route and credentials are preserved."
+            };
+            save(s, "enabled", Some(notice.to_owned()), move |host| {
+                let next = host.web_search_set_enabled(next_enabled)?;
+                if let Some(web_fetch) = host.web_fetch_snapshot() {
+                    host.settings_ui_mut().web_search.web_fetch_snapshot = Some(web_fetch);
                 }
-                Err(e) => {
-                    let ws = &mut s.settings_ui_mut().web_search;
-                    ws.notice = None;
-                    ws.error = Some(if e.is_empty() { "Couldn’t save Web Search settings.".to_owned() } else { e });
-                }
-            }
+                Ok(next)
+            });
         },
         p,
     );
@@ -515,37 +508,8 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
 
     setup_card = setup_card.child(row().flex_wrap().items_center().gap(8.0).child(browse_btn).child(routing_btn));
 
-    let mut page = col().key(WEB_SEARCH_PAGE_KEY).w_full().min_w(0.0).child(header).child(setup_card);
-
-    if let Some(err) = &ui.error {
-        let red = p.status(Tone::Red);
-        page = page.child(
-            row()
-                .key("settings-web-search-error")
-                .role("alert")
-                .w_full()
-                .mb(28.0)
-                .items_start()
-                .gap(8.0)
-                .padding(12.0)
-                .radius(RADII.card)
-                .fill(red.surface)
-                .child(icon(&lucide::TRIANGLE_ALERT, 16.0).color(red.ink))
-                .child(styled(err.clone(), Step::Small, Ink::Red, p, t).grow(1.0).wrap())
-                .child(
-                    Button::<H>::new("settings-web-search-dismiss-error", "Dismiss Web Search error")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .icon(&lucide::X)
-                        .icon_only()
-                        .reduced(look.m.reduced)
-                        .on_press(|s: &mut H, _tx: &mut Tx| {
-                            s.settings_ui_mut().web_search.error = None;
-                        })
-                        .build(p, t),
-                ),
-        );
-    }
+    let mut page =
+        col().key(WEB_SEARCH_PAGE_KEY).w_full().min_w(0.0).children(banner(host, look)).child(header).child(setup_card);
 
     if let Some(notice) = &ui.notice {
         page = page
@@ -1105,6 +1069,41 @@ Some("Destinations are tried in order on eligible fallback failures."),
     field_set("web-search-routing-options", "Routing options", None, rows, Chrome::Settings, p, t)
 }
 
+/// The scope of the save banner over the overview and the provider pages.
+const SAVES: &str = "web-search";
+const SAVE_FAILED: &str = "Couldn’t save Web Search settings.";
+
+fn banner<H: SettingsHost + 'static>(host: &H, look: &Look) -> Option<El> {
+    save_banner_labelled(host, SAVES, 28.0, "Dismiss Web Search error", look)
+}
+
+/// `performMutation`: runs `action`, shows what it returns, and says `notice` once it is saved.
+fn save(
+    host: &mut dyn SettingsHost,
+    key: &'static str,
+    notice: Option<String>,
+    action: impl Fn(&mut dyn SettingsHost) -> Result<WebSearchSnapshot, String> + 'static,
+) {
+    save_task(host, SAVES, &[key], SAVE_FAILED, move |host| {
+        host.settings_ui_mut().web_search.notice = None;
+        match action(host) {
+            Ok(next) => {
+                let ui = &mut host.settings_ui_mut().web_search;
+                ui.snapshot = Some(next);
+                ui.notice.clone_from(&notice);
+                Ok(())
+            }
+            Err(error) => {
+                // A refused route shows where it is set.
+                if key != "enabled" {
+                    host.settings_ui_mut().web_search.routing_expanded = true;
+                }
+                Err(error)
+            }
+        }
+    });
+}
+
 fn apply_automatic_selection(host: &mut dyn SettingsHost, snapshot: &WebSearchSnapshot) {
     let route = match &snapshot.selection {
         Selection::Automatic { route, .. } => route.clone(),
@@ -1132,22 +1131,12 @@ fn apply_automatic_selection(host: &mut dyn SettingsHost, snapshot: &WebSearchSn
         Selection::Fixed { .. } => DEFAULT_FALLBACK_ON.iter().map(|s| (*s).to_owned()).collect(),
     };
     let next_sel = Selection::Automatic { route, fallback_on };
-    match host.web_search_set_selection(&next_sel) {
-        Ok(next) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.snapshot = Some(next);
-            ws.error = None;
-            ws.notice = Some(
-                "Automatic routing selected. Aiden will try only the destinations listed below, in order.".to_owned(),
-            );
-        }
-        Err(e) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.notice = None;
-            ws.error = Some(if e.is_empty() { "Couldn’t save Web Search settings.".to_owned() } else { e });
-            ws.routing_expanded = true;
-        }
-    }
+    save(
+        host,
+        "selection",
+        Some("Automatic routing selected. Aiden will try only the destinations listed below, in order.".to_owned()),
+        move |host| host.web_search_set_selection(&next_sel),
+    );
 }
 
 fn apply_fixed_selection(host: &mut dyn SettingsHost, snapshot: &WebSearchSnapshot, provider_id: &str) {
@@ -1159,20 +1148,12 @@ fn apply_fixed_selection(host: &mut dyn SettingsHost, snapshot: &WebSearchSnapsh
         .map(|e| e.credential_mode)
         .unwrap_or_else(|| default_credential_mode(provider));
     let next_sel = Selection::Fixed { provider_id: provider.id.clone(), credential_mode: mode };
-    match host.web_search_set_selection(&next_sel) {
-        Ok(next) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.snapshot = Some(next);
-            ws.error = None;
-            ws.notice = Some(format!("Fixed provider set to {}. Fixed mode never falls back.", provider.label));
-        }
-        Err(e) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.notice = None;
-            ws.error = Some(if e.is_empty() { "Couldn’t save Web Search settings.".to_owned() } else { e });
-            ws.routing_expanded = true;
-        }
-    }
+    save(
+        host,
+        "selection",
+        Some(format!("Fixed provider set to {}. Fixed mode never falls back.", provider.label)),
+        move |host| host.web_search_set_selection(&next_sel),
+    );
 }
 
 fn add_provider_to_route(host: &mut dyn SettingsHost, active_route: &[RouteEntry], provider: &WebSearchProviderView) {
@@ -1180,20 +1161,9 @@ fn add_provider_to_route(host: &mut dyn SettingsHost, active_route: &[RouteEntry
     if !route.iter().any(|e| e.provider_id == provider.id) {
         route.push(RouteEntry { provider_id: provider.id.clone(), credential_mode: default_credential_mode(provider) });
     }
-    match host.web_search_set_automatic_route(&route) {
-        Ok(next) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.snapshot = Some(next);
-            ws.error = None;
-            ws.notice = Some(format!("{} added to the automatic route.", provider.label));
-        }
-        Err(e) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.notice = None;
-            ws.error = Some(if e.is_empty() { "Couldn’t save Web Search settings.".to_owned() } else { e });
-            ws.routing_expanded = true;
-        }
-    }
+    save(host, "route", Some(format!("{} added to the automatic route.", provider.label)), move |host| {
+        host.web_search_set_automatic_route(&route)
+    });
 }
 
 fn move_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], index: usize, delta: i32) {
@@ -1204,19 +1174,7 @@ fn move_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], in
     let mut route = active_route.to_vec();
     let entry = route.remove(index);
     route.insert(next_index as usize, entry);
-    match host.web_search_set_automatic_route(&route) {
-        Ok(next) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.snapshot = Some(next);
-            ws.error = None;
-        }
-        Err(e) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.notice = None;
-            ws.error = Some(if e.is_empty() { "Couldn’t save Web Search settings.".to_owned() } else { e });
-            ws.routing_expanded = true;
-        }
-    }
+    save(host, "route", None, move |host| host.web_search_set_automatic_route(&route));
 }
 
 fn remove_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], index: usize, provider_label: &str) {
@@ -1225,20 +1183,9 @@ fn remove_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], 
     }
     let mut route = active_route.to_vec();
     route.remove(index);
-    match host.web_search_set_automatic_route(&route) {
-        Ok(next) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.snapshot = Some(next);
-            ws.error = None;
-            ws.notice = Some(format!("{provider_label} removed from the automatic route."));
-        }
-        Err(e) => {
-            let ws = &mut host.settings_ui_mut().web_search;
-            ws.notice = None;
-            ws.error = Some(if e.is_empty() { "Couldn’t save Web Search settings.".to_owned() } else { e });
-            ws.routing_expanded = true;
-        }
-    }
+    save(host, "route", Some(format!("{provider_label} removed from the automatic route.")), move |host| {
+        host.web_search_set_automatic_route(&route)
+    });
 }
 
 fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapshot, look: &Look) -> El {
@@ -1592,7 +1539,7 @@ pub(super) fn policy_links<H: SettingsHost + 'static>(provider: &WebSearchProvid
 }
 
 fn provider_detail_view<H: SettingsHost + 'static>(
-    _host: &H,
+    host: &H,
     snapshot: &WebSearchSnapshot,
     provider: &WebSearchProviderView,
     look: &Look,
@@ -1614,6 +1561,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
     let pr_for_cfg = provider.clone();
     let cfg_key_clone = configure_key.clone();
     let configure_btn = Button::<H>::new(configure_key, configure_label)
+        .aria_label(format!("{configure_label} {}", provider.label))
         .variant(Variant::Transparent)
         .size(Size::Small)
         .reduced(look.m.reduced)
@@ -1629,6 +1577,11 @@ fn provider_detail_view<H: SettingsHost + 'static>(
             format!("ws-use-fixed-{}", provider.id),
             if is_fixed { "Fixed provider" } else { "Use for search" },
         )
+        .aria_label(if is_fixed {
+            format!("{} is the fixed provider", provider.label)
+        } else {
+            format!("Use {} for search", provider.label)
+        })
         .variant(if is_fixed { Variant::Muted } else { Variant::Filled })
         .size(Size::Small)
         .disabled(is_fixed)
@@ -1638,6 +1591,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         .build(p, t)
     } else if in_route {
         Button::<H>::new(format!("ws-in-route-{}", provider.id), "In route")
+            .aria_label(format!("{} is in route", provider.label))
             .variant(Variant::Muted)
             .size(Size::Small)
             .icon(&lucide::CHECK)
@@ -1649,6 +1603,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         let route_for_add = snapshot.route.clone();
         let pr_for_add = provider.clone();
         Button::<H>::new(format!("ws-add-to-route-{}", provider.id), "Add to route")
+            .aria_label(format!("Add {} to route", provider.label))
             .variant(Variant::Filled)
             .size(Size::Small)
             .icon(&lucide::PLUS)
@@ -1743,5 +1698,5 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         action: None,
         gap: 20.0,
     }
-    .build(vec![card, request_free], &look.m, p, t)
+    .build(banner(host, look).into_iter().chain([card, request_free]).collect(), &look.m, p, t)
 }

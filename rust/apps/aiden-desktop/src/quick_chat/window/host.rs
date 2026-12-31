@@ -46,6 +46,10 @@ impl QuickChatHost for QuickChatWindow {
         self.bridge.snapshot().workspaces
     }
 
+    fn qc_composer_keys(&self) -> aiden_kernel::composer_keys::ComposerKeys {
+        self.bridge.snapshot().composer_keys
+    }
+
     fn qc_look(&self) -> (Pal, Type, Motion) {
         self.bridge.snapshot().look.unwrap_or_else(|| {
             let applied =

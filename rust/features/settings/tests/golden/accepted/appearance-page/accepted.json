@@ -1,12 +1,12 @@
 {
   "pictures": {
     "aiden-dark-14": {
-      "react": "916592bcd401db0e",
-      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture."
+      "react": "f769337d03f36dd6",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture. The return arrow ↩ is drawn smaller than Chromium draws it: the two take it from different fallback fonts."
     },
     "aiden-light-14": {
-      "react": "7160a00320c02aa9",
-      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture."
+      "react": "0ec93cf29587881a",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the theme tiles, icons and card corners differs by a pixel. The page is a fraction of a pixel taller than a whole row, so this picture has one row less than the capture. The return arrow ↩ is drawn smaller than Chromium draws it: the two take it from different fallback fonts."
     }
   }
 }

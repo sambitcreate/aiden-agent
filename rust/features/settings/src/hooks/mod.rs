@@ -28,6 +28,7 @@ use rune::{El, Tx, col, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
+use crate::save_banner::{save_banner, save_task};
 use crate::widgets::{field, settings_group, settings_group_described};
 use parts::{command_block, event_line, note, rich_field, run_detail_rows, script_coverage, status_badge};
 
@@ -61,6 +62,9 @@ fn report_failure(host: &mut dyn SettingsHost, result: Result<(), String>, fallb
         host.toast_error(&message_or(error, fallback), None);
     }
 }
+
+/// The scope of the page's save banner.
+const SAVES: &str = "hooks";
 
 /// `HooksHeading`: the tab's content header, with Add hook trailing it.
 fn heading<H: SettingsHost + 'static>(can_add: bool, look: &Look) -> El {
@@ -110,7 +114,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     };
 
-    let mut root = root.child(heading::<H>(overview.available, look));
+    let mut root = root.child(heading::<H>(overview.available, look)).children(save_banner(host, SAVES, 28.0, look));
     if overview.disabled_by_environment {
         let copy = "AIDEN_HOOKS=0 is set for this launch, so no hook runs. Quit Aiden and open it without that variable to use hooks.";
         root = root.child(note("hooks-env-disabled", None, &[copy], Some(Tone::Warning), look).role("status").mb(28.0));
@@ -126,9 +130,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "Pause all hooks",
         paused,
         move |h: &mut H| {
-            if h.hooks_set_paused(!paused).is_err() {
-                h.toast_error("Couldn’t change Pause all hooks.", None);
-            }
+            save_task(h, SAVES, &["paused"], "Couldn’t change Pause all hooks.", move |h| {
+                h.hooks_set_paused(!paused)
+            });
         },
         p,
     );
@@ -247,6 +251,7 @@ fn hook_row<H: SettingsHost + 'static>(hook: &HookListing, look: &Look) -> El {
         let shown = hook.clone();
         trailing = trailing.child(
             Button::<H>::new(format!("hook-approve-{}", hook.id), label)
+                .aria_label(format!("{label} {}", hook.name))
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _| {
@@ -264,9 +269,9 @@ fn hook_row<H: SettingsHost + 'static>(hook: &HookListing, look: &Look) -> El {
         &format!("Run {}", hook.name),
         on,
         move |h: &mut H| {
-            if h.hooks_set_enabled(&id, !on).is_err() {
-                h.toast_error(&format!("Couldn’t turn {} {name}.", if on { "off" } else { "on" }), None);
-            }
+            let failure = format!("Couldn’t turn {} {name}.", if on { "off" } else { "on" });
+            let hook = id.clone();
+            save_task(h, SAVES, &[&format!("hook:{id}")], &failure, move |h| h.hooks_set_enabled(&hook, !on));
         },
         p,
     );

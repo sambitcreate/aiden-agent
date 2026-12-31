@@ -184,7 +184,7 @@ fn workspace_settings_lists_take_the_keys() {
     assert_eq!(workspace_record(&app).get("permission").and_then(Value::as_str), Some("none"));
     app.click_key(ACCESS);
     app.click_role("option", "Work in this folder");
-    app.pump();
+    app.wait_until("the access to be saved", |a| !a.is_disabled("combobox", "Folder access"));
     assert_ne!(workspace_record(&app).get("permission").and_then(Value::as_str), Some("none"));
 
     app.click_role("tab", "Skills");
@@ -230,8 +230,22 @@ fn workspace_settings_dialog_memory_switch_and_open_memory_settings() {
     app.click_key(WORKSPACE_MEMORY_SWITCH_KEY);
     app.pump();
     drop(held);
-    let toasts = app.state().live_toasts();
-    assert_eq!(toasts, ["Couldn't change memory for this workspace."]);
+    assert!(app.state().live_toasts().is_empty(), "the dialog's banner says it");
+    assert!(app.has_text_containing("Couldn't change memory for this workspace."));
+    assert!(app.has_state("switch", "Use memory in this workspace", "checked"));
+
+    // The banner covers every tab, and Retry saves the choice.
+    app.click_role("tab", "Skills");
+    app.pump();
+    app.click_button("Retry");
+    app.wait_until("the banner to go", |a| !a.has_text_containing("Couldn't change memory for this workspace."));
+    assert_eq!(workspace_record(&app).get("memoryEnabled"), Some(&Value::Bool(false)));
+    app.click_role("tab", "General");
+    app.pump();
+    app.h.update(|_, tx| tx.scroll_into_view(WORKSPACE_MEMORY_SWITCH_KEY));
+    app.pump();
+    app.click_key(WORKSPACE_MEMORY_SWITCH_KEY);
+    app.pump();
     assert!(app.has_state("switch", "Use memory in this workspace", "checked"));
 
     // Turn global memory off in Settings: the switch disables, shows the note, and Open Memory settings navigates to Settings → Memory.
@@ -259,4 +273,46 @@ fn workspace_settings_dialog_memory_switch_and_open_memory_settings() {
     app.press("mod+,");
     app.wait_until("Settings again", |a| a.role("navigation", "Settings").is_some());
     assert!(app.button("Back to app").is_some());
+}
+
+/// rust-only: workspace-settings-dialog.tsx:990 (a row's link names its connector)
+#[test]
+fn a_connector_settings_decided_links_to_settings_by_name() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.resize((1280.0, 800.0));
+    app.finish_lm_studio_onboarding();
+    let server = json!({
+        "id": "mcp-files",
+        "name": "Files",
+        "transport": "stdio",
+        "command": "/usr/bin/true",
+        "args": [],
+        "enabled": false
+    });
+    app.state()
+        .services
+        .stores
+        .portable
+        .update(
+            |doc| {
+                if let Some(object) = doc.as_object_mut() {
+                    object.insert("mcpServers", Value::Array(vec![server]));
+                }
+                Ok(())
+            },
+            &|| true,
+            None,
+        )
+        .expect("save mcpServers");
+
+    app.click_button("Actions for Aiden E2E workspace");
+    app.pump();
+    app.click_role("menuitem", "Workspace settings\u{2026}");
+    app.wait_until("Workspace settings dialog", |a| a.role("dialog", "Workspace settings").is_some());
+    app.click_role("tab", "Connectors");
+    app.wait_until("the link that names its connector", |a| a.role("button", "Change Files in Settings").is_some());
+    app.click_button("Change Files in Settings");
+    app.wait_until("Settings \u{2192} Connectors", |a| {
+        a.h.by_key(WS_SETTINGS_DIALOG_KEY).is_none() && a.role("heading", "Connectors").is_some()
+    });
 }

@@ -52,6 +52,31 @@ fn drop_on_box(app: &mut AppHarness, paths: Vec<std::path::PathBuf>) {
     app.pump();
 }
 
+/// rust-only (composer.tsx:3414-3442, which the Bot's chat shares): the person's own keys for Send and
+/// New line work in a Bot's box, and a new one counts at once.
+#[test]
+fn a_bots_box_follows_the_persons_own_send_and_new_line_keys() {
+    let mut app = launch("Bot Own Keys E2E");
+    new_bot(&mut app, "Meal Planner");
+    let said = |a: &AppHarness| {
+        let entries = a.state().bots_ui.chat_pane.entries().to_vec();
+        entries.iter().filter(|entry| format!("{entry:?}").contains("Soup on Monday")).count()
+    };
+    crate::app_commands::composer_keys::swap(&mut app);
+    app.fill(BOX, "Soup on Monday");
+    app.press("Enter");
+    app.pump();
+    app.type_text("Rice on Friday");
+    app.pump();
+    assert_eq!(boxed(&app), "Soup on Monday\nRice on Friday");
+    assert_eq!(said(&app), 0);
+    app.press("Enter");
+    app.press("mod+Enter");
+    app.wait_until("the Bot's chat shows the message", |a| said(a) > 0);
+    assert!(app.has_text("Soup on Monday\nRice on Friday"), "without the empty line at its end");
+    assert_eq!(boxed(&app), "");
+}
+
 /// rust-only (`handlePaste` and `handleDrop` at renderer/components/composer.tsx:2920 and 2953, with
 /// `attachments: true` at renderer/main/bots/bot-chat-mode.ts:10).
 #[test]

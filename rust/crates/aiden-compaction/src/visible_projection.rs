@@ -102,7 +102,8 @@ impl VisibleWithoutSkills {
     async fn combined(&self) -> Result<Vec<SessionEntry>, SessionError> {
         let durable = self.inner.branch().await?;
         let suffix = match &self.original_leaf {
-            None => Vec::new(),
+            // The journal was empty: all it holds now belongs to this turn.
+            None => durable,
             Some(leaf) => match durable.iter().position(|entry| &entry.id == leaf) {
                 Some(index) => durable[index + 1..].to_vec(),
                 // The journal moved away from the projection's leaf: never resurrect unrelated
@@ -306,5 +307,20 @@ mod tests {
         let branch = vec![entry("one", aiden_json::json!(["read_file"])), entry("two", aiden_json::json!(["glob"]))];
         assert_eq!(on_demand_declared_of_branch(&branch), vec!["glob"]);
         assert_eq!(on_demand_declared_of_branch(&[]), Vec::<String>::new());
+    }
+
+    /// `entry.seq > cutoff` with a cutoff of -1 (`pi-compaction-session-store.ts:868, 981`): with Skills off,
+    /// the first prompt of a chat without a journal reaches the model.
+    #[tokio::test]
+    async fn the_first_prompt_of_an_empty_journal_is_in_the_context() {
+        let session = aiden_agent_testkit::memory_session("empty");
+        let before = aiden_json::json!({ "id": "u1", "role": "user", "content": "Read this", "createdAt": 1 });
+        let before = [aiden_json::from_value(before).unwrap()];
+        let model = PiModelRef { id: "m".into(), api: "openai-completions".into(), provider: "p".into() };
+        let turn = project_visible_history_without_skills(session.clone(), &before, &model).await.unwrap();
+        session.append_message(&aiden_agent_testkit::user("What does it say?")).await.unwrap();
+        let context = turn.build_context().await.unwrap().messages;
+        let texts: Vec<_> = context.iter().map(aiden_agent_testkit::message_text).collect();
+        assert_eq!(texts, ["Read this", "What does it say?"]);
     }
 }

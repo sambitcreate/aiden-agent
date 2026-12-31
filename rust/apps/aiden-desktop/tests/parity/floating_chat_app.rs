@@ -14,6 +14,7 @@ use aiden_desktop::quick_chat::view::{
     MODEL_DIALOG_KEY, MODEL_TRIGGER_KEY, SAVE_BTN_KEY, SEND_BTN_KEY, STAGE_STARTER_KEY, STATUS_PILL_KEY, STOP_BTN_KEY,
     TARGET_CHIP_KEY, TARGET_POPOVER_KEY, floating_chat_view,
 };
+use aiden_kernel::composer_keys::ComposerKeys;
 use aiden_rune_test::Harness;
 use aiden_shell_core::quick_chat::{
     QuickChatDefaultPersistence, QuickChatExpandRequest, QuickChatExpandResult, QuickChatHandoffCompletePayload,
@@ -22,6 +23,8 @@ use aiden_shell_core::quick_chat::{
 use aiden_theme::Scheme;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Cx, El, TextEdit};
+
+mod message_box;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Call {
@@ -57,6 +60,8 @@ struct FakeQuickChatHost {
     refuse_model_save: bool,
     hold_slider_save: bool,
     models: QuickChatModels,
+    keys: ComposerKeys,
+    compact: bool,
 }
 
 impl FakeQuickChatHost {
@@ -105,6 +110,8 @@ impl FakeQuickChatHost {
             refuse_model_save: false,
             hold_slider_save: false,
             models: QuickChatModels::default(),
+            keys: ComposerKeys::defaults(aiden_core::Platform::MacOs),
+            compact: false,
         };
         sync_from_host(&mut host);
         host
@@ -126,6 +133,12 @@ impl QuickChatHost for FakeQuickChatHost {
     }
     fn qc_workspaces(&self) -> Vec<QuickChatWorkspace> {
         self.workspaces.clone()
+    }
+    fn qc_composer_keys(&self) -> ComposerKeys {
+        self.keys.clone()
+    }
+    fn qc_compact_stage(&self) -> bool {
+        self.compact
     }
     fn qc_look(&self) -> (Pal, Type, Motion) {
         (Pal::fallback(Scheme::Light), Type::at(14.0, 12.0), Motion::new(true))

@@ -27,6 +27,10 @@ async fn a_legacy_bot_chats_tools_run_the_persons_and_the_bots_hooks() {
         }
     };
     let folder = f.dir.join("home");
+    // The person's own instructions are not for a Bot (daemon-chats.ts, agentsInstructions).
+    std::fs::write(f.dir.join("AGENTS.md"), "Global rule: for the person only.").unwrap();
+    // What they add to every system prompt is (daemon-chats.ts, DefaultResourceLoader).
+    std::fs::write(f.dir.join("APPEND_SYSTEM.md"), "Never swear.").unwrap();
     std::fs::create_dir_all(&folder).unwrap();
     f.daemon.set_bots(admitting(DaemonBotTurn {
         working_directory: folder.clone(),
@@ -65,6 +69,8 @@ async fn a_legacy_bot_chats_tools_run_the_persons_and_the_bots_hooks() {
     assert_eq!(f.server.request_count(), 2, "the hook ended the turn");
     assert!(folder.join("here").exists());
     let asked = format!("{:?}", f.server.request_bodies());
+    assert!(asked.contains("Never swear."), "{asked}");
+    assert!(asked.contains("Be brief.") && !asked.contains("Global rule"), "{asked}");
     for told in ["look first", "No one is here to approve it on this turn.", "reviewed"] {
         assert!(asked.contains(told), "{told}: {asked}");
     }

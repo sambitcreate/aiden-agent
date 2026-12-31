@@ -584,11 +584,14 @@ fn a_failed_route_save_shows_a_dismissible_alert_and_keeps_the_routing_editor_op
     open_routing(&mut h);
 
     assert!(h.click("ws-route-up-brave"));
-    assert!(has_text(&h, "Route store is read-only."));
+    assert!(has_text(&h, "Couldn’t save Web Search settings. Route store is read-only."));
+    assert!(h.by_key("settings-save-banner-web-search-retry").is_some());
     assert!(h.by_role("list", "Ordered automatic Web Search route").is_some());
 
-    assert!(h.click("settings-web-search-dismiss-error"));
-    assert!(!has_text(&h, "Route store is read-only."));
+    let dismiss = h.by_role("button", "Dismiss Web Search error").expect("Dismiss");
+    h.click_node(&dismiss);
+    h.settle();
+    assert!(!has_text(&h, "Couldn’t save Web Search settings. Route store is read-only."));
 }
 
 /// ts: the add-to-route menu labels each provider's cost and appends the choice
@@ -668,6 +671,7 @@ fn a_provider_s_detail_page_links_privacy_and_terms_safely_and_adds_it_to_the_ro
         vec!["https://duckduckgo.example/privacy".to_owned(), "https://duckduckgo.example/terms".to_owned()]
     );
 
+    assert!(h.by_role("button", "Add DuckDuckGo to route").is_some());
     assert!(h.click("ws-add-to-route-duckduckgo"));
     assert_eq!(h.state().calls_to("webSearch:setAutomaticRoute").len(), 1);
     assert_eq!(
@@ -675,6 +679,7 @@ fn a_provider_s_detail_page_links_privacy_and_terms_safely_and_adds_it_to_the_ro
         Some(&RouteEntry::new("duckduckgo", CredentialMode::Anonymous))
     );
     assert!(h.by_key("ws-in-route-duckduckgo").is_some());
+    assert!(h.by_role("button", "DuckDuckGo is in route").is_some());
 
     assert!(h.click("settings-web-search-back-all"));
     assert!(h.by_key(BROWSER_HEADING_KEY).is_some());

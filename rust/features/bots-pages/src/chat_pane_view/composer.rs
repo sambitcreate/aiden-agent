@@ -113,7 +113,6 @@ pub(super) fn message_box<S: 'static>(
     let (cb_escape, cb_shortcut) = (on_action.clone(), on_action.clone());
     // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
     let on_keys = state.approval_on_keys();
-    let queues = running && !blocked && !has_handoff;
     let escape_stops = state.escape_stops();
     let input = text_input(&edits.composer, t.regular)
         .key("bcp-composer")
@@ -121,41 +120,36 @@ pub(super) fn message_box<S: 'static>(
         .label(placeholder.clone())
         .placeholder(placeholder, p.text2)
         .color(p.text)
-        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer))
-        .on_input_change(move |s: &mut S, tx| {
-            let edits = edits_access(s);
-            edits.typed.changed(&edits.composer, tx.input_cause(), true);
-            let value = edits.composer.text.clone();
-            cb_text(s, BotPaneText::Composer(value));
-        })
-        .on_submit(move |s: &mut S, _tx: &mut Tx| {
-            if blocked {
-                return;
-            }
+        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer));
+    let changed = move |s: &mut S, cause| {
+        let edits = edits_access(s);
+        edits.typed.changed(&edits.composer, cause, true);
+        let value = edits.composer.text.clone();
+        cb_text(s, BotPaneText::Composer(value));
+    };
+    let send = move |s: &mut S| {
+        if !blocked {
             cb_enter(s, if running && !has_handoff { BotChatPaneAction::Queue } else { BotChatPaneAction::Send });
-        });
+        }
+    };
+    let input = composer.send_on_keys(input, move |s: &mut S| &mut edits_access(s).composer, changed, send);
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
         if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, BotChatPaneAction::Stop);
             return true;
         }
-        let Some(allow) = approval_key(ev) else { return false };
-        let action = match &on_keys {
-            Some(wait_id) => BotChatPaneAction::ApprovalShortcut { wait_id: wait_id.clone(), allow },
-            None if allow && queues => BotChatPaneAction::Queue,
-            None => return false,
-        };
+        let (Some(wait_id), Some(allow)) = (&on_keys, approval_key(ev)) else { return false };
         // A key still held down was pressed for something else than this card.
         if !tx.key_repeat() {
-            cb_shortcut(s, action);
+            cb_shortcut(s, BotChatPaneAction::ApprovalShortcut { wait_id: wait_id.clone(), allow });
         }
         true
     });
 
-    let attach = attach_button("bcp-attach", blocked, press(on_action, BotChatPaneAction::OpenAttachmentPicker), p, t);
+    let attach = attach_button("bcp-attach", press(on_action, BotChatPaneAction::OpenAttachmentPicker), p, t);
     let listen = press(on_action, BotChatPaneAction::ToggleVoiceInput);
-    let voice = voice_button("bcp-voice", state.voice_state, blocked, listen, p, t);
+    let voice = voice_button("bcp-voice", state.voice_state, listen, p, t);
     let mut trailing = vec![voice];
     let stop = || stop_button("bcp-stop-generating", press(on_action, BotChatPaneAction::Stop), p, t);
     if running && !has_handoff {
@@ -170,9 +164,8 @@ pub(super) fn message_box<S: 'static>(
             trailing.push(stop());
         }
         if !stops || !state.nothing_to_send() {
-            let idle = state.nothing_to_send() && !has_handoff;
             let send = send_button("bcp-send")
-                .disabled(blocked || idle)
+                .disabled(blocked || state.nothing_to_send())
                 .on_press(press(on_action, BotChatPaneAction::Send))
                 .build(p, t);
             trailing.push(send);

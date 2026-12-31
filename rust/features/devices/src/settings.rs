@@ -15,7 +15,7 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::Handler;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::field::{Focus, input_described};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
     dialog_footer, info_hint, menu, menu_trigger,
@@ -735,12 +735,14 @@ pub fn ssh_host_editor_form<H: DevicesHost>(host: &H) -> El {
         // An untouched empty field stays quiet until a save attempt.
         let problem = problem.filter(|_| editor.save_attempted || !edit.text.trim().is_empty());
         let unfocused = Focus::<H> { focused: false, set: |_, _| {} };
-        let flags = (problem.is_some(), look.busy);
+        let flags = (problem.is_some(), look.busy || editor.saving);
+        let said = format!("{key}-{}", if problem.is_none() && !hint.is_empty() { "hint" } else { "error" });
+        let control = input_described::<H>(&said, key, label, edit, access, placeholder, flags, unfocused, None, p, t);
         let mut field = col()
             .w_full()
             .gap(4.0)
             .child(text(label.to_owned()).font(t.small_strong_plain).color(p.text))
-            .child(input::<H>(key, label, edit, access, placeholder, flags, unfocused, p, t));
+            .child(control);
         if let Some(problem) = problem {
             field = field.child(note(problem, p, t).key(format!("{key}-error")).color(red));
         } else if !hint.is_empty() {
@@ -893,15 +895,15 @@ fn ssh_primary_action<H: DevicesHost>(
         && status == Some(DeviceHostStatus::Ready)
         && tool_missing(info.and_then(|info| info.tools.as_ref()).map(|tools| &tools.agent));
     let install = match status {
-        Some(DeviceHostStatus::NeedsConsent) => Some(("Install…", look.busy || !streaming)),
-        _ if agent_missing => Some(("Install agent tools…", look.busy)),
+        Some(DeviceHostStatus::NeedsConsent) => Some(("Install…", "Install on", look.busy || !streaming)),
+        _ if agent_missing => Some(("Install agent tools…", "Install agent tools on", look.busy)),
         _ => None,
     };
     let key = format!("ssh-act-{}", config.id);
-    if let Some((label, disabled)) = install {
+    if let Some((label, named, disabled)) = install {
         return look
             .button::<H>(key, label)
-            .aria_label(format!("{label} {}", config.label))
+            .aria_label(format!("{named} {}", config.label))
             .variant(Variant::Filled)
             .disabled(disabled)
             .on_press(move |h, _tx| h.devices_ui_mut().ssh_editor.install_confirm = Some(host_id.clone()))

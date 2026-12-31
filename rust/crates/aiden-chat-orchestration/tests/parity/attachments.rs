@@ -2,6 +2,7 @@
 
 mod pdf;
 mod pdf_models;
+mod staging;
 
 use std::fs;
 use std::io::Write as _;

@@ -3,11 +3,14 @@
 //! `main/services/bot-runtime/bot-session-service.ts`).
 
 use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
+use aiden_bots::routine_recovery::RoutineClaimCheck;
 use aiden_bots::scheduled_routines::{BotRoutineFiled, BotRoutineFiledRequest, BotRoutineSubmissionOutcome};
 
 use super::{BotSessionService, assistant_text, final_answer_text};
+use crate::bot_claim_check::check_bot_turn_claims;
 use crate::durable_harness::SubmissionRecord;
 use crate::harness_host::SessionSlot;
+use crate::live_projection::project_bot_transcript;
 use crate::pi_session::SavedRequest;
 
 /// It was given up before it asked for a tool, so nothing it did can happen twice.
@@ -16,7 +19,7 @@ fn did_nothing(record: &SubmissionRecord) -> bool {
 }
 
 fn outcome_of(request: SavedRequest) -> BotRoutineFiledRequest {
-    let SavedRequest { record, answers, cut_off, no_update } = request;
+    let SavedRequest { record, answers, run, cut_off, no_update } = request;
     let outcome = match record.status.as_str() {
         "done" => BotRoutineSubmissionOutcome::Completed {
             text: assistant_text(answers.first().and_then(|entry| entry.model.first())),
@@ -34,7 +37,12 @@ fn outcome_of(request: SavedRequest) -> BotRoutineFiledRequest {
             BotRoutineSubmissionOutcome::Completed { text }
         }),
     };
-    BotRoutineFiledRequest { outcome, no_update }
+    // Which tools came from a connector is not in the file.
+    let claims = matches!(outcome, BotRoutineSubmissionOutcome::Completed { .. })
+        .then(|| check_bot_turn_claims(&project_bot_transcript(&run), None))
+        .flatten()
+        .map(|checked| RoutineClaimCheck { step_ids: checked.claim_check.step_ids, tool_names: checked.tool_names });
+    BotRoutineFiledRequest { outcome, no_update, claims }
 }
 
 impl BotSessionService {

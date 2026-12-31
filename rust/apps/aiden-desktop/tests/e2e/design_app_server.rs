@@ -78,6 +78,9 @@ fn the_app_runs_without_the_model_providers_keys() {
     allow_and_run(&mut app, &chat_id);
     let seen = std::fs::read_to_string(app.workspace_dir().join("seen-env.txt")).expect("the app's environment");
     assert!(seen.contains("GH_TOKEN=gh-e2e"), "a tool's own token stays");
+    for default in ["PAGER=cat", "TERM=dumb", "GIT_TERMINAL_PROMPT=0"] {
+        assert!(seen.lines().any(|line| line == default), "{default}");
+    }
     for key in ["or-e2e", "bearer-e2e", "bedrock-e2e"] {
         assert!(!seen.contains(key), "{key} reached the app");
     }

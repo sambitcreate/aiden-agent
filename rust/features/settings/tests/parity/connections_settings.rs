@@ -249,13 +249,13 @@ fn listed(view: PeerHostView, status: Option<PeerHostStatus>) -> Harness<FakeSet
 fn a_paired_host_row_offers_the_action_its_state_calls_for() {
     let in_state = |state| listed(host(true), Some(status(state, PeerFeedState::Off, false)));
     let revoked = in_state(PeerSupervisorState::Blocked { reason: PeerBlockedReason::Auth });
-    assert!(offers(&revoked, "Re-pair") && !offers(&revoked, "Reconnect"));
+    assert!(offers(&revoked, "Re-pair Studio Mac") && !offers(&revoked, "Reconnect Studio Mac"));
 
     let retrying = in_state(PeerSupervisorState::Backoff { attempt: 2, retry_at: NOW + 5_000 });
-    assert!(offers(&retrying, "Reconnect") && !offers(&retrying, "Re-pair"));
+    assert!(offers(&retrying, "Reconnect Studio Mac") && !offers(&retrying, "Re-pair Studio Mac"));
 
     let connected = in_state(PeerSupervisorState::Connected { since: NOW });
-    assert!(!offers(&connected, "Reconnect") && !offers(&connected, "Re-pair"));
+    assert!(!offers(&connected, "Reconnect Studio Mac") && !offers(&connected, "Re-pair Studio Mac"));
     // The switch and the menu are always there.
     assert!(connected.by_role("switch", "Control Studio Mac").is_some());
     assert!(offers(&connected, "More for Studio Mac"));
@@ -267,7 +267,7 @@ fn a_turned_off_host_shows_its_switch_off_and_offers_no_reconnect() {
     let h = listed(host(false), None);
     let switch = h.by_role("switch", "Control Studio Mac").expect("the switch");
     assert!(!states(&h, switch.key()).iter().any(|state| state == "checked"));
-    assert!(!offers(&h, "Reconnect"));
+    assert!(!offers(&h, "Reconnect Studio Mac"));
     assert!(crate::texts(&h).iter().any(|text| text == "Off"));
 }
 

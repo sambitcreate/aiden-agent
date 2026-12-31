@@ -128,7 +128,8 @@ fn inspects_watchdog_md_sha256_digest_in_dialog_submits_exact_digest_to_approve_
     }
     let digest = digest_a();
 
-    let inspect_btn = h.by_role("button", "Inspect & approve").expect("Inspect & approve button");
+    let inspect_btn =
+        h.by_role("button", "Inspect & approve .aiden/WATCHDOG.md for Core").expect("Inspect & approve button");
     h.click_node(&inspect_btn);
 
     assert!(has_text(&h, &digest));
@@ -147,7 +148,7 @@ fn inspects_watchdog_md_sha256_digest_in_dialog_submits_exact_digest_to_approve_
         }
     );
 
-    let revoke_btn = h.by_role("button", "Revoke").expect("Revoke button");
+    let revoke_btn = h.by_role("button", "Revoke .aiden/WATCHDOG.md for Core").expect("Revoke button");
     h.click_node(&revoke_btn);
     assert_eq!(h.state().subagent_watchdog_revocations.len(), 1);
     assert_eq!(
@@ -262,7 +263,7 @@ fn auto_opens_guidance_with_a_badge_when_a_file_awaits_approval_and_keeps_revoke
     assert!(guidance_open(&h));
     let name = guidance_name(&h);
     assert!(name.contains("1 needs approval") && name.contains("Needs approval"), "{name}");
-    let inspect = h.by_role("button", "Inspect & approve").expect("Inspect & approve");
+    let inspect = h.by_role("button", "Inspect & approve .aiden/WATCHDOG.md for Core").expect("Inspect & approve");
     h.click_node(&inspect);
     let approve = h.by_role("button", "Approve digest").expect("Approve digest");
     h.click_node(&approve);
@@ -272,7 +273,7 @@ fn auto_opens_guidance_with_a_badge_when_a_file_awaits_approval_and_keeps_revoke
     // The fold stays open once nothing needs a look (main's renderer/components/ui-core.tsx:705-709).
     assert!(guidance_open(&h));
     // Revoking is destructive, so it stays visible outside the fold.
-    let revoke = h.by_role("button", "Revoke").expect("Revoke");
+    let revoke = h.by_role("button", "Revoke .aiden/WATCHDOG.md for Core").expect("Revoke");
     h.click_node(&revoke);
     assert_eq!(h.state().subagent_watchdog_revocations.len(), 1);
 }
@@ -286,7 +287,7 @@ fn auto_opens_guidance_with_badges_for_changed_and_invalid_files() {
     assert!(guidance_open(&h));
     let name = guidance_name(&h);
     assert!(name.contains("1 changed on disk") && name.contains("Changed on disk"), "{name}");
-    assert!(h.by_role("button", "Review update").is_some());
+    assert!(h.by_role("button", "Review update for .aiden/WATCHDOG.md for Core").is_some());
 
     let mut invalid = initial_guidance().items;
     invalid[0].status = AgentApprovalStatus::Invalid;
@@ -296,7 +297,7 @@ fn auto_opens_guidance_with_badges_for_changed_and_invalid_files() {
     let name = guidance_name(&h);
     assert!(name.contains("1 invalid") && name.contains("Invalid"), "{name}");
     assert!(has_text(&h, "Malformed frontmatter."));
-    assert!(h.by_role("button", "Inspect & approve").is_none());
+    assert!(h.by_role("button", "Inspect & approve .aiden/WATCHDOG.md for Core").is_none());
 }
 
 /// ts: keeps watchdog authority copy and digest approval visible on the page
@@ -329,4 +330,44 @@ fn opens_info_hint_tooltips_for_every_watchdog_topic() {
         h.settle();
         assert!(h.all_by_role("tooltip").is_empty(), "{topic}");
     }
+}
+
+/// rust-only: a change that does not save stays in the page's banner, and Retry puts it into the settings as they
+/// are then; an interval outside its limits is said under its field, and leaving the page forgets it
+#[test]
+fn a_failed_change_waits_for_retry_and_a_wrong_interval_is_said_under_its_field() {
+    let mut h = mount_watchdog();
+    h.update(|s, _| s.fail_subagent_save = Some("disk full".to_owned()));
+    assert!(h.click("watchdog-lsp-switch"));
+    h.settle();
+    assert!(crate::has_text(&h, "Could not save Workspace LSP pre-pass. disk full"));
+    assert!(states(&h, "watchdog-lsp-switch").iter().any(|s| s == "checked"), "the switch shows what is saved");
+
+    h.update(|s, _| s.fail_subagent_save = None);
+    assert!(h.click("watchdog-enable-switch"));
+    h.settle();
+    assert!(crate::has_text(&h, "Could not save Workspace LSP pre-pass."), "another save does not hide it");
+    assert!(h.click("settings-save-banner-subagent-watchdog-retry"));
+    h.settle();
+    assert!(!crate::has_text(&h, "Could not save"));
+    assert_eq!(
+        h.state().subagent_watchdog_saves.last(),
+        Some(&Some(json!({ "enabled": true, "lspPrepass": false }))),
+        "Retry keeps the change saved in between"
+    );
+
+    assert!(h.click("watchdog-cadence-mid_run"));
+    h.settle();
+    let saves = h.state().subagent_watchdog_saves.len();
+    let input = h.by_name("Mid-run interval").expect("Mid-run interval input");
+    h.click_node(&input);
+    h.press("cmd+a");
+    h.type_text("0");
+    h.focus("watchdog-lsp-switch");
+    h.settle();
+    let wrong = h.state().ui.subagents.mid_run_interval_error.expect("the interval's error");
+    assert!(crate::has_text(&h, wrong));
+    assert_eq!(h.state().subagent_watchdog_saves.len(), saves, "nothing was saved");
+    h.update(|s, _| aiden_feature_settings::shell::enter_section(s, SettingsSection::Memory));
+    assert!(h.state().ui.subagents.mid_run_interval_error.is_none());
 }

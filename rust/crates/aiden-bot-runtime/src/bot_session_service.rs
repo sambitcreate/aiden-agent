@@ -1452,6 +1452,10 @@ impl BotSessionService {
             input.when_busy.clone().or(Some("followUp".to_owned()))
         };
         inner.assert_open(bot_id)?;
+        if !slot.is_main() && stop.aborted() {
+            // Its Bot was paused in the meantime; the pause waits for this lane before it looks for runs.
+            return Err(BotSessionFailure::with(Reason::Unavailable, SEND_STOPPED));
+        }
         let handle = match conversation.submit(submit).await {
             Ok(handle) => handle,
             Err(error) => {
@@ -1694,6 +1698,7 @@ impl BotSessionService {
         inner.pause_store.pause(bot_id, by).map_err(BotSessionFailure::plain)?;
         // Once more: a routine's message that came in just before the pause was saved would run beside it.
         inner.stop_all_sending(bot_id);
+        inner.let_routine_sends_end(bot_id).await;
         if let Some(on_paused) = &inner.hooks.on_paused {
             on_paused(bot_id);
         }

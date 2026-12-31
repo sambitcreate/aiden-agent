@@ -276,6 +276,7 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Appearance, "appearance-busy-send-row", "Send behavior while busy", "Chat", "What Enter does while a response runs.", &["queue", "steer", "enter key"]),
     r(S::Appearance, "appearance-context-usage-row", "Show context usage in composer", "Chat details", "Show the token meter beside your message.", &["tokens", "context window", "meter"]).under(CHAT_DETAILS),
     r(S::Appearance, "appearance-inline-visuals-row", "Inline visuals", "Chat", "Let Aiden draw charts, diagrams, and interactive explainers in the chat.", &["charts", "diagrams", "genui"]),
+    r(S::Appearance, "appearance-chat-bubbles-row", "Chat bubbles", "Chat", "Show one prompt and reply per magnetic card instead of the classic chat stream.", &["experimental", "beta", "cards", "turn deck", "bubbles"]),
     r(S::Appearance, "quick-chat-default-mode-row", "Default chat mode", "Quick Chat", "Where new floating Quick Chats start.", &["temporary", "mini window"]).under(QUICK_CHAT),
     r(S::Appearance, "quick-chat-keep-open-on-blur-row", "Keep mini-modal open when clicking outside", "Quick Chat", "Keep Quick Chat pinned on screen after sending a message while switching apps.", &["pin", "floating", "always on top"]).under(QUICK_CHAT),
     r(S::Appearance, "appearance-chat-width-section", "Chat width", "Chat width", "How wide messages and the composer can grow.", &["narrow", "wide", "full", "layout", "column"]),
@@ -285,8 +286,6 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     // Notifications
     r(S::Notifications, "notifications-previews-row", "Message previews", "Privacy", "Show a single-line summary in notification banners.", &["notifications", "banners", "alerts", "screen share", "lock screen", "hide"]),
     r(S::Notifications, "notifications-banner-preview-row", "Banner preview", "Privacy", "See how banners appear right now.", &["notifications", "sample"]),
-    // Experiments
-    r(S::Experiments, "experiments-chat-bubbles-field", "Chat bubbles", "Experiments", "Show one prompt and reply per magnetic card instead of the classic chat stream.", &["experimental", "beta", "cards", "turn deck", "bubbles"]),
     // Storage
     r(S::Storage, "storage-measure", "Measure again", "Disk use", "Work out how much disk Aiden uses.", &["disk space", "refresh", "size"]),
     r(S::Storage, "storage-category-threads", "Chats", "Disk use", "Space your chats take, and a way to delete old ones.", &["disk space", "delete a chat", "history"]).or("storage-measure"),

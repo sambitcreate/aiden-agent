@@ -1663,8 +1663,8 @@
       "rust/features/live/tests/parity/live_ribbon.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "873bfed19e99d1164fed647725aa5f2513ea98b91f08f527c1fbfe1234a01652"
+      "commit": "652f186cf9",
+      "sha256": "8cbfce34e0583efd66578e807d4cc0dcae519078488fbf6cc62b16d045e79ff6"
     },
     "reason": "Review-H2B 2026-12-15: the ribbon, its animated wave, captions, saved offset and preferences, the outline while Live acts and the corner pill are mounted from apps/aiden-desktop/src/{live.rs,view.rs}, placed from the composer's measured box. Ribbon preferences, offset, Take over, Confirm and the outline are covered by desktop e2e in live_voice.rs.",
     "excludedCases": [
@@ -3206,8 +3206,8 @@
       "rust/apps/aiden-desktop/tests/e2e/assistant_scheduled_profile.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "66f7fd2ed5b1f2c6e079c1429f1b67575bc89f240278389178f8f1783501f669"
+      "commit": "652f186cf9",
+      "sha256": "a015b1c948988dc3c0a490cd1d5e202cf3805255a43ccef05e04af9871beeace"
     }
   },
   {

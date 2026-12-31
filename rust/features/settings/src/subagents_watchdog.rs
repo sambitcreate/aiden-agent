@@ -9,7 +9,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer_explained,
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout, SettingsDisclosureExtras, settings_disclosure_with};
 use aiden_ui::components::text::{BadgeColor, badge, callout, empty_state};
@@ -18,10 +18,11 @@ use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
 use crate::Look;
 use crate::host::SettingsHost;
+use crate::save_banner::save_banner;
 use crate::subagents::{
-    AgentApprovalStatus, ApproveWatchdogRequest, INHERIT, RevokeWatchdogRequest, WatchdogGuidanceItem, code_well,
-    commit_watchdog, current_subagent_watchdog, effort_options, error_message, host_viewport, mid_run_interval_access,
-    model_options, parse_leading_int, saved_mid_run_interval, subagent_select,
+    AgentApprovalStatus, ApproveWatchdogRequest, FieldSave, INHERIT, RevokeWatchdogRequest, WATCHDOG_SAVES,
+    WatchdogGuidanceItem, code_well, commit_watchdog, current_subagent_watchdog, effort_options, error_message,
+    host_viewport, mid_run_interval_access, model_options, parse_leading_int, saved_mid_run_interval, subagent_select,
 };
 use crate::widgets::{disclosure_description, field, field_with_hint, info_hint, settings_group};
 
@@ -112,6 +113,7 @@ fn guidance_row<H: SettingsHost + 'static>(item: &WatchdogGuidanceItem, look: &L
         let rel = item.relative_path.clone();
         controls = controls.child(
             Button::new(format!("watchdog-revoke-{}", item.id), "Revoke")
+                .aria_label(format!("Revoke {} for {}", item.relative_path, item.workspace_name))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| match h.subagent_watchdog_revoke(req.clone()) {
@@ -122,9 +124,12 @@ fn guidance_row<H: SettingsHost + 'static>(item: &WatchdogGuidanceItem, look: &L
         );
     } else if item.status != AgentApprovalStatus::Invalid && item.digest.is_some() {
         let review_id = item.id.clone();
-        let btn_label = if item.status == AgentApprovalStatus::Changed { "Review update" } else { "Inspect & approve" };
+        let changed = item.status == AgentApprovalStatus::Changed;
+        let btn_label = if changed { "Review update" } else { "Inspect & approve" };
+        let named = if changed { "Review update for" } else { btn_label };
         controls = controls.child(
             Button::new(format!("watchdog-inspect-{}", item.id), btn_label)
+                .aria_label(format!("{named} {} for {}", item.relative_path, item.workspace_name))
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, _tx: &mut Tx| {
@@ -175,10 +180,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         if current.get("cadence").and_then(Value::as_str) == Some("mid_run") { "mid_run" } else { "boundary" };
     let fail_closed = current.get("failClosedOnError").and_then(Value::as_bool) == Some(true);
 
-    let mut page = col().key("subagent-watchdog-page").w_full();
-    if let Some(err) = &ui.watchdog_error {
-        page = page.child(callout(err, None, Some(Tone::Red), p, t).mb(28.0));
-    }
+    let mut page = col().key("subagent-watchdog-page").w_full().children(save_banner(host, WATCHDOG_SAVES, 28.0, look));
     if !guidance.enabled {
         page = page.child(callout(
             "Subagent watchdog is disabled by environment configuration (AIDEN_SUBAGENT_WATCHDOG_ENABLED=0). Your preferences stay saved and apply once re-enabled.",
@@ -224,11 +226,12 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     let checked = !lsp_prepass;
                     let mut next = current_subagent_watchdog(h);
                     next.insert("lspPrepass", Value::Bool(checked));
-                    commit_watchdog(
-                        h,
-                        next,
-                        if checked { "Workspace LSP pre-pass enabled." } else { "Workspace LSP pre-pass disabled." },
-                    );
+                    let save = FieldSave {
+                        field: "lspPrepass",
+                        summary: if checked { "Workspace LSP pre-pass enabled." } else { "Workspace LSP pre-pass disabled." },
+                        failure: "Could not save Workspace LSP pre-pass.",
+                    };
+                    commit_watchdog(h, &next, save);
                 },
                 p,
             ),
@@ -251,11 +254,12 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 let checked = !watchdog_enabled;
                 let mut next = current_subagent_watchdog(h);
                 next.insert("enabled", Value::Bool(checked));
-                commit_watchdog(
-                    h,
-                    next,
-                    if checked { "Subagent watchdog enabled." } else { "Subagent watchdog disabled." },
-                );
+                let save = FieldSave {
+                    field: "enabled",
+                    summary: if checked { "Subagent watchdog enabled." } else { "Subagent watchdog disabled." },
+                    failure: "Could not save second-model watchdog.",
+                };
+                commit_watchdog(h, &next, save);
             },
             p,
         ),
@@ -291,7 +295,12 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     } else {
                         next.insert("model", Value::from(value));
                     }
-                    commit_watchdog(h, next, "Watchdog model updated.");
+                    let save = FieldSave {
+                        field: "model",
+                        summary: "Watchdog model updated.",
+                        failure: "Could not save watchdog model.",
+                    };
+                    commit_watchdog(h, &next, save);
                 }),
                 look,
             ),
@@ -316,7 +325,12 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     } else {
                         next.insert("effort", Value::from(value));
                     }
-                    commit_watchdog(h, next, "Watchdog effort updated.");
+                    let save = FieldSave {
+                        field: "effort",
+                        summary: "Watchdog effort updated.",
+                        failure: "Could not save watchdog reasoning effort.",
+                    };
+                    commit_watchdog(h, &next, save);
                 }),
                 look,
             ),
@@ -355,7 +369,12 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         } else {
                             "Watchdog cadence set to completion boundary only."
                         };
-                        commit_watchdog(h, next, summary);
+                        let save = FieldSave {
+                            field: "cadence",
+                            summary,
+                            failure: "Could not save review cadence.",
+                        };
+                        commit_watchdog(h, &next, save);
                     },
                     look,
                 )),
@@ -377,47 +396,52 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 let Some(parsed) = parsed else {
                     let ui = &mut h.settings_ui_mut().subagents;
                     ui.mid_run_interval_dirty = false;
-                    ui.watchdog_error =
-                        Some("Mid-run tool-call interval must be a whole number from 1 to 64.".to_owned());
+                    ui.mid_run_interval_error = Some("Mid-run tool-call interval must be a whole number from 1 to 64.");
                     return;
                 };
                 if parsed == saved {
                     let ui = &mut h.settings_ui_mut().subagents;
                     ui.mid_run_interval_dirty = false;
-                    ui.watchdog_error = None;
                     return;
                 }
                 let mut next = current_subagent_watchdog(h);
                 next.insert("midRunEveryToolCalls", Value::from(parsed));
-                commit_watchdog(
-                    h,
-                    next,
-                    &format!("Watchdog mid-run cadence updated to every {parsed} committed tool calls."),
-                );
+                let save = FieldSave {
+                    field: "midRunEveryToolCalls",
+                    summary: &format!("Watchdog mid-run cadence updated to every {parsed} committed tool calls."),
+                    failure: "Could not save mid-run tool-call interval.",
+                };
+                commit_watchdog(h, &next, save);
             };
+            let input = text_input(&interval_draft, t.small)
+                .on_edit(mid_run_interval_access::<H>)
+                .key("watchdog-mid-run-interval-input")
+                .label("Mid-run interval")
+                .single_line()
+                .color(p.text)
+                .px(10.0)
+                .py(6.0)
+                .w(96.0)
+                .radius(RADII.control)
+                .fill(p.control)
+                .on_submit(move |h: &mut H, _tx: &mut Tx| {
+                    commit_interval(h);
+                })
+                .on_focus_change(move |h: &mut H, focused: bool, _tx: &mut Tx| {
+                    if !focused {
+                        commit_interval(h);
+                    }
+                })
+                .invalid(ui.mid_run_interval_error.is_some());
+            let mut control = col().items_end().gap(4.0).child(input);
+            if let Some(error) = ui.mid_run_interval_error {
+                control = control.child(text(error).font(t.small).color(p.status(Tone::Red).ink));
+            }
             wd_rows.push(field(
                 "watchdog-mid-run-interval",
                 "Mid-run interval (committed tool calls)",
                 Some("Check after every N committed file writes or shell calls (1–64, default 8)."),
-                text_input(&interval_draft, t.small)
-                    .on_edit(mid_run_interval_access::<H>)
-                    .key("watchdog-mid-run-interval-input")
-                    .label("Mid-run interval")
-                    .single_line()
-                    .color(p.text)
-                    .px(10.0)
-                    .py(6.0)
-                    .w(96.0)
-                    .radius(RADII.control)
-                    .fill(p.control)
-                    .on_submit(move |h: &mut H, _tx: &mut Tx| {
-                        commit_interval(h);
-                    })
-                    .on_focus_change(move |h: &mut H, focused: bool, _tx: &mut Tx| {
-                        if !focused {
-                            commit_interval(h);
-                        }
-                    }),
+                control,
                 FieldLayout::Trailing,
                 look,
             ));
@@ -443,15 +467,16 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     let checked = !fail_closed;
                     let mut next = current_subagent_watchdog(h);
                     next.insert("failClosedOnError", Value::Bool(checked));
-                    commit_watchdog(
-                        h,
-                        next,
-                        if checked {
+                    let save = FieldSave {
+                        field: "failClosedOnError",
+                        summary: if checked {
                             "Watchdog will fail closed on provider outages."
                         } else {
                             "Watchdog will fall back to deterministic checks on provider outages."
                         },
-                    );
+                        failure: "Could not save fail-closed setting.",
+                    };
+                    commit_watchdog(h, &next, save);
                 },
                 p,
             ),
@@ -564,7 +589,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             )
             .child(code_well("SHA-256 digest", item.digest.as_deref().unwrap_or(""), look))
             .child(code_well("WATCHDOG.md contents", item.preview.as_deref().unwrap_or(""), look));
-        let wd_footer = dialog_footer::<H>(
+        let wd_footer = dialog_footer_explained::<H>(
             DialogActions {
                 key: "watchdog-approve-dialog",
                 cancel_label: Some("Cancel"),
@@ -586,6 +611,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     }
                 }),
             },
+            item.digest.is_none().then_some("No SHA-256 digest is available to approve."),
             &wd_state,
             p,
             t,

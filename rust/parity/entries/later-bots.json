@@ -3397,9 +3397,12 @@
     "milestone": "n/a",
     "status": "not-applicable",
     "naCategory": "replaced",
-    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"compactSessionBatch refuses to compact when active Pi Durable tasks or unfinished submissions exist\"; \"runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and runs reclaimSqlitePages\"; \"runSessionCompaction accurately reports reclaimed=false on auto_vacuum=0 when conversion is disabled\"; \"createBotHarnessHost and createBotSessionService keep idle compaction opt-in by default\"; \"createBotSessionService forwards explicit idleCompaction policy to compact safely after idle close\".",
+    "reason": "The Rust tests named here hold its behaviour; they carry the titles of other cases or stand in the port of other files. Not compared by the sync with v0.75.0: \"compactSessionBatch refuses to compact when active Pi Durable tasks or unfinished submissions exist\"; \"runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and runs reclaimSqlitePages\"; \"runSessionCompaction accurately reports reclaimed=false on auto_vacuum=0 when conversion is disabled\"; \"createBotHarnessHost and createBotSessionService keep idle compaction opt-in by default\"; \"createBotSessionService forwards explicit idleCompaction policy to compact safely after idle close\". The three cases main added after v0.75.0 (which terminal tasks a batch deletes, and the plan of that query) are held by session_compaction::tests.",
     "coveredBy": [
-      "aiden_bot_runtime::proactive_bots::b30_idle_compaction_prunes_only_latest_revisions_and_unreferenced_terminal_tasks"
+      "aiden_bot_runtime::proactive_bots::b30_idle_compaction_prunes_only_latest_revisions_and_unreferenced_terminal_tasks",
+      "aiden_bot_runtime::proactive::session_compaction::tests::a_batch_prunes_each_conversation_and_keeps_every_task_that_owns_something",
+      "aiden_bot_runtime::proactive::session_compaction::tests::a_batch_prunes_when_no_task_has_an_owner",
+      "aiden_bot_runtime::proactive::session_compaction::tests::a_long_chat_is_pruned_without_reading_all_records_for_each_task"
     ]
   },
   {
@@ -5140,8 +5143,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_access_requests.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "8d72e401f48231a617078617c66a1a8caa933421cb7ac348cacda0e49f0bf0a7"
+      "commit": "652f186cf9",
+      "sha256": "addbc0be8801ad38c4520b5c950b8ab574750a715eb6dbb2ab897f8b7c618bac"
     }
   },
   {
@@ -5172,8 +5175,8 @@
       "rust/apps/aiden-desktop/tests/e2e/bot_computers/screen.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "a09ed8165d0e6a52db629decb2bcb919b434e645553ad80e8ac4ebda4c3937f8"
+      "commit": "652f186cf9",
+      "sha256": "0b733fe2e2e20a8f2a7125d6ae0770c77d5e077c7df2762a8123d637326d6d06"
     }
   },
   {

@@ -22,7 +22,6 @@ const UNFINISHED: &str = "The Calendar read check could not finish. Review the e
 static SERIAL: LazyLock<KeyedSerial> = LazyLock::new(KeyedSerial::new);
 
 const CALENDAR_RECORD: RecordRules = RecordRules {
-    canonical: false,
     folder_unavailable: "Calendar check storage is unavailable.",
     folder_changed: "Calendar check storage changed.",
     target_unsafe: "Calendar check storage is unavailable.",
@@ -46,9 +45,6 @@ fn public_view(
 }
 
 fn saved_check_at(record: &Object) -> Option<i64> {
-    if record.get("version")?.as_i64()? != 1 {
-        return None;
-    }
     let checked_at = record.get("checkedAt")?.as_i64()?;
     let (status, code) = (record.get("status")?.as_str()?, record.get("code")?.as_str()?);
     let view = public_view(checked_at, status, code);

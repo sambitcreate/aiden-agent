@@ -3,9 +3,21 @@
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{El, Tx};
 
-use super::{SubagentAgentItem, SubagentRefinementProposal, SubagentRefinementView, error_message};
+use super::{SubagentAgentItem, SubagentRefinementView, error_message};
 use crate::Look;
 use crate::host::SettingsHost;
+
+/// Evidence-backed refinement proposal awaiting review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRefinementProposal {
+    pub agent_name: String,
+    pub scope_key: String,
+    pub current_text: Option<String>,
+    pub proposed_text: String,
+    pub rationale: String,
+    pub run_count: usize,
+    pub model_label: String,
+}
 
 /// The suggestion asked for in `agent_id`'s sheet came, or failed. A sheet closed meanwhile has no use for it.
 pub fn refinement_suggested<H: SettingsHost + ?Sized>(
