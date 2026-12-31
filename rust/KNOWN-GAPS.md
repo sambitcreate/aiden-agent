@@ -274,7 +274,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 ## Settings and first start
 
-- "Other Custom Provider" in the first start may need Continue after Save. `features/onboarding/src/machine.rs`
+- "Other Custom Provider" in the first start needs Continue after Save. `features/onboarding/src/machine.rs`
 - The first start puts the keyboard in the name field, not on the heading. `D/hosts/onboarding.rs`
 - The form-fill model that Electron downloaded is not found, so it can't be removed here. `D/computer_use.rs`
 - Storage counts copies of some chat stores as "Other". `crates/aiden-storage-usage/src/inventory.rs`

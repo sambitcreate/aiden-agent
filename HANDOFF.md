@@ -10,7 +10,7 @@ Written 2026-12-24, rewritten 2026-12-31. The history of the work until then is 
 4. **It is not released.** No build was signed with the Developer ID, notarized or updated (section 6).
 5. **Don't open a real Aiden profile with it yet.** It would share its data with the Electron app. Use the trial copy, or `--profile-dir` with a throwaway folder ([docs/electron-cutover.md](docs/electron-cutover.md), sections 2, 6 and 7).
 
-Last complete test run, 2026-12-31, on `a7b04eb533` (four merges before the end; each later merge ran the tests of what it changed):
+Last complete test run, 2026-12-31, on `a7b04eb533` (five merges before the end; each later merge ran the tests of what it changed):
 
 | Part | Passed | Failed |
 |---|---|---|
