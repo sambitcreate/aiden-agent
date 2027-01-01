@@ -385,6 +385,56 @@ final class AidenWorkspaceMachineTests: XCTestCase {
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), ["confirm", "confirm"])
     }
 
+    // MARK: Folders on the computer
+
+    private func page(_ names: [String], cursor: String? = nil) -> AidenBrowserPage {
+        AidenBrowserPage(
+            rootId: "root", label: "Projects", breadcrumbs: [],
+            entries: names.map { AidenBrowserEntry(id: "id-\($0)", name: $0, location: "loc-\($0)") }, nextCursor: cursor
+        )
+    }
+
+    func testAFolderPageMovesEachStateOneWay() {
+        typealias Machine = AidenFolderPageMachine
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let one = page(["a"], cursor: "c"), two = page(["b"])
+        let unread = machine(), reading = machine(.load), failed = machine(.load, .failed(1, "No."))
+        let shown = machine(.load, .answered(1, one)), more = machine(.load, .answered(1, one), .loadMore)
+        let moreFailed = machine(.load, .answered(1, one), .loadMore, .failed(2, "No."))
+
+        for var start in [unread, reading, failed] { XCTAssertEqual(start.handle(.load).count, 1) }
+        for var start in [shown, more, moreFailed] { XCTAssertEqual(start.handle(.load), [], "Coming back read the folder again") }
+        for var start in [shown, moreFailed] {
+            guard case .read(_, cursor: "c")? = start.handle(.loadMore).first else { return XCTFail("No next page") }
+        }
+        XCTAssertEqual(moreFailed.state, .shown(one, more: .failed("No.")), "Failing to read more lost what was read")
+        var joined = more
+        _ = joined.handle(.answered(2, two))
+        XCTAssertEqual(joined.state, .shown(page(["a", "b"]), more: .idle))
+        XCTAssertEqual(joined.handle(.loadMore), [], "There is no next page")
+        var cancelled = more
+        _ = cancelled.handle(.cancelled(2))
+        XCTAssertEqual(cancelled.state, shown.state)
+        var cancelledFirst = reading
+        _ = cancelledFirst.handle(.cancelled(1))
+        XCTAssertEqual(cancelledFirst.state, .unread)
+
+        for var start in [unread, reading, failed, shown, more, moreFailed] {
+            let before = start
+            XCTAssertEqual(start.handle(.answered(99, two)), [])
+            XCTAssertEqual(start.handle(.failed(99, "Late.")), [])
+            XCTAssertEqual(start.handle(.cancelled(99)), [])
+            XCTAssertEqual(start, before)
+        }
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for var start in [unread, reading, failed] { XCTAssertEqual(start.handle(.loadMore), []) }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 3)
+    }
+
     // MARK: A page Aiden saved
 
     func testAPageMovesEachStateOneWay() {
