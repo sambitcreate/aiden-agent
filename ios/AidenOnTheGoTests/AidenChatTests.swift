@@ -20159,3 +20159,112 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         await eventually("ready") { controller.status == .ready }
     }
 }
+
+// MARK: - Re-reads the chat screen runs in the background
+
+extension AidenChatTests {
+    /// A chat whose title the Mac is still writing and whose newest reply still
+    /// waits for its snapshot. `reads` counts what reached the Mac.
+    private final class UnsettledChatMac: @unchecked Sendable {
+        private let lock = NSLock()
+        private let pending: AidenChat
+        private var settled: AidenChat?
+        private var count = 0
+        var reads: Int { lock.withLock { count } }
+
+        init(pending: AidenChat) { self.pending = pending }
+
+        func settle(title: String) {
+            lock.withLock {
+                var next = pending
+                next.title = title
+                next.titlePending = nil
+                settled = next
+            }
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url!.path
+            if path.hasSuffix("/models") {
+                return (200, "application/json", Data(#"{"providers":[{"id":"openai","label":"OpenAI","models":[{"id":"gpt-5.6","label":"GPT"}]}],"defaults":{"providerId":"openai","modelId":"gpt-5.6"}}"#.utf8))
+            }
+            if path.hasSuffix("/turns") {
+                return (400, "application/json", Data(#"{"error":{"code":"invalid_request","message":"Not now","requestId":"r","retryable":false}}"#.utf8))
+            }
+            guard path.hasSuffix("/chats/chat-progress-lifecycle") else { return nil }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return lock.withLock {
+                count += 1
+                return (200, "application/json", try! encoder.encode(settled ?? pending))
+            }
+        }
+    }
+
+    @MainActor
+    private func unsettledChat() async throws -> (AidenChatViewModel, UnsettledChatMac, AidenSnapshotRefreshLog) {
+        let chat = AidenChat(
+            id: "chat-progress-lifecycle", workspaceId: "workspace-1", title: "New chat",
+            providerId: nil, modelId: nil, messages: snapshotReply(captured: false),
+            createdAt: Date(), updatedAt: Date(), revision: "r1", titlePending: true
+        )
+        let mac = UnsettledChatMac(pending: chat)
+        let model = try await makeProgressLifecycleModel(mode: .denied, initialChat: chat, responseOverride: { mac.response($0) })
+        let waits = AidenSnapshotRefreshLog()
+        model.visualSnapshotRefreshSleep = { delay in
+            waits.delays.append(delay)
+            try await Task.sleep(for: .seconds(3_600))
+        }
+        return (model, mac, waits)
+    }
+
+    @MainActor
+    func testReloadingAnUnsettledChatKeepsOneTitleReadAndOneSnapshotWait() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, waits) = try await unsettledChat()
+        await model.load(observeProgress: false)
+        let first = try XCTUnwrap(model.visualSnapshotRefreshTask)
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.visualSnapshotRefreshTask, first)
+        try await waitUntil { waits.delays.count == 1 }
+        XCTAssertEqual(mac.reads, 2)
+
+        mac.settle(title: "Named")
+        try await waitUntil { model.chat.title == "Named" }
+        XCTAssertEqual(mac.reads, 3)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(mac.reads, 3, "A settled title is never read for again")
+        XCTAssertEqual(waits.delays.count, 1)
+
+        model.stopVisualSnapshotRefresh()
+        XCTAssertNil(model.visualSnapshotRefreshTask)
+        await first.value
+        XCTAssertEqual(mac.reads, 3, "A stopped wait reads nothing")
+    }
+
+    @MainActor
+    func testASendStopsTheSnapshotWaitAndStartsTheTitleReadsOver() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, waits) = try await unsettledChat()
+        await model.load(observeProgress: false)
+        let waiting = try XCTUnwrap(model.visualSnapshotRefreshTask)
+        model.draft = "Another question"
+        let arrived = expectation(description: "turn held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/turns") { arrived.fulfill() }
+        let sending = Task { await model.send() }
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertNil(model.visualSnapshotRefreshTask)
+        XCTAssertTrue(waiting.isCancelled)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(mac.reads, 1, "No title read goes out while a message is on its way")
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await sending.value
+        XCTAssertEqual(model.draft, "Another question")
+
+        mac.settle(title: "Named")
+        try await waitUntil { model.chat.title == "Named" }
+        XCTAssertEqual(mac.reads, 2, "The title is still looked for after the send, by one schedule")
+        model.stopVisualSnapshotRefresh()
+        await waiting.value
+    }
+}
