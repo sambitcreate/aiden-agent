@@ -88,7 +88,7 @@ impl AidenRemoteBotSessionRuntime for ServeSessionRuntime {
     fn resume(&self, bot_id: String, request_id: String, options: RuntimeResumeOptions) -> Asked<BotSessionState> {
         let (bots, service) = (Arc::clone(&self.bots), Arc::clone(&self.service));
         Box::pin(async move {
-            bots.connect_to_resume(&bot_id).await.map_err(phone_refusal)?;
+            bots.may_resume(&bot_id).map_err(phone_refusal)?;
             told_plainly(service.resume(bot_id, request_id, options)).await
         })
     }

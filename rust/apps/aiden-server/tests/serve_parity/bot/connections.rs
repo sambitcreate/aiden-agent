@@ -373,6 +373,11 @@ async fn a_message_sent_again_is_shown_once_with_what_it_went_without() {
 /// A Bot, with custom access to the connection when `chosen`, and a server that starts again after the
 /// connection went quiet.
 async fn quiet_host(dir: &Path, chosen: bool) -> (Host, std::path::PathBuf) {
+    quiet_host_after(dir, chosen, async |_| {}).await
+}
+
+/// The same after `before`, which the Bot does while the connection answers.
+async fn quiet_host_after(dir: &Path, chosen: bool, before: impl AsyncFn(&Host)) -> (Host, std::path::PathBuf) {
     let mut host = Host::open(dir).await;
     let quiet = dir.join("quiet");
     save_connection(&host.dir, &quiet_later("cal", "Calendar", &quiet));
@@ -382,6 +387,7 @@ async fn quiet_host(dir: &Path, chosen: bool) -> (Host, std::path::PathBuf) {
     } else {
         create_full_bot(&host.bots, "Helper", "Help").await
     };
+    before(&host).await;
     host.bots.stop().await;
     std::fs::write(&quiet, "").unwrap();
     // A server that starts asks every connection. This one is written back once it runs.
@@ -407,6 +413,51 @@ async fn a_stop_ends_the_wait_for_a_silent_connection() {
         let pid = quiet_process(&quiet).unwrap();
         until("the connection still starts", || !aiden_server::serve_lifetime::pid_alive(pid)).await;
         assert_eq!(host.asked(), 0, "the model was asked");
+        host.close().await;
+    }
+}
+
+/// main bot-session-service.ts:1183-1185, :1814-1819: a Stop comes after a Resume that was asked for before
+/// it, so the turn does not go on. Here it also ends the Resume's wait for a connection, and the turn can still
+/// be resumed later
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_from_a_phone_ends_a_resume_that_waits_for_a_silent_connection() {
+    for chosen in [true, false] {
+        let tmp = temp_dir();
+        let (host, quiet) = quiet_host_after(tmp.path(), chosen, async |host| {
+            host.script([Reply::Hold]);
+            let asked = host.say("What is on today?");
+            host.wait_asked(1).await;
+            host.cut_off().await;
+            drop(asked.await.unwrap());
+        })
+        .await;
+        let phone = Phone::pair(&host).await;
+        let resume = async |key| phone.post(&host.path("resume"), key, json!({})).await;
+        let stop = async {
+            until("the connection starts", || quiet_process(&quiet).is_some()).await;
+            phone.post(&host.path("stop"), "phone-stop-000001", json!({})).await
+        };
+        let both = async { tokio::join!(resume("phone-resume-0002"), stop) };
+        let (resumed, stopped) = tokio::time::timeout(SOON, both).await.expect("the Resume still waits");
+        for (status, session) in [resumed, stopped, (200, phone.session(&host).await)] {
+            assert_eq!((status, &session["state"]), (200, &json!("interrupted")), "chosen: {chosen}: {session}");
+            assert!(session.get("blocked").is_none(), "chosen: {chosen}: {session}");
+        }
+        let pid = quiet_process(&quiet).unwrap();
+        until("the connection still starts", || !aiden_server::serve_lifetime::pid_alive(pid)).await;
+        assert_eq!(host.asked(), 1, "chosen: {chosen}: the model was asked again");
+
+        // A chosen connection that was not there when the server started is for the person to review.
+        if !chosen {
+            std::fs::remove_file(&quiet).unwrap();
+            host.script([Reply::Say("Nothing today.")]);
+            let (status, resumed) = resume("phone-resume-0003").await;
+            assert_eq!((status, &resumed["state"]), (200, &json!("running")), "{resumed}");
+            let _ =
+                phone.session_when(&host, |session| session["entries"].to_string().contains("Nothing today.")).await;
+        }
+        phone.remote.stop().await;
         host.close().await;
     }
 }

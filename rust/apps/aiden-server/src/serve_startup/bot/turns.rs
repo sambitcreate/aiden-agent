@@ -4,7 +4,7 @@
 
 use aiden_bot_runtime::bot_session_service::{
     BOTS_HELD_ELSEWHERE_MESSAGE, BotInputAttachment, BotReplyOutcome, BotSendInput, BotSessionErrorReason,
-    BotSessionFailure, BotStopTarget, BotWithdrawResult,
+    BotSessionFailure, BotStopTarget, BotWithdrawResult, SEND_STOPPED,
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, SubmissionRecord};
 use aiden_bot_runtime::error::BotSignal;
@@ -305,18 +305,17 @@ impl CliBots {
     }
 
     /// Opens the connections of a turn that waits for Resume. The check of the Bot's access comes next, and
-    /// it would take one that is away for a changed access.
-    pub(super) async fn connect_to_resume(self: &Arc<Self>, bot_id: &str) -> Result<(), BotSendError> {
+    /// it would take one that is away for a changed access. The Bot's service ends the wait at a Stop.
+    pub(super) async fn connect_to_resume(&self, bot_id: &str) -> Result<(), BotSessionFailure> {
+        let refused =
+            |message| BotSessionFailure { reason: Some(BotSessionErrorReason::ModelError), message, authority: None };
+        self.open_connections(bot_id).await.map_err(refused)
+    }
+
+    /// Refuses a Resume while this server stops, or of a Bot that is gone.
+    pub(super) fn may_resume(self: &Arc<Self>, bot_id: &str) -> Result<(), BotSendError> {
         self.host.bind(self);
-        self.durable_bot(bot_id)?;
-        if self.is_paused(bot_id)? || self.interrupted(bot_id).await?.is_none() {
-            return Ok(());
-        }
-        let slot = SessionSlot::main(bot_id);
-        let stop = self.bot_service.sending_stop(&slot, None);
-        let opened = self.connect(&slot, &stop).await;
-        // A Stop is no failure: the turn just does not go on.
-        if stop.aborted() { Ok(()) } else { opened }
+        self.durable_bot(bot_id)
     }
 
     /// The message whose turn was cut short and waits for Resume.
@@ -518,8 +517,7 @@ impl CliBots {
         bot_id: &str,
         request_id: Option<&str>,
     ) -> Result<Option<String>, BotSendError> {
-        self.host.bind(self);
-        self.durable_bot(bot_id)?;
+        self.may_resume(bot_id)?;
         let slot = SessionSlot::main(bot_id);
         let stop = self.bot_service.sending_stop(&slot, None);
         let waiting = self.interrupted(bot_id).await?;
@@ -542,6 +540,7 @@ impl CliBots {
         }
         match waiting.filter(|_| resumed.resumed) {
             Some(waiting) => Ok(Some(waiting.id.to_string())),
+            None if stop.aborted() => Err(BotSendError::because(BotSessionErrorReason::Unavailable, SEND_STOPPED)),
             None => Err(format!("Bot {bot_id} has no interrupted turn to resume.").into()),
         }
     }
