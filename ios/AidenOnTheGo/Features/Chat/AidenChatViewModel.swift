@@ -1835,10 +1835,6 @@ final class AidenChatViewModel {
     /// `authority` is the pairing that authorized an automatic resend; it is
     /// never swapped for a newer pairing of the same Mac.
     private func send(retry: Bool, automatic: Bool, authority: AidenRemoteRequestContext?) async {
-        if !automatic {
-            // A person's own send or Retry replaces a scheduled resend.
-            pendingSendCoordinator.cancelAutomaticRetryForManualAction()
-        }
         if retry, let mode = pendingSend?.inputMode { await submitRunInput(mode, retry: true); return }
         guard !isReadOnlyPresentation else { return }
         let retryAttempt = retry ? pendingSend : nil
@@ -1926,6 +1922,9 @@ final class AidenChatViewModel {
             createdAt: now
         )
 
+        // A person's own send or Retry replaces a scheduled resend, but only one
+        // that leaves: Return in the composer comes here with nothing to send.
+        if !automatic { pendingSendCoordinator.cancelAutomaticRetryForManualAction() }
         composerGeneration &+= 1
         transcriptGeneration &+= 1
         titleRefresh.cancel()

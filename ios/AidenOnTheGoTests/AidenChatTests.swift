@@ -20636,4 +20636,18 @@ extension AidenChatTests {
             try JSONSerialization.jsonObject(with: Data(record.utf8)) as? NSDictionary
         )
     }
+
+    /// The composer's Return key reaches `send` even while it has nothing it may
+    /// send. The message already on its way again keeps its turn.
+    @MainActor
+    func testReturnDuringTheBusyWaitLeavesTheResendComing() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        XCTAssertFalse(model.canSend)
+        await model.send()
+        XCTAssertTrue(model.isWaitingToRetryRateLimitedSend, "Return sent nothing, and called off the resend")
+        sleeper.release()
+        try await waitUntil { mac.turns.count == 2 && model.pendingSend == nil && !model.isStarting }
+        model.stopProgressObservation()
+    }
 }
