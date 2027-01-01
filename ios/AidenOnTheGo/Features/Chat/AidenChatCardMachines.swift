@@ -10,22 +10,24 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
         case unavailable(message: String, lastSnapshot: AidenAppControlSnapshot?)
         case loading(token: Token, lastSnapshot: AidenAppControlSnapshot?, status: String, retryOperation: AidenAppControlOperation?)
         case ready(snapshot: AidenAppControlSnapshot, status: String)
-        case confirming(snapshot: AidenAppControlSnapshot, operation: AidenAppControlOperation, status: String)
+        case confirming(snapshot: AidenAppControlSnapshot, operation: AidenAppControlOperation, status: String, retryOperation: AidenAppControlOperation?)
         case applying(snapshot: AidenAppControlSnapshot?, operation: AidenAppControlOperation, token: Token)
         case unconfirmed(snapshot: AidenAppControlSnapshot?, operation: AidenAppControlOperation, status: String)
     }
 
     enum Event: Equatable, Sendable {
-        case availabilityChanged(Bool)
+        case availabilityChanged(Bool, cachedSnapshot: AidenAppControlSnapshot? = nil)
         case refreshRequested
         case loaded(token: Token, AidenAppControlSnapshot)
         case loadFailed(token: Token, message: String)
+        case loadCancelled(token: Token)
         case proposed(AidenAppControlOperation)
         case confirmationDismissed
         case applyConfirmed
         case checkChangeRequested
         case applied(token: Token, AidenAppControlReceipt)
         case applyFailed(token: Token, message: String)
+        case applyCancelled(token: Token)
         case disappeared
     }
 
@@ -43,7 +45,7 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
         case .unavailable(_, let last): last
         case .loading(_, let last, _, _): last
         case .ready(let snapshot, _): snapshot
-        case .confirming(let snapshot, _, _): snapshot
+        case .confirming(let snapshot, _, _, _): snapshot
         case .applying(let snapshot, _, _): snapshot
         case .unconfirmed(let snapshot, _, _): snapshot
         }
@@ -54,28 +56,36 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
         return false
     }
 
+    var canInteract: Bool {
+        switch state {
+        case .ready, .unconfirmed: true
+        case .unavailable, .loading, .confirming, .applying: false
+        }
+    }
+
     var status: String {
         switch state {
         case .unavailable(let message, _): message
         case .loading(_, _, let status, _): status
         case .ready(_, let status): status
-        case .confirming(_, _, let status): status
+        case .confirming(_, _, let status, _): status
         case .applying: ""
         case .unconfirmed(_, _, let status): status
         }
     }
 
     var confirmation: AidenAppControlOperation? {
-        if case .confirming(_, let operation, _) = state { return operation }
+        if case .confirming(_, let operation, _, _) = state { return operation }
         return nil
     }
 
     var retryOperation: AidenAppControlOperation? {
         switch state {
         case .loading(_, _, _, let retry): retry
+        case .confirming(_, _, _, let retry): retry
         case .applying(_, let operation, _): operation
         case .unconfirmed(_, let operation, _): operation
-        case .unavailable, .ready, .confirming: nil
+        case .unavailable, .ready: nil
         }
     }
 
@@ -86,22 +96,18 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (state, event) {
-        case (_, .availabilityChanged(false)):
+        case (_, .availabilityChanged(false, _)):
             state = .unavailable(message: "", lastSnapshot: nil)
             return [.clearCache]
 
-        case (.unavailable, .availabilityChanged(true)):
+        case (.unavailable, .availabilityChanged(true, let cached)),
+             (.loading, .availabilityChanged(true, let cached)),
+             (.ready, .availabilityChanged(true, let cached)),
+             (.confirming, .availabilityChanged(true, let cached)),
+             (.applying, .availabilityChanged(true, let cached)),
+             (.unconfirmed, .availabilityChanged(true, let cached)):
             let token = nextToken()
-            state = .loading(token: token, lastSnapshot: nil, status: "", retryOperation: nil)
-            return [.load(token)]
-
-        case (.loading, .availabilityChanged(true)),
-             (.ready, .availabilityChanged(true)),
-             (.confirming, .availabilityChanged(true)),
-             (.applying, .availabilityChanged(true)),
-             (.unconfirmed, .availabilityChanged(true)):
-            let token = nextToken()
-            state = .loading(token: token, lastSnapshot: nil, status: "", retryOperation: nil)
+            state = .loading(token: token, lastSnapshot: cached, status: "", retryOperation: nil)
             return [.load(token)]
 
         case (.unavailable, .disappeared),
@@ -163,12 +169,27 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
              (.applying, .loadFailed), (.unconfirmed, .loadFailed):
             return []
 
-        case (.ready(let snapshot, let status), .proposed(let operation)):
-            state = .confirming(snapshot: snapshot, operation: operation, status: status)
+        case (.loading(let current, let last, let status, let retry), .loadCancelled(let token)):
+            guard current == token else { return [] }
+            if let retry {
+                state = .unconfirmed(snapshot: last, operation: retry, status: status)
+            } else if let last {
+                state = .ready(snapshot: last, status: status)
+            } else {
+                state = .unavailable(message: status, lastSnapshot: nil)
+            }
             return []
 
-        case (.unconfirmed(let snapshot?, _, let status), .proposed(let operation)):
-            state = .confirming(snapshot: snapshot, operation: operation, status: status)
+        case (.unavailable, .loadCancelled), (.ready, .loadCancelled), (.confirming, .loadCancelled),
+             (.applying, .loadCancelled), (.unconfirmed, .loadCancelled):
+            return []
+
+        case (.ready(let snapshot, let status), .proposed(let operation)):
+            state = .confirming(snapshot: snapshot, operation: operation, status: status, retryOperation: nil)
+            return []
+
+        case (.unconfirmed(let snapshot?, let retry, let status), .proposed(let operation)):
+            state = .confirming(snapshot: snapshot, operation: operation, status: status, retryOperation: retry)
             return []
 
         case (.unavailable, .proposed), (.loading, .proposed), (.confirming, .proposed),
@@ -176,8 +197,12 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
 
-        case (.confirming(let snapshot, _, let status), .confirmationDismissed):
-            state = .ready(snapshot: snapshot, status: status)
+        case (.confirming(let snapshot, _, let status, let retry), .confirmationDismissed):
+            if let retry {
+                state = .unconfirmed(snapshot: snapshot, operation: retry, status: status)
+            } else {
+                state = .ready(snapshot: snapshot, status: status)
+            }
             return []
 
         case (.unavailable, .confirmationDismissed), (.loading, .confirmationDismissed),
@@ -185,7 +210,7 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
              (.unconfirmed, .confirmationDismissed):
             return []
 
-        case (.confirming(let snapshot, let operation, _), .applyConfirmed):
+        case (.confirming(let snapshot, let operation, _, _), .applyConfirmed):
             let token = nextToken()
             state = .applying(snapshot: snapshot, operation: operation, token: token)
             return [.apply(operation, token)]
@@ -230,6 +255,19 @@ struct AidenAppControlPanelMachine: Equatable, Sendable {
         case (.unavailable, .applyFailed), (.loading, .applyFailed), (.ready, .applyFailed),
              (.confirming, .applyFailed), (.unconfirmed, .applyFailed):
             return []
+
+        case (.applying(let snapshot, let operation, let current), .applyCancelled(let token)):
+            guard current == token else { return [] }
+            state = .unconfirmed(
+                snapshot: snapshot,
+                operation: operation,
+                status: "The change could not be confirmed. Check the change after reconnecting."
+            )
+            return []
+
+        case (.unavailable, .applyCancelled), (.loading, .applyCancelled), (.ready, .applyCancelled),
+             (.confirming, .applyCancelled), (.unconfirmed, .applyCancelled):
+            return []
         }
     }
 }
@@ -242,7 +280,7 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
 
     enum State: Equatable, Sendable {
         case unavailable
-        case loading(token: Token)
+        case loading(token: Token, lastView: AidenAppProposalView?)
         case pending(view: AidenAppProposalView, selectedScopeId: String?, secretValues: [String: String], errorMessage: String)
         case submitting(view: AidenAppProposalView, selectedScopeId: String?, token: Token)
         case settled(view: AidenAppProposalView)
@@ -250,15 +288,17 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
     }
 
     enum Event: Equatable, Sendable {
-        case availabilityChanged(Bool)
+        case availabilityChanged(Bool, cachedView: AidenAppProposalView? = nil)
         case loaded(token: Token, AidenAppProposalView)
         case loadFailed(token: Token, message: String)
+        case loadCancelled(token: Token)
         case externalViewChanged(AidenAppProposalView)
         case scopeSelected(String)
         case secretChanged(key: String, value: String)
         case submitRequested(decision: String, canRespond: Bool)
         case submitted(token: Token, AidenAppProposalView)
         case submitFailed(token: Token, message: String)
+        case submitCancelled(token: Token)
         case disappeared
     }
 
@@ -273,7 +313,8 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
 
     var view: AidenAppProposalView? {
         switch state {
-        case .unavailable, .loading: nil
+        case .unavailable: nil
+        case .loading(_, let lastView): lastView
         case .pending(let view, _, _, _): view
         case .submitting(let view, _, _): view
         case .settled(let view): view
@@ -283,6 +324,11 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
 
     var isBusy: Bool {
         if case .submitting = state { return true }
+        return false
+    }
+
+    var canInteract: Bool {
+        if case .pending = state { return true }
         return false
     }
 
@@ -333,7 +379,7 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (state, event) {
-        case (_, .availabilityChanged(false)):
+        case (_, .availabilityChanged(false, _)):
             state = .unavailable
             return [.clearCache]
 
@@ -341,17 +387,17 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
             state = .unavailable
             return [.clearCache]
 
-        case (.unavailable, .availabilityChanged(true)),
-             (.loading, .availabilityChanged(true)),
-             (.pending, .availabilityChanged(true)),
-             (.submitting, .availabilityChanged(true)),
-             (.settled, .availabilityChanged(true)),
-             (.failed, .availabilityChanged(true)):
+        case (.unavailable, .availabilityChanged(true, let cached)),
+             (.loading, .availabilityChanged(true, let cached)),
+             (.pending, .availabilityChanged(true, let cached)),
+             (.submitting, .availabilityChanged(true, let cached)),
+             (.settled, .availabilityChanged(true, let cached)),
+             (.failed, .availabilityChanged(true, let cached)):
             let token = nextToken()
-            state = .loading(token: token)
+            state = .loading(token: token, lastView: cached)
             return [.load(token)]
 
-        case (.loading(let current), .loaded(let token, let loaded)):
+        case (.loading(let current, _), .loaded(let token, let loaded)):
             guard current == token else { return [] }
             adopt(loaded)
             return []
@@ -360,13 +406,26 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
              (.settled, .loaded), (.failed, .loaded):
             return []
 
-        case (.loading(let current), .loadFailed(let token, let message)):
+        case (.loading(let current, let cached), .loadFailed(let token, let message)):
             guard current == token else { return [] }
-            state = .failed(message: message, lastView: nil)
+            state = .failed(message: message, lastView: cached)
             return []
 
         case (.unavailable, .loadFailed), (.pending, .loadFailed), (.submitting, .loadFailed),
              (.settled, .loadFailed), (.failed, .loadFailed):
+            return []
+
+        case (.loading(let current, let cached), .loadCancelled(let token)):
+            guard current == token else { return [] }
+            if let cached {
+                adopt(cached)
+            } else {
+                state = .unavailable
+            }
+            return []
+
+        case (.unavailable, .loadCancelled), (.pending, .loadCancelled), (.submitting, .loadCancelled),
+             (.settled, .loadCancelled), (.failed, .loadCancelled):
             return []
 
         case (.pending(let current, let scope, let secrets, let error), .externalViewChanged(let updated)):
@@ -384,7 +443,10 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
             adopt(updated)
             return []
 
-        case (.submitting, .externalViewChanged):
+        case (.submitting, .externalViewChanged(let updated)):
+            if updated.status != "pending" {
+                state = .settled(view: updated)
+            }
             return []
 
         case (.pending(let view, _, let secrets, let error), .scopeSelected(let id)):
@@ -447,6 +509,15 @@ struct AidenAppProposalCardMachine: Equatable, Sendable {
 
         case (.unavailable, .submitFailed), (.loading, .submitFailed), (.pending, .submitFailed),
              (.settled, .submitFailed), (.failed, .submitFailed):
+            return []
+
+        case (.submitting(let view, let scope, let current), .submitCancelled(let token)):
+            guard current == token else { return [] }
+            state = .pending(view: view, selectedScopeId: scope, secretValues: [:], errorMessage: "")
+            return []
+
+        case (.unavailable, .submitCancelled), (.loading, .submitCancelled), (.pending, .submitCancelled),
+             (.settled, .submitCancelled), (.failed, .submitCancelled):
             return []
         }
     }

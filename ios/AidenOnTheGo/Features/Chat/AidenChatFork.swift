@@ -246,6 +246,7 @@ struct AidenForkableChatTitle: View {
 struct AidenForkSummaryCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let summary: AidenChatForkSummary
     let isBusy: Bool
     let onCancel: (() -> Void)?
@@ -271,10 +272,17 @@ struct AidenForkSummaryCard: View {
                     .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if onRetry != nil || onSkip != nil {
-                    HStack(spacing: AidenSpacing.s) {
-                        if let onRetry { actionButton("Retry", prominent: true, action: onRetry) }
-                        if let onSkip { actionButton("Continue without summary", prominent: false, action: onSkip) }
-                        Spacer(minLength: 0)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                            if let onRetry { actionButton("Retry", prominent: true, action: onRetry) }
+                            if let onSkip { actionButton("Continue without summary", prominent: false, action: onSkip) }
+                        }
+                    } else {
+                        HStack(spacing: AidenSpacing.s) {
+                            if let onRetry { actionButton("Retry", prominent: true, action: onRetry) }
+                            if let onSkip { actionButton("Continue without summary", prominent: false, action: onSkip) }
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             case .ready:

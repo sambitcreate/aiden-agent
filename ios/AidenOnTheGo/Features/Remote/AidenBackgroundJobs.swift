@@ -254,32 +254,30 @@ struct AidenBackgroundJobsSheet: View {
 
     var body: some View {
         NavigationStack {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                List {
-                    ForEach(model.jobs) { job in
-                        row(job, now: context.date)
-                    }
+            List {
+                ForEach(model.jobs) { job in
+                    row(job)
                 }
-                .overlay {
-                    if model.jobs.isEmpty {
-                        ContentUnavailableView("Nothing in the background", systemImage: "terminal")
-                    }
+            }
+            .overlay {
+                if model.jobs.isEmpty {
+                    ContentUnavailableView("Nothing in the background", systemImage: "terminal")
                 }
-                // Pinned under the rows, so a failed Stop's message is seen however long the list is.
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let errorMessage = model.errorMessage {
-                            Text(errorMessage).foregroundStyle(palette.dangerText)
-                        }
-                        Text("These run on your computer. Open an address in a browser there.")
-                            .foregroundStyle(palette.secondary)
+            }
+            // Pinned under the rows, so a failed Stop's message is seen however long the list is.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let errorMessage = model.errorMessage {
+                        Text(errorMessage).foregroundStyle(palette.dangerText)
                     }
-                    .font(.footnote)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(.bar)
+                    Text("These run on your computer. Open an address in a browser there.")
+                        .foregroundStyle(palette.secondary)
                 }
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(.bar)
             }
             .navigationTitle("Background jobs")
             .navigationBarTitleDisplayMode(.inline)
@@ -293,7 +291,7 @@ struct AidenBackgroundJobsSheet: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func row(_ job: AidenBackgroundJob, now: Date) -> some View {
+    private func row(_ job: AidenBackgroundJob) -> some View {
         HStack(alignment: .center, spacing: AidenSpacing.m) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.label)
@@ -301,11 +299,10 @@ struct AidenBackgroundJobsSheet: View {
                     .fontWeight(.medium)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(2)
-                Text(AidenBackgroundJobCopy.status(job, now: now))
-                    .aidenType(.footnote)
-                    .foregroundStyle(job.state == .failed && !job.fromCommand ? palette.dangerText : palette.secondary)
-                    .aidenValueTransition()
-                    .aidenAnimation(.fade, value: job.state)
+                AidenBackgroundJobStatusText(
+                    job: job,
+                    color: job.state == .failed && !job.fromCommand ? palette.dangerText : palette.secondary
+                )
                 if let addresses = AidenBackgroundJobCopy.addresses(job) {
                     Text(addresses)
                         .font(.footnote.monospaced())
@@ -323,5 +320,29 @@ struct AidenBackgroundJobsSheet: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Leaf view so only actively running jobs tick a 1 Hz elapsed timer.
+private struct AidenBackgroundJobStatusText: View {
+    let job: AidenBackgroundJob
+    let color: Color
+
+    var body: some View {
+        if job.state == .running {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                statusText(now: context.date)
+            }
+        } else {
+            statusText(now: Date())
+        }
+    }
+
+    private func statusText(now: Date) -> some View {
+        Text(AidenBackgroundJobCopy.status(job, now: now))
+            .aidenType(.footnote)
+            .foregroundStyle(color)
+            .aidenValueTransition()
+            .aidenAnimation(.fade, value: job.state)
     }
 }

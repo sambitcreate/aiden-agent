@@ -52,32 +52,53 @@ struct AidenRunChangesActions {
 /// far through the list it is, and Details, which opens the task sheet.
 struct AidenRunStatusLineView: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let text: String
     let isStale: Bool
     let openDetails: () -> Void
 
     var body: some View {
-        HStack(spacing: AidenSpacing.s) {
-            Text(text)
-                .aidenType(.control)
-                .monospacedDigit()
-                .foregroundStyle(isStale ? palette.secondary.opacity(0.7) : palette.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .aidenValueTransition()
-                .aidenAnimation(.choose, value: text)
-            Spacer(minLength: AidenSpacing.xs)
-            Button("Details", action: openDetails)
-                .aidenType(.control)
-                .fontWeight(.medium)
-                .foregroundStyle(palette.secondary)
-                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens task progress")
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    Text(text)
+                        .aidenType(.control)
+                        .monospacedDigit()
+                        .foregroundStyle(isStale ? palette.secondary.opacity(0.7) : palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .aidenValueTransition()
+                        .aidenAnimation(.choose, value: text)
+                    detailsButton
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: AidenSpacing.s) {
+                    Text(text)
+                        .aidenType(.control)
+                        .monospacedDigit()
+                        .foregroundStyle(isStale ? palette.secondary.opacity(0.7) : palette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .aidenValueTransition()
+                        .aidenAnimation(.choose, value: text)
+                    Spacer(minLength: AidenSpacing.xs)
+                    detailsButton
+                }
+            }
         }
         .padding(.horizontal, AidenSpacing.xs)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiden.run.statusLine")
+    }
+
+    private var detailsButton: some View {
+        Button("Details", action: openDetails)
+            .aidenType(.control)
+            .fontWeight(.medium)
+            .foregroundStyle(palette.secondary)
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens task progress")
     }
 }

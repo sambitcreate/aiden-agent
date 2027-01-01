@@ -257,7 +257,8 @@ struct AidenLiveResponseView: View {
                         }
                     )
                     .id(approval.id)
-                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+                    .transition(model.hasApprovalArrived(approval.id) ? .identity : .aidenArrive(reduceMotion: reduceMotion))
+                    .onAppear { model.markApprovalArrived(approval.id) }
                 } else if model.pendingApproval == nil, let answered = model.approvalAnsweredButton {
                     AidenApprovalAnsweredLine(button: answered)
                         .transition(.opacity)
@@ -278,7 +279,8 @@ struct AidenLiveResponseView: View {
                     )
                     .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
                     .id(approval.id)
-                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+                    .transition(model.hasApprovalArrived(approval.id) ? .identity : .aidenArrive(reduceMotion: reduceMotion))
+                    .onAppear { model.markApprovalArrived(approval.id) }
                 }
             }
             .aidenAnimation(.choose, value: model.pendingApproval?.id ?? model.approvalAnsweredButton?.label)

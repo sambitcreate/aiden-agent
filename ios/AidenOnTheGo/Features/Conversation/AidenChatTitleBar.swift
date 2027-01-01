@@ -285,18 +285,24 @@ private struct AidenTitleWorkingWord: View {
     let color: Color
 
     var body: some View {
-        TimelineView(.periodic(from: startedAt, by: 1)) { context in
-            let elapsed = tabPresence.isShowing
-                ? max(0, context.date.timeIntervalSince(startedAt))
-                : 0
-            let formatted = elapsed >= 1 ? "\(word) \(AidenTurnElapsed.format(elapsed))" : word
-            Text(verbatim: formatted)
-                .monospacedDigit()
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .aidenValueTransition()
+        if tabPresence.isShowing {
+            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                label(at: context.date)
+            }
+        } else {
+            label(at: Date())
         }
+    }
+
+    private func label(at date: Date) -> some View {
+        let elapsed = max(0, date.timeIntervalSince(startedAt))
+        let formatted = elapsed >= 1 ? "\(word) \(AidenTurnElapsed.format(elapsed))" : word
+        return Text(verbatim: formatted)
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .aidenValueTransition()
     }
 }
 

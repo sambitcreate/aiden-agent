@@ -398,9 +398,9 @@ struct AidenBotSessionChatView: View {
         }
         .onDisappear {
             isChatVisible = false
-            model?.setHapticsActive(false)
             coordinator.setOnScreen(false, view: onScreen, instanceId: openedOn)
             let hidden = { [parts, attachmentPicker, composerSession] in
+                parts.model?.setHapticsActive(false)
                 parts.model?.setResumeForegroundVisit(active: false)
                 parts.stop()
                 attachmentPicker.reset()

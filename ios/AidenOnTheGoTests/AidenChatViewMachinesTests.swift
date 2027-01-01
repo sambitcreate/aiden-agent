@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 import UIKit
 import XCTest
@@ -258,21 +259,40 @@ final class AidenChatViewMachinesTests: XCTestCase {
         XCTAssertEqual(machine.handle(.applyConfirmed), [.apply(operation, 2)])
         XCTAssertTrue(machine.isPending)
 
-        // outcome_unknown retains retryOperation across reload, then checkChange succeeds.
+        // outcome_unknown retains retryOperation across reload AND across cancelling another proposal.
         XCTAssertEqual(machine.handle(.applied(token: 99, unknownReceipt)), [])
         XCTAssertEqual(machine.handle(.applied(token: 2, unknownReceipt)), [.load(3)])
+        XCTAssertFalse(machine.canInteract)
         XCTAssertEqual(machine.handle(.loaded(token: 3, snapshot)), [])
+        XCTAssertTrue(machine.canInteract)
         XCTAssertEqual(machine.retryOperation, operation)
 
+        let secondOperation = AidenAppControlOperation(control: "other", value: .boolean(false), expectedRevision: "2", operationId: "op-2")
+        XCTAssertEqual(machine.handle(.proposed(secondOperation)), [])
+        XCTAssertEqual(machine.confirmation, secondOperation)
+        XCTAssertEqual(machine.retryOperation, operation)
+        XCTAssertEqual(machine.handle(.confirmationDismissed), [])
+        XCTAssertNil(machine.confirmation)
+        XCTAssertEqual(machine.retryOperation, operation, "Cancelling a proposal must preserve unresolved retryOperation")
+
         XCTAssertEqual(machine.handle(.checkChangeRequested), [.apply(operation, 4)])
-        XCTAssertEqual(machine.handle(.applied(token: 4, appliedReceipt)), [.load(5)])
-        XCTAssertEqual(machine.handle(.loaded(token: 5, snapshot)), [])
+        // Cancellation recovers from .applying to .unconfirmed instead of wedging.
+        XCTAssertEqual(machine.handle(.applyCancelled(token: 4)), [])
+        XCTAssertFalse(machine.isPending)
+        XCTAssertEqual(machine.retryOperation, operation)
+
+        XCTAssertEqual(machine.handle(.checkChangeRequested), [.apply(operation, 5)])
+        XCTAssertEqual(machine.handle(.applied(token: 5, appliedReceipt)), [.load(6)])
+        // Load cancellation with lastSnapshot recovers cleanly to .ready.
+        XCTAssertEqual(machine.handle(.loadCancelled(token: 6)), [])
+        XCTAssertTrue(machine.canInteract)
         XCTAssertNil(machine.retryOperation)
         XCTAssertEqual(machine.status, "Saved.")
 
         // Becoming unavailable drops snapshot and clears cache.
         XCTAssertEqual(machine.handle(.availabilityChanged(false)), [.clearCache])
         XCTAssertNil(machine.snapshot)
+        XCTAssertFalse(machine.canInteract)
     }
 
     // MARK: - chat-app-proposal-card
@@ -336,9 +356,17 @@ final class AidenChatViewMachinesTests: XCTestCase {
         XCTAssertEqual(machine.handle(.submitRequested(decision: "approve", canRespond: true)), [])
         XCTAssertEqual(AidenMachineTrace.take(from: AidenAppProposalCardMachine.self).count, 2)
 
-        XCTAssertEqual(machine.handle(.availabilityChanged(true)), [.load(1)])
+        XCTAssertEqual(machine.handle(.availabilityChanged(true, cachedView: pendingView)), [.load(1)])
+        XCTAssertFalse(machine.canInteract, "Inputs must stay disabled while loading over a cached view")
+        XCTAssertEqual(machine.view, pendingView)
+        // Load cancellation adopts the cached view instead of wedging in .loading.
+        XCTAssertEqual(machine.handle(.loadCancelled(token: 1)), [])
+        XCTAssertTrue(machine.canInteract)
+
+        XCTAssertEqual(machine.handle(.availabilityChanged(true)), [.load(2)])
         XCTAssertEqual(machine.handle(.loaded(token: 99, pendingView)), [])
-        XCTAssertEqual(machine.handle(.loaded(token: 1, pendingView)), [])
+        XCTAssertEqual(machine.handle(.loaded(token: 2, pendingView)), [])
+        XCTAssertTrue(machine.canInteract)
 
         _ = machine.handle(.secretChanged(key: "api_key", value: "sk-secret"))
         XCTAssertEqual(machine.secretValues["api_key"], "sk-secret")
@@ -346,17 +374,27 @@ final class AidenChatViewMachinesTests: XCTestCase {
         let effects = machine.handle(.submitRequested(decision: "approve", canRespond: true))
         XCTAssertEqual(
             effects,
-            [.submit(AidenAppProposalDecision(decision: "approve", digest: digest, scopeId: "global", secrets: ["api_key": "sk-secret"]), 2)]
+            [.submit(AidenAppProposalDecision(decision: "approve", digest: digest, scopeId: "global", secrets: ["api_key": "sk-secret"]), 3)]
         )
         XCTAssertTrue(machine.isBusy)
+        XCTAssertFalse(machine.canInteract)
         XCTAssertTrue(machine.secretValues.isEmpty, "Secrets must drop immediately upon leaving .pending")
 
-        // Stale submit token ignored; matching token settles.
-        XCTAssertEqual(machine.handle(.submitted(token: 99, approvedView)), [])
-        XCTAssertEqual(machine.handle(.submitted(token: 2, approvedView)), [])
+        // Submit cancellation unwedges back to .pending without retaining secrets.
+        XCTAssertEqual(machine.handle(.submitCancelled(token: 3)), [])
+        XCTAssertFalse(machine.isBusy)
+        XCTAssertTrue(machine.canInteract)
+        XCTAssertTrue(machine.secretValues.isEmpty)
+
+        // Settling externalViewChanged unwedges an in-flight submit.
+        XCTAssertEqual(machine.handle(.submitRequested(decision: "approve", canRespond: true)).count, 1)
+        XCTAssertTrue(machine.isBusy)
+        XCTAssertEqual(machine.handle(.externalViewChanged(approvedView)), [])
         XCTAssertFalse(machine.isBusy)
         XCTAssertEqual(machine.view?.status, "approved")
-        XCTAssertTrue(machine.secretValues.isEmpty)
+        // Late submit completion for the old token is ignored.
+        XCTAssertEqual(machine.handle(.submitted(token: 4, pendingView)), [])
+        XCTAssertEqual(machine.view?.status, "approved")
 
         XCTAssertEqual(machine.handle(.disappeared), [.clearCache])
         XCTAssertEqual(machine.state, .unavailable)
@@ -610,23 +648,66 @@ final class AidenChatViewMachinesTests: XCTestCase {
 
     @MainActor
     func testForkSheetOffersSummaryOnlyWhenSupported() throws {
-        let withSummary = UIHostingController(rootView: AidenForkSummarySheet(
+        typealias Setter = @convention(c) (Int32) -> Void
+        let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW)
+        let setter = lib.flatMap { dlsym($0, "_AXSSetAutomationEnabled") }.map { unsafeBitCast($0, to: Setter.self) }
+        setter?(1)
+        defer { setter?(0) }
+
+        func accessibleLabels(in root: NSObject) -> Set<String> {
+            var found: Set<String> = []
+            func walk(_ object: NSObject) {
+                if object.isAccessibilityElement {
+                    if let label = object.accessibilityLabel, !label.isEmpty { found.insert(label) }
+                    return
+                }
+                if let elements = object.accessibilityElements {
+                    elements.compactMap { $0 as? NSObject }.forEach(walk)
+                }
+                (object as? UIView)?.subviews.forEach(walk)
+            }
+            walk(root)
+            return found
+        }
+
+        func renderedLabels(for rootView: some View) throws -> Set<String> {
+            let scene = try XCTUnwrap(
+                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            )
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            window.rootViewController = UIHostingController(rootView: rootView)
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let deadline = Date().addingTimeInterval(3)
+            var labels = accessibleLabels(in: window)
+            while !labels.contains("Fork from here"), Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                labels = accessibleLabels(in: window)
+            }
+            return labels
+        }
+
+        let withSummaryLabels = try renderedLabels(for: AidenForkSummarySheet(
             supportsSummary: true,
             onForkHere: {},
             onFork: { _ in }
         ))
-        withSummary.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
-        withSummary.view.layoutIfNeeded()
-        XCTAssertGreaterThan(withSummary.view.bounds.height, 0)
+        XCTAssertTrue(withSummaryLabels.contains("Fork from here"))
+        XCTAssertTrue(withSummaryLabels.contains("Fork with summary"))
+        XCTAssertTrue(withSummaryLabels.contains("Focus the summary on (optional)"))
 
-        let withoutSummary = UIHostingController(rootView: AidenForkSummarySheet(
+        let withoutSummaryLabels = try renderedLabels(for: AidenForkSummarySheet(
             supportsSummary: false,
             onForkHere: {},
             onFork: { _ in }
         ))
-        withoutSummary.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
-        withoutSummary.view.layoutIfNeeded()
-        XCTAssertGreaterThan(withoutSummary.view.bounds.height, 0)
+        XCTAssertTrue(withoutSummaryLabels.contains("Fork from here"))
+        XCTAssertFalse(withoutSummaryLabels.contains("Fork with summary"))
+        XCTAssertFalse(withoutSummaryLabels.contains("Focus the summary on (optional)"))
         XCTAssertEqual(AidenForkSummarySheet.bounded(String(repeating: "a", count: 1_200)).utf16.count, AidenChatForkSummary.maximumFocusLength)
     }
 }

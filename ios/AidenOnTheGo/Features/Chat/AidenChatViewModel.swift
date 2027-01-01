@@ -304,6 +304,17 @@ final class AidenChatViewModel {
     /// Revision 61: the tapped button, whose `answered` line shows at once in
     /// the card's place until the Mac confirms or the answer fails.
     private(set) var approvalAnsweredButton: AidenApprovalCardButton?
+    /// Approval IDs whose arrival rise/fade has already played, so a reconnect
+    /// or scroll recycle never replays `.aidenArrive` for the same approval.
+    @ObservationIgnored private var arrivedApprovalIDs: Set<String> = []
+
+    func hasApprovalArrived(_ id: String) -> Bool {
+        arrivedApprovalIDs.contains(id)
+    }
+
+    func markApprovalArrived(_ id: String) {
+        arrivedApprovalIDs.insert(id)
+    }
 
     private func handleApprovalCard(_ event: AidenApprovalCardMachine.Event) {
         approvalCard.handle(event)
