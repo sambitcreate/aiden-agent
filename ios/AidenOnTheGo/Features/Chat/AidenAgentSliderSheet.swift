@@ -171,7 +171,12 @@ struct AidenAgentSliderContent: View {
                     disabledReason: state.homeStop?.reasonText.map { "\($0)" }
                 ) {
                     shown.refused = nil
-                    glide.run(reduceMotion: reduceMotion, haptics: haptics, onUsual)
+                    glide.run(reduceMotion: reduceMotion, haptics: haptics) {
+                        shown.stop = state.homeIndex
+                        onUsual()
+                    } landed: {
+                        shown.stop = nil
+                    }
                 }
                 .disabled(!state.canResetToHome)
                 .aidenAnimation(.change, value: state.canResetToHome)

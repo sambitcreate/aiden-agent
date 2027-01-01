@@ -2,8 +2,9 @@ import SwiftUI
 
 /// What the Model sheet says of the slider besides where the chat is.
 struct AidenAgentSliderShown: Equatable {
-    /// The stop a held thumb goes to if it is let go. It stays from there until
-    /// the chat is on that stop, or the name would turn back for a moment.
+    /// The stop a held thumb goes to if it is let go, then the one it is on its
+    /// way to. The chat moves there a moment later than the thumb is let go, and
+    /// without this the thumb would set off for the old stop first.
     var stop: Int?
     /// The stop that can't run that the person reached for, whose reason shows.
     var refused: Refusal?
@@ -127,7 +128,7 @@ struct AidenAgentSliderTrack: View {
     var body: some View {
         let rail = rail
         let isCustom = state.position.isCustom && !drag.isHoldingThumb
-        let thumb = drag.thumb ?? rail.position(of: state.position.thumbIndex)
+        let thumb = drag.thumb ?? rail.position(of: shown.stop ?? state.position.thumbIndex)
         ZStack {
             Capsule().fill(AidenSettingsTokens.track(palette))
             ForEach(Array(state.views.enumerated()), id: \.element.id) { index, view in
@@ -203,6 +204,7 @@ struct AidenAgentSliderTrack: View {
     private func callOff() {
         follow(.cancelled)
         shown.refused = nil
+        shown.stop = nil
     }
 
     private func press(at x: CGFloat) {
@@ -228,21 +230,23 @@ struct AidenAgentSliderTrack: View {
             switch effect {
             case .land(let stop, let refused):
                 // The drag ends inside the animation, so the spring starts
-                // where the thumb is, at the finger's speed.
+                // where the thumb is.
                 finish(on: stop, within: drag.hold?.range) { drag = next }
-                shown.stop = stop == state.position.stopIndex ? nil : stop
                 // It was felt and announced as it stopped the thumb.
                 if let refused { shown.say(refused) } else { shown.refused = nil }
                 return
             case .rest:
                 let home = rail.position(of: state.position.thumbIndex)
+                let goHome = {
+                    drag = next
+                    shown.stop = nil
+                }
                 if let before, abs(before - home) > 0.5 {
                     // A touch that was taken away isn't the person letting go.
-                    glide.run(reduceMotion: reduceMotion, haptics: event == .cancelled ? nil : haptics) { drag = next }
+                    glide.run(reduceMotion: reduceMotion, haptics: event == .cancelled ? nil : haptics, goHome)
                 } else {
-                    drag = next
+                    goHome()
                 }
-                shown.stop = nil
                 if case .held = shown.refused { shown.refused = nil }
                 return
             case .tick, .limit, .leapt:
@@ -275,13 +279,15 @@ struct AidenAgentSliderTrack: View {
             land(on: index)
         } else {
             // The stop is what was felt, so a thumb this touch caught goes home quietly.
-            glide.run(reduceMotion: reduceMotion, haptics: nil) { drag = AidenAgentSliderDrag() }
+            glide.run(reduceMotion: reduceMotion, haptics: nil) {
+                drag = AidenAgentSliderDrag()
+                shown.stop = nil
+            }
             refuse(index)
         }
     }
 
     private func land(on index: Int?) {
-        shown.stop = nil
         guard let index, state.views.indices.contains(index), index != state.position.stopIndex else { return }
         shown.refused = nil
         // A tap can arrive before its finger's lift, which would otherwise
@@ -289,12 +295,19 @@ struct AidenAgentSliderTrack: View {
         finish(on: index) { drag = AidenAgentSliderDrag() }
     }
 
-    private func finish(on index: Int?, within range: ClosedRange<CGFloat>? = nil, _ change: () -> Void) {
+    private func finish(
+        on index: Int?,
+        within range: ClosedRange<CGFloat>? = nil,
+        _ change: () -> Void
+    ) {
         glide.run(reduceMotion: reduceMotion, haptics: haptics, within: range) {
             change()
-            if let index, state.views.indices.contains(index), index != state.position.stopIndex {
-                onSelect(state.views[index].id)
+            guard let index, state.views.indices.contains(index), index != state.position.stopIndex else {
+                shown.stop = nil
+                return
             }
+            shown.stop = index
+            onSelect(state.views[index].id)
         } landed: {
             shown.stop = nil
         }
