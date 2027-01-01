@@ -194,12 +194,7 @@ final class AidenChatViewModel {
     @ObservationIgnored private var composerGeneration: UInt64 = 0
     @ObservationIgnored private var didConsumeVoiceLaunch = false
     @ObservationIgnored private var didConsumeCameraLaunch = false
-    /// Home's Send, waiting for this chat to be able to send it.
-    @ObservationIgnored private var launchSendPrompt: String?
-    /// Home handed this chat its words to send. They also sit in the stored
-    /// draft (seeded so a launch that ends early keeps them), so the stored
-    /// draft must never come back into the composer over them.
-    @ObservationIgnored private var hasLaunchSend = false
+    @ObservationIgnored private var launchSend = AidenLaunchSendMachine()
     /// Home's send, held so it is owned rather than detached. Never cancelled:
     /// the send outlives the view that started it.
     @ObservationIgnored private var launchSendTask: Task<Void, Never>?
@@ -1028,7 +1023,7 @@ final class AidenChatViewModel {
             guard !isRemoved, coordinator.isLive(context) else { return }
             draftSession = session
             await pendingSendCoordinator.load(session: session, deviceId: context.deviceId)
-            if hasLaunchSend {
+            if launchSend.state != .none {
                 // The launch send owns the composer: the stored copy becomes
                 // whatever the composer holds now (empty once it has sent).
                 _ = try? await draftStore.save(draft, session: session)
@@ -2683,8 +2678,7 @@ final class AidenChatViewModel {
     func queueLaunchSend(_ launch: AidenLaunchSend) {
         let prompt = launch.prompt
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        launchSendPrompt = prompt
-        hasLaunchSend = true
+        _ = launchSend.handle(.queued(prompt))
         // Home chose New worktree: the first message makes it, as the chip in
         // the chat would. Send drops it with a reason if the chat stops
         // qualifying first.
@@ -2702,13 +2696,14 @@ final class AidenChatViewModel {
     /// remount never sends it twice, and only sent while the composer still
     /// holds exactly it: words the person changed in the meantime stay theirs.
     func sendForLaunch() {
-        guard let prompt = launchSendPrompt, isReadyForLaunchSend else { return }
-        launchSendPrompt = nil
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                == prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-              pendingAttachments.isEmpty else { return }
-        // Not the composer's task: the send outlives the view that started it.
-        launchSendTask = Task { await self.send() }
+        guard isReadyForLaunchSend else { return }
+        for effect in launchSend.handle(.chatCanSend(draft: draft, hasAttachments: !pendingAttachments.isEmpty)) {
+            switch effect {
+            case .send:
+                // Not the composer's task: the send outlives the view that started it.
+                launchSendTask = Task { await self.send() }
+            }
+        }
     }
 
     /// One-shot launch admission for opening the in-app camera picker from a

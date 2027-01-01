@@ -684,3 +684,43 @@ final class AidenModelPickMachineTests: XCTestCase {
         XCTAssertFalse(restored.isNewer(than: key, carryingNoPick: false), "The send's own pick came back")
     }
 }
+
+final class AidenLaunchSendMachineTests: XCTestCase {
+    private typealias Machine = AidenLaunchSendMachine
+
+    private let ready = AidenLaunchSendMachine.Event.chatCanSend(draft: "Hello ", hasAttachments: false)
+
+    func testTheWordsAreSentOnceAndOnlyAsTheyWere() {
+        for (event, effects) in [
+            (ready, [Machine.Effect.send]),
+            (.chatCanSend(draft: "Hello you", hasAttachments: false), []),
+            (.chatCanSend(draft: "", hasAttachments: false), []),
+            (.chatCanSend(draft: "Hello", hasAttachments: true), []),
+        ] {
+            var machine = Machine()
+            XCTAssertEqual(machine.handle(.queued("Hello")), [])
+            XCTAssertEqual(machine.state, .waiting("Hello"))
+            XCTAssertEqual(machine.handle(event), effects)
+            XCTAssertEqual(machine.state, .spent)
+            XCTAssertEqual(machine.handle(ready), [], "Nothing is left to send")
+            XCTAssertEqual(machine.state, .spent)
+        }
+    }
+
+    func testAChatHomeGaveNothingSendsNothing() {
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(ready), [])
+        XCTAssertEqual(machine.state, .none)
+    }
+
+    func testNewWordsReplaceTheOldInAnyState() {
+        var machine = Machine()
+        for words in ["One", "Two", "Hello"] {
+            XCTAssertEqual(machine.handle(.queued(words)), [])
+            XCTAssertEqual(machine.state, .waiting(words))
+        }
+        XCTAssertEqual(machine.handle(ready), [.send])
+        _ = machine.handle(.queued("Hello"))
+        XCTAssertEqual(machine.handle(ready), [.send])
+    }
+}
