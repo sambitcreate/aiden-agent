@@ -1415,13 +1415,14 @@ final class AidenBotSessionModel {
         didSet { if outbox != oldValue { outboxDidChange() } }
     }
     /// Stop was pressed: the line says "Stopping" until the Mac speaks or the turn ends.
-    private var stopIntent: Intent = .none
+    private var showsStop = false
     /// Stop was pressed during this turn. Unlike `isStopping` it outlasts the
     /// turn's end, until the next turn starts, so the avatar settles quietly
     /// even when the Stop and the end land in one update.
     private(set) var stopRequestedThisTurn = false
     /// Resume was pressed: the line says "Picking up where it left off" until the Mac speaks (R18).
-    private var resumeIntent: Intent = .none
+    private var showsResume = false
+    @ObservationIgnored private var turnControl = AidenBotTurnControlMachine()
     var errorMessage: String?
     /// Unsent messages a previous launch left couldn't be read back. Shown until dismissed.
     var restoreNotice: String?
@@ -1468,8 +1469,6 @@ final class AidenBotSessionModel {
     /// each entry settles one message, once.
     @ObservationIgnored private var claimedEntries: Set<String> = []
     @ObservationIgnored private var claimsEpoch: String?
-    /// The run a Stop was pressed in, by its `startedAt`.
-    @ObservationIgnored private var stopStartedAt: Int?
     /// The one task that sends the outbox; `release()` cancels it.
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var backoffTask: Task<Void, Never>?
@@ -1489,8 +1488,6 @@ final class AidenBotSessionModel {
     private typealias QuestionMachine = AidenBotWaitingCardMachine<AidenRemoteBotQuestion, AidenQuestionRespondRequest>
     private typealias HandoffMachine = AidenBotWaitingCardMachine<AidenRemoteBotHandoff, AidenBotHandoffAnswerRequest>
     private typealias AccessRequestMachine = AidenBotWaitingCardMachine<AidenRemoteBotAccessRequest, AidenBotAccessAnswerRequest>
-
-    private enum Intent { case none, requested, acknowledged }
 
     private struct PersistedSessionSignature: Equatable {
         let epoch: String
@@ -1692,9 +1689,9 @@ final class AidenBotSessionModel {
     var isAwaitingTurn: Bool { outbox.contains { $0.status == .sending } }
 
     /// Stop was pressed and the turn is still running.
-    var isStopping: Bool { stopIntent != .none && isRunning }
+    var isStopping: Bool { showsStop && isRunning }
     /// Resume was pressed and the Mac hasn't said what the resumed run is doing yet.
-    var isResuming: Bool { resumeIntent != .none && isRunning }
+    var isResuming: Bool { showsResume && isRunning }
 
     func look(of message: AidenBotOutgoingMessage) -> AidenBotOutgoingLook {
         switch message.status {
@@ -2059,15 +2056,8 @@ final class AidenBotSessionModel {
         case let .activity(next):
             activity = next
             if next == nil { handleApproval(.turnMovedOn) }
-            // The Mac's own word now stands for a Stop or Resume it has heard,
-            // and a new run (another `startedAt`, or a first activity after a Stop
-            // pressed before any) has nothing to stop.
-            if stopIntent == .acknowledged || (next != nil && (stopStartedAt == nil || next?.startedAt != stopStartedAt)) {
-                stopIntent = .none
-            }
-            if let next, let stopStartedAt, next.startedAt != stopStartedAt { stopRequestedThisTurn = false }
-            // Any frame after the tap is the Mac's word on the resumed run.
-            if next != nil { resumeIntent = .none }
+            // The Mac's own word now stands for a Stop or Resume it has heard.
+            handleTurnControl(.runReported(startedAt: next?.startedAt))
         case let .queued(next):
             queued = next
         case let .handoff(next):
@@ -2184,15 +2174,11 @@ final class AidenBotSessionModel {
     private func setStateView(_ view: AidenBotSessionStateView?) {
         let wasBlocked = stateView?.blocked == .accessChanged
         let wasRunning = stateView?.state == .running
-        if view?.state == .running, !wasRunning { stopRequestedThisTurn = false }
+        handleTurnControl(.turnReported(isRunning: view?.state == .running, wasRunning: wasRunning))
         stateView = view
         stateWrites += 1
         // A finished or interrupted turn retires the last approval's answered line.
         if let view, view.state != .running { handleApproval(.turnMovedOn) }
-        if view?.state != .running {
-            stopIntent = .none
-            resumeIntent = .none
-        }
         if view?.blocked == .accessChanged, !wasBlocked {
             purgeForAccessLoss()
             return
@@ -3549,21 +3535,21 @@ final class AidenBotSessionModel {
                 retainedKeys[.resume] = nil
                 retainedKeyDates[.resume] = nil
                 if replayingUnknown { await reconcileResumeReplay() }
-                else if stateWrites == writes { setStateView(view); resumeIntent = .acknowledged }
+                else if stateWrites == writes { setStateView(view); handleTurnControl(.resumeAnswered(isRunning: view.state == .running)) }
             }
             if let message = resumeModel.message { errorMessage = message; resumeModel.message = nil }
             return
         }
         let replayingUnknown = retainedKeys[.resume] != nil
-        resumeIntent = replayingUnknown ? .none : .requested
+        // Replaying an earlier Resume shows nothing until the chat is read again.
+        let pressed = replayingUnknown ? [] : handleTurnControl(.resumePressed)
         let resumed = await perform(.resume,
             optimistic: replayingUnknown ? nil : (try? AidenBotSessionStateView(state: .running)),
             appliesReply: !replayingUnknown) { [transport, botID] key in
             try await transport.resumeBotSession(botId: botID, idempotencyKey: key)
         }
         if resumed, replayingUnknown { await reconcileResumeReplay() }
-        else if !resumed { resumeIntent = .none }
-        else if resumeIntent == .requested { resumeIntent = .acknowledged }
+        for case let .sendResume(token) in pressed { handleTurnControl(resumed ? .resumeTaken(token) : .resumeFailed(token)) }
     }
 
     /// A replay proves the original action settled, but its cached state can
@@ -3596,7 +3582,7 @@ final class AidenBotSessionModel {
             return
         }
         let writes = stateWrites
-        if let view = await resumeModel.confirm(), stateWrites == writes { setStateView(view); resumeIntent = .acknowledged }
+        if let view = await resumeModel.confirm(), stateWrites == writes { setStateView(view); handleTurnControl(.resumeAnswered(isRunning: view.state == .running)) }
         if let message = resumeModel.message { errorMessage = message; resumeModel.message = nil }
     }
 
@@ -3611,18 +3597,22 @@ final class AidenBotSessionModel {
     /// Stop says "Stopping" at once (R14) and goes back if the Mac didn't take it.
     func stop() async {
         guard isRunning, !inFlight.contains(.stop) else { return }
-        stopIntent = .requested
-        stopRequestedThisTurn = true
-        stopStartedAt = activity?.startedAt
-        let stopped = await perform(.stop) { [transport, botID] key in
-            try await transport.stopBotSession(botId: botID, idempotencyKey: key)
+        for case let .sendStop(token) in handleTurnControl(.stopPressed(runStartedAt: activity?.startedAt)) {
+            let stopped = await perform(.stop) { [transport, botID] key in
+                try await transport.stopBotSession(botId: botID, idempotencyKey: key)
+            }
+            handleTurnControl(stopped ? .stopTaken(token) : .stopFailed(token))
         }
-        if !stopped {
-            stopIntent = .none
-            stopRequestedThisTurn = false
-        } else if stopIntent == .requested {
-            stopIntent = .acknowledged
-        }
+    }
+
+    @discardableResult
+    private func handleTurnControl(_ event: AidenBotTurnControlMachine.Event) -> [AidenBotTurnControlMachine.Effect] {
+        let effects = turnControl.handle(event)
+        let (stop, resume) = (turnControl.state.stop != .none, turnControl.state.resume != .none)
+        if showsStop != stop { showsStop = stop }
+        if showsResume != resume { showsResume = resume }
+        if stopRequestedThisTurn != turnControl.stoppedThisTurn { stopRequestedThisTurn = turnControl.stoppedThisTurn }
+        return effects
     }
 
     /// One request per logical action at a time. The key survives an ambiguous

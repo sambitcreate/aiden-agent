@@ -389,3 +389,109 @@ struct AidenBotPlanMachine: Equatable, Sendable {
         return (planID, answer)
     }
 }
+
+// MARK: - Stop and Resume
+
+/// A Stop or Resume the person pressed, until the Mac's own word stands for it.
+/// Either can be on its way while the other is: Stop shows first, and a Stop
+/// that fails leaves the Resume behind it.
+struct AidenBotTurnControlMachine: Equatable, Sendable {
+    typealias Token = Int
+
+    enum Control: Equatable, Sendable {
+        case none
+        case pressed(Token)
+        /// The Mac took it, and hasn't said yet what the run does about it.
+        case taken
+    }
+
+    struct State: Equatable, Sendable {
+        var stop: Control = .none
+        var resume: Control = .none
+    }
+
+    enum Event: Equatable, Sendable {
+        /// With when the run it stops started, if the Mac has said.
+        case stopPressed(runStartedAt: Int?)
+        case stopTaken(Token)
+        case stopFailed(Token)
+        case resumePressed
+        case resumeTaken(Token)
+        case resumeFailed(Token)
+        /// A Resume that showed nothing until the Mac answered it.
+        case resumeAnswered(isRunning: Bool)
+        /// What the run is doing, by when it started, or that it does nothing.
+        case runReported(startedAt: Int?)
+        case turnReported(isRunning: Bool, wasRunning: Bool)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case sendStop(Token)
+        case sendResume(Token)
+    }
+
+    private struct Stop: Equatable, Sendable {
+        let token: Token
+        let runStartedAt: Int?
+    }
+
+    private(set) var state = State()
+    /// Outlasts the turn's end, until the next turn starts.
+    private(set) var stoppedThisTurn = false
+    /// A Stop still on its way can outlast the turn it was for.
+    private var lastStop: Stop?
+    private var lastToken: Token = 0
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .stopPressed(let runStartedAt):
+            if case .pressed = state.stop { return refuse(event) }
+            lastToken += 1
+            state.stop = .pressed(lastToken)
+            lastStop = Stop(token: lastToken, runStartedAt: runStartedAt)
+            stoppedThisTurn = true
+            return [.sendStop(lastToken)]
+        case .stopTaken(let token):
+            if state.stop == .pressed(token) { state.stop = .taken }
+            return []
+        case .stopFailed(let token):
+            guard lastStop?.token == token else { return [] }
+            state.stop = .none
+            stoppedThisTurn = false
+            return []
+
+        case .resumePressed:
+            if case .pressed = state.resume { return refuse(event) }
+            lastToken += 1
+            state.resume = .pressed(lastToken)
+            return [.sendResume(lastToken)]
+        case .resumeTaken(let token):
+            if state.resume == .pressed(token) { state.resume = .taken }
+            return []
+        case .resumeFailed(let token):
+            if state.resume == .pressed(token) { state.resume = .none }
+            return []
+        case .resumeAnswered:
+            state.resume = .taken
+            return []
+
+        case .runReported(let startedAt):
+            // A new run has nothing to stop, and neither does the first one
+            // the Mac names after a Stop pressed before any.
+            let isAnotherRun = startedAt != nil && startedAt != lastStop?.runStartedAt
+            if isAnotherRun || state.stop == .taken { state.stop = .none }
+            if isAnotherRun, lastStop?.runStartedAt != nil { stoppedThisTurn = false }
+            if startedAt != nil { state.resume = .none }
+            return []
+        case .turnReported(let isRunning, let wasRunning):
+            if isRunning, !wasRunning { stoppedThisTurn = false }
+            if !isRunning { state = State() }
+            return []
+        }
+    }
+
+    private func refuse(_ event: Event) -> [Effect] {
+        AidenMachineTrace.refused(event, in: state, by: Self.self)
+        return []
+    }
+}

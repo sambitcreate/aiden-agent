@@ -17,6 +17,7 @@ private protocol BotSessionMachine: Equatable {
 extension AidenBotApprovalMachine: BotSessionMachine {}
 extension AidenBotWaitingCardMachine: BotSessionMachine {}
 extension AidenBotPlanMachine: BotSessionMachine {}
+extension AidenBotTurnControlMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -299,5 +300,61 @@ final class AidenBotPlanMachineTests: XCTestCase {
         XCTAssertNotEqual(nextKey(try answering().after(.failed(1, .refused))), key)
         XCTAssertNotEqual(nextKey(try answering().after(.landed(1))), key)
         XCTAssertNotEqual(nextKey(try answering().after(.failed(1, .unknown), .received(nil), .received(try plan()))), key)
+    }
+}
+
+// MARK: - Stop and Resume
+
+final class AidenBotTurnControlMachineTests: XCTestCase {
+    private typealias Machine = AidenBotTurnControlMachine
+
+    private var stopping: Machine { Machine().after(.stopPressed(runStartedAt: 10)) }
+    private var resuming: Machine { Machine().after(.resumePressed) }
+
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectStale([.stopTaken(99), .stopFailed(99), .resumeTaken(99), .resumeFailed(99)], in: [
+            "idle": Machine(), "stopping": stopping, "stop taken": stopping.after(.stopTaken(1)),
+            "resuming": resuming, "resume taken": resuming.after(.resumeTaken(1)), "both": resuming.after(.stopPressed(runStartedAt: nil)),
+        ])
+    }
+
+    func testAControlIsRefusedWhileItIsOnItsWayButNotBesideTheOther() {
+        expectRefused(.stopPressed(runStartedAt: nil), "stopPressed", in: ["State": stopping])
+        expectRefused(.resumePressed, "resumePressed", in: ["State": resuming])
+        var both = resuming
+        XCTAssertEqual(both.handle(.stopPressed(runStartedAt: nil)), [.sendStop(2)])
+        XCTAssertEqual(both.state, .init(stop: .pressed(2), resume: .pressed(1)))
+        XCTAssertEqual(both.after(.stopFailed(2)).state, .init(stop: .none, resume: .pressed(1)))
+    }
+
+    func testAStopHoldsUntilTheMacSpeaksOfItOrAnotherRunStarts() {
+        XCTAssertEqual(stopping.after(.runReported(startedAt: 10)).state.stop, .pressed(1), "the Mac hasn't heard it yet")
+        XCTAssertEqual(stopping.after(.runReported(startedAt: nil)).state.stop, .pressed(1))
+        XCTAssertEqual(stopping.after(.runReported(startedAt: 20)).state.stop, .none)
+        XCTAssertFalse(stopping.after(.runReported(startedAt: 20)).stoppedThisTurn)
+        let taken = stopping.after(.stopTaken(1))
+        for startedAt in [10, 20, nil] { XCTAssertEqual(taken.after(.runReported(startedAt: startedAt)).state.stop, .none) }
+        XCTAssertTrue(taken.after(.runReported(startedAt: 10)).stoppedThisTurn)
+        let early = Machine().after(.stopPressed(runStartedAt: nil), .runReported(startedAt: 10))
+        XCTAssertEqual(early.state.stop, .none)
+        XCTAssertTrue(early.stoppedThisTurn, "it was pressed before the Mac named this run")
+    }
+
+    func testTheTurnsEndTakesBothControlsAndKeepsThatItWasStopped() {
+        let ended = resuming.after(.stopPressed(runStartedAt: 10), .turnReported(isRunning: false, wasRunning: true))
+        XCTAssertEqual(ended.state, .init())
+        XCTAssertTrue(ended.stoppedThisTurn)
+        XCTAssertEqual(ended.after(.stopTaken(2), .resumeTaken(1)).state, .init(), "a late answer brings nothing back")
+        XCTAssertFalse(ended.after(.stopFailed(2)).stoppedThisTurn, "it ended on its own")
+        XCTAssertFalse(ended.after(.turnReported(isRunning: true, wasRunning: false)).stoppedThisTurn)
+        XCTAssertTrue(ended.after(.turnReported(isRunning: true, wasRunning: true)).stoppedThisTurn)
+    }
+
+    func testAResumeHoldsUntilTheMacNamesTheRun() {
+        for start in [resuming, resuming.after(.resumeTaken(1)), Machine().after(.resumeAnswered(isRunning: true))] {
+            XCTAssertNotEqual(start.after(.runReported(startedAt: nil)).state.resume, .none)
+            XCTAssertEqual(start.after(.runReported(startedAt: 10)).state.resume, .none)
+        }
+        XCTAssertEqual(resuming.after(.resumeFailed(1)).state.resume, .none)
     }
 }
