@@ -199,6 +199,12 @@ final class AidenSharedViewsTests: XCTestCase {
         XCTAssertFalse(AidenHorizontalPan.shouldBegin(velocity: .zero))
     }
 
+    /// UIKit still reports the speed of a finger that stopped before it lifted.
+    func testAFingerThatStoodStillBeforeLiftingIsntAFlick() {
+        XCTAssertEqual(AidenHorizontalPan.releaseVelocity(-900, stoodStill: 0.016), -900)
+        XCTAssertEqual(AidenHorizontalPan.releaseVelocity(-900, stoodStill: 0.3), 0)
+    }
+
     // MARK: Dark surface
 
     /// A surface over the camera takes the person's dark theme while the app is light.

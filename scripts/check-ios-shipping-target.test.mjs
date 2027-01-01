@@ -123,8 +123,11 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Chat/AidenChatRows.swift",
   "AidenOnTheGo/Features/Chat/AidenActivityFeed.swift",
   "AidenOnTheGo/Features/Chat/AidenAgentSlider.swift",
+  "AidenOnTheGo/Features/Chat/AidenAgentSliderDrag.swift",
+  "AidenOnTheGo/Features/Chat/AidenAgentSliderSettingsModel.swift",
   "AidenOnTheGo/Features/Chat/AidenAgentSliderSettingsView.swift",
   "AidenOnTheGo/Features/Chat/AidenAgentSliderSheet.swift",
+  "AidenOnTheGo/Features/Chat/AidenAgentSliderTrack.swift",
   "AidenOnTheGo/Features/Chat/AidenModelPickerSheet.swift",
   "AidenOnTheGo/Features/Chat/AidenChatViewModel+AgentSlider.swift",
   "AidenOnTheGo/Features/Chat/AidenWorkspaceChatsModel.swift",
@@ -270,9 +273,11 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Chat/AidenRunViews.swift",
   "AidenOnTheGo/Features/Chat/ComposerVoiceLevelMetering.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceAudioEngine.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceBars.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallModel.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallView.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceEntry.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceReplyLevels.swift",
   "AidenOnTheGo/Features/Remote/AidenAddComputerLayout.swift",
   "AidenOnTheGo/Features/Remote/AidenScheduledTasksListView.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenComponentGalleryView.swift",
@@ -484,6 +489,8 @@ const testSources = [
   "AidenVisualViewerTests.swift",
   "AidenSandboxedHTMLTests.swift",
   "AidenWorkspaceEnvironmentTests.swift",
+  "AidenAgentSliderDragTests.swift",
+  "AidenAgentSliderSettingsModelTests.swift",
   "AidenAgentSliderTests.swift",
   "AidenAddComputerLayoutTests.swift",
   "AidenBotGalleryTests.swift",
@@ -1108,7 +1115,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.doesNotMatch(chat, /sendAction\(#selector\(UIResponder\.resignFirstResponder\)/u);
   assert.match(
     chat,
-    /candidate\.thinkingLevels\?\.isEmpty == false \{\s*path\.append\(LevelsRoute\([\s\S]*?ForEach\(model\.thinkingLevels \?\? \[\][\s\S]*?onSelect\(level\)/u,
+    /model\.thinkingLevels\?\.isEmpty == false \{\s*onOpen\(\.levels\([\s\S]*?ForEach\(model\.thinkingLevels \?\? \[\][\s\S]*?onSelect\(level\)/u,
   );
   assert.match(chat, /providers: model\.visibleProviders,[\s\S]*?ForEach\(section\.models\)/u);
   assert.match(

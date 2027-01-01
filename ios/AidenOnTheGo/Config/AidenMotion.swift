@@ -8,8 +8,8 @@ enum AidenMotion: CaseIterable, Sendable {
     case press
     /// A selection moving to another option.
     case choose
-    /// A dragged thing coming to rest. Set `tracksVelocity` on the drag's
-    /// transaction, so the spring starts at the finger's speed.
+    /// A dragged thing coming to rest. One let go while moving takes its
+    /// speed along with `settle(from:to:velocity:reduceMotion:)`.
     case settle
     /// Content changing in place: a name, a count, a row moving sections.
     case change
@@ -17,6 +17,8 @@ enum AidenMotion: CaseIterable, Sendable {
     case fade
     /// An outcome the person was waiting for.
     case confirm
+    /// A bar following a live voice level, which changes many times a second.
+    case level
 
     /// Nil where Reduce Motion means nothing moves. The rest become one short
     /// ease, so what they animate must be opacity: a view that also slides or
@@ -24,18 +26,29 @@ enum AidenMotion: CaseIterable, Sendable {
     func animation(reduceMotion: Bool) -> Animation? {
         if reduceMotion {
             return switch self {
-            case .press, .choose, .settle: nil
+            case .press, .choose, .settle, .level: nil
             case .change, .fade, .confirm: .easeOut(duration: 0.15)
             }
         }
         return switch self {
         case .press: .snappy(duration: 0.16)
         case .choose: .snappy(duration: 0.22)
-        case .settle: .spring(duration: 0.32, bounce: 0.14)
+        case .settle: .spring(Self.settling)
         case .change: .smooth(duration: 0.28)
         case .fade: .easeOut(duration: 0.18)
         case .confirm: .spring(duration: 0.38, bounce: 0.2)
+        case .level: .snappy(duration: 0.12)
         }
+    }
+
+    private static let settling = Spring(duration: 0.32, bounce: 0.14)
+
+    /// `settle`, starting at the finger's speed in points a second. SwiftUI's
+    /// `tracksVelocity` was measured to start this spring from rest. Use it on the
+    /// dragged thing alone: the speed is relative to how far that has to go.
+    static func settle(from start: CGFloat, to end: CGFloat, velocity: CGFloat, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion, abs(end - start) > 0.5 else { return settle.animation(reduceMotion: reduceMotion) }
+        return .interpolatingSpring(settling, initialVelocity: velocity / (end - start))
     }
 }
 

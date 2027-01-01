@@ -33,24 +33,16 @@ extension EnvironmentValues {
     @Entry var aidenChatScreen: AidenChatScreen?
 }
 
-/// The Agent Slider: the stop's name and model, the track, Reset to home,
-/// Other models, and every stop with why one can't run. A popover beside the
-/// chip at regular width, and a sheet sized to its stops on a phone.
+/// The Model sheet: the stop's name and its model, the track, every other
+/// model, and the way back to the usual stop. A popover beside the chip at
+/// regular width, and a sheet sized to its content on a phone.
 struct AidenAgentSliderSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AidenChatViewModel
-    @State private var showsOtherModels = false
+    @State private var path: [AidenModelPickerPage] = []
     @State private var contentHeight: CGFloat = 0
-    /// The width and text size `contentHeight` was measured at.
-    @State private var measuredLayout: MeasuredLayout?
-
-    private struct MeasuredLayout: Equatable {
-        var width: CGFloat
-        var typeSize: DynamicTypeSize
-    }
-
+    @State private var detent: PresentationDetent = .medium
     /// The navigation bar and grabber above the content in a sheet, taller
     /// with the title at larger text sizes.
     @ScaledMetric(relativeTo: .headline) private var chromeHeight: CGFloat = 72
@@ -64,387 +56,220 @@ struct AidenAgentSliderSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 if let state = model.agentSliderState {
-                    content(state)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 20)
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                            // A new width (rotation, a Duo fold, a size-class
-                            // change) or text size measures afresh, so the
-                            // sheet can shrink. Otherwise it only grows, so
-                            // stepping to a stop with a shorter subtitle
-                            // doesn't resize the sheet under the person's
-                            // finger. The height never changes the width, so
-                            // this can't loop.
-                            let layout = MeasuredLayout(width: size.width, typeSize: dynamicTypeSize)
-                            if layout != measuredLayout {
-                                measuredLayout = layout
-                                contentHeight = size.height
-                            } else {
-                                contentHeight = max(contentHeight, size.height)
-                            }
-                        }
+                    AidenAgentSliderContent(
+                        state: state,
+                        customDetail: customDetail,
+                        valueText: Self.valueText(state, model: model),
+                        onSelect: { model.selectAgentSliderStop(id: $0) },
+                        onStep: { model.stepAgentSlider($0) },
+                        onUsual: { model.resetAgentSliderToHome() },
+                        onOtherModels: { path = [.models] }
+                    )
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle("Agent Slider")
+            .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+            .navigationTitle("Model")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label("Done", systemImage: "checkmark")
+            .toolbar { done }
+            .navigationDestination(for: AidenModelPickerPage.self) { page in
+                AidenModelPickerPageView(
+                    page: page,
+                    title: "Other models",
+                    providers: model.visibleProviders,
+                    selectedProviderId: model.selectedProviderId,
+                    selectedModelId: model.selectedModelId,
+                    selectedLevel: model.selectedThinkingLevel,
+                    onOpen: { path.append($0) },
+                    onSelect: { providerId, modelId, level in
+                        model.selectModel(providerId: providerId, modelId: modelId, thinkingLevel: level)
+                        path = []
                     }
-                    .accessibilityIdentifier("aiden.agentSlider.done")
-                }
+                )
+                .toolbar { done }
             }
         }
-        .sheet(isPresented: $showsOtherModels) {
-            AidenModelPickerSheet(model: model)
-        }
-        .frame(idealWidth: 400, idealHeight: fittedHeight ?? 560)
-        .presentationDetents(detents)
+        .frame(idealWidth: 400, idealHeight: path.isEmpty ? fittedHeight ?? 560 : 560)
+        .presentationDetents([fitted, .large], selection: $detent)
         .presentationDragIndicator(.visible)
+        // Or the sheet's own colour shows under the page as it grows.
+        .presentationBackground(AidenSettingsTokens.pageBackground(palette))
+        // A list to read and search needs the room; the slider is as tall as it is.
+        .onChange(of: path.isEmpty) { _, isSlider in detent = isSlider ? fitted : .large }
+        .onChange(of: fitted) { old, new in
+            if detent == old { detent = new }
+        }
     }
 
-    /// Every stop and its reason, with the track and actions, in one detent.
     private var fittedHeight: CGFloat? {
         contentHeight > 0 ? contentHeight + chromeHeight : nil
     }
 
-    private var detents: Set<PresentationDetent> {
-        guard let fittedHeight else { return [.medium, .large] }
-        return [.height(fittedHeight), .large]
-    }
+    private var fitted: PresentationDetent { fittedHeight.map { .height($0) } ?? .medium }
 
-    private func content(_ state: AidenAgentSliderState) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(state.currentStop?.label ?? String(localized: "Custom"))
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(palette.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                Text(subtitle(state))
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-            }
-            .accessibilityElement(children: .combine)
-
-            AidenAgentSliderTrack(
-                state: state,
-                valueText: Self.valueText(state, model: model),
-                onSelect: { model.selectAgentSliderStop(id: $0) },
-                onStep: { model.stepAgentSlider($0) }
-            )
-
-            let actions = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-                : AnyLayout(HStackLayout(spacing: 10))
-            actions {
-                Button {
-                    showsOtherModels = true
-                } label: {
-                    actionLabel("Other models", systemImage: "list.bullet", isEnabled: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("aiden.agentSlider.otherModels")
-                Button {
-                    model.resetAgentSliderToHome()
-                } label: {
-                    actionLabel("Reset to home", systemImage: "arrow.counterclockwise", isEnabled: state.canResetToHome)
-                }
-                .buttonStyle(.plain)
-                .disabled(!state.canResetToHome)
-                .accessibilityIdentifier("aiden.agentSlider.reset")
-            }
-
-            VStack(spacing: 0) {
-                ForEach(Array(state.views.enumerated()), id: \.element.id) { index, view in
-                    if index > 0 {
-                        Divider().padding(.leading, 64)
-                    }
-                    Button {
-                        model.selectAgentSliderStop(id: view.id)
-                    } label: {
-                        AidenAgentSliderStopRow(
-                            view: view,
-                            index: index,
-                            count: state.views.count,
-                            isCurrent: state.position.stopIndex == index,
-                            isHome: state.homeIndex == index
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!view.isAvailable)
-                    .accessibilityIdentifier("aiden.agentSlider.stop.\(view.id)")
-                }
-            }
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .padding(.top, 8)
-    }
-
-    private func subtitle(_ state: AidenAgentSliderState) -> String {
-        if let stop = state.currentStop { return stop.detail }
-        let effort = AidenAgentSliderResolver.effortLabel(model.selectedThinkingLevel)
-        return [model.selectedModelDisplayLabel, effort].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// A plain-style label keeps its own colour when disabled, so a disabled
-    /// action reads in the secondary text token instead.
-    private func actionLabel(_ title: LocalizedStringKey, systemImage: String, isEnabled: Bool) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isEnabled ? palette.foreground : palette.secondary)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
-/// The track: a glyph per stop, filled where a turn can run and faint where
-/// it can't, and the thumb, dashed in Custom. A tap lands on the nearest stop
-/// that can run. A sideways drag moves the thumb and lands once, where it's
-/// let go; a drag that starts upright is left to the scroll. VoiceOver and a
-/// keyboard step it.
-struct AidenAgentSliderTrack: View {
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-    @FocusState private var isFocused: Bool
-    /// The drag in progress, if any: the stop under it, or that it's the
-    /// scroll's.
-    @State private var drag = AidenAgentSliderDrag()
-    let state: AidenAgentSliderState
-    let valueText: String
-    let onSelect: (String) -> Void
-    let onStep: (Int) -> Void
-
-    private static let inset: CGFloat = 14
-    private static let thumbSize: CGFloat = 26
-
-    private var thumbIndex: Int { drag.previewIndex ?? state.position.thumbIndex }
-    private var showsCustom: Bool { drag.previewIndex == nil && state.position.isCustom }
-
-    var body: some View {
-        GeometryReader { geometry in
-            let midY = geometry.size.height / 2
-            let thumbX = x(thumbIndex, width: geometry.size.width)
-            ZStack(alignment: .topLeading) {
-                Capsule()
-                    .fill(palette.foreground.opacity(0.14))
-                    .frame(width: max(geometry.size.width - Self.inset * 2, 0), height: 4)
-                    .position(x: geometry.size.width / 2, y: midY)
-                if !showsCustom {
-                    Capsule()
-                        .fill(palette.accent)
-                        .frame(width: max(thumbX - Self.inset, 0), height: 4)
-                        .position(x: (Self.inset + thumbX) / 2, y: midY)
-                }
-                ForEach(Array(state.views.enumerated()), id: \.element.id) { index, view in
-                    Circle()
-                        .fill(view.isAvailable ? palette.foreground.opacity(0.6) : palette.foreground.opacity(0.18))
-                        .frame(width: view.isAvailable ? 7 : 5, height: view.isAvailable ? 7 : 5)
-                        .position(x: x(index, width: geometry.size.width), y: midY)
-                }
-                thumb
-                    .position(x: thumbX, y: midY)
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: thumbIndex)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { location in
-                if let index = nearestAvailableStop(to: location.x, width: geometry.size.width) {
-                    onSelect(state.views[index].id)
-                }
-            }
-            // Alongside the sheet's scroll, so an upright drag still scrolls.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { value in
-                        drag.moved(
-                            translation: value.translation,
-                            to: nearestAvailableStop(to: value.location.x, width: geometry.size.width)
-                        )
-                    }
-                    .onEnded { _ in
-                        if let index = drag.ended(), state.views.indices.contains(index) {
-                            onSelect(state.views[index].id)
-                        }
-                    }
-            )
-        }
-        .frame(height: 44)
-        .padding(4)
-        // A tick each time the thumb reaches another stop, by drag, tap or step.
-        .aidenHaptic(.tick, trigger: showsCustom ? nil : thumbIndex)
-        .overlay {
-            // The neutral keyboard focus ring, only while the track has focus.
-            if isFocused {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(palette.focusRing, lineWidth: 2)
-            }
-        }
-        .focusable()
-        .focused($isFocused)
-        .onKeyPress(.leftArrow) { onStep(-1); return .handled }
-        .onKeyPress(.rightArrow) { onStep(1); return .handled }
-        .accessibilityElement()
-        .accessibilityLabel("Agent Slider")
-        .accessibilityValue(valueText)
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: onStep(1)
-            case .decrement: onStep(-1)
-            @unknown default: break
-            }
-        }
-        .accessibilityIdentifier("aiden.agentSlider.track")
-    }
-
-    @ViewBuilder
-    private var thumb: some View {
-        if showsCustom {
-            // Custom: off every stop, so hollow with a dashed edge.
-            Circle()
-                .fill(palette.canvas)
-                .overlay {
-                    Circle().stroke(palette.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
-                }
-                .frame(width: Self.thumbSize, height: Self.thumbSize)
-        } else {
-            Circle()
-                .fill(palette.raised)
-                .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
-                .frame(width: Self.thumbSize, height: Self.thumbSize)
-        }
-    }
-
-    private func x(_ index: Int, width: CGFloat) -> CGFloat {
-        let span = max(width - Self.inset * 2, 0)
-        let count = max(state.views.count - 1, 1)
-        return Self.inset + span * CGFloat(index) / CGFloat(count)
-    }
-
-    private func nearestAvailableStop(to location: CGFloat, width: CGFloat) -> Int? {
-        AidenAgentSliderDrag.nearestAvailableStop(
-            state.views.map(\.isAvailable),
-            to: location,
-            width: width,
-            inset: Self.inset
+    private var customDetail: String {
+        AidenAgentSliderStopView.pair(
+            model.selectedModelDisplayLabel, AidenAgentSliderResolver.effortLabel(model.selectedThinkingLevel)
         )
     }
-}
 
-/// One drag on the slider's track. Sideways from its first movement, it
-/// previews the nearest stop that can run and lands once, where it's let go;
-/// upright from its first movement, it's the scroll's and lands nowhere.
-struct AidenAgentSliderDrag: Equatable, Sendable {
-    /// The stop under a drag that hasn't landed yet.
-    private(set) var previewIndex: Int?
-    /// The drag started upright.
-    private(set) var isIgnored = false
-
-    /// The drag moved by `translation`, over the stop `stop` (nil: none can run).
-    mutating func moved(translation: CGSize, to stop: Int?) {
-        guard !isIgnored else { return }
-        if previewIndex == nil, abs(translation.height) >= abs(translation.width) {
-            isIgnored = true
-            return
+    private var done: some ToolbarContent {
+        // Plain: the thumb is the one filled thing on the sheet.
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                dismiss()
+            } label: {
+                Label("Done", systemImage: "checkmark")
+            }
+            .accessibilityIdentifier("aiden.agentSlider.done")
         }
-        previewIndex = stop ?? previewIndex
-    }
-
-    /// The drag ended: the stop it lands on, if any. The next drag starts fresh.
-    mutating func ended() -> Int? {
-        defer { self = Self() }
-        return isIgnored ? nil : previewIndex
-    }
-
-    /// The runnable stop nearest `location` on a track `width` wide whose
-    /// stops are spread evenly between `inset` from each end.
-    static func nearestAvailableStop(_ isAvailable: [Bool], to location: CGFloat, width: CGFloat, inset: CGFloat) -> Int? {
-        let span = max(width - inset * 2, 0)
-        let gaps = CGFloat(max(isAvailable.count - 1, 1))
-        func x(_ index: Int) -> CGFloat { inset + span * CGFloat(index) / gaps }
-        return isAvailable.indices
-            .filter { isAvailable[$0] }
-            .min { abs(x($0) - location) < abs(x($1) - location) }
     }
 }
 
-/// One stop as a row: its place on the slider, its name, and its model and
-/// effort or why it can't run. Shared by the sheet and Settings, where no
-/// row is current.
-struct AidenAgentSliderStopRow: View {
-    @Environment(\.aidenPalette) private var palette
-    let view: AidenAgentSliderStopView
-    let index: Int
-    let count: Int
-    let isCurrent: Bool
-    let isHome: Bool
+/// The slider's page, from plain values.
+struct AidenAgentSliderContent: View {
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    let state: AidenAgentSliderState
+    /// The chat's model and effort while it is off every stop.
+    let customDetail: String
+    let valueText: String
+    let onSelect: (String) -> Void
+    let onStep: (Int) -> Bool
+    let onUsual: () -> Void
+    let onOtherModels: () -> Void
+    @State private var shown = AidenAgentSliderShown()
+    @State private var glide = AidenAgentSliderGlide()
+
+    private static let reasonStays: Duration = .seconds(3)
 
     var body: some View {
-        HStack(spacing: 12) {
-            AidenAgentSliderPlaceGlyph(index: index, count: count)
-                .frame(width: AidenAgentSliderPlaceGlyph.width)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(view.label)
-                        .font(.body.weight(isCurrent ? .semibold : .regular))
-                        .foregroundStyle(view.isAvailable ? palette.foreground : palette.secondary)
-                    if isHome {
-                        Image(systemName: "house")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondary)
-                            .accessibilityHidden(true)
+        VStack(spacing: 0) {
+            AidenAgentSliderHeading(state: state, customDetail: customDetail, shown: shown)
+                .padding(.bottom, AidenSpacing.s)
+            AidenAgentSliderTrack(
+                state: state,
+                valueText: valueText,
+                glide: glide,
+                shown: $shown,
+                onSelect: onSelect,
+                onStep: onStep
+            )
+            .padding(.bottom, AidenSpacing.s)
+            AidenAgentSliderEnds(first: state.views.first?.label, last: state.views.last?.label)
+                .padding(.bottom, AidenSpacing.xxl)
+            AidenGroupedCard {
+                AidenSettingsRow(title: "Other models", accessory: .chevron, action: onOtherModels)
+                    .accessibilityIdentifier("aiden.agentSlider.otherModels")
+                AidenSettingsRow(
+                    title: "Back to my usual",
+                    accessory: state.homeStop.map { .value("\($0.label)") } ?? .none,
+                    disabledReason: state.homeStop?.reasonText.map { "\($0)" }
+                ) {
+                    shown.refused = nil
+                    glide.run(reduceMotion: reduceMotion, haptics: haptics) {
+                        shown.stop = state.homeIndex
+                        onUsual()
+                    } landed: {
+                        shown.stop = nil
                     }
                 }
-                Text(view.detail)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
+                .disabled(!state.canResetToHome)
+                .aidenAnimation(.change, value: state.canResetToHome)
+                .accessibilityIdentifier("aiden.agentSlider.reset")
             }
-            Spacer(minLength: 8)
-            if isCurrent {
-                Image(systemName: "checkmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-            }
+            // The card's edge sits outside the track's, as on every grouped page.
+            .padding(.horizontal, -AidenSpacing.s)
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isHome ? String(localized: "\(view.label), home stop") : view.label)
-        .accessibilityValue(view.detail)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .padding(.horizontal, AidenSpacing.xxl)
+        .padding(.vertical, AidenSpacing.s)
+        .task(id: shown.refused) {
+            guard case .said = shown.refused else { return }
+            try? await Task.sleep(for: Self.reasonStays)
+            if !Task.isCancelled { shown.refused = nil }
+        }
     }
 }
 
-/// Where a stop sits on the slider, as dots: its own dot larger. Seven stops,
-/// the most a slider has, fit its width.
-struct AidenAgentSliderPlaceGlyph: View {
+/// The stop's name, and under it its model and effort, or why a stop the
+/// person reached for can't run. Both keep room for the longest of what they
+/// can say, so nothing under them moves as the thumb does.
+struct AidenAgentSliderHeading: View {
     @Environment(\.aidenPalette) private var palette
-    let index: Int
-    let count: Int
-
-    static let width: CGFloat = 40
-    private static let spacing: CGFloat = 2
+    let state: AidenAgentSliderState
+    let customDetail: String
+    let shown: AidenAgentSliderShown
 
     var body: some View {
-        // 6 pt for this stop, 3 pt for each other, 2 pt apart: 36 pt at seven.
-        HStack(spacing: Self.spacing) {
-            ForEach(0..<count, id: \.self) { dot in
-                Circle()
-                    .fill(palette.foreground.opacity(dot == index ? 0.85 : 0.35))
-                    .frame(width: dot == index ? 6 : 3, height: dot == index ? 6 : 3)
+        let stop = shown.stop.flatMap { state.views.indices.contains($0) ? state.views[$0] : nil } ?? state.currentStop
+        let refused = shown.refused.flatMap { state.views.indices.contains($0.index) ? state.views[$0.index] : nil }
+        VStack(spacing: AidenSpacing.xs) {
+            ZStack(alignment: .bottom) {
+                ForEach(state.views) { name($0.label).hidden() }
+                name(Self.custom).hidden()
+                name(stop?.label ?? Self.custom)
+                    .aidenValueTransition()
+                    .aidenAnimation(.change, value: stop?.id)
+            }
+            ZStack(alignment: .top) {
+                ForEach(state.views) { view in
+                    // A line of its own has air under it; a reason may use that.
+                    if view.isAvailable {
+                        line(view.detail).padding(.bottom, AidenSpacing.l).hidden()
+                    } else {
+                        line(view.refusal).hidden()
+                    }
+                }
+                line(customDetail).padding(.bottom, AidenSpacing.l).hidden()
+                line(refused?.refusal ?? stop?.detail ?? customDetail)
+                    .contentTransition(.opacity)
+                    .aidenAnimation(.change, value: refused?.id ?? stop?.id)
             }
         }
-        .fixedSize()
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("aiden.agentSlider.heading")
+    }
+
+    private static let custom = String(localized: "Custom")
+
+    private func name(_ text: String) -> some View {
+        Text(verbatim: text)
+            .aidenType(.pageTitle)
+            .foregroundStyle(palette.foreground)
+            .multilineTextAlignment(.center)
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(verbatim: text)
+            .aidenType(.control)
+            .foregroundStyle(palette.secondary)
+            .multilineTextAlignment(.center)
+    }
+}
+
+/// The names of the slider's two end stops, each under its own end.
+private struct AidenAgentSliderEnds: View {
+    @Environment(\.aidenPalette) private var palette
+    let first: String?
+    let last: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: AidenSpacing.l) {
+            Text(verbatim: first ?? "").frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: last ?? "")
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .aidenType(.footnote)
+        .foregroundStyle(palette.secondary)
+        .padding(.horizontal, AidenSpacing.xs)
+        // The track says each stop's name.
         .accessibilityHidden(true)
     }
 }

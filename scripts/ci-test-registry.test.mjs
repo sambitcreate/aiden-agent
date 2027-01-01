@@ -629,8 +629,10 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   assert.deepEqual(validation.workflowIosUiTests, [
     "AidenAgentSliderUITests/testANewChatStaysOnTheStopItStartedOn",
     "AidenAgentSliderUITests/testAStopChosenOnTheSliderIsTheModelTheTurnRunsOn",
+    "AidenAgentSliderUITests/testDraggingTheThumbMovesTheChatAndNothingElseOnTheSheet",
     "AidenAgentSliderUITests/testOtherModelsPutsTheChatOnAModelAndLevelOffTheSlider",
     "AidenAgentSliderUITests/testTheComposersModelChipOpensTheModels",
+    "AidenAgentSliderUITests/testTheSheetFitsInTheDarkAndAtTheLargestText",
     "AidenSandboxedHTMLUITests/testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes",
     "AidenShellUITests/testShellLaunchesForEveryScenario",
     "AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput",
@@ -638,7 +640,7 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     "AidenWorkspaceHTMLUITests/testAnHtmlFileOpensOnPreviewSwitchesToSourceAndAsksBeforeALink",
     "AidenWorkspaceHTMLUITests/testFileWrittenOpensTheFileInAWorkspaceChatOnly",
   ]);
-  assert.equal(validation.manualIosUiTests.length, 123);
+  assert.equal(validation.manualIosUiTests.length, 125);
   assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
   assert.ok(validation.manualIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
 

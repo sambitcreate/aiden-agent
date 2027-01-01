@@ -34,8 +34,8 @@ enum AidenLiveVoiceAudioError: Error, Equatable {
 protocol AidenLiveVoiceAudioIO: AnyObject {
     /// Opens the microphone. Throws `microphoneDenied` when the person said no.
     func start() async throws -> AsyncStream<AidenLiveVoiceAudioSignal>
-    /// Queues 24 kHz mono 16-bit audio to play and returns its level, 0...1.
-    func play(_ pcm16: Data) -> Float
+    /// Queues 24 kHz mono 16-bit audio to play.
+    func play(_ pcm16: Data)
     /// Drops what's queued to play, as when the person talks over a reply.
     func flushPlayback()
     func stop()
@@ -281,20 +281,36 @@ final class AidenLiveVoiceCallModel {
     /// nothing for a minute, so a hold sends silence well inside that.
     nonisolated static let defaultKeepAliveInterval: Duration = .seconds(15)
 
+    private static let inputBytesPerSecond = Double(AidenLiveVoiceWire.inputSampleRate * 2)
+
     let machineName: String
     private(set) var phase: Phase = .idle
     private(set) var captions: [Caption] = []
+    /// How loud the voice being heard is, oldest first: the person's, or
+    /// Aiden's while a reply plays.
     private(set) var levels: [Float] = []
     private(set) var isMuted = false
     /// Another call or Siri has the audio session; the call holds until it's back.
     private(set) var isPausedBySystem = false
     /// The computer accepts camera stills on this call.
     private(set) var offersCamera = false
+    /// One open camera sheet, so a late still from an earlier sheet or an
+    /// earlier call cannot dismiss a newer sheet or send into a newer call.
+    struct CameraPresentation: Identifiable, Equatable, Sendable {
+        let id = UUID()
+    }
+
+    /// The camera is up, for one still.
+    private(set) var cameraPresentation: CameraPresentation?
+    var isCameraOpen: Bool { cameraPresentation != nil }
 
     @ObservationIgnored private let transport: any AidenLiveVoiceTransport
     @ObservationIgnored private let audio: any AidenLiveVoiceAudioIO
     @ObservationIgnored private var machine = AidenLiveVoiceCallMachine()
     @ObservationIgnored private var pending = Data()
+    @ObservationIgnored private var replyLevels = AidenLiveVoiceReplyLevels()
+    /// The computer has sent all of its reply; some of it may still be to play.
+    @ObservationIgnored private var hasWholeReply = false
     @ObservationIgnored private var conversation = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
     @ObservationIgnored private var listening = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
     @ObservationIgnored private var keepingAlive = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
@@ -318,11 +334,14 @@ final class AidenLiveVoiceCallModel {
         self.keepAliveInterval = keepAliveInterval
     }
 
-    /// The level the avatar rings follow: the newest one.
-    var level: Float { levels.last ?? 0 }
-
     /// Starts a call. Only a tap reaches here; nothing starts one in the background.
-    func start() { send(.start) }
+    /// False when a call is already under way.
+    @discardableResult
+    func start() -> Bool {
+        let before = machine.state
+        send(.start)
+        return machine.state != before
+    }
 
     /// The person hung up.
     func end() { send(.hungUp) }
@@ -335,9 +354,23 @@ final class AidenLiveVoiceCallModel {
         isMuted.toggle()
     }
 
-    /// Sends one camera still to the computer, when the call offers the camera.
-    func sendFrame(_ jpeg: Data) {
-        guard offersCamera, let session = machine.session, !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else { return }
+    func openCamera() {
+        guard offersCamera, machine.session != nil, cameraPresentation == nil else { return }
+        cameraPresentation = CameraPresentation()
+    }
+
+    /// Puts the camera away and sends the still it took. Nil when the person
+    /// took none. A still that comes after the camera went, or from an earlier
+    /// camera presentation, is dropped.
+    func closeCamera(with jpeg: Data? = nil, for presentation: CameraPresentation? = nil) {
+        guard let current = cameraPresentation else { return }
+        if let presentation, presentation != current { return }
+        cameraPresentation = nil
+        if let jpeg { sendFrame(jpeg) }
+    }
+
+    private func sendFrame(_ jpeg: Data) {
+        guard let session = machine.session, !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else { return }
         let transport = transport
         let sessionId = session.sessionId
         stills.append(Task {
@@ -365,7 +398,7 @@ final class AidenLiveVoiceCallModel {
         case let .post(id, sessionId, bytes):
             post(bytes, to: sessionId, id)
         case .flushPlayback:
-            audio.flushPlayback()
+            flushPlayback()
         case .closeCall:
             conversation.cancel()
             listening.cancel()
@@ -377,7 +410,10 @@ final class AidenLiveVoiceCallModel {
             pending = Data()
             queuedSinceCheck = false
             levels = []
+            replyLevels.clear()
+            hasWholeReply = false
             isPausedBySystem = false
+            cameraPresentation = nil
         case .stopAudio:
             audio.stop()
         case .hangUp(let sessionId):
@@ -446,15 +482,19 @@ final class AidenLiveVoiceCallModel {
         case .ready:
             send(.ready(id, waiting: pending.count))
         case .audio(let pcm):
-            let level = audio.play(pcm)
+            audio.play(pcm)
+            // What comes while the system has the audio is never played.
+            if !isPausedBySystem { replyLevels.append(pcm) }
+            hasWholeReply = false
             send(.replied(id))
-            record(level)
         case let .caption(line, role, text, isFinal):
             upsertCaption(Caption(id: line, role: role, text: text, isFinal: isFinal))
         case .interrupted:
+            hasWholeReply = false
             send(.interrupted(id))
         case .turnComplete:
-            send(.turnCompleted(id))
+            hasWholeReply = true
+            completeTurnOnceHeard(id)
         case let .ended(reason, message):
             send(.hostEnded(id, message: message ?? Self.message(for: reason)))
         }
@@ -465,23 +505,36 @@ final class AidenLiveVoiceCallModel {
             guard machine.call == id else { return }
             switch signal {
             case let .input(pcm, level):
-                if isMuted || isPausedBySystem {
-                    // Held audio goes as silence: the words stay on the phone,
-                    // and the computer still hears that the call is there.
-                    if phase != .speaking { record(0) }
-                    enqueue(Data(count: pcm.count), id)
-                    continue
-                }
-                if phase != .speaking { record(level) }
-                enqueue(pcm, id)
+                // Held audio goes as silence: the words stay on the phone,
+                // and the computer still hears that the call is there.
+                let isHeld = isMuted || isPausedBySystem
+                // The microphone hears in real time, so what it hands over is
+                // also how far the reply has played.
+                let reply = replyLevels.advance(by: Double(pcm.count) / Self.inputBytesPerSecond)
+                record(phase == .speaking ? reply : max(reply, isHeld ? 0 : level))
+                completeTurnOnceHeard(id)
+                enqueue(isHeld ? Data(count: pcm.count) : pcm, id)
             case .interruption(let began):
                 isPausedBySystem = began
-                if began { audio.flushPlayback() }
+                if began {
+                    flushPlayback()
+                    // The microphone stops too, and with it every new level.
+                    levels = []
+                    completeTurnOnceHeard(id)
+                }
             case .failed:
                 send(.microphoneFailed(id))
                 return
             }
         }
+    }
+
+    /// A reply arrives faster than it's spoken, so its turn lasts until the end
+    /// of it has played.
+    private func completeTurnOnceHeard(_ id: AidenLiveVoiceCallMachine.CallID) {
+        guard hasWholeReply, replyLevels.isEmpty else { return }
+        hasWholeReply = false
+        send(.turnCompleted(id))
     }
 
     /// A held call whose microphone has gone quiet (iOS stops it while a
@@ -534,6 +587,11 @@ final class AidenLiveVoiceCallModel {
         }
     }
 
+    private func flushPlayback() {
+        audio.flushPlayback()
+        replyLevels.clear()
+    }
+
     private func record(_ level: Float) {
         levels.append(max(0, min(1, level)))
         if levels.count > Self.levelHistory {
@@ -565,5 +623,47 @@ final class AidenLiveVoiceCallModel {
             return String(body.message.prefix(AidenLiveVoiceWire.maxMessageCharacters))
         }
         return String(localized: "Your computer couldn't start the call.")
+    }
+}
+
+/// What the call's screen says.
+extension AidenLiveVoiceCallModel {
+    /// Why the call stopped. Nil while one is up, and when the person hung up.
+    var endedReason: String? {
+        if case .ended(let message) = phase { message } else { nil }
+    }
+
+    /// One line for what the call is doing, or why it stopped.
+    var statusLine: String {
+        switch phase {
+        case .idle, .connecting: connectingLine
+        case .listening, .speaking:
+            if isPausedBySystem { String(localized: "Paused while another call uses audio") }
+            else if isMuted { String(localized: "Muted") }
+            else if phase == .speaking { String(localized: "Speaking") }
+            else { listeningLine }
+        case .ended(let message): message ?? String(localized: "Call ended")
+        }
+    }
+
+    var connectingLine: String { String(localized: "Connecting to \(machineName)…") }
+    var listeningLine: String { String(localized: "Listening on \(machineName)") }
+
+    /// A voice can be heard now: the person's, or Aiden's over a muted microphone.
+    var isHearable: Bool {
+        switch phase {
+        case .listening: !isMuted && !isPausedBySystem
+        case .speaking: !isPausedBySystem
+        case .idle, .connecting, .ended: false
+        }
+    }
+
+    /// Camera's place is kept while the computer hasn't said whether it takes
+    /// stills, so Mute and End don't slide under a finger when it does.
+    var mayOfferCamera: Bool {
+        switch phase {
+        case .idle, .connecting: true
+        case .listening, .speaking, .ended: offersCamera
+        }
     }
 }

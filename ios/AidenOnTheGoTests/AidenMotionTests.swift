@@ -10,7 +10,7 @@ final class AidenMotionTests: XCTestCase {
         for motion in AidenMotion.allCases {
             XCTAssertNotNil(motion.animation(reduceMotion: false), "\(motion)")
         }
-        for motion in [AidenMotion.press, .choose, .settle] {
+        for motion in [AidenMotion.press, .choose, .settle, .level] {
             XCTAssertNil(motion.animation(reduceMotion: true), "\(motion) still moves")
         }
         for motion in [AidenMotion.change, .fade, .confirm] {

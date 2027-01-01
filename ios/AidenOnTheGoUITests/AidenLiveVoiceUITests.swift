@@ -17,10 +17,10 @@ final class AidenLiveVoiceUITests: XCTestCase {
 
         let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Want me to raise it to 30?")).firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 10), "The reply's caption never showed")
-        XCTAssertTrue(app.staticTexts["Why are phones timing out?"].firstMatch.exists, "The question's caption is missing")
-        XCTAssertTrue(app.descendants(matching: .any)["live.machine"].firstMatch.label.contains("Studio Mac"))
+        XCTAssertTrue(answer.label.hasPrefix("Aiden said: "), "VoiceOver can't tell who said \(answer.label)")
+        XCTAssertTrue(app.staticTexts["You said: Why are phones timing out?"].firstMatch.exists, "The question's caption is missing")
         let status = app.descendants(matching: .any)["live.status"].firstMatch
-        XCTAssertTrue(waitForLabel(of: status, containing: "Listening"), "The call read \(status.label)")
+        XCTAssertTrue(waitForLabel(of: status, containing: "Listening on Studio Mac"), "The call read \(status.label)")
         shoot("listening")
 
         let mute = app.buttons["live.mute"].firstMatch
@@ -35,6 +35,19 @@ final class AidenLiveVoiceUITests: XCTestCase {
         app.buttons["live.end"].firstMatch.tap()
         XCTAssertTrue(answer.waitForNonExistence(timeout: 5), "Ending the call left the screen up")
         XCTAssertTrue(live.waitForExistence(timeout: 5), "Home lost its Live button after a call")
+    }
+
+    func testCloseSaysItEndsTheCallAndDoes() {
+        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
+        let live = app.buttons["home.live"].firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 15), "Home has no Live button while the Mac offers calls")
+        live.tap()
+        let close = app.buttons["live.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "The call has no Close")
+        XCTAssertEqual(close.label, "Close and end call")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5), "Close left the call up")
+        XCTAssertTrue(live.waitForExistence(timeout: 5), "Close didn't return to Home")
     }
 
     func testACallTheComputerEndsSaysWhyAndCanBeMadeAgain() {
@@ -90,6 +103,10 @@ final class AidenLiveVoiceUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(of: status, containing: "Listening"), "The call read \(status.label)")
         let captions = app.descendants(matching: .any)["live.captions"].firstMatch
         XCTAssertTrue(captions.waitForExistence(timeout: 5), "No caption card")
+        let reply = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden said: ")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 10), "The reply's caption never showed")
+        XCTAssertGreaterThan(reply.frame.height, captions.frame.height, "The reply is too short to test with")
+        XCTAssertEqual(reply.frame.maxY, captions.frame.maxY, accuracy: 2, "The newest words aren't the ones on screen")
         let end = app.buttons["live.end"].firstMatch
         let mute = app.buttons["live.mute"].firstMatch
         XCTAssertTrue(end.isHittable, "End was pushed off screen by a long caption")
@@ -98,6 +115,34 @@ final class AidenLiveVoiceUITests: XCTestCase {
         shoot("long-reply-ax")
         end.tap()
         XCTAssertTrue(live.waitForExistence(timeout: 5), "End didn't return to Home")
+    }
+
+    func testAPhoneOnItsSideShowsTheVoiceTheCaptionsAndTheControlsTogether() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
+        let live = app.buttons["home.live"].firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 15), "Home has no Live button")
+        live.tap()
+        let status = app.descendants(matching: .any)["live.status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5), "The call never opened")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        let turned = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in window.frame.width > window.frame.height }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [turned], timeout: 5), .completed, "The screen didn't turn")
+
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Want me to raise it to 30?")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 10), "The reply's caption never showed")
+        shoot("side")
+        let end = app.buttons["live.end"].firstMatch
+        XCTAssertTrue(end.isHittable, "End is off screen")
+        XCTAssertTrue(app.buttons["live.mute"].firstMatch.isHittable, "Mute is off screen")
+        for words in [status, answer] {
+            XCTAssertTrue(window.frame.contains(words.frame), "\(words.label) is off screen")
+            XCTAssertLessThan(words.frame.maxY, end.frame.minY, "\(words.label) runs under the controls")
+        }
+        XCTAssertLessThan(status.frame.maxX, answer.frame.minX, "The captions aren't beside the voice")
     }
 
     func testHomeHasNoLiveButtonWhenTheComputerOffersNoCalls() {

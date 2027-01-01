@@ -455,7 +455,7 @@ enum AidenChatModelAuthority {
             // replaced model never inherits the old model's level.
             // Nothing chosen and nothing remembered: a new chat starts on the
             // Mac's last model and level (`defaults`), as new chats on the Mac
-            // do; the home stop is only what Reset to home returns to.
+            // do; the home stop is only what Back to my usual returns to.
             let keepsModel = providerId == selectedProviderId && modelId == selectedModelId
             let isMacDefault = providerId == catalog.defaults["providerId"] && modelId == catalog.defaults["modelId"]
             let macLevel = catalog.defaults["thinkingLevel"].flatMap { level in

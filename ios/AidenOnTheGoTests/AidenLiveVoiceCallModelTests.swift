@@ -1,3 +1,4 @@
+import SwiftUI
 import Synchronization
 import XCTest
 @testable import AidenOnTheGo
@@ -18,6 +19,7 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             var inFlight = 0
             var mostInFlight = 0
             var hungUp: [String] = []
+            var stills: [Data] = []
             var startError: (any Error)?
             var postError: (any Error)?
         }
@@ -74,7 +76,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             if let error { throw error }
         }
 
-        func sendLiveVoiceFrame(sessionId: String, jpeg: Data) async throws {}
+        func sendLiveVoiceFrame(sessionId: String, jpeg: Data) async throws {
+            state.withLock { $0.stills.append(jpeg) }
+        }
 
         func endLiveVoice(sessionId: String) async throws {
             state.withLock { $0.hungUp.append(sessionId) }
@@ -114,10 +118,7 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             startGate = nil
         }
 
-        func play(_ pcm16: Data) -> Float {
-            played.append(pcm16)
-            return 0.5
-        }
+        func play(_ pcm16: Data) { played.append(pcm16) }
 
         func flushPlayback() { flushes += 1 }
 
@@ -167,6 +168,21 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         computer.feed.yield(.ready)
         await eventually("the call to be ready") { model.phase == .listening }
         return model
+    }
+
+    /// Call again is still on screen for the second tap of a double tap.
+    func testASecondTapWhileACallConnectsStartsNothing() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        XCTAssertTrue(model.start())
+        XCTAssertFalse(model.start())
+        await eventually("the call to connect") { microphone.isOpen && computer.state.withLock { $0.starts } == 1 }
+        XCTAssertFalse(model.start())
+        XCTAssertEqual(computer.state.withLock { $0.starts }, 1)
+        model.end()
+        XCTAssertTrue(model.start(), "a call that ended can be made again")
+        model.end()
     }
 
     // MARK: - Sending audio
@@ -278,7 +294,6 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         computer.feed.yield(.audio(Data(count: 480)))
         await eventually("the reply to play") { model.phase == .speaking }
         XCTAssertEqual(microphone.played, [Data(count: 480)])
-        XCTAssertGreaterThan(model.level, 0, "the rings follow the reply")
 
         computer.feed.yield(.interrupted)
         await eventually("the reply to stop") { model.phase == .listening }
@@ -286,8 +301,107 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
 
         computer.feed.yield(.audio(Data(count: 480)))
         computer.feed.yield(.turnComplete)
+        microphone.hear(1)
         await eventually("the turn to finish") { microphone.played.count == 2 && model.phase == .listening }
         model.end()
+    }
+
+    /// The computer sends a reply faster than it's spoken, so its level is
+    /// kept until the moment it plays, and rests once it has all been said.
+    func testAReplysLevelFollowsWhatIsPlayingNotWhatHasArrived() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 120) + Self.reply(amplitude: 0, milliseconds: 80)))
+        await eventually("the reply") { model.phase == .speaking }
+        XCTAssertTrue(model.levels.allSatisfy { $0 == 0 }, "nothing has been heard of it yet")
+
+        // Each chunk the microphone hears is 40 ms gone by.
+        for _ in 1...3 { microphone.hear(1, level: 0.9) }
+        await eventually("the loud part") { model.levels.count == 3 }
+        XCTAssertEqual(Set(model.levels), [AidenLiveVoiceAudioEngine.level(rms: 0.5)], "the reply's own level, not the room's")
+        for _ in 1...4 { microphone.hear(1, level: 0.9) }
+        await eventually("the rest of it") { model.levels.count == 7 }
+        XCTAssertEqual(model.levels.suffix(4), [0, 0, 0, 0], "a reply that has all been said leaves the bars at rest")
+
+        // Talking over one drops its levels with its sound.
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 400)))
+        await eventually("the second reply") { microphone.played.count == 2 }
+        computer.feed.yield(.interrupted)
+        await eventually("the interruption") { model.phase == .listening }
+        microphone.hear(1, level: 0.25)
+        await eventually("the person") { model.levels.last == 0.25 }
+        model.end()
+    }
+
+    func testAReplyIsSpokenUntilItHasBeenHeardNotUntilItHasArrived() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+        // Captions come down the same stream, so one marks what has arrived.
+        func arrived(_ line: Int) async {
+            computer.feed.yield(.caption(line: line, role: .model, text: "\(line)", isFinal: true))
+            await eventually("line \(line)") { model.captions.last?.id == line }
+        }
+
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 80)))
+        computer.feed.yield(.turnComplete)
+        await arrived(1)
+        XCTAssertEqual(model.phase, .speaking, "all of it is here, and none of it has been heard")
+        microphone.hear(1, level: 0)
+        await eventually("half of it") { model.levels.count == 1 }
+        XCTAssertEqual(model.phase, .speaking)
+        microphone.hear(1, level: 0)
+        await eventually("the end of it") { model.phase == .listening }
+
+        // A second reply that starts while the first still plays keeps the turn.
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 40)))
+        computer.feed.yield(.turnComplete)
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 40)))
+        await arrived(2)
+        for _ in 1...3 { microphone.hear(1, level: 0) }
+        await eventually("both replies") { model.levels.last == 0 && model.levels.count >= 3 }
+        XCTAssertEqual(model.phase, .speaking, "the second reply hasn't finished arriving")
+        computer.feed.yield(.turnComplete)
+        await eventually("its end") { model.phase == .listening }
+
+        // The system's pause drops what was left to say, and the turn with it.
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 400)))
+        computer.feed.yield(.turnComplete)
+        await arrived(3)
+        XCTAssertEqual(model.phase, .speaking)
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.phase == .listening }
+        model.end()
+    }
+
+    func testTheLevelRestsWhileTheSystemHoldsTheAudio() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+        microphone.hear(1, level: 0.8)
+        await eventually("the person") { model.levels.last == 0.8 }
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+        XCTAssertEqual(model.levels, [], "the microphone stops then, so nothing else would bring the level down")
+
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 400)))
+        await eventually("a reply nobody can hear") { microphone.played.count == 1 }
+        microphone.signal(.interruption(began: false))
+        await eventually("the audio to come back") { !model.isPausedBySystem }
+        microphone.hear(1, level: 0)
+        await eventually("the next moment") { !model.levels.isEmpty }
+        XCTAssertEqual(model.levels, [0], "what came while the audio was held was never played")
+        model.end()
+    }
+
+    /// 24 kHz audio at one steady level: a square wave, so its level is its amplitude.
+    private static func reply(amplitude: Float, milliseconds: Int) -> Data {
+        let sample = Int16(amplitude * 32_768)
+        return (0..<(AidenLiveVoiceWire.outputSampleRate * milliseconds / 1_000)).reduce(into: Data()) { data, index in
+            withUnsafeBytes(of: (index.isMultiple(of: 2) ? sample : -sample).littleEndian) { data.append(contentsOf: $0) }
+        }
     }
 
     func testCaptionsReplaceTheirLineAndKeepTheLatestFew() async {
@@ -447,6 +561,105 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         model.end()
     }
 
+    // MARK: - What the screen shows
+
+    func testTheStatusLineSaysWhereTheCallIsAndOnWhichComputer() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let fresh = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        XCTAssertEqual(fresh.statusLine, "Connecting to Studio Mac…")
+        XCTAssertFalse(fresh.isHearable)
+
+        let model = await readyCall(computer: computer, microphone: microphone)
+        XCTAssertEqual(model.statusLine, "Listening on Studio Mac")
+        XCTAssertTrue(model.isHearable)
+        model.toggleMute()
+        XCTAssertEqual(model.statusLine, "Muted")
+        XCTAssertFalse(model.isHearable)
+
+        computer.feed.yield(.audio(Data(count: 480)))
+        await eventually("the reply") { model.phase == .speaking }
+        XCTAssertEqual(model.statusLine, "Muted")
+        XCTAssertTrue(model.isHearable, "Aiden is still heard over a muted microphone")
+        model.toggleMute()
+        XCTAssertEqual(model.statusLine, "Speaking")
+
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+        XCTAssertEqual(model.statusLine, "Paused while another call uses audio")
+        XCTAssertFalse(model.isHearable)
+
+        computer.feed.yield(.ended(reason: .timeLimit, message: nil))
+        await eventually("the end") { !model.phase.isLive }
+        XCTAssertEqual(model.statusLine, "The call reached its time limit.")
+        XCTAssertEqual(model.endedReason, model.statusLine)
+    }
+
+    func testTheCamerasPlaceIsKeptUntilTheComputerSaysItTakesNoStills() async {
+        for takesStills in [true, false] {
+            let computer = Computer(camera: takesStills)
+            let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: Microphone())
+            XCTAssertTrue(model.mayOfferCamera)
+            model.start()
+            XCTAssertTrue(model.mayOfferCamera)
+            computer.feed.yield(.ready)
+            await eventually("the call to be ready") { model.phase == .listening }
+            XCTAssertEqual(model.mayOfferCamera, takesStills)
+            model.end()
+        }
+    }
+
+    func testTheBarsRestInAQuietRoomAndSpreadTheNewestWordFromTheMiddle() {
+        XCTAssertEqual(AidenLiveVoiceBars.heights([]), [Double](repeating: 0, count: 7))
+        XCTAssertEqual(AidenLiveVoiceBars.heights([0.1, 0.05, 0.12, 0.1]), [Double](repeating: 0, count: 7))
+        XCTAssertFalse(AidenLiveVoiceBars.isSpeaking([0.1, 0.05]))
+
+        // A word that has only just begun stands in the middle alone.
+        let begun = AidenLiveVoiceBars.heights([0, 0, 0, 0.8])
+        XCTAssertEqual(begun[3], 1, accuracy: 0.001)
+        XCTAssertEqual(begun.filter { $0 == 0 }.count, 6)
+        // One moment later it has moved a bar out on each side.
+        let passed = AidenLiveVoiceBars.heights([0, 0, 0, 0.8, 0])
+        XCTAssertEqual(passed.map { $0 > 0 }, [false, false, true, false, true, false, false])
+        XCTAssertEqual(passed[2], passed[4])
+
+        // A louder voice stands taller, and nothing leaves the frame.
+        let soft = AidenLiveVoiceBars.heights([0.4, 0.4, 0.4, 0.4])
+        let loud = AidenLiveVoiceBars.heights([3, .nan, 0.9, 0.7])
+        XCTAssertGreaterThan(loud[3], soft[3])
+        XCTAssertTrue(loud.allSatisfy { (0...1).contains($0) })
+        XCTAssertTrue(AidenLiveVoiceBars.isSpeaking([0.7, 0, 0, 0]), "a gap between two words isn't the end of speech")
+    }
+
+    /// Nothing is felt while the microphone is open; then one tap says how the call ended.
+    func testACallIsFeltOnceAsItEndsAndNotWhileItRuns() async throws {
+        for endedByPerson in [true, false] {
+            let computer = Computer()
+            let model = await readyCall(computer: computer)
+            let haptics = AidenHapticCenter(
+                isApplicationActive: { true }, isAudioCaptureActive: { false }, supportsHaptics: true
+            )
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "no window scene")
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: AidenLiveVoiceCallView(model: model).environment(haptics))
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(200))
+
+            model.toggleMute()
+            computer.feed.yield(.audio(Data(count: 480)))
+            await eventually("the reply") { model.phase == .speaking }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(haptics.pulse.sequence, 0, "something was felt during the call")
+
+            if endedByPerson { model.end() } else { computer.feed.yield(.ended(reason: .idle, message: nil)) }
+            await eventually("the end to be felt") { haptics.pulse.sequence > 0 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(haptics.pulse.sequence, 1)
+            XCTAssertEqual(haptics.pulse.event, endedByPerson ? .actionStopped : .warning)
+        }
+    }
+
     // MARK: - Overlapping facts and late answers
 
     func testAReplyBeforeReadyShowsButNothingIsSentUntilReady() async {
@@ -516,6 +729,78 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .connecting)
         XCTAssertFalse(model.offersCamera)
         XCTAssertFalse(model.isMuted)
+        model.end()
+    }
+
+    func testTheCameraOpensOnlyWhenTheCallTakesStillsAndSendsTheOneItTook() async {
+        let blind = await readyCall()
+        blind.openCamera()
+        XCTAssertFalse(blind.isCameraOpen, "this computer takes no stills")
+        blind.end()
+
+        let computer = Computer(camera: true)
+        let model = await readyCall(computer: computer)
+        model.openCamera()
+        XCTAssertTrue(model.isCameraOpen)
+        model.closeCamera()
+        XCTAssertFalse(model.isCameraOpen)
+
+        model.openCamera()
+        model.closeCamera(with: Data([1, 2, 3]))
+        XCTAssertFalse(model.isCameraOpen)
+        await eventually("the still to arrive") { computer.state.withLock { $0.stills } == [Data([1, 2, 3])] }
+        model.end()
+    }
+
+    func testTheCameraGoesWhenTheComputerEndsTheCallAndItsLateStillReachesNoCall() async {
+        let computer = Computer(camera: true)
+        let model = await readyCall(computer: computer)
+        model.openCamera()
+        computer.feed.yield(.ended(reason: .timeLimit, message: nil))
+        await eventually("the call to end") { !model.phase.isLive }
+        XCTAssertFalse(model.isCameraOpen, "the camera covers the sentence that says why the call ended")
+
+        model.openCamera()
+        XCTAssertFalse(model.isCameraOpen, "there is no call to show it to")
+
+        // The still was being prepared when the call ended.
+        model.start()
+        await eventually("the next call's session") { model.offersCamera }
+        model.closeCamera(with: Data([1, 2, 3]))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(computer.state.withLock { $0.stills }, [], "a photo taken for one call isn't shown to the next")
+        model.end()
+    }
+
+    func testALateStillFromAnEarlierCallDoesNotCloseOrReachTheNextCallsCamera() async {
+        let computer = Computer(camera: true)
+        let model = await readyCall(computer: computer)
+        model.openCamera()
+        let firstPresentation = model.cameraPresentation
+        XCTAssertNotNil(firstPresentation)
+
+        computer.feed.yield(.ended(reason: .timeLimit, message: nil))
+        await eventually("the first call to end") { !model.phase.isLive }
+        XCTAssertFalse(model.isCameraOpen)
+
+        model.start()
+        await eventually("the second call's session") { model.offersCamera }
+        model.openCamera()
+        let secondPresentation = model.cameraPresentation
+        XCTAssertNotNil(secondPresentation)
+        XCTAssertNotEqual(firstPresentation, secondPresentation)
+
+        // Call 1's detached JPEG encode finishes while Call 2's camera is open.
+        model.closeCamera(with: Data([9, 8, 7]), for: firstPresentation)
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(model.isCameraOpen, "a late still from an earlier call must not close the active camera")
+        XCTAssertEqual(model.cameraPresentation, secondPresentation)
+        XCTAssertEqual(computer.state.withLock { $0.stills }, [], "a late still from an earlier call must not be sent to the next call")
+
+        // Call 2's own still still goes through.
+        model.closeCamera(with: Data([4, 5, 6]), for: secondPresentation)
+        XCTAssertFalse(model.isCameraOpen)
+        await eventually("the second call's still to arrive") { computer.state.withLock { $0.stills } == [Data([4, 5, 6])] }
         model.end()
     }
 
@@ -827,7 +1112,8 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             let error = await failure(of: start)
             XCTAssertEqual(error, .microphoneDenied)
         }
-        XCTAssertEqual(engine.play(Data(count: 480)), 0, "nothing plays without a call")
+        // Neither has anything to play on without a call.
+        engine.play(Data(count: 480))
         engine.flushPlayback()
     }
 
