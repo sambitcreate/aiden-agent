@@ -151,14 +151,84 @@ struct AidenScheduledSettingsMutation: Encodable, Equatable, Sendable {
 }
 
 enum AidenScheduledTaskPresentation {
+    private final class FormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var moments: [String: DateFormatter] = [:]
+        private var weekdays: [String: [String]] = [:]
+        private var ordinals: [String: NumberFormatter] = [:]
+        private var clocks: [String: DateFormatter] = [:]
+        private static let utcCalendar: Calendar = {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            return calendar
+        }()
+
+        func moment(_ date: Date, locale: Locale) -> String {
+            lock.withLock {
+                let key = locale.identifier
+                let formatter = moments[key] ?? {
+                    let f = DateFormatter()
+                    f.locale = locale
+                    f.dateStyle = .medium
+                    f.timeStyle = .short
+                    f.doesRelativeDateFormatting = true
+                    moments[key] = f
+                    return f
+                }()
+                return formatter.string(from: date)
+            }
+        }
+
+        func weekdaySymbol(index: Int, locale: Locale) -> String {
+            lock.withLock {
+                let key = locale.identifier
+                let symbols = weekdays[key] ?? {
+                    let f = DateFormatter()
+                    f.locale = locale
+                    let value = f.weekdaySymbols ?? []
+                    weekdays[key] = value
+                    return value
+                }()
+                return symbols[index]
+            }
+        }
+
+        func ordinal(_ day: Int, locale: Locale) -> String {
+            lock.withLock {
+                let key = locale.identifier
+                let formatter = ordinals[key] ?? {
+                    let f = NumberFormatter()
+                    f.locale = locale
+                    f.numberStyle = .ordinal
+                    ordinals[key] = f
+                    return f
+                }()
+                return formatter.string(from: NSNumber(value: day)) ?? "\(day)"
+            }
+        }
+
+        func clock(hour: Int, minute: Int, locale: Locale) -> String {
+            let date = Self.utcCalendar.date(from: DateComponents(year: 2024, month: 1, day: 1, hour: hour, minute: minute))!
+            return lock.withLock {
+                let key = locale.identifier
+                let formatter = clocks[key] ?? {
+                    let f = DateFormatter()
+                    f.locale = locale
+                    f.timeZone = Self.utcCalendar.timeZone
+                    f.setLocalizedDateFormatFromTemplate("jm")
+                    clocks[key] = f
+                    return f
+                }()
+                return formatter.string(from: date)
+            }
+        }
+    }
+
+    private static let formatters = FormatterCache()
+
     /// "Today at 8:00 AM", "Tomorrow at 8:00 AM", else the date with the time.
     static func moment(_ date: Date, locale: Locale = .autoupdatingCurrent) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        formatter.doesRelativeDateFormatting = true
-        return formatter.string(from: date)
+        formatters.moment(date, locale: locale)
     }
 
     /// How a finished run went, when it's worth a word: a run that worked says
@@ -229,9 +299,7 @@ enum AidenScheduledTaskPresentation {
                 return String(localized: "Custom schedule")
             }
             let normalizedWeekday = weekday == 7 ? 0 : weekday
-            let formatter = DateFormatter()
-            formatter.locale = locale
-            let weekdayName = formatter.weekdaySymbols[normalizedWeekday]
+            let weekdayName = formatters.weekdaySymbol(index: normalizedWeekday, locale: locale)
             return String(localized: "Every \(weekdayName) at \(time)")
         }
 
@@ -253,10 +321,7 @@ enum AidenScheduledTaskPresentation {
     }
 
     private static func ordinalDay(_ day: Int, locale: Locale) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .ordinal
-        return formatter.string(from: NSNumber(value: day)) ?? "\(day)"
+        formatters.ordinal(day, locale: locale)
     }
 
     private static func interval(_ value: String, range: ClosedRange<Int>) -> Int? {
@@ -265,14 +330,7 @@ enum AidenScheduledTaskPresentation {
     }
 
     private static func clockLabel(hour: Int, minute: Int, locale: Locale) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let date = calendar.date(from: DateComponents(year: 2024, month: 1, day: 1, hour: hour, minute: minute))!
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate("jm")
-        return formatter.string(from: date)
+        formatters.clock(hour: hour, minute: minute, locale: locale)
     }
 }
 

@@ -168,7 +168,7 @@ struct AidenConnectionNotice: View {
                 .aidenType(.footnote)
                 .padding(.horizontal, AidenSpacing.xl)
                 .background(palette.canvas)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
             } else if showsConnecting {
                 // Shown only on the single-machine list, whose one machine is the selected one.
                 AidenConnectingHint(installationName: coordinator.installationStore.activeInstallation?.name)
@@ -270,7 +270,7 @@ struct AidenConnectingHint: View {
         Text(installationName.map { "Connecting to \($0)…" } ?? String(localized: "Connecting to Aiden Agent…"))
             .aidenType(.footnote)
             .foregroundStyle(palette.secondary)
-            .lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, AidenSpacing.xl)
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
     }

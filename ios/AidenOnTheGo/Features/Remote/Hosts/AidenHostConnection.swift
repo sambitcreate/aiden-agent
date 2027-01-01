@@ -189,13 +189,17 @@ final class AidenHostConnection {
 
     /// `timeout` bounds the whole attempt. Past it, a machine that hasn't
     /// answered goes offline and whatever is still running stops.
-    func connect(over route: ConnectRoute = .interactive, timeout: TimeInterval? = nil) async {
+    func connect(
+        over route: ConnectRoute = .interactive,
+        timeout: TimeInterval? = nil,
+        reportsError: Bool = true
+    ) async {
         guard let started = lifecycle.beginConnect(over: route) else { return }
         let attempt = started.attempt
         if started.notifyWillConnect {
             delegate?.hostConnectionWillConnect(self)
         }
-        let work = Task { await run(attempt: attempt, over: route) }
+        let work = Task { await run(attempt: attempt, over: route, reportsError: reportsError) }
         connectInFlightTask = ConnectInFlightTask(attempt: attempt, work: work)
         let waitForDeadline = waitForDeadline
         let deadline = timeout.map { timeout in
@@ -204,7 +208,7 @@ final class AidenHostConnection {
                 // An attempt that ended can still be running, such as a revocation
                 // finishing its purge.
                 guard !Task.isCancelled, isCurrent(attempt: attempt) else { return }
-                await expire(attempt: attempt, over: route)
+                await expire(attempt: attempt, over: route, reportsError: reportsError)
                 work.cancel()
             }
         }
@@ -684,7 +688,7 @@ final class AidenHostConnection {
         lifecycle.isCurrent(attempt: attempt)
     }
 
-    private func run(attempt: Int, over route: ConnectRoute) async {
+    private func run(attempt: Int, over route: ConnectRoute, reportsError: Bool) async {
         await seedSavedWorkspaces(attempt: attempt)
         do {
             let credential = try nonEmptyCredential()
@@ -694,20 +698,21 @@ final class AidenHostConnection {
             try await load(using: client, attempt: attempt, over: route)
         } catch {
             guard isCurrent(attempt: attempt) else { return }
-            await record(error, over: route, fromConnectAttempt: true)
+            await record(error, over: route, fromConnectAttempt: true, reportsError: reportsError)
         }
     }
 
-    private func expire(attempt: Int, over route: ConnectRoute) async {
+    private func expire(attempt: Int, over route: ConnectRoute, reportsError: Bool) async {
         guard lifecycle.expireConnect(attempt: attempt) else { return }
-        await record(URLError(.timedOut), over: route, fromConnectAttempt: true)
+        await record(URLError(.timedOut), over: route, fromConnectAttempt: true, reportsError: reportsError)
     }
 
     private func record(
         _ error: Error,
         over route: ConnectRoute,
         fromConnectAttempt: Bool = false,
-        recordsFailureState: Bool = true
+        recordsFailureState: Bool = true,
+        reportsError: Bool = true
     ) async {
         if let clientError = error as? AidenRemoteClientError, clientError.isCredentialRevoked {
             if let delegate {
@@ -739,7 +744,7 @@ final class AidenHostConnection {
                 issue: AidenConnectionIssue.classify(error)
             ) else { return }
         }
-        if route == .interactive {
+        if route == .interactive && reportsError {
             delegate?.hostConnection(self, didFailWith: error)
         }
     }

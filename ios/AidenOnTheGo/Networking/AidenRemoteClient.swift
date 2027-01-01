@@ -4068,6 +4068,27 @@ final class AidenRemoteClient: @unchecked Sendable {
 
     func workspaceLinkedFile(workspaceId: String, reference: String) async throws -> AidenWorkspaceFileDocument {
         guard let path = AidenWorkspaceFileLink.path(reference) else { throw AidenRemoteClientError.invalidResponse }
+        return try await fetchWorkspaceFileByPath(workspaceId: workspaceId, path: path)
+    }
+
+    /// Reads a workspace file by its workspace-relative `displayPath` directly,
+    /// without markdown-link punctuation rejection so valid filenames containing
+    /// `:`, `?`, or `#` reload and recover expired handles.
+    func workspaceFile(workspaceId: String, displayPath: String) async throws -> AidenWorkspaceFileDocument {
+        guard AidenWorkspaceEnvironmentValidation.safeDisplayPath(displayPath),
+              !displayPath.contains("\\"),
+              displayPath.utf8.count <= 4_096,
+              !displayPath.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let parts = displayPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.isEmpty, parts.count <= 21, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        return try await fetchWorkspaceFileByPath(workspaceId: workspaceId, path: displayPath)
+    }
+
+    private func fetchWorkspaceFileByPath(workspaceId: String, path: String) async throws -> AidenWorkspaceFileDocument {
         if !serverFeatureLock.withLock({ workspaceFileByPathUnsupported }) {
             do {
                 let value: AidenWorkspaceFileDocument = try await send(

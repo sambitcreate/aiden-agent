@@ -226,7 +226,6 @@ final class AidenRemoteCoordinator {
     /// Workspaces whose Remove is queued or on its way, shown as pending.
     private(set) var workspacesBeingRemoved: Set<AidenHostObjectID> = []
     var presentedError: String?
-    @ObservationIgnored private var automaticReconnectCount = 0
     let workspaceArchiveStore: AidenWorkspaceArchiveStore
     let chatCache: AidenChatCache
     let readSnapshotCache: AidenReadSnapshotCache
@@ -464,12 +463,10 @@ final class AidenRemoteCoordinator {
     /// shell says it failed; an alert would also close whatever sheet is open,
     /// with what the person typed in it.
     func reconnectActiveInstallation() async {
-        automaticReconnectCount += 1
-        defer { automaticReconnectCount -= 1 }
-        await connectActiveInstallation()
+        await connectActiveInstallation(reportsError: false)
     }
 
-    func connectActiveInstallation() async {
+    func connectActiveInstallation(reportsError: Bool = true) async {
         guard let connection = syncSelectedConnection() else {
             advanceConnectionGeneration()
             askForPairing()
@@ -486,7 +483,7 @@ final class AidenRemoteCoordinator {
             await revokeSelectedConnectionAndConnectNext(connection)
             return
         }
-        await connection.connect()
+        await connection.connect(reportsError: reportsError)
     }
 
     func switchInstallation(to installationId: String) async {
@@ -1692,7 +1689,7 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
     }
 
     func hostConnection(_ connection: AidenHostConnection, didFailWith error: Error) {
-        guard hostConnectionIsSelected(connection), automaticReconnectCount == 0 else { return }
+        guard hostConnectionIsSelected(connection) else { return }
         presentedError = error.localizedDescription
     }
 

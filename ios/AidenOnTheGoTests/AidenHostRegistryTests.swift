@@ -562,6 +562,58 @@ final class AidenHostRegistryTests: XCTestCase {
         XCTAssertNotNil(coordinator.presentedError, "Asked for by hand, and nothing said it failed")
     }
 
+    func testAnInFlightForegroundReconnectNeverSilencesConcurrentOrOtherMachineErrors() async throws {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+        await coordinator.start()
+        let studio = try connection("studio", in: coordinator)
+        XCTAssertEqual(studio.connectionState, .connected)
+
+        let release = responder.hold(instanceId: "studio", path: "/server")
+        let reconnecting = Task { await coordinator.reconnectActiveInstallation() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !studio.isConnectInFlight && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(studio.isConnectInFlight)
+
+        let serverBody = try JSONDecoder().decode(
+            AidenRemoteErrorEnvelope.Body.self,
+            from: Data(#"{"code":"internal_error","message":"Server refused.","requestId":"req_1","retryable":false}"#.utf8)
+        )
+        let serverFailure = AidenRemoteClientError.server(statusCode: 500, body: serverBody)
+        await studio.handleConnectionError(serverFailure)
+        XCTAssertEqual(coordinator.presentedError, serverFailure.localizedDescription, "A concurrent server error was silenced")
+
+        coordinator.presentedError = nil
+        await coordinator.switchInstallation(to: "build")
+        XCTAssertNotNil(coordinator.presentedError, "Switching to an offline machine was silenced by another machine's reconnect")
+
+        release()
+        await reconnecting.value
+    }
+
+    func testManualRetryWhileForegroundReconnectIsInFlightStillRaisesAnError() async throws {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+        await coordinator.switchInstallation(to: "build")
+        coordinator.presentedError = nil
+        let build = try connection("build", in: coordinator)
+
+        let release = responder.hold(instanceId: "build", path: "/server")
+        let reconnecting = Task { await coordinator.reconnectActiveInstallation() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !build.isConnectInFlight && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(build.isConnectInFlight)
+
+        let manual = Task { await coordinator.connectActiveInstallation() }
+        release()
+        await manual.value
+        await reconnecting.value
+
+        XCTAssertNotNil(coordinator.presentedError, "Manual Retry was silenced by an overlapping foreground reconnect")
+    }
+
     func testANonSelectedConnectionLeavesTheAppWideErrorAlone() async throws {
         let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
         await coordinator.start()

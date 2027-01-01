@@ -244,6 +244,57 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
         XCTAssertNil(mac.model.errorMessage)
     }
 
+    /// Even when a handle expires after ten minutes, a file edited on the Mac
+    /// meanwhile must conflict rather than overwrite the Mac's version.
+    func testAnExpiredHandleWhoseFileChangedOnTheComputerIsNotWrittenOver() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", status: 410, failure("handle_expired"))
+        reply(mac.responder, "\(Self.root)/by-path", file(rotatedId, "Notes.md", "theirs\n", version: "9"))
+
+        let saved = await mac.model.save(coordinator: mac.coordinator)
+
+        XCTAssertFalse(saved)
+        XCTAssertTrue(mac.model.isConflicted)
+        XCTAssertEqual(mac.model.draft, "edited\n")
+        XCTAssertEqual(mac.count("PUT \(Self.root)/\(rotatedId)"), 0)
+    }
+
+    /// Valid filenames containing `:`, `?`, or `#` still reload and recover
+    /// expired handles directly by path instead of failing markdown-link checks.
+    func testReloadAndStaleHandleSaveWorkForFilenamesWithSpecialPunctuation() async throws {
+        let mac = try await mac()
+        let specialName = "2026-01-01:notes#1?.md"
+        let specialId = "file_\(String(repeating: "p", count: 43))"
+        let specialRotatedId = "file_\(String(repeating: "q", count: 43))"
+        reply(mac.responder, Self.root, query: "tree=1", """
+        {"snapshotId":"root-special","entries":[
+          {"id":"\(specialId)","displayPath":"\(specialName)","name":"\(specialName)","kind":"file"}
+        ],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":""}
+        """)
+        reply(mac.responder, "\(Self.root)/\(specialId)", file(specialId, specialName, "original\n", version: "1"))
+        await mac.model.load(coordinator: mac.coordinator)
+        let opened = await mac.model.open(try entry(specialName, in: mac.model), coordinator: mac.coordinator)
+        XCTAssertTrue(opened)
+
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(specialId)", status: 410, failure("handle_expired"))
+        reply(mac.responder, "\(Self.root)/by-path", file(specialRotatedId, specialName, "original\n", version: "1"))
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(specialRotatedId)", file(specialRotatedId, specialName, "edited\n", version: "2"))
+
+        let saved = await mac.model.save(coordinator: mac.coordinator)
+        XCTAssertTrue(saved)
+        XCTAssertNil(mac.model.errorMessage)
+        XCTAssertEqual(mac.model.document?.id, specialRotatedId)
+
+        reply(mac.responder, "\(Self.root)/by-path", file(specialRotatedId, specialName, "reloaded\n", version: "3"))
+        await mac.model.reloadDocument(coordinator: mac.coordinator)
+        XCTAssertEqual(mac.model.draft, "reloaded\n")
+        XCTAssertNil(mac.model.errorMessage)
+    }
+
     // MARK: The tree
 
     func testACancelledReadLeavesTheSavedTreeMarkedAsSaved() async throws {

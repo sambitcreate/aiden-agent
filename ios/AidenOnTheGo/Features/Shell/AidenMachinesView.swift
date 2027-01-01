@@ -19,6 +19,21 @@ enum AidenMachineStatus: Equatable {
 
 /// How the machine pages describe a pairing's transport and last connection.
 enum AidenInstallationPresentation {
+    private final class RelativeFormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatter: RelativeDateTimeFormatter = {
+            let f = RelativeDateTimeFormatter()
+            f.unitsStyle = .full
+            return f
+        }()
+
+        func string(for date: Date, relativeTo now: Date) -> String {
+            lock.withLock { formatter.localizedString(for: date, relativeTo: now) }
+        }
+    }
+
+    private static let relativeFormatter = RelativeFormatterCache()
+
     static func endpointType(_ endpoint: URL) -> String {
         guard let host = endpoint.host?.lowercased() else { return String(localized: "Remote") }
         return host.hasSuffix(".ts.net")
@@ -28,9 +43,7 @@ enum AidenInstallationPresentation {
 
     static func lastConnection(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return String(localized: "Never connected") }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        return String(localized: "Last connected \(formatter.localizedString(for: date, relativeTo: now))")
+        return String(localized: "Last connected \(relativeFormatter.string(for: date, relativeTo: now))")
     }
 }
 

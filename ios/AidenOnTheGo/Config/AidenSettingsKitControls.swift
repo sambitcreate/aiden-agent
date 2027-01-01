@@ -413,10 +413,8 @@ struct AidenDayBars<Day: Identifiable>: View {
     let accessibilitySummary: LocalizedStringKey
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.aidenLowPowerMode) private var lowPowerMode
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var hasGrown = false
-    @State private var dimmed = false
 
     nonisolated static var height: CGFloat { 96 }
     /// An empty day keeps its place as a line on the floor.
@@ -444,7 +442,7 @@ struct AidenDayBars<Day: Identifiable>: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: Self.height, alignment: .bottomLeading)
-            .opacity(isPlaceholder && dimmed ? 0.55 : 1)
+            .aidenSkeletonPulse(isActive: isPlaceholder)
             .aidenAnimation(.settle, value: isFlat)
             if let lastLabel {
                 HStack {
@@ -461,13 +459,6 @@ struct AidenDayBars<Day: Identifiable>: View {
             }
         }
         .onAppear { hasGrown = true }
-        .task(id: isPlaceholder && !(reduceMotion || lowPowerMode)) {
-            guard isPlaceholder, !(reduceMotion || lowPowerMode) else {
-                dimmed = false
-                return
-            }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
     }

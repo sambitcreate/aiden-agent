@@ -333,8 +333,7 @@ final class AidenWorkspaceFilesModel {
     private func currentCopy(
         of document: AidenWorkspaceFileDocument, client: AidenRemoteClient
     ) async throws -> AidenWorkspaceFileDocument {
-        let path = document.displayPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? document.displayPath
-        return try await client.workspaceLinkedFile(workspaceId: workspace.id, reference: "./\(path)")
+        try await client.workspaceFile(workspaceId: workspace.id, displayPath: document.displayPath)
     }
 
     private static func hasLostItsHandle(_ error: Error) -> Bool {
