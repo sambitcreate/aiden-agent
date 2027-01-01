@@ -144,7 +144,13 @@ struct AidenBotItemDraftMachine<Item: AidenBotDraftedItem>: Equatable, Sendable 
             return [.persist]
 
         case (.itemSaved(let saved), .editing(let item, let standing)):
-            if saved.id == item.id { state = .editing(saved, standing) }
+            guard saved.id == item.id else { return [] }
+            // The answer carries whatever else had changed, so a draft already
+            // behind the Mac's copy stays to be reviewed.
+            state = switch standing {
+            case .current: .editing(saved, .current)
+            case .changed, .removed: .editing(item, .changed(saved))
+            }
             return []
         case (.itemSaved, .none), (.itemSaved, .adding):
             return []

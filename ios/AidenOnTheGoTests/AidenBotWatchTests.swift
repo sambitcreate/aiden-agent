@@ -866,6 +866,18 @@ final class AidenBotWatchTests: XCTestCase {
         await model.remove(try decode(AidenBotWatch.self, moved))
         XCTAssertNil(model.draft); XCTAssertNil(model.baseline); XCTAssertNil(model.conflict); XCTAssertFalse(model.wasRemoved)
     }
+    func testPausingAWatchThatChangedElsewhereKeepsItsDraftInReview() async throws {
+        let (model, host) = try await setup()
+        model.begin(watch: try decode(AidenBotWatch.self, watchObject())); model.draft?.name = "My name"
+        let theirs = watchObject(["revision": "2", "prompt": "Written on the computer"])
+        await host.setList(try list([theirs])); await model.load(); XCTAssertEqual(model.conflict?.revision, "2"); XCTAssertFalse(model.canSave)
+        let paused = watchObject(["revision": "3", "prompt": "Written on the computer", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(try decode(AidenBotWatch.self, theirs), false)
+        XCTAssertEqual(model.conflict?.revision, "3", "Pausing isn't a review of what the computer wrote"); XCTAssertEqual(model.baseline?.revision, "1")
+        XCTAssertFalse(model.canSave, "Saving now would write over it without showing it")
+        model.useLatestRevision(); XCTAssertEqual(model.baseline?.revision, "3"); XCTAssertTrue(model.canSave)
+    }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "watch-corrupt-\(UUID())")

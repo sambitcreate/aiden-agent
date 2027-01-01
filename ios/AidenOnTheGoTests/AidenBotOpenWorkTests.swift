@@ -861,6 +861,14 @@ final class AidenBotItemDraftMachineTests: XCTestCase {
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
     }
 
+    func testASaveOfTheSameItemDoesNotEndAReview() {
+        let three = Item(id: "a", revision: "3")
+        for (name, start) in states where start.base != nil {
+            var machine = start; XCTAssertEqual(machine.handle(.itemSaved(three)), [], name)
+            XCTAssertEqual(machine.state, name == "editing" ? .editing(three, .current) : .editing(one, .changed(three)), name)
+        }
+    }
+
     func testARestoredDraftIsUnreviewedUntilTheFirstList() {
         XCTAssertEqual(Machine(restoring: one, listRevision: "1", hasDraft: true).state, .editing(one, .current))
         XCTAssertEqual(Machine(restoring: nil, listRevision: "l1", hasDraft: true).state, .adding(listRevision: "l1", needsReview: false))
