@@ -18,6 +18,7 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             var inFlight = 0
             var mostInFlight = 0
             var hungUp: [String] = []
+            var stills: [Data] = []
             var startError: (any Error)?
             var postError: (any Error)?
         }
@@ -74,7 +75,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             if let error { throw error }
         }
 
-        func sendLiveVoiceFrame(sessionId: String, jpeg: Data) async throws {}
+        func sendLiveVoiceFrame(sessionId: String, jpeg: Data) async throws {
+            state.withLock { $0.stills.append(jpeg) }
+        }
 
         func endLiveVoice(sessionId: String) async throws {
             state.withLock { $0.hungUp.append(sessionId) }
@@ -516,6 +519,26 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .connecting)
         XCTAssertFalse(model.offersCamera)
         XCTAssertFalse(model.isMuted)
+        model.end()
+    }
+
+    func testTheCameraOpensOnlyWhenTheCallTakesStillsAndSendsTheOneItTook() async {
+        let blind = await readyCall()
+        blind.openCamera()
+        XCTAssertFalse(blind.isCameraOpen, "this computer takes no stills")
+        blind.end()
+
+        let computer = Computer(camera: true)
+        let model = await readyCall(computer: computer)
+        model.openCamera()
+        XCTAssertTrue(model.isCameraOpen)
+        model.closeCamera()
+        XCTAssertFalse(model.isCameraOpen)
+
+        model.openCamera()
+        model.closeCamera(with: Data([1, 2, 3]))
+        XCTAssertFalse(model.isCameraOpen)
+        await eventually("the still to arrive") { computer.state.withLock { $0.stills } == [Data([1, 2, 3])] }
         model.end()
     }
 

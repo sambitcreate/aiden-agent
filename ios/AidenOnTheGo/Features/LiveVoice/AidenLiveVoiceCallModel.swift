@@ -290,6 +290,8 @@ final class AidenLiveVoiceCallModel {
     private(set) var isPausedBySystem = false
     /// The computer accepts camera stills on this call.
     private(set) var offersCamera = false
+    /// The camera is up, for one still.
+    private(set) var isCameraOpen = false
 
     @ObservationIgnored private let transport: any AidenLiveVoiceTransport
     @ObservationIgnored private let audio: any AidenLiveVoiceAudioIO
@@ -335,9 +337,21 @@ final class AidenLiveVoiceCallModel {
         isMuted.toggle()
     }
 
-    /// Sends one camera still to the computer, when the call offers the camera.
-    func sendFrame(_ jpeg: Data) {
-        guard offersCamera, let session = machine.session, !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else { return }
+    func openCamera() {
+        guard offersCamera, machine.session != nil else { return }
+        isCameraOpen = true
+    }
+
+    /// Puts the camera away and sends the still it took. Nil when the person
+    /// took none. A still that comes after the camera went is dropped.
+    func closeCamera(with jpeg: Data? = nil) {
+        guard isCameraOpen else { return }
+        isCameraOpen = false
+        if let jpeg { sendFrame(jpeg) }
+    }
+
+    private func sendFrame(_ jpeg: Data) {
+        guard let session = machine.session, !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else { return }
         let transport = transport
         let sessionId = session.sessionId
         stills.append(Task {

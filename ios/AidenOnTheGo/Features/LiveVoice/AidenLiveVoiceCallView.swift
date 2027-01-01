@@ -13,7 +13,6 @@ struct AidenLiveVoiceCallView: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsAbout = false
-    @State private var showsCamera = false
     /// The screen's height inside the safe area, which sizes the avatar and
     /// caps the captions so the controls always stay on screen.
     @State private var height: CGFloat = 0
@@ -61,12 +60,9 @@ struct AidenLiveVoiceCallView: View {
             ).post()
         }
         .onDisappear { model.end() }
-        .sheet(isPresented: $showsCamera) {
-            AidenLiveVoiceCameraPicker { jpeg in
-                if let jpeg { model.sendFrame(jpeg) }
-                showsCamera = false
-            }
-            .ignoresSafeArea()
+        .sheet(isPresented: Binding { model.isCameraOpen } set: { if !$0 { model.closeCamera() } }) {
+            AidenLiveVoiceCameraPicker { model.closeCamera(with: $0) }
+                .ignoresSafeArea()
         }
         // A container, so the screen's id doesn't replace its controls' own.
         .accessibilityElement(children: .contain)
@@ -231,7 +227,7 @@ struct AidenLiveVoiceCallView: View {
                         title: "Camera",
                         systemImage: "camera",
                         isOn: false
-                    ) { showsCamera = true }
+                    ) { model.openCamera() }
                     .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
                     .accessibilityHint("Shows your computer one photo.")
                     .accessibilityIdentifier("live.camera")
