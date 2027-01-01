@@ -30,7 +30,8 @@
 - **ActivityKit state invariants:**
   - Always optional-decode new `ContentState` fields (running activities survive app updates).
   - Derive `staleDate` solely from real progress `updatedAt` (status polls and title updates never reset the 5-min freshness window).
-  - A second live run on the same `instanceID` merges cards into `AidenRunsSummaryActivityAttributes`. Each summary `Row` stores its own `isStale` so relaunches (`rehydrateSummaryRuns`) and other runs' updates keep the summary stale until the stale run itself updates.
+  - A second live run on the same `instanceID` merges cards into `AidenRunsSummaryActivityAttributes`. Each summary `Row` stores its own `isStale` so relaunches (`rehydrateRows`) and other runs' updates keep the summary stale until the stale run itself updates.
+  - A finished run only leaves that state through `start`; late progress or status is refused. The system lists an ended summary as live, with its older rows, for a moment, so never read rows back from one this process ended.
   - `AidenBackgroundGrace` holds one UIKit background task while `hasLiveRuns` + 3 s after the last run ends.
 - **Disconnected recovery:** Keep the **Switch connection** sheet destination on `ContentView` outside the conditional offline panel so foreground reconnects cannot dismiss connection management mid-flow.
 - **Bot deep links:** `aiden-otg://bot/{botId}/chat[?instance=]` never creates a chat (lands on Bot with a notice if none exists).
