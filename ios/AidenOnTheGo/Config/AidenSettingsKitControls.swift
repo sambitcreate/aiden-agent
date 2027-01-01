@@ -397,67 +397,70 @@ extension AidenStatHero where Accessory == EmptyView {
     }
 }
 
-// MARK: - Heatmap
+// MARK: - Day bars
 
-/// Days as squares in rows of `columns`, a deeper accent for busier days and
-/// a small dot for a day with nothing, with a Less/More legend. VoiceOver
-/// reads it as one element: the caller's summary of the period. While its
-/// days are on the way (`isPlaceholder`) every square is a softly pulsing
-/// skeleton and the legend is hidden in place, so loading never reads as a
-/// month with no activity and nothing moves when the days land.
-struct AidenHeatmap<Day: Identifiable>: View {
+/// Days as thin bars from the oldest to the newest, which takes the full ink.
+/// They grow from the baseline once, when they first have something to show.
+/// VoiceOver reads them as one element: the caller's summary of the period.
+/// While the days are on the way (`isPlaceholder`) every bar is a low, softly
+/// pulsing outline, so loading never reads as a month with no activity.
+struct AidenDayBars<Day: Identifiable>: View {
     let days: [Day]
-    var columns: Int = 10
+    var firstLabel: String?
+    var lastLabel: String?
     var isPlaceholder = false
     let value: (Day) -> Double
     let accessibilitySummary: LocalizedStringKey
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hasGrown = false
     @State private var dimmed = false
 
-    /// How strongly a day is tinted, 0...1, or nil for a day with nothing.
-    /// It grows with the square root, so a quiet day next to a busy one still shows.
-    nonisolated static func intensity(_ value: Double, maximum: Double) -> Double? {
-        guard value > 0, maximum > 0 else { return nil }
-        return 0.22 + 0.78 * min(value / maximum, 1).squareRoot()
-    }
+    nonisolated static var height: CGFloat { 96 }
+    /// An empty day keeps its place as a line on the floor.
+    nonisolated static var emptyHeight: CGFloat { 3 }
 
-    /// The share of a square an empty day's dot fills.
-    static var emptyDotScale: CGFloat { 0.3 }
+    /// A bar as a share of the busiest day. One with anything in it always
+    /// stands clear of an empty one.
+    nonisolated static func barHeight(_ value: Double, maximum: Double) -> CGFloat {
+        guard value > 0, maximum > 0 else { return emptyHeight }
+        return max(emptyHeight * 2, height * min(value / maximum, 1))
+    }
 
     var body: some View {
         let maximum = days.map(value).max() ?? 0
+        let isFlat = isPlaceholder || !(hasGrown || reduceMotion)
         VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: AidenSpacing.xs), count: max(columns, 1)),
-                spacing: AidenSpacing.xs
-            ) {
+            HStack(alignment: .bottom, spacing: 3) {
                 ForEach(days) { day in
-                    Group {
-                        if isPlaceholder {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(AidenSkeletonRow.fill(palette))
-                        } else {
-                            cell(Self.intensity(value(day), maximum: maximum), cornerRadius: 5)
-                        }
-                    }
-                    .aspectRatio(1, contentMode: .fit)
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(fill(isNewest: day.id == days.last?.id))
+                        .frame(maxWidth: 14)
+                        .frame(height: isPlaceholder
+                            ? Self.height / 4
+                            : isFlat ? Self.emptyHeight : Self.barHeight(value(day), maximum: maximum))
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: Self.height, alignment: .bottomLeading)
             .opacity(isPlaceholder && dimmed ? 0.55 : 1)
-            HStack(spacing: AidenSpacing.xs) {
-                Text("Less")
-                ForEach(0..<5, id: \.self) { level in
-                    cell(level == 0 ? nil : Self.intensity(Double(level), maximum: 4), cornerRadius: 3)
-                        .frame(width: 14, height: 14)
+            .aidenAnimation(.settle, value: isFlat)
+            if let lastLabel {
+                HStack {
+                    if let firstLabel {
+                        Text(verbatim: firstLabel)
+                        Spacer(minLength: AidenSpacing.s)
+                    }
+                    Text(verbatim: lastLabel)
                 }
-                Text("More")
+                .aidenType(.statCaption)
+                .foregroundStyle(palette.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
             }
-            .aidenType(.statCaption)
-            .foregroundStyle(palette.secondary)
-            .opacity(isPlaceholder ? 0 : 1)
         }
+        .onAppear { hasGrown = true }
         .task(id: isPlaceholder && !(reduceMotion || lowPowerMode)) {
             guard isPlaceholder, !(reduceMotion || lowPowerMode) else {
                 dimmed = false
@@ -469,22 +472,10 @@ struct AidenHeatmap<Day: Identifiable>: View {
         .accessibilityLabel(accessibilitySummary)
     }
 
-    /// A tinted square, or for an empty day a secondary-ink dot, which holds
-    /// 3:1 on the card where a faint square would vanish.
-    @ViewBuilder
-    private func cell(_ intensity: Double?, cornerRadius: CGFloat) -> some View {
-        if let intensity {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(palette.accent.opacity(intensity))
-        } else {
-            GeometryReader { proxy in
-                let side = min(proxy.size.width, proxy.size.height) * Self.emptyDotScale
-                Circle()
-                    .fill(palette.secondary)
-                    .frame(width: side, height: side)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
+    private func fill(isNewest: Bool) -> Color {
+        if isPlaceholder { return AidenSkeletonRow.fill(palette) }
+        if isNewest { return palette.foreground }
+        return contrast == .increased ? palette.secondary : palette.secondary.opacity(0.45)
     }
 }
 

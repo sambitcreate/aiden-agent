@@ -35,7 +35,7 @@ enum AidenUsageWindow: String, Equatable, Sendable {
 }
 
 extension AidenUsageOverview {
-    /// How many days the heatmap shows: 30, or this month's days so far
+    /// How many days the chart shows: 30, or this month's days so far
     /// across every summary (each computer's month starts on its own first).
     static func dayCount(for window: AidenUsageWindow, summaries: [AidenUsageSummary]) -> Int {
         guard window == .month else { return dayCount }

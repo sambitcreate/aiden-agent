@@ -117,7 +117,7 @@ final class AidenUsageMonthTests: XCTestCase {
 
     // MARK: The month's figures
 
-    func testTheMonthsHeatmapRunsFromTheFirstToTheNewestDay() {
+    func testTheMonthsDaysRunFromTheFirstToTheNewestDay() {
         let overview = AidenUsageOverview.make(
             [reading("studio", summary(cost: 2, days: ["2026-11-03": 100, "2026-11-12": 50]))],
             window: .month

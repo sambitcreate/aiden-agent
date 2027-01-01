@@ -578,58 +578,52 @@ final class AidenSettingsKitTests: XCTestCase {
         XCTAssertGreaterThan(Double(heavy), Double(regular) * 1.1)
     }
 
-    // MARK: Heatmap
+    // MARK: Day bars
 
-    /// An empty day stays untinted; any activity shows; the busiest day is full strength.
-    func testHeatmapIntensityShowsEveryActiveDayAndPeaksAtTheBusiest() throws {
-        typealias Map = AidenHeatmap<AidenUsageHeatmapDay>
-        XCTAssertNil(Map.intensity(0, maximum: 100))
-        XCTAssertNil(Map.intensity(5, maximum: 0))
-        XCTAssertEqual(try XCTUnwrap(Map.intensity(100, maximum: 100)), 1, accuracy: 0.0001)
-        let quiet = try XCTUnwrap(Map.intensity(1, maximum: 10_000))
-        XCTAssertGreaterThanOrEqual(quiet, 0.2, "a quiet day next to a busy one still shows")
-        let values = [1.0, 10, 100, 1000, 10_000].compactMap { Map.intensity($0, maximum: 10_000) }
-        XCTAssertEqual(values, values.sorted())
-        XCTAssertEqual(Set(values).count, values.count)
+    /// The busiest day is the tallest, and any activity stands clear of none.
+    func testDayBarsGrowWithTheDayAndAQuietDayStandsClearOfAnEmptyOne() {
+        typealias Bars = AidenDayBars<AidenUsageDayTotal>
+        XCTAssertEqual(Bars.barHeight(0, maximum: 100), Bars.emptyHeight)
+        XCTAssertEqual(Bars.barHeight(0, maximum: 0), Bars.emptyHeight)
+        XCTAssertEqual(Bars.barHeight(100, maximum: 100), Bars.height)
+        XCTAssertEqual(Bars.barHeight(50, maximum: 100), Bars.height / 2)
+        XCTAssertGreaterThanOrEqual(Bars.barHeight(1, maximum: 10_000), Bars.emptyHeight * 2)
     }
 
-    /// An empty day draws a dot of the secondary ink, where a faint square
-    /// would vanish into the card.
-    func testAnEmptyHeatmapDayDrawsAVisibleDot() throws {
-        let days = (1...10).map { AidenUsageHeatmapDay(date: "2026-11-\($0)", tokens: 0) }
-        let bitmap = try draw(
-            AidenHeatmap(days: days, value: { Double($0.tokens) }, accessibilitySummary: "No activity")
-                .frame(width: 300)
-                .background(palette.raised),
-            scale: 2
+    private func drawnBars(_ tokens: [Int], isPlaceholder: Bool = false) throws -> Bitmap {
+        let days = tokens.enumerated().map { AidenUsageDayTotal(date: "2026-11-\($0.offset + 10)", tokens: $0.element) }
+        return try drawInWindow(
+            AidenDayBars(days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) }, accessibilitySummary: "Days")
+                .frame(width: 140)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(palette.canvas)
+                .ignoresSafeArea()
+                .environment(\.aidenPalette, palette)
+                .environment(\.aidenReduceMotion, true),
+            size: CGSize(width: 140, height: 120)
         )
-        // The first square spans (300 - 9 * 4) / 10 = 26.4pt; its centre is 13.2pt in.
-        let centre = Int(13.2 * 2)
-        XCTAssertTrue(bitmap.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(bitmap.rgb(centre, centre))")
     }
 
-    /// While loading, a square is a whole skeleton square, never the empty
-    /// day's dot, so loading doesn't read as a month with nothing in it.
-    func testALoadingHeatmapDrawsSkeletonSquaresNotEmptyDays() throws {
-        let days = (1...10).map { AidenUsageHeatmapDay(date: "2026-11-\($0)", tokens: 0) }
-        func drawn(isPlaceholder: Bool) throws -> Bitmap {
-            try draw(
-                AidenHeatmap(days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) }, accessibilitySummary: "Loading")
-                    .frame(width: 300)
-                    .background(palette.raised),
-                scale: 2
-            )
+    /// With Reduce Motion nothing grows: the first frame is the whole chart,
+    /// the newest day in full ink.
+    func testUnderReduceMotionTheBarsStandAtFullHeightFromTheFirstFrame() throws {
+        let bitmap = try drawnBars([0, 50, 100])
+        // Three bars 14pt wide, 3pt apart, on a floor 96pt down.
+        let middle = [7, 24, 41]
+        XCTAssertTrue(bitmap.matches(middle[2], 4, palette.foregroundHex, tolerance: 8), "\(bitmap.rgb(middle[2], 4))")
+        XCTAssertTrue(bitmap.matches(middle[1], 30, palette.canvasHex, tolerance: 4), "Half the tokens, half the height")
+        XCTAssertFalse(bitmap.matches(middle[1], 70, palette.canvasHex, tolerance: 20))
+        XCTAssertFalse(bitmap.matches(middle[1], 70, palette.foregroundHex, tolerance: 20), "Only the newest day takes the full ink")
+        XCTAssertTrue(bitmap.matches(middle[0], 80, palette.canvasHex, tolerance: 4), "An empty day is a line on the floor")
+        XCTAssertFalse(bitmap.matches(middle[0], 94, palette.canvasHex, tolerance: 8))
+    }
+
+    /// While loading every bar stands alike, so it doesn't read as a month
+    /// with nothing in it.
+    func testLoadingBarsStandClearOfEmptyOnes() throws {
+        let bitmap = try drawnBars([0, 0, 0], isPlaceholder: true)
+        for x in [7, 24, 41] {
+            XCTAssertFalse(bitmap.matches(x, 80, palette.canvasHex, tolerance: 2), "\(bitmap.rgb(x, 80))")
         }
-        let centre = Int(13.2 * 2)
-        // Outside the empty day's dot (7.9pt wide), still inside the 26.4pt square.
-        let edge = Int(5 * 2)
-
-        let empty = try drawn(isPlaceholder: false)
-        XCTAssertNotEqual(empty.rgb(edge, centre), empty.rgb(centre, centre), "An empty day is a dot")
-
-        let loading = try drawn(isPlaceholder: true)
-        XCTAssertFalse(loading.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(loading.rgb(centre, centre))")
-        XCTAssertEqual(loading.rgb(edge, centre), loading.rgb(centre, centre), "A loading day is a filled square")
-        XCTAssertFalse(loading.matches(centre, centre, palette.raisedHex, tolerance: 2), "The square shows on the card")
     }
 }

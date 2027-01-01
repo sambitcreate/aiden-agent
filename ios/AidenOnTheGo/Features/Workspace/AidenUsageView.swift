@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Usage: one figure for this month (or the last 30 days on older computers),
-/// its days as a heatmap, spend by Bot, and the most used models, for All
+/// its days as bars, spend by Bot, and the most used models, for All
 /// computers or one of them. All computers adds up each computer's own usage
 /// on the phone; a computer that can't answer shows its last figures, marked,
 /// and one with none is left out rather than counted as zero.
@@ -9,6 +9,7 @@ struct AidenUsagePage: View {
     @State private var model: AidenUsageOverviewModel
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     init(coordinator: AidenRemoteCoordinator) {
         _model = State(initialValue: AidenUsageOverviewModel(coordinator: coordinator))
@@ -24,8 +25,8 @@ struct AidenUsagePage: View {
         ScrollViewReader { scroller in
             page(overview, readings: readings, botSection: botSection, scroller: scroller)
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: overview)
-        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: botSection)
+        .aidenAnimation(.change, value: overview)
+        .aidenAnimation(.change, value: botSection)
         .refreshable { await model.load(refresh: true) }
         .task(id: model.loadKey) { await model.load() }
     }
@@ -37,21 +38,19 @@ struct AidenUsagePage: View {
         scroller: ScrollViewProxy
     ) -> some View {
         AidenLargeTitlePage("Usage") {
-            if model.showsScopePicker {
-                scopeMenu
-                    .id(Self.topID)
-            }
             if model.nothingShared {
+                scopeLine
                 unavailable(
                     title: "Usage isn’t shared",
                     message: model.pickedMachine == nil
-                        ? "None of your computers share usage with this phone."
-                        : "This computer doesn’t share usage with this phone."
+                        ? String(localized: "None of your computers share usage with this phone.")
+                        : String(localized: "This computer doesn’t share usage with this phone.")
                 )
             } else if !overview.hasFigures, !overview.isPlaceholder {
+                scopeLine
                 emptyState(readings)
             } else {
-                heroCard(overview, readings: readings)
+                hero(overview, readings: readings)
                 modelsSection(overview)
                 AidenUsageByBotSection(section: botSection)
                 if model.pickedMachine == nil, readings.count > 1 {
@@ -66,8 +65,22 @@ struct AidenUsagePage: View {
     private func isSelected(_ scope: AidenMachineFilter) -> Binding<Bool> {
         Binding(
             get: { model.scope == scope || (scope == .all && model.pickedMachine == nil) },
-            set: { if $0 { model.select(scope) } }
+            set: { if $0 { choose(scope) } }
         )
+    }
+
+    private func choose(_ scope: AidenMachineFilter) {
+        guard model.scope != scope else { return }
+        haptics?.play(.selection)
+        model.select(scope)
+    }
+
+    /// Whose usage this is, where it can be anyone else's.
+    @ViewBuilder private var scopeLine: some View {
+        if model.showsScopePicker {
+            scopeMenu
+                .id(Self.topID)
+        }
     }
 
     private var scopeMenu: some View {
@@ -96,15 +109,19 @@ struct AidenUsagePage: View {
                         Text("All computers")
                     }
                 }
-                .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
+                .aidenType(.control)
+                .aidenValueTransition()
+                Image(systemName: "chevron.up.chevron.down")
+                    .aidenType(.footnote)
+                    .imageScale(.small)
                     .accessibilityHidden(true)
             }
+            .foregroundStyle(palette.secondary)
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        .buttonStyle(AidenPressStyle(scale: 1))
+        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
         .accessibilityLabel("Computer")
         .accessibilityValue(model.pickedMachine?.name ?? String(localized: "All computers"))
         .accessibilityHint("Chooses whose usage this shows.")
@@ -114,40 +131,52 @@ struct AidenUsagePage: View {
 
     /// Tokens always lead, as they do on the desktop and the server; this
     /// month's hosted cost, when there is one, follows as a row.
-    private func heroCard(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading]) -> some View {
-        AidenGroupedCard(footer: heroFooter(readings, overview: overview)) {
-            VStack(alignment: .leading, spacing: AidenSpacing.l) {
+    private func hero(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading]) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.l) {
+            VStack(alignment: .leading, spacing: 0) {
                 AidenStatHero(
-                    value: AidenUsagePresentation.compactTokenCount(overview.totalTokens),
-                    caption: "Tokens · \(overview.windowPhrase)",
+                    value: String(localized: "\(AidenUsagePresentation.compactTokenCount(overview.totalTokens)) tokens"),
+                    caption: overview.window == .month ? "This month" : "Last 30 days",
                     isPlaceholder: overview.isPlaceholder
                 )
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                .aidenValueTransition(Double(overview.totalTokens))
                 .accessibilityLabel(
                     overview.isPlaceholder
                         ? Text("Tokens, \(overview.windowPhrase)")
                         : Text("\(overview.totalTokens.formatted()) tokens, \(overview.windowPhrase)")
                 )
-                .contentTransition(reduceMotion ? .identity : .numericText())
                 .accessibilityIdentifier("usage-hero-tokens")
-                AidenHeatmap(
-                    days: overview.isPlaceholder ? Self.placeholderDays : overview.days,
-                    columns: 10,
-                    isPlaceholder: overview.isPlaceholder,
-                    value: { Double($0.tokens) },
-                    accessibilitySummary: overview.isPlaceholder
-                        ? "Loading token activity"
-                        : Self.verbatim(overview.heatmapSummary)
-                )
+                scopeLine
             }
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-            .padding(.vertical, AidenSpacing.l)
+            let labels = AidenUsagePresentation.dayBarLabels(
+                overview.days, today: AidenUsagePresentation.dayKey(for: Date())
+            )
+            AidenDayBars(
+                days: overview.isPlaceholder ? Self.placeholderDays : overview.days,
+                firstLabel: labels?.first,
+                lastLabel: overview.isPlaceholder ? " " : labels?.last,
+                isPlaceholder: overview.isPlaceholder,
+                value: { Double($0.tokens) },
+                accessibilitySummary: overview.isPlaceholder
+                    ? "Loading token activity"
+                    : Self.verbatim(overview.daysSummary)
+            )
+            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+            let note = note(readings, overview: overview)
             if overview.showsCost {
-                AidenSettingsRow(
-                    title: "Hosted cost",
-                    accessory: .value(Self.verbatim(overview.formattedCost()))
-                )
-                .contentTransition(reduceMotion ? .identity : .numericText())
-                .accessibilityIdentifier("usage-cost-row")
+                AidenGroupedCard(footer: note) {
+                    AidenSettingsRow(
+                        title: "Hosted cost",
+                        accessory: .value(Self.verbatim(overview.formattedCost()))
+                    )
+                    .aidenValueTransition(overview.hostedCostUsd)
+                    .accessibilityIdentifier("usage-cost-row")
+                }
+                .padding(.top, AidenSpacing.s)
+            } else if let note {
+                AidenCardListNote(note)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
     }
@@ -156,11 +185,11 @@ struct AidenUsagePage: View {
     private static func verbatim(_ text: String) -> LocalizedStringKey { "\(text)" }
 
     private static let placeholderDays = (0..<AidenUsageOverview.dayCount).map {
-        AidenUsageHeatmapDay(date: "placeholder-\($0)", tokens: 0)
+        AidenUsageDayTotal(date: "placeholder-\($0)", tokens: 0)
     }
 
     /// Says when the figure leans on saved figures, or leaves a computer out.
-    private func heroFooter(_ readings: [AidenUsageHostReading], overview: AidenUsageOverview) -> LocalizedStringKey? {
+    private func note(_ readings: [AidenUsageHostReading], overview: AidenUsageOverview) -> LocalizedStringKey? {
         let saved = readings.filter(\.showsSavedFigures).map(\.label.name)
         let left = readings.filter { !$0.isCounted && $0.phase != .loading && $0.phase != .notShared }.map(\.label.name)
         let savedText = saved.formatted(.list(type: .and))
@@ -185,6 +214,7 @@ struct AidenUsagePage: View {
             if overview.isPlaceholder {
                 ForEach(0..<AidenUsageOverview.topModelCount, id: \.self) { index in
                     AidenSkeletonRow(showsIcon: false, titleWidth: [0.5, 0.4, 0.3][index], showsSubtitle: false)
+                        .accessibilityHidden(index > 0)
                 }
             } else if overview.models.isEmpty {
                 AidenSettingsRow(title: overview.window == .month ? "No runs this month" : "No runs in the last 30 days")
@@ -215,8 +245,8 @@ struct AidenUsagePage: View {
                         ? .value(Self.verbatim(AidenUsagePresentation.compactTokenCount(reading.summary?.totals.tokens.total ?? 0)))
                         : .none,
                     action: {
-                        model.select(.machine(reading.id))
-                        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+                        choose(.machine(reading.id))
+                        withAidenMotion(.change, reduceMotion: reduceMotion) {
                             scroller.scrollTo(Self.topID, anchor: .top)
                         }
                     }
@@ -234,33 +264,29 @@ struct AidenUsagePage: View {
             unavailable(
                 title: "Usage couldn’t load",
                 message: model.pickedMachine == nil
-                    ? "Your computers didn’t return usage this time."
-                    : "This computer didn’t return usage this time.",
+                    ? String(localized: "Your computers didn’t return usage this time.")
+                    : String(localized: "This computer didn’t return usage this time."),
                 retry: true
             )
         } else {
             unavailable(
                 title: "Usage unavailable",
                 message: model.pickedMachine == nil
-                    ? "Usage appears once one of your computers is reachable."
-                    : "Usage appears once this computer is reachable."
+                    ? String(localized: "Usage appears once one of your computers is reachable.")
+                    : String(localized: "Usage appears once this computer is reachable.")
             )
         }
     }
 
-    private func unavailable(title: LocalizedStringKey, message: LocalizedStringKey, retry: Bool = false) -> some View {
-        ContentUnavailableView {
-            Label(title, systemImage: "chart.bar.xaxis")
-        } description: {
-            Text(message)
-        } actions: {
+    private func unavailable(title: LocalizedStringKey, message: String, retry: Bool = false) -> some View {
+        AidenPlainNotice(title, message: message) {
             if retry {
                 Button("Try again") { model.retry() }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, AidenSpacing.xxl)
+        .padding(.top, AidenSpacing.xxxl)
     }
 }
 
@@ -280,7 +306,7 @@ extension AidenUsageHostReading {
     }
 }
 
-struct AidenUsageHeatmapDay: Identifiable, Equatable {
+struct AidenUsageDayTotal: Identifiable, Equatable {
     let date: String
     let tokens: Int
 
@@ -306,21 +332,21 @@ enum AidenUsagePresentation {
         value.formatted(.number.locale(locale).grouping(.automatic))
     }
 
-    static func heatmapDays(for usage: AidenUsageSummary) -> [AidenUsageHeatmapDay] {
+    static func dayTotals(for usage: AidenUsageSummary) -> [AidenUsageDayTotal] {
         let totalsByDate = Dictionary(uniqueKeysWithValues: usage.days.map { ($0.date, $0.tokens.total) })
         guard let start = dayFormatter.date(from: usage.startDate),
               let end = dayFormatter.date(from: usage.endDate),
               start <= end else {
-            return usage.days.map { AidenUsageHeatmapDay(date: $0.date, tokens: $0.tokens.total) }
+            return usage.days.map { AidenUsageDayTotal(date: $0.date, tokens: $0.tokens.total) }
         }
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var date = start
-        var result: [AidenUsageHeatmapDay] = []
+        var result: [AidenUsageDayTotal] = []
         while date <= end, result.count < 366 {
             let key = dayFormatter.string(from: date)
-            result.append(AidenUsageHeatmapDay(date: key, tokens: totalsByDate[key] ?? 0))
+            result.append(AidenUsageDayTotal(date: key, tokens: totalsByDate[key] ?? 0))
             guard let next = calendar.date(byAdding: .day, value: 1, to: date) else { break }
             date = next
         }
