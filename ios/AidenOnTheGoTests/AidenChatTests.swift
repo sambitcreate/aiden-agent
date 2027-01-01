@@ -20474,9 +20474,14 @@ extension AidenChatTests {
         let root = FileManager.default.temporaryDirectory.appending(path: "aiden-expired-approval-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
         let cache = AidenChatCache(root: root)
+        let firstRead = OSAllocatedUnfairLock<Date?>(initialState: nil)
         let model = try await makeProgressLifecycleModel(mode: .controls, cache: cache, responseOverride: { request in
             guard request.url?.path.hasSuffix("/streams/stream-control/approval") == true else { return nil }
-            let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(6))
+            let read = firstRead.withLock { date in
+                if date == nil { date = Date() }
+                return date!
+            }
+            let expiry = ISO8601DateFormatter().string(from: read.addingTimeInterval(6))
             return (200, "application/json", Data("""
             {"approval":{"approvalId":"approval-current","streamId":"stream-control","chatId":"chat-progress-lifecycle","summary":"Review","toolCallId":"tool-control","toolName":"read_file","expiresAt":"\(expiry)","canAllow":true}}
             """.utf8))
