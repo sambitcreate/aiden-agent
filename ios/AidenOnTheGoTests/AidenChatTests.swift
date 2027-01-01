@@ -20963,3 +20963,41 @@ extension AidenChatTests {
         model.setAllowsMutations(false)
     }
 }
+
+// MARK: - Paging back while the chat changes
+
+extension AidenChatTests {
+    @MainActor
+    func testAnEarlierPageOfAReplacedTranscriptIsDropped() async throws {
+        let fixture = AidenChatMessagesWindowHTTPFixture(
+            messages: windowMessages(1...120), revision: "window-r1", advertisesWindow: true
+        )
+        let (model, root) = try await windowedChatModel(fixture: fixture)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            AidenChatProgressLifecycleURLProtocol.reset()
+        }
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.chat.messages.first?.id, "m71")
+
+        let held = expectation(description: "the page before m71 is on its way")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/messages") { held.fulfill() }
+        let paging = Task { await model.loadEarlierMessages() }
+        await fulfillment(of: [held], timeout: 5)
+        XCTAssertTrue(model.isLoadingEarlierMessages)
+        // The Mac rewrote the chat, and a refresh brought the new one.
+        fixture.replaceTranscript(windowMessages(1...40, prefix: "n"), revision: "window-r9")
+        await model.load(observeProgress: false)
+        let replaced = model.chat.messages.map(\.id)
+        XCTAssertEqual(replaced, (1...40).map { "n\($0)" })
+        XCTAssertFalse(model.hasOlderMessages)
+        XCTAssertTrue(model.isLoadingEarlierMessages)
+
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await paging.value
+        XCTAssertEqual(model.chat.messages.map(\.id), replaced)
+        XCTAssertFalse(model.hasOlderMessages)
+        XCTAssertFalse(model.isLoadingEarlierMessages)
+        XCTAssertNil(model.presentedError)
+    }
+}
