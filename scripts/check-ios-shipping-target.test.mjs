@@ -193,6 +193,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/AidenNewWorktree.swift",
   "AidenOnTheGo/Features/Remote/AidenVisualDocument.swift",
   "AidenOnTheGo/Features/Remote/AidenVisualViewer.swift",
+  "AidenOnTheGo/Features/Remote/AidenVisualPageMachine.swift",
   "AidenOnTheGo/Features/Remote/AidenSandboxedHTMLView.swift",
   "AidenOnTheGo/Features/Remote/AidenHTMLPreviewTheme.swift",
   "AidenOnTheGo/Features/Remote/AidenWorkspaceEnvironmentView.swift",

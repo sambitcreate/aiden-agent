@@ -442,6 +442,7 @@
 		5B54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift */; };
 		5B11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift */; };
 		A0F300000000000000000001 /* AidenVisualViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F300000000000000000011 /* AidenVisualViewer.swift */; };
+		5B8D64218527287A2E6C40E7 /* AidenVisualPageMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A8D64218527287A2E6C40E7 /* AidenVisualPageMachine.swift */; };
 		B5C300000000000000000001 /* AidenSandboxedHTMLView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C300000000000000000011 /* AidenSandboxedHTMLView.swift */; };
 		B5C300000000000000000005 /* AidenHTMLPreviewTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C300000000000000000015 /* AidenHTMLPreviewTheme.swift */; };
 		A0F300000000000000000003 /* AidenVisualDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F300000000000000000013 /* AidenVisualDocument.swift */; };
@@ -729,6 +730,7 @@
 		A0F100000000000000000030 /* AidenMarkdownContentCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMarkdownContentCache.swift; sourceTree = "<group>"; };
 		A0F100000000000000000040 /* AidenSceneRefreshGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSceneRefreshGate.swift; sourceTree = "<group>"; };
 		A0F300000000000000000011 /* AidenVisualViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenVisualViewer.swift; sourceTree = "<group>"; };
+		5A8D64218527287A2E6C40E7 /* AidenVisualPageMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenVisualPageMachine.swift; sourceTree = "<group>"; };
 		B5C300000000000000000011 /* AidenSandboxedHTMLView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSandboxedHTMLView.swift; sourceTree = "<group>"; };
 		B5C300000000000000000015 /* AidenHTMLPreviewTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenHTMLPreviewTheme.swift; sourceTree = "<group>"; };
 		A0F300000000000000000013 /* AidenVisualDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenVisualDocument.swift; sourceTree = "<group>"; };
@@ -1393,6 +1395,7 @@
 				A10520260000000000000002 /* AidenProvidersView.swift */,
 				A1B0C0DE0000000000000012 /* AidenInboxViews.swift */,
 				A0F300000000000000000011 /* AidenVisualViewer.swift */,
+				5A8D64218527287A2E6C40E7 /* AidenVisualPageMachine.swift */,
 				B5C300000000000000000011 /* AidenSandboxedHTMLView.swift */,
 				B5C300000000000000000015 /* AidenHTMLPreviewTheme.swift */,
 				A0F300000000000000000013 /* AidenVisualDocument.swift */,
@@ -2132,6 +2135,7 @@
 				4E7A00000000000000000001 /* AidenNetworkPath.swift in Sources */,
 				A0D700000000000000000003 /* AidenChatCache.swift in Sources */,
 				A0F300000000000000000001 /* AidenVisualViewer.swift in Sources */,
+				5B8D64218527287A2E6C40E7 /* AidenVisualPageMachine.swift in Sources */,
 				B5C300000000000000000001 /* AidenSandboxedHTMLView.swift in Sources */,
 				B5C300000000000000000005 /* AidenHTMLPreviewTheme.swift in Sources */,
 				A0F300000000000000000003 /* AidenVisualDocument.swift in Sources */,

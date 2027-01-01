@@ -152,7 +152,7 @@ struct AidenWebContentRecovery: Equatable, Sendable {
 }
 
 /// How the viewer got its page.
-enum AidenVisualDocumentLoad: Sendable {
+enum AidenVisualDocumentLoad: Equatable, Sendable {
     /// Fresh from the Mac.
     case live(String)
     /// The Mac could not answer; this is the last copy the phone saw.

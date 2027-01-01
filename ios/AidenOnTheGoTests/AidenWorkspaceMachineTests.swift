@@ -383,4 +383,38 @@ final class AidenWorkspaceMachineTests: XCTestCase {
             XCTAssertEqual(start.handle(.dismiss), [])
         }
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), ["confirm", "confirm"])
+    }
+
+    // MARK: A page Aiden saved
+
+    func testAPageMovesEachStateOneWay() {
+        typealias Machine = AidenVisualPageMachine
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { machine.handle(event) }
+            return machine
+        }
+        let loading = machine(.load)
+        let drawing = machine(.load, .loaded(1, .live("<p>"))), shown = machine(.load, .loaded(1, .live("<p>")), .drawn(1))
+        let old = machine(.load, .loaded(1, .cached("<p>"))), failed = machine(.load, .loaded(1, .failed("No.")))
+        XCTAssertEqual(drawing.state, .document(1, html: "<p>", outdated: false, isDrawn: false))
+        XCTAssertEqual(shown.state, .document(1, html: "<p>", outdated: false, isDrawn: true))
+        XCTAssertEqual(old.state, .document(1, html: "<p>", outdated: true, isDrawn: false))
+        XCTAssertEqual(failed.state, .failed("No."))
+
+        for var start in [loading, drawing, shown, old, failed] {
+            XCTAssertEqual(start.handle(.load), 2)
+            XCTAssertEqual(start.state, .loading(2))
+            // The page before says something after a new one was asked for.
+            start.handle(.drawn(1))
+            start.handle(.stopped(1, "Late."))
+            start.handle(.loaded(1, .live("old")))
+            XCTAssertEqual(start.state, .loading(2))
+        }
+        for var start in [drawing, shown, old] {
+            start.handle(.stopped(1, "Stopped."))
+            XCTAssertEqual(start.state, .failed("Stopped."))
+            start.handle(.drawn(1))
+            XCTAssertEqual(start.state, .failed("Stopped."), "A page that was given up on came back")
+        }
 }
