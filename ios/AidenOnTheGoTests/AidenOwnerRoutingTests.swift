@@ -2434,6 +2434,112 @@ final class AidenOwnerRoutingTests: XCTestCase {
         model.setViewPresent(false)
     }
 
+    // MARK: A message on its way
+
+    private static func acceptedTurn(_ text: String = "Keep these words") -> Data {
+        Data(#"{"turnId":"turn_1","streamId":"stream_1","status":"queued","message":{"id":"accepted-1","role":"user","text":"\#(text)","createdAt":"2026-11-05T09:01:00.000Z"}}"#.utf8)
+    }
+
+    func testAMessageShowsAsSentWhileItTravelsAndKeepsItsRowOnceAccepted() async throws {
+        let (model, send, release, before) = try await heldSend()
+        responder.reply(instanceId: "laptop", method: "POST", path: "/chats/c1/turns", status: 202, json: Self.acceptedTurn())
+        responder.stream(instanceId: "laptop", path: "/streams/stream_1/events") { Data() }
+        XCTAssertTrue(model.isStarting)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.streamState, .queued)
+        XCTAssertNil(model.activeStreamID)
+        XCTAssertNotNil(model.pendingSend)
+        XCTAssertFalse(model.canSend)
+        XCTAssertEqual(model.chat.messages.count, before + 1)
+        let row = try XCTUnwrap(model.chat.messages.last)
+        XCTAssertTrue(row.id.hasPrefix("local-"))
+        XCTAssertEqual(haptics.played, [])
+
+        release()
+        await send.value
+
+        XCTAssertFalse(model.isStarting)
+        XCTAssertNil(model.pendingSend)
+        XCTAssertEqual(model.activeStreamID, "stream_1")
+        XCTAssertEqual(model.streamState, .queued)
+        XCTAssertEqual(model.chat.messages.count, before + 1)
+        XCTAssertEqual(model.chat.messages.last?.id, "accepted-1")
+        XCTAssertEqual(model.renderID(forMessageID: "accepted-1"), row.id)
+        XCTAssertEqual(haptics.played, [.actionStarted])
+        model.setViewPresent(false)
+    }
+
+    func testARefusedMessageComesBackBesideWhatWasTypedMeanwhile() async throws {
+        let (model, send, release, before) = try await heldSend()
+        responder.reply(
+            instanceId: "laptop", method: "POST", path: "/chats/c1/turns", status: 400,
+            json: Data(#"{"error":{"code":"invalid_request","message":"Not that one","requestId":"r1","retryable":false}}"#.utf8)
+        )
+        model.draft = "And this"
+        release()
+        await send.value
+
+        XCTAssertEqual(model.draft, "Keep these words\n\nAnd this")
+        XCTAssertEqual(model.chat.messages.count, before)
+        XCTAssertNil(model.streamState)
+        XCTAssertNil(model.pendingSend)
+        XCTAssertEqual(model.presentedError, "Not that one")
+        XCTAssertEqual(haptics.played, [.error])
+        model.setViewPresent(false)
+    }
+
+    /// A run can end while guidance for it is still being saved. Both would
+    /// write the chat's one saved send.
+    func testAMessageWaitsForGuidanceStillBeingSaved() async throws {
+        let entered = DispatchSemaphore(value: 0), leave = DispatchSemaphore(value: 0)
+        let armed = OSAllocatedUnfairLock(initialState: false)
+        drafts = AidenChatDraftStore(root: root.appending(path: "held-drafts", directoryHint: .isDirectory), excludeFromBackup: { _ in
+            guard armed.withLock({ armed in defer { armed = false }; return armed }) else { return }
+            entered.signal()
+            leave.wait()
+        })
+        let model = try chatModel()
+        model.setViewPresent(true)
+        await model.load(observeProgress: false)
+        model.streamState = .running
+        model.activeStreamID = "stream_1"
+        model.draft = "Guidance"
+        responder.fail(instanceId: "laptop", path: "/streams/stream_1/inputs", code: .networkConnectionLost)
+        armed.withLock { $0 = true }
+        let submit = Task { await model.submitRunInput(.steer) }
+        try await waitUntil("the guidance to reach the disk") { entered.wait(timeout: .now()) == .success }
+        XCTAssertNil(model.pendingSend)
+
+        model.activeStreamID = nil
+        model.streamState = nil
+        model.draft = "A new message"
+        XCTAssertFalse(model.canSend, "Two sends would write one record")
+
+        leave.signal()
+        await submit.value
+        model.setViewPresent(false)
+    }
+
+    /// The machine took the message, then another request found this phone
+    /// revoked before the chat could follow the reply.
+    func testAMessageAcceptedAsThePhoneIsRevokedReadsAsSentNotSending() async throws {
+        let (model, send, release, before) = try await heldSend()
+        responder.reply(instanceId: "laptop", method: "POST", path: "/chats/c1/turns", status: 202, json: Self.acceptedTurn())
+
+        await coordinator.hostConnectionWasRevokedInBackground(try connection("laptop"))
+        release()
+        await send.value
+
+        XCTAssertNil(model.streamState, "The chat still reads as sending")
+        XCTAssertNil(model.activeStreamID)
+        XCTAssertNil(model.pendingSend, "The machine has it, so there's nothing to retry")
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.chat.messages.count, before + 1)
+        XCTAssertEqual(model.chat.messages.last?.id, "accepted-1")
+        XCTAssertNotNil(model.revokedMachineNotice)
+        model.setViewPresent(false)
+    }
+
     // MARK: A chat reads its own machine
 
     /// `workspace_app` on both machines, under different names.

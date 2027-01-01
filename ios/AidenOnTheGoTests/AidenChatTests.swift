@@ -6949,6 +6949,46 @@ final class AidenChatTests: XCTestCase {
         AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
     }
 
+    /// Between the last word and the settled transcript nothing ticks, and the
+    /// reply still counts as finished.
+    @MainActor
+    func testADrainedReplyStaysFinishedUntilTheSettledOneReplacesIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let ticks = AidenManualRevealTicks()
+        defer { ticks.releaseAll() }
+        let (model, _) = try await makeRevealModel(ticks: ticks)
+        AidenChatProgressLifecycleURLProtocol.pushEvent(AidenRevealStreamFixture.frame(1, "text_delta", #"{"text":"Hello world"}"#))
+        try await waitUntil { ticks.pending == 1 }
+        let held = expectation(description: "done transcript read held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/chats/" + model.chat.id) { held.fulfill() }
+        AidenChatProgressLifecycleURLProtocol.pushEvent(
+            AidenRevealStreamFixture.frame(2, "done", #"{"messageId":"reply"}"#, terminal: true)
+        )
+        await fulfillment(of: [held], timeout: 5)
+        try await releaseRevealTicks(ticks) { model.liveText == "Hello world" }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ticks.pending, 0, "Nothing is left to reveal")
+        XCTAssertTrue(model.showsLiveResponse)
+
+        let more = (0..<60).map { " word\($0)" }.joined()
+        model.receiveCumulativeLiveText("Hello world" + more)
+        try await waitUntil { ticks.pending == 1 }
+        ticks.releaseAll()
+        try await waitUntil { model.liveText != "Hello world" }
+        XCTAssertGreaterThan(model.liveText.count, more.count / 4, "Late words come at the finishing pace")
+
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        try await waitUntil { model.liveText == "" }
+        ticks.releaseAll()
+        model.receiveCumulativeLiveText(more)
+        try await waitUntil { ticks.pending == 1 }
+        XCTAssertEqual(model.liveText, "")
+        ticks.releaseAll()
+        try await waitUntil { model.liveText != "" }
+        XCTAssertLessThan(model.liveText.count, more.count / 4, "The next reply has its own pace")
+        model.replaceLiveText("")
+    }
+
     @MainActor
     func testErrorRevealsEverythingBufferedBeforeTheTranscriptIsRead() async throws {
         try await assertTerminalRevealsBufferedText(type: "error", payload: #"{"code":"internal_error","message":"Model failed"}"#, state: .error)
@@ -7182,11 +7222,35 @@ final class AidenChatTests: XCTestCase {
         try await assertDraftRestoration(edit: nil, expected: "Previously saved draft")
     }
 
+    /// Hands the chat attachments the way its picker does, ready to upload.
+    @MainActor
+    private func stage(_ uploads: [AidenAttachmentUpload], in model: AidenChatViewModel) -> Task<Void, Never>? {
+        model.stageAndUploadAttachments(uploads.map { upload in
+            switch upload {
+            case .image(let name, _, _):
+                AidenAttachmentStageItem(kind: .image, displayName: name) { _, _ in upload }
+            case .text(let name, _, _):
+                AidenAttachmentStageItem(kind: .file, displayName: name) { _, _ in upload }
+            }
+        })
+    }
+
+    /// One attachment that still has to be prepared.
+    @MainActor
+    private func stage(
+        in model: AidenChatViewModel,
+        prepare: @escaping @MainActor () async throws -> AidenAttachmentUpload
+    ) -> Task<Void, Never>? {
+        model.stageAndUploadAttachments([
+            AidenAttachmentStageItem(kind: .file, displayName: "fixture.txt") { _, _ in try await prepare() },
+        ])
+    }
+
     @MainActor
     func testDraftRestorationDoesNotAddOldTextToAnUploadedAttachment() async throws {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
-            let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-            XCTAssertEqual(failures, 0)
+            await self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
+            XCTAssertNil(model.presentedError)
             XCTAssertEqual(model.pendingAttachments.count, 1)
             return nil
         }
@@ -7195,8 +7259,7 @@ final class AidenChatTests: XCTestCase {
     @MainActor
     func testDraftRestorationStillLoadsAfterAnEmptyUploadSelection() async throws {
         try await assertDraftRestoration(edit: nil, expected: "Previously saved draft") { model in
-            let failures = await model.upload([])
-            XCTAssertEqual(failures, 0)
+            XCTAssertNil(self.stage([], in: model))
             return nil
         }
     }
@@ -7204,8 +7267,8 @@ final class AidenChatTests: XCTestCase {
     @MainActor
     func testDraftRestorationDoesNotResumeAfterRemovingAnUploadedAttachment() async throws {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
-            let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-            XCTAssertEqual(failures, 0)
+            await self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
+            XCTAssertNil(model.presentedError)
             await model.removeAttachment(try XCTUnwrap(model.pendingAttachments.first))
             XCTAssertTrue(model.pendingAttachments.isEmpty)
             return nil
@@ -7217,10 +7280,7 @@ final class AidenChatTests: XCTestCase {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
             let requested = self.expectation(description: "Attachment upload reached the server")
             AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/attachments") { requested.fulfill() }
-            let upload = Task {
-                let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-                XCTAssertEqual(failures, 0)
-            }
+            let upload = try XCTUnwrap(self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model))
             await self.fulfillment(of: [requested], timeout: 5)
             XCTAssertTrue(model.isUploadingAttachment)
             XCTAssertTrue(model.pendingAttachments.isEmpty)
@@ -7231,8 +7291,8 @@ final class AidenChatTests: XCTestCase {
     @MainActor
     func testDraftRestorationDoesNotResumeAfterAnAttachmentOnlySend() async throws {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
-            let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-            XCTAssertEqual(failures, 0)
+            await self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
+            XCTAssertNil(model.presentedError)
             XCTAssertTrue(model.canSend)
             let send = Task { await model.send() }
             await Task.yield()
@@ -7258,17 +7318,16 @@ final class AidenChatTests: XCTestCase {
             return (413, "application/json", Data(#"{"error":{"code":"payload_too_large","message":"Too large.","requestId":"upload-too-large","retryable":false}}"#.utf8))
         }
 
-        let failures = await model.upload([
+        await stage([
             .text(name: "first.txt", mimeType: "text/plain", text: "first"),
             .text(name: "second.txt", mimeType: "text/plain", text: "second"),
-        ])
+        ], in: model)?.value
 
-        XCTAssertEqual(failures, 1)
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 2)
         XCTAssertEqual(model.pendingAttachments.count, 1)
         XCTAssertFalse(model.isUploadingAttachment)
         let message = try XCTUnwrap(model.presentedError)
-        XCTAssertTrue(message.contains("One attachment could not be uploaded"), message)
+        XCTAssertTrue(message.contains("One selected attachment could not be added"), message)
         XCTAssertTrue(model.canSend, "The attachment that did upload can still be sent")
         model.setAllowsMutations(false)
     }
@@ -7341,20 +7400,23 @@ final class AidenChatTests: XCTestCase {
             let preparation = AidenHeldAttachmentPreparation()
             defer { preparation.release() }
             let started = expectation(description: "preparation held")
-            let task = try XCTUnwrap(model.prepareAttachments(.success(["selection"])) { _ in
+            let task = try XCTUnwrap(stage(in: model) {
                 await preparation.wait { started.fulfill() }
                 if fails { throw CocoaError(.fileReadUnknown) }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
             await fulfillment(of: [started], timeout: 2)
-            await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
+            // Removal waits for the work it cancelled before it returns.
+            let removing = Task { await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id) }
+            try await waitUntil { !model.isPreparingAttachments }
             preparation.release()
+            await removing.value
             await task.value
             XCTAssertFalse(model.isPreparingAttachments)
             XCTAssertFalse(model.isUploadingAttachment)
             XCTAssertTrue(model.pendingAttachments.isEmpty)
             XCTAssertNil(model.presentedError)
-            XCTAssertNil(model.prepareAttachments(.success(["removed"])) { _ in
+            XCTAssertNil(stage(in: model) {
                 XCTFail("Removed detail cannot restart preparation")
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -7382,19 +7444,17 @@ final class AidenChatTests: XCTestCase {
         }
         defer { AidenChatProgressLifecycleURLProtocol.releaseHeldRequest() }
 
-        let uploading = Task {
-            await model.upload([
-                .text(name: "file-1.txt", mimeType: "text/plain", text: "1"),
-                .text(name: "file-2.txt", mimeType: "text/plain", text: "2"),
-                .text(name: "file-3.txt", mimeType: "text/plain", text: "3"),
-            ])
-        }
+        let uploading = try XCTUnwrap(stage([
+            .text(name: "file-1.txt", mimeType: "text/plain", text: "1"),
+            .text(name: "file-2.txt", mimeType: "text/plain", text: "2"),
+            .text(name: "file-3.txt", mimeType: "text/plain", text: "3"),
+        ], in: model))
         await fulfillment(of: [secondArrived], timeout: 5)
         XCTAssertEqual(model.uploadProgress?.title, "Sending 2 of 3")
         XCTAssertEqual(model.pendingAttachments.map(\.name), ["file-1.txt"])
 
         model.cancelUploads()
-        _ = await uploading.value
+        await uploading.value
 
         XCTAssertEqual(model.pendingAttachments.map(\.name), ["file-1.txt"], "what reached the Mac stays ready to send")
         XCTAssertNil(model.uploadProgress, "the bar goes away")
@@ -7783,7 +7843,7 @@ final class AidenChatTests: XCTestCase {
             ]))
         }
         await gate.arm()
-        let uploading = Task { await model.upload([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")]) }
+        let uploading = try XCTUnwrap(stage([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")], in: model))
         await waitForChatWrite(gate)
         let returned = expectation(description: "removal waits for remote cleanup")
         returned.isInverted = true
@@ -7805,11 +7865,9 @@ final class AidenChatTests: XCTestCase {
         cleanupHeld = false
         AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
         let finished = expectation(description: "upload and removal finish without self-await")
-        let completion = Task { await removing.value; _ = await uploading.value; finished.fulfill() }
+        let completion = Task { await removing.value; await uploading.value; finished.fulfill() }
         await fulfillment(of: [finished], timeout: 3)
         await completion.value
-        let failures = await uploading.value
-        XCTAssertEqual(failures, 2)
         if revokedCleanup {
             // Whichever of upload or removal cleanup claims the revoked DELETE,
             // the installation purge must be finished when the upload returns;
@@ -7825,31 +7883,6 @@ final class AidenChatTests: XCTestCase {
         let reopened = AidenChatCache(root: root)
         let persisted = await reopened.attachmentImage(instanceId: "instance-progress-lifecycle", deviceId: "device-progress-lifecycle", chatId: model.chat.id, attachment: image)
         XCTAssertNil(persisted)
-    }
-
-    @MainActor
-    func testUploadPostRevocationCompletesPurgeWithoutSelfAwait() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-upload-revocation-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cache = AidenChatCache(root: root)
-        let model = try await makeProgressLifecycleModel(mode: .denied, cache: cache)
-        try await cache.saveChat(model.chat, instanceId: "instance-progress-lifecycle", writeToken: cache.reserveChatWrite())
-        AidenChatProgressLifecycleURLProtocol.setResponseOverride { request in
-            guard request.httpMethod == "POST" else { return nil }
-            return (401, "application/json", Data(#"{"error":{"code":"credential_revoked","message":"Pair again.","requestId":"revoked-upload","retryable":false}}"#.utf8))
-        }
-        let finished = expectation(description: "revoked upload finishes purge")
-        let task = Task {
-            let failed = await model.upload([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")])
-            XCTAssertEqual(failed, 1)
-            finished.fulfill()
-        }
-        await fulfillment(of: [finished], timeout: 3)
-        await task.value
-        let persisted = await AidenChatCache(root: root).loadChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
-        XCTAssertNil(persisted)
-        XCTAssertTrue(model.pendingAttachments.isEmpty)
-        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 1)
     }
 
     @MainActor
@@ -7875,14 +7908,15 @@ final class AidenChatTests: XCTestCase {
                     "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(mode == "invalid" ? -3600 : 3600)),
                 ]))
             }
-            let failed = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
+            await stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
             if mode == "invalid" {
-                XCTAssertEqual(failed, 1, mode)
+                XCTAssertNotNil(model.presentedError, mode)
+                XCTAssertTrue(model.pendingAttachments.isEmpty, mode)
                 await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
                 XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.attachmentDeleteCount, 0, mode)
                 continue
             }
-            XCTAssertEqual(failed, 0, mode)
+            XCTAssertNil(model.presentedError, mode)
             XCTAssertFalse(model.isUploadingAttachment, mode)
             let reference = try XCTUnwrap(model.pendingAttachments.first, mode)
             if mode == "removal_wins" {
@@ -7961,12 +7995,11 @@ final class AidenChatTests: XCTestCase {
             ]))
         }
         await gate.arm()
-        let uploading = Task { await model.upload([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")]) }
+        let uploading = try XCTUnwrap(stage([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")], in: model))
         await waitForChatWrite(gate)
         uploading.cancel()
         await gate.release()
-        let failures = await uploading.value
-        XCTAssertEqual(failures, 2)
+        await uploading.value
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 1)
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.attachmentDeleteCount, 1)
         XCTAssertTrue(model.pendingAttachments.isEmpty)
@@ -8015,11 +8048,10 @@ final class AidenChatTests: XCTestCase {
             XCTAssertFalse(model.isUploadingAttachment)
             preparation.release()
         }) { model in
-            // This is the exact synchronous entry point used by both picker
-            // callbacks, with real file conversion held before its first await.
-            let task = try XCTUnwrap(model.prepareAttachments(.success([file])) { url in
+            // Real file conversion, held before its first await.
+            let task = try XCTUnwrap(self.stage(in: model) {
                 await preparation.wait { started.fulfill() }
-                return try await AidenAttachmentPreparation.fileUploadAsync(url: url)
+                return try await AidenAttachmentPreparation.fileUploadAsync(url: file)
             })
             XCTAssertTrue(model.isPreparingAttachments, "Selection must claim ownership before its task starts")
             await self.fulfillment(of: [started], timeout: 5)
@@ -8041,7 +8073,7 @@ final class AidenChatTests: XCTestCase {
             preparation.release()
         }) { model in
             XCTAssertTrue(model.canSend)
-            let task = try XCTUnwrap(model.prepareAttachments(.success(["synthetic selection"])) { _ in
+            let task = try XCTUnwrap(self.stage(in: model) {
                 await preparation.wait { started.fulfill() }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -8057,22 +8089,6 @@ final class AidenChatTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyAndCancelledPickerSelectionsLeaveDraftRestorationUntouched() async throws {
-        for selection in [Result<[URL], Error>.success([]), .failure(CancellationError()), .failure(CocoaError(.userCancelled))] {
-            try await assertDraftRestoration(edit: nil, expected: "Previously saved draft") { model in
-                let task = model.prepareAttachments(selection) { _ in
-                    XCTFail("An empty or cancelled picker must not prepare a file")
-                    return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
-                }
-                XCTAssertNil(task)
-                XCTAssertFalse(model.isPreparingAttachments)
-                XCTAssertNil(model.presentedError)
-                return nil
-            }
-        }
-    }
-
-    @MainActor
     func testCancelledPreparationCannotClearTheNextSelectionsSendBlocker() async throws {
         let oldPreparation = AidenHeldAttachmentPreparation()
         let newPreparation = AidenHeldAttachmentPreparation()
@@ -8082,14 +8098,14 @@ final class AidenChatTests: XCTestCase {
         try await assertDraftRestoration(edit: "New message", expected: "New message", afterRestore: { _ in
             newPreparation.release()
         }) { model in
-            let oldTask = try XCTUnwrap(model.prepareAttachments(.success(["old selection"])) { _ in
+            let oldTask = try XCTUnwrap(self.stage(in: model) {
                 await oldPreparation.wait { oldStarted.fulfill() }
                 return .text(name: "old.txt", mimeType: "text/plain", text: "old")
             })
             await self.fulfillment(of: [oldStarted], timeout: 5)
             model.cancelAttachmentPreparation()
             XCTAssertTrue(model.canSend)
-            let newTask = try XCTUnwrap(model.prepareAttachments(.success(["new selection"])) { _ in
+            let newTask = try XCTUnwrap(self.stage(in: model) {
                 await newPreparation.wait { newStarted.fulfill() }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -8132,7 +8148,7 @@ final class AidenChatTests: XCTestCase {
             defer { window.isHidden = true; window.rootViewController = nil }
             try await self.waitUntil({ swap.appearances == 1 })
 
-            let task = try XCTUnwrap(model.prepareAttachments(.success(["synthetic selection"])) { _ in
+            let task = try XCTUnwrap(self.stage(in: model) {
                 await preparation.wait { started.fulfill() }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -13373,13 +13389,11 @@ final class AidenChatTests: XCTestCase {
         model.draft = "This must stay local"
         await model.load()
         await model.send()
-        let rejectedUploads = await model.upload([
-            .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
-        ])
+        let rejectedUploads = stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)
         await model.stop()
         await model.respondToApproval(.allow, approvalID: "stale")
 
-        XCTAssertEqual(rejectedUploads, 1)
+        XCTAssertNil(rejectedUploads)
         XCTAssertEqual(model.chat, chat)
         XCTAssertEqual(model.draft, "This must stay local")
         XCTAssertTrue(model.pendingAttachments.isEmpty)
@@ -20269,5 +20283,1291 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         controller.switchCamera()
         XCTAssertNil(controller.captureErrorMessage)
         await eventually("ready") { controller.status == .ready }
+    }
+}
+
+// MARK: - Re-reads the chat screen runs in the background
+
+extension AidenChatTests {
+    /// A chat whose title the Mac is still writing and whose newest reply still
+    /// waits for its snapshot. `reads` counts what reached the Mac.
+    private final class UnsettledChatMac: @unchecked Sendable {
+        private let lock = NSLock()
+        private let pending: AidenChat
+        private var settled: AidenChat?
+        private var count = 0
+        var reads: Int { lock.withLock { count } }
+
+        init(pending: AidenChat) { self.pending = pending }
+
+        func settle(title: String) {
+            lock.withLock {
+                var next = pending
+                next.title = title
+                next.titlePending = nil
+                settled = next
+            }
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url!.path
+            if path.hasSuffix("/models") {
+                return (200, "application/json", Data(#"{"providers":[{"id":"openai","label":"OpenAI","models":[{"id":"gpt-5.6","label":"GPT"}]}],"defaults":{"providerId":"openai","modelId":"gpt-5.6"}}"#.utf8))
+            }
+            if path.hasSuffix("/turns") {
+                return (400, "application/json", Data(#"{"error":{"code":"invalid_request","message":"Not now","requestId":"r","retryable":false}}"#.utf8))
+            }
+            guard path.hasSuffix("/chats/chat-progress-lifecycle") else { return nil }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return lock.withLock {
+                count += 1
+                return (200, "application/json", try! encoder.encode(settled ?? pending))
+            }
+        }
+    }
+
+    @MainActor
+    private func unsettledChat() async throws -> (AidenChatViewModel, UnsettledChatMac, AidenSnapshotRefreshLog) {
+        let chat = AidenChat(
+            id: "chat-progress-lifecycle", workspaceId: "workspace-1", title: "New chat",
+            providerId: nil, modelId: nil, messages: snapshotReply(captured: false),
+            createdAt: Date(), updatedAt: Date(), revision: "r1", titlePending: true
+        )
+        let mac = UnsettledChatMac(pending: chat)
+        let model = try await makeProgressLifecycleModel(mode: .denied, initialChat: chat, responseOverride: { mac.response($0) })
+        let waits = AidenSnapshotRefreshLog()
+        model.visualSnapshotRefreshSleep = { delay in
+            waits.delays.append(delay)
+            try await Task.sleep(for: .seconds(3_600))
+        }
+        return (model, mac, waits)
+    }
+
+    @MainActor
+    func testReloadingAnUnsettledChatKeepsOneTitleReadAndOneSnapshotWait() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, waits) = try await unsettledChat()
+        await model.load(observeProgress: false)
+        let first = try XCTUnwrap(model.visualSnapshotRefreshTask)
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.visualSnapshotRefreshTask, first)
+        try await waitUntil { waits.delays.count == 1 }
+        XCTAssertEqual(mac.reads, 2)
+
+        mac.settle(title: "Named")
+        try await waitUntil { model.chat.title == "Named" }
+        XCTAssertEqual(mac.reads, 3)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(mac.reads, 3, "A settled title is never read for again")
+        XCTAssertEqual(waits.delays.count, 1)
+
+        model.stopVisualSnapshotRefresh()
+        XCTAssertNil(model.visualSnapshotRefreshTask)
+        await first.value
+        XCTAssertEqual(mac.reads, 3, "A stopped wait reads nothing")
+    }
+
+    @MainActor
+    func testASendStopsTheSnapshotWaitAndStartsTheTitleReadsOver() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, _) = try await unsettledChat()
+        await model.load(observeProgress: false)
+        let waiting = try XCTUnwrap(model.visualSnapshotRefreshTask)
+        model.draft = "Another question"
+        let arrived = expectation(description: "turn held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/turns") { arrived.fulfill() }
+        let sending = Task { await model.send() }
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertNil(model.visualSnapshotRefreshTask)
+        XCTAssertTrue(waiting.isCancelled)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(mac.reads, 1, "No title read goes out while a message is on its way")
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await sending.value
+        XCTAssertEqual(model.draft, "Another question")
+
+        mac.settle(title: "Named")
+        try await waitUntil { model.chat.title == "Named" }
+        XCTAssertEqual(mac.reads, 2, "The title is still looked for after the send, by one schedule")
+        model.stopVisualSnapshotRefresh()
+        await waiting.value
+    }
+}
+
+// MARK: - Progress observation
+
+extension AidenChatTests {
+    /// Leaving the foreground ends a load's claim on progress even when no
+    /// observer was running yet to be stopped.
+    @MainActor
+    func testStoppingProgressDuringTheFirstLoadKeepsThatLoadFromStartingIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .open)
+        let arrived = expectation(description: "transcript read held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/chats/chat-progress-lifecycle") { arrived.fulfill() }
+        let loading = Task { await model.load() }
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertFalse(model.isProgressObservationRunning)
+
+        model.stopProgressObservation()
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await loading.value
+
+        XCTAssertFalse(model.isProgressObservationRunning)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.agentRequestCount, 0)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.progressRequestCount, 0)
+        XCTAssertNil(model.agentRoster)
+    }
+
+    @MainActor
+    func testAnObserverStartedDuringALoadStaysTheOnlyOne() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .open)
+        defer { model.stopProgressObservation() }
+        let arrived = expectation(description: "transcript read held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/chats/chat-progress-lifecycle") { arrived.fulfill() }
+        let loading = Task { await model.load() }
+        await fulfillment(of: [arrived], timeout: 10)
+        model.startProgressObservation()
+        await waitForProgressRequestCount(1)
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await loading.value
+
+        XCTAssertTrue(model.isProgressObservationRunning)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.agentRequestCount, 1)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.progressRequestCount, 1)
+    }
+
+    /// What was read stays, marked as last known, however observation ends.
+    @MainActor
+    func testStoppingProgressKeepsWhatItReadAsLastKnown() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .open)
+        model.startProgressObservation()
+        try await waitUntil { model.taskProgress != nil && model.agentRoster != nil && !model.isProgressStale }
+        model.stopProgressObservation()
+        XCTAssertFalse(model.isProgressObservationRunning)
+        XCTAssertTrue(model.isTaskProgressStale)
+        XCTAssertTrue(model.isAgentRosterStale)
+        XCTAssertNotNil(model.taskProgress)
+        XCTAssertNotNil(model.agentRoster)
+    }
+}
+
+// MARK: - Approval and question cards
+
+extension AidenChatTests {
+    private static let typedCommandCard = #"{"kind":"mac","mac":"shell","title":"Run on your Mac?","arguments":[{"key":"tool","value":"Run command"}],"body":{"format":"command","text":"npm test"},"buttons":[{"label":"Deny","decision":"deny","answered":"Denied"},{"label":"Allow once","decision":"allow","answered":"Allowed once"}]}"#
+
+    /// A Mac with a run of its own (`run-approval`) that waits on prompts. The
+    /// event stream stays open, and the test says how each answer goes.
+    private final class ForeignPromptMac: @unchecked Sendable {
+        private let lock = NSLock()
+        private let prompts: [String]
+        private let answer: @Sendable (String) -> (Int, String, Data)
+        private var opened = false
+        private var answered: [String] = []
+        var answers: [String] { lock.withLock { answered } }
+
+        init(prompts: [String], answer: @escaping @Sendable (String) -> (Int, String, Data)) {
+            self.prompts = prompts
+            self.answer = answer
+        }
+
+        static func approval(_ id: String) -> String {
+            #"{"approvalId":"\#(id)","summary":"Run the tests?","toolName":"run_command","canAllow":true,"scopes":["once"],"card":\#(AidenChatTests.typedCommandCard)}"#
+        }
+
+        static func question(_ id: String) -> String {
+            #"{"promptId":"\#(id)","toolCallId":"tool-q","questions":\#(AidenChatProgressLifecycleURLProtocol.questionList)}"#
+        }
+
+        static func frame(_ sequence: Int, _ type: String, _ payload: String) -> String {
+            "id: \(sequence)\nevent: \(type)\ndata: {\"protocolVersion\":1,\"streamId\":\"run-approval\",\"sequence\":\(sequence),\"timestamp\":\"2026-10-05T10:00:00Z\",\"type\":\"\(type)\",\"terminal\":\(type == "run.ended"),\"payload\":\(payload)}\n\n"
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url!.path
+            switch path {
+            case "/api/aiden/v1/server":
+                let grants = #"["server:read","workspace:read","chat:read","chat:write","tasks:read","agents:read","approval:respond","questions:respond","runs:observe","runs:control"]"#
+                return (200, "application/json", Data("""
+                {"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Progress Lifecycle Mac","appVersion":"1.0","capabilities":\(grants),"serverCapabilities":\(grants),"features":["phone-run-control-v1","chat-question-prompts-v1"],"connectionMode":"lan","serverTime":"2026-10-05T10:00:00Z"}
+                """.utf8))
+            case "/api/aiden/v1/chats/chat-progress-lifecycle":
+                return (200, "application/json", Data("""
+                {"id":"chat-progress-lifecycle","workspaceId":"workspace-1","title":"Progress lifecycle","messages":[],"createdAt":"2026-09-14T12:00:00Z","updatedAt":"2026-09-14T12:00:01Z","revision":"revision-1"}
+                """.utf8))
+            case "/api/aiden/v1/chats/chat-progress-lifecycle/runs/current/events",
+                 "/api/aiden/v1/runs/run-approval/events":
+                let isFirst = lock.withLock { () -> Bool in
+                    defer { opened = true }
+                    return !opened
+                }
+                guard isFirst else { return (AidenChatProgressLifecycleURLProtocol.openEventStreamStatus, "", Data(": keepalive\n\n".utf8)) }
+                var body = Self.frame(1, "run.started", #"{"runId":"run-approval","chatId":"chat-progress-lifecycle","origin":"renderer"}"#)
+                body += prompts.joined()
+                return (AidenChatProgressLifecycleURLProtocol.openEventStreamStatus, "", Data(body.utf8))
+            default:
+                guard path.hasPrefix("/api/aiden/v1/runs/run-approval/"), path.hasSuffix("/respond") else { return nil }
+                let id = request.url!.pathComponents.dropLast().last!
+                lock.withLock { answered.append(id) }
+                return answer(id)
+            }
+        }
+    }
+
+    @MainActor
+    private func foreignPromptModel(_ mac: ForeignPromptMac) async throws -> AidenChatViewModel {
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied,
+            responseOverride: { mac.response($0) },
+            extraCapabilities: [.questionsRespond, .runsObserve, .runsControl]
+        )
+        await model.load(observeProgress: false)
+        try await waitForCondition("the run's prompt") { model.pendingApproval != nil || model.pendingQuestion != nil }
+        return model
+    }
+
+    /// The approval gates the tool, the question doesn't wait for it. Each is
+    /// answered on its own.
+    @MainActor
+    func testAnsweringOneOfTwoPromptsLeavesTheOtherCard() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-two-prompts-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
+        let cache = AidenChatCache(root: root)
+        let model = try await makeProgressLifecycleModel(mode: .questions, cache: cache, responseOverride: { request in
+            guard request.url?.path == "/api/aiden/v1/server" else { return nil }
+            let grants = #"["server:read","workspace:read","chat:read","chat:write","approval:respond","questions:respond"]"#
+            return (200, "application/json", Data("""
+            {"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Progress Lifecycle Mac","appVersion":"1.0","capabilities":\(grants),"serverCapabilities":\(grants),"features":["chat-question-prompts-v1"],"connectionMode":"lan","serverTime":"2026-10-05T10:00:00Z"}
+            """.utf8))
+        }, extraCapabilities: [.questionsRespond])
+        try await cache.saveActiveStream(.init(deviceId: "device-progress-lifecycle", streamId: "stream-control", turnId: "turn-control", lastSequence: 0), instanceId: "instance-progress-lifecycle", chatId: model.chat.id, chatWriteToken: cache.reserveChatWrite())
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.pendingApproval?.id, "approval-current")
+        XCTAssertEqual(model.pendingQuestion?.id, "question-current")
+
+        let arrived = expectation(description: "question answer held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/questions/question-current/respond") { arrived.fulfill() }
+        let answering = Task {
+            await model.respondToQuestion(.init(cancelled: true, answers: []), promptID: "question-current", idempotencyKey: UUID())
+        }
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertTrue(model.isRespondingToQuestion)
+        XCTAssertFalse(model.isRespondingToApproval)
+        XCTAssertNil(model.pendingQuestion)
+        XCTAssertEqual(model.pendingApproval?.id, "approval-current")
+        XCTAssertEqual(model.streamState, .waitingForApproval, "The approval still holds the run")
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await answering.value
+
+        // The fixture answers no question, so the card comes back from the Mac.
+        XCTAssertFalse(model.isRespondingToQuestion)
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertEqual(model.pendingQuestion?.id, "question-current")
+        XCTAssertEqual(model.pendingApproval?.id, "approval-current")
+    }
+
+    @MainActor
+    func testAnAnsweredLineStandsInForItsCardUntilTheRunEnds() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = ForeignPromptMac(prompts: [ForeignPromptMac.frame(2, "approval_required", ForeignPromptMac.approval("ap-1"))]) {
+            (200, "application/json", Data(#"{"runId":"run-approval","approvalId":"\#($0)","decision":"allow","resolvedAt":"2026-10-05T10:00:05Z"}"#.utf8))
+        }
+        let model = try await foreignPromptModel(mac)
+        let button = try XCTUnwrap(model.pendingApproval?.card?.allowButtons.first)
+        await model.respondToApproval(button: button, approvalID: "ap-other")
+        XCTAssertEqual(mac.answers, [])
+        await model.respondToApproval(button: button, approvalID: "ap-1")
+        XCTAssertEqual(mac.answers, ["ap-1"])
+        XCTAssertNil(model.pendingApproval)
+        XCTAssertEqual(model.approvalAnsweredButton, button)
+        XCTAssertFalse(model.isRespondingToApproval)
+
+        AidenChatProgressLifecycleURLProtocol.pushEvent(
+            ForeignPromptMac.frame(3, "run.ended", #"{"runId":"run-approval","chatId":"chat-progress-lifecycle","state":"done"}"#)
+        )
+        try await waitForCondition("the run to end") { !model.isObservingForeignRun }
+        XCTAssertNil(model.approvalAnsweredButton)
+    }
+
+    /// The phone's clock says the approval ran out. The card goes, and so does
+    /// "needs approval": the phone asks the Mac where the run stands.
+    @MainActor
+    func testTappingAnExpiredApprovalAsksTheMacWhereTheRunStands() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-expired-approval-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
+        let cache = AidenChatCache(root: root)
+        let firstRead = Mutex<Date?>(nil)
+        let model = try await makeProgressLifecycleModel(mode: .controls, cache: cache, responseOverride: { request in
+            guard request.url?.path.hasSuffix("/streams/stream-control/approval") == true else { return nil }
+            let read = firstRead.withLock { date in
+                if date == nil { date = Date() }
+                return date!
+            }
+            let expiry = ISO8601DateFormatter().string(from: read.addingTimeInterval(6))
+            return (200, "application/json", Data("""
+            {"approval":{"approvalId":"approval-current","streamId":"stream-control","chatId":"chat-progress-lifecycle","summary":"Review","toolCallId":"tool-control","toolName":"read_file","expiresAt":"\(expiry)","canAllow":true}}
+            """.utf8))
+        })
+        try await cache.saveActiveStream(.init(deviceId: "device-progress-lifecycle", streamId: "stream-control", turnId: "turn-control", lastSequence: 0), instanceId: "instance-progress-lifecycle", chatId: model.chat.id, chatWriteToken: cache.reserveChatWrite())
+        await model.load(observeProgress: false)
+        let approval = try XCTUnwrap(model.pendingApproval)
+        XCTAssertEqual(model.streamState, .waitingForApproval)
+        try await Task.sleep(for: .seconds(max(0, approval.expiresAt.timeIntervalSinceNow) + 0.2))
+
+        await model.respondToApproval(.allow, approvalID: "approval-current")
+
+        XCTAssertNil(model.pendingApproval)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.controlWriteCount, 0)
+        XCTAssertEqual(model.streamState, .reconciling, "The run says it waits for an approval the phone no longer shows")
+    }
+
+    @MainActor
+    func testACancelledAnswerToAMacRunLetsItsCardComeBack() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let question = ForeignPromptMac.question("q-1")
+        let mac = ForeignPromptMac(prompts: [
+            ForeignPromptMac.frame(2, "approval_required", ForeignPromptMac.approval("ap-1")),
+            ForeignPromptMac.frame(3, "question_required", question),
+        ]) { _ in (AidenChatProgressLifecycleURLProtocol.urlCancelledStatus, "", Data()) }
+        let model = try await foreignPromptModel(mac)
+        try await waitForCondition("both prompts") { model.pendingApproval != nil && model.pendingQuestion != nil }
+        await model.respondToApproval(.allow, approvalID: "ap-1")
+        await model.respondToQuestion(.init(cancelled: true, answers: []), promptID: "q-1", idempotencyKey: UUID())
+        XCTAssertEqual(mac.answers, ["ap-1", "q-1"])
+        XCTAssertNil(model.pendingApproval)
+
+        // The Mac never took either answer and says so the next time it lists them.
+        AidenChatProgressLifecycleURLProtocol.pushEvent(ForeignPromptMac.frame(4, "snapshot", #"{"runId":"run-approval","chatId":"chat-progress-lifecycle","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":["ap-1"],"pendingQuestionIds":["q-1"],"approvals":[\#(ForeignPromptMac.approval("ap-1"))],"questions":[\#(question)],"nextSequence":5}"#))
+        try await waitForCondition("the approval's card") { model.pendingApproval?.id == "ap-1" }
+        try await waitForCondition("the question's card") { model.pendingQuestion?.id == "q-1" }
+    }
+
+    @MainActor
+    func testAnAnsweredLineNeverStandsInForAnotherApproval() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = ForeignPromptMac(prompts: [
+            ForeignPromptMac.frame(2, "approval_required", ForeignPromptMac.approval("ap-1")),
+            ForeignPromptMac.frame(3, "approval_required", ForeignPromptMac.approval("ap-2")),
+            ForeignPromptMac.frame(4, "tool_started", #"{"toolId":"t1","name":"read_file"}"#),
+        ]) {
+            (200, "application/json", Data(#"{"runId":"run-approval","approvalId":"\#($0)","decision":"allow","resolvedAt":"2026-10-05T10:00:05Z"}"#.utf8))
+        }
+        let model = try await foreignPromptModel(mac)
+        try await waitForCondition("the whole replay") { model.foreignRun?.approvals.count == 2 && !model.tools.isEmpty }
+        let button = try XCTUnwrap(model.pendingApproval?.card?.allowButtons.first)
+        await model.respondToApproval(button: button, approvalID: "ap-1")
+        XCTAssertEqual(model.pendingApproval?.id, "ap-2")
+
+        AidenChatProgressLifecycleURLProtocol.pushEvent(
+            ForeignPromptMac.frame(5, "approval_resolved", #"{"approvalId":"ap-2","decision":"deny"}"#)
+        )
+        try await waitForCondition("the second card to go") { model.pendingApproval == nil }
+        XCTAssertNil(model.approvalAnsweredButton, "Denied on the Mac, but the phone says Allowed once")
+    }
+
+    @MainActor
+    func testARemovedChatTakesItsQuestionOffTheScreen() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-question-removal-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, cache, _) = try await makeControlModel(mode: .questions, root: root)
+        XCTAssertNotNil(model.pendingQuestion)
+        await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
+        XCTAssertNil(model.pendingApproval)
+        XCTAssertNil(model.pendingQuestion, "The question's words outlive the chat they came from")
+    }
+}
+
+// MARK: - A send the Mac hasn't confirmed
+
+extension AidenChatTests {
+    /// The Mac answers the first turn start as busy and accepts the next.
+    private final class BusyOnceMac: @unchecked Sendable {
+        let turns = AidenRecordedTurnStarts()
+        private let fixture: AidenStreamRecoveryFixture
+
+        init(chat: AidenChat) { fixture = AidenStreamRecoveryFixture(chat: chat) }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            guard request.httpMethod == "POST", request.url?.path.hasSuffix("/turns") == true else { return fixture.response(request) }
+            if turns.record(request) == 1 {
+                return (429, "application/json", Data(#"{"error":{"code":"rate_limited","message":"A turn is already starting","requestId":"busy","retryable":true,"details":{"retryAfterSeconds":4}}}"#.utf8))
+            }
+            return (202, "application/json", Data(#"{"turnId":"turn-recovery","streamId":"stream-recovery","status":"queued","message":{"id":"accepted-message","role":"user","text":"Hello","createdAt":"2026-09-22T00:00:00Z"}}"#.utf8))
+        }
+    }
+
+    /// A chat whose message waits for its automatic resend.
+    @MainActor
+    private func modelWaitingToResend(
+        onCoordinator: (@MainActor (AidenRemoteCoordinator) throws -> Void)? = nil
+    ) async throws -> (AidenChatViewModel, BusyOnceMac, AidenGatedSleep) {
+        let model = try await makeProgressLifecycleModel(mode: .denied, onCoordinator: onCoordinator)
+        let mac = BusyOnceMac(chat: model.chat)
+        AidenChatProgressLifecycleURLProtocol.setResponseOverride { mac.response($0) }
+        let sleeper = AidenGatedSleep()
+        model.rateLimitedSendRetrySleep = { try await sleeper.sleep($0) }
+        await model.load(observeProgress: false)
+        model.draft = "Hello"
+        await model.send()
+        try await waitUntil { sleeper.requested == [.seconds(4)] }
+        XCTAssertTrue(model.isWaitingToRetryRateLimitedSend)
+        return (model, mac, sleeper)
+    }
+
+    @MainActor
+    func testRetryDuringTheBusyWaitReplacesTheResendInsteadOfAddingToIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        let saved = try XCTUnwrap(model.pendingSend)
+        await model.send(retry: true)
+        XCTAssertEqual(mac.turns.count, 2)
+        XCTAssertEqual(mac.turns.values[1].key?.lowercased(), saved.key.uuidString.lowercased())
+        XCTAssertNil(model.pendingSend)
+
+        sleeper.release()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(mac.turns.count, 2, "The wait the person skipped sends nothing when it ends")
+        XCTAssertFalse(model.isWaitingToRetryRateLimitedSend)
+        model.stopProgressObservation()
+    }
+
+    @MainActor
+    func testDismissingAWaitingSendKeepsItFromGoingOut() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        await model.discardPendingSend()
+        XCTAssertNil(model.pendingSend)
+        XCTAssertNil(model.sendRecoveryMessage)
+        XCTAssertFalse(model.isWaitingToRetryRateLimitedSend)
+        sleeper.release()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(mac.turns.count, 1)
+        XCTAssertEqual(model.draft, "Hello")
+        model.stopProgressObservation()
+    }
+
+    /// The record on disk outlives the app that wrote it.
+    func testASavedSendKeepsTheShapeItHasOnDisk() throws {
+        let record = #"{"deviceId":"device-1","request":{"text":"Hello"},"key":"5A0B2F7C-7B0A-4E11-9C55-1D5B6F0C7A11","createdAt":780000000,"attachments":[],"streamId":"stream-1","inputMode":"queue"}"#
+        let saved = try JSONDecoder().decode(AidenChatDraftStore.PendingSend.self, from: Data(record.utf8))
+        XCTAssertEqual(saved.key.uuidString, "5A0B2F7C-7B0A-4E11-9C55-1D5B6F0C7A11")
+        XCTAssertEqual(saved.inputMode, .queue)
+        XCTAssertNil(saved.keepsSelection)
+        XCTAssertEqual(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? NSDictionary,
+            try JSONSerialization.jsonObject(with: Data(record.utf8)) as? NSDictionary
+        )
+    }
+
+    /// The composer's Return key reaches `send` even while it has nothing it may
+    /// send. The message already on its way again keeps its turn.
+    @MainActor
+    func testReturnDuringTheBusyWaitLeavesTheResendComing() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        XCTAssertFalse(model.canSend)
+        await model.send()
+        XCTAssertTrue(model.isWaitingToRetryRateLimitedSend, "Return sent nothing, and called off the resend")
+        sleeper.release()
+        try await waitUntil { mac.turns.count == 2 && model.pendingSend == nil && !model.isStarting }
+        model.stopProgressObservation()
+    }
+
+    /// The Mac refused the message, so an unreachable Mac when the wait ends
+    /// doesn't turn it into one that may have arrived.
+    @MainActor
+    func testAResendThatCannotLeaveStillSaysTheMessageWasNotSent() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        var coordinator: AidenRemoteCoordinator!
+        let (model, mac, sleeper) = try await modelWaitingToResend(onCoordinator: { coordinator = $0 })
+        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "instance-progress-lifecycle"))
+        connection.adopt(connectionState: .offline(message: "Away"))
+        sleeper.release()
+        try await waitUntil { !model.isWaitingToRetryRateLimitedSend }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 1)
+        XCTAssertNotNil(model.pendingSend)
+        XCTAssertEqual(
+            model.sendRecoveryMessage,
+            "Aiden Agent is still busy. Your message wasn’t sent; try again in a moment."
+        )
+
+        connection.adopt(connectionState: .connected)
+        XCTAssertTrue(model.canRetrySend)
+        await model.send(retry: true)
+        XCTAssertEqual(mac.turns.count, 2)
+        XCTAssertNil(model.pendingSend)
+        model.stopProgressObservation()
+    }
+
+    /// Nothing of a removed chat may come back, least of all as a send.
+    @MainActor
+    func testTheBusyWaitOfARemovedChatEndsWithoutTouchingIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        let chatId = model.chat.id
+        await testDraftStore.remove(instanceId: "instance-progress-lifecycle", chatId: chatId)
+        await testCache.removeChat(instanceId: "instance-progress-lifecycle", chatId: chatId)
+        XCTAssertTrue(model.isRemoved)
+        XCTAssertFalse(model.canRetrySend)
+
+        sleeper.release()
+        try await waitUntil { !model.isWaitingToRetryRateLimitedSend }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 1)
+        XCTAssertEqual(model.chat.messages.map(\.text), [])
+        XCTAssertNil(model.streamState)
+        let session = await testDraftStore.beginSession(instanceId: "instance-progress-lifecycle", chatId: chatId)
+        let saved = try await testDraftStore.loadPendingSend(session: session, deviceId: "device-progress-lifecycle")
+        XCTAssertNil(saved, "The message was written back to disk")
+        model.stopProgressObservation()
+    }
+}
+
+// MARK: - Attachments on their way to the Mac
+
+extension AidenChatTests {
+    @MainActor
+    func testStopFreesTheComposerWhileTheStoppedFilesAreStillWindingDown() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .denied)
+        await model.load(observeProgress: false)
+        model.draft = "See these"
+        XCTAssertTrue(model.canSend)
+        let first = AidenHeldAttachmentPreparation()
+        let second = AidenHeldAttachmentPreparation()
+        defer { first.release(); second.release() }
+        let firstHeld = expectation(description: "first file is being prepared")
+        let secondHeld = expectation(description: "second file is being prepared")
+        let old = try XCTUnwrap(stage(in: model) {
+            await first.wait { firstHeld.fulfill() }
+            return .text(name: "old.txt", mimeType: "text/plain", text: "old")
+        })
+        await fulfillment(of: [firstHeld], timeout: 5)
+        XCTAssertTrue(model.isPreparingAttachments)
+        XCTAssertFalse(model.canSend)
+        XCTAssertNil(
+            stage([.text(name: "extra.txt", mimeType: "text/plain", text: "extra")], in: model),
+            "One pick at a time"
+        )
+        XCTAssertEqual(model.stagingAttachments.map(\.displayName), ["fixture.txt"])
+
+        model.cancelUploads()
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertFalse(model.isUploadingAttachment)
+        XCTAssertNil(model.uploadProgress)
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertTrue(model.canSend)
+
+        let new = try XCTUnwrap(stage(in: model) {
+            await second.wait { secondHeld.fulfill() }
+            return .text(name: "new.txt", mimeType: "text/plain", text: "new")
+        })
+        await fulfillment(of: [secondHeld], timeout: 5)
+        let card = try XCTUnwrap(model.stagingAttachments.first?.id)
+        first.release()
+        await old.value
+        XCTAssertTrue(model.isPreparingAttachments, "The stopped pick ended the new one")
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [card])
+        XCTAssertFalse(model.canSend)
+
+        second.release()
+        await new.value
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertFalse(model.isUploadingAttachment)
+        XCTAssertNil(model.uploadProgress)
+        XCTAssertEqual(model.pendingAttachments.count, 1)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 1, "The stopped file never left the phone")
+        XCTAssertNil(model.presentedError)
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testFilesPastTheLimitAreCountedAsNotAdded() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .denied)
+        await model.load(observeProgress: false)
+        let uploads = (1 ... 12).map { AidenAttachmentUpload.text(name: "\($0).txt", mimeType: "text/plain", text: "x") }
+        let task = try XCTUnwrap(stage(uploads, in: model))
+        XCTAssertEqual(model.stagingAttachments.count, 10)
+        XCTAssertEqual(model.stagingAttachments.map(\.phase), [.preparing] + Array(repeating: .queued, count: 9))
+        await task.value
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 10)
+        XCTAssertEqual(
+            model.presentedError,
+            "2 selected attachments could not be added. Other attachments are still ready to send."
+        )
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testALostPairingMidwayDropsFilesThatAlreadyReachedTheMac() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-midway-revocation-\(UUID())")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            AidenChatProgressLifecycleURLProtocol.reset()
+        }
+        var coordinator: AidenRemoteCoordinator!
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, cache: AidenChatCache(root: root), onCoordinator: { coordinator = $0 }
+        )
+        AidenChatProgressLifecycleURLProtocol.setResponseOverride { request in
+            guard request.httpMethod == "POST", request.url?.path.hasSuffix("/attachments") == true,
+                  AidenChatProgressLifecycleURLProtocol.uploadRequestCount == 2 else { return nil }
+            return (401, "application/json", Data(#"{"error":{"code":"credential_revoked","message":"Pair again.","requestId":"revoked-midway","retryable":false}}"#.utf8))
+        }
+        let task = try XCTUnwrap(stage([
+            .text(name: "first.txt", mimeType: "text/plain", text: "1"),
+            .text(name: "second.txt", mimeType: "text/plain", text: "2"),
+            .text(name: "third.txt", mimeType: "text/plain", text: "3"),
+        ], in: model))
+        let finished = expectation(description: "the pick ends with the pairing")
+        Task { await task.value; finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 10)
+        XCTAssertEqual(coordinator.connectionState, .needsPairing)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 2, "Nothing more is sent after the pairing ends")
+        XCTAssertTrue(model.pendingAttachments.isEmpty)
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertFalse(model.isUploadingAttachment)
+    }
+}
+
+// MARK: - Picking a model while a message is out
+
+extension AidenChatTests {
+    /// A Mac with a slider, whose chat sits on the Fast stop. It can answer the
+    /// first turn start as busy.
+    private final class SliderMac: @unchecked Sendable {
+        static let chat = AidenChat(
+            id: "chat-progress-lifecycle", workspaceId: "workspace-1", title: "On a stop",
+            providerId: "acme", modelId: "small",
+            messages: [AidenChatMessage(id: "m-1", role: .user, text: "Earlier", createdAt: Date(timeIntervalSince1970: 1_790_000_000))],
+            createdAt: Date(timeIntervalSince1970: 1_790_000_000), updatedAt: Date(timeIntervalSince1970: 1_790_000_000), revision: "r-1",
+            thinkingLevel: "low"
+        )
+        let turns = AidenRecordedTurnStarts()
+        private let fixture = AidenStreamRecoveryFixture(chat: SliderMac.chat)
+        private let busyOnce: Bool
+
+        init(busyOnce: Bool) {
+            self.busyOnce = busyOnce
+            fixture.allowReconciliation = true
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/v1/server") {
+                let grants = #"["server:read","workspace:read","chat:read","chat:write","chat:agent-slider"]"#
+                return (200, "application/json", Data(#"{"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Mac","appVersion":"1.0","capabilities":\#(grants),"serverCapabilities":\#(grants),"features":[],"connectionMode":"lan","serverTime":"2026-11-24T12:00:00Z"}"#.utf8))
+            }
+            if path.hasSuffix("/models") {
+                return (200, "application/json", Data(#"{"providers":[{"id":"acme","label":"Acme","models":[{"id":"small","label":"Small","thinkingLevels":["low","medium"],"defaultThinkingLevel":"medium"},{"id":"large","label":"Large"}]}],"defaults":{"providerId":"acme","modelId":"small","thinkingLevel":"low"},"agentSlider":{"stops":[{"id":"fast","label":"Fast","providerId":"acme","modelId":"small","thinkingLevel":"low","availability":"ready"},{"id":"mid","label":"Mid","providerId":"acme","modelId":"small","thinkingLevel":"medium","availability":"ready"},{"id":"big","label":"Big","providerId":"acme","modelId":"large","availability":"ready"}],"homeStopId":"mid"}}"#.utf8))
+            }
+            guard request.httpMethod == "POST", path.hasSuffix("/turns") else { return fixture.response(request) }
+            if turns.record(request) == 1, busyOnce {
+                return (429, "application/json", Data(#"{"error":{"code":"rate_limited","message":"A turn is already starting","requestId":"busy","retryable":true,"details":{"retryAfterSeconds":4}}}"#.utf8))
+            }
+            return (202, "application/json", Data(#"{"turnId":"turn-recovery","streamId":"stream-recovery","status":"queued","message":{"id":"accepted-\#(turns.count)","role":"user","text":"Hello","createdAt":"2026-11-24T12:00:00Z"}}"#.utf8))
+        }
+
+        func savesLevel(_ turn: Int) throws -> Bool? {
+            try JSONDecoder().decode(AidenTurnStart.self, from: XCTUnwrap(turns.values[turn].body)).saveSelection
+        }
+    }
+
+    @MainActor
+    private func sliderModel(_ mac: SliderMac, preferences: AidenModelPreferenceStore) async throws -> AidenChatViewModel {
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, modelPreferenceStore: preferences, initialChat: SliderMac.chat,
+            responseOverride: { mac.response($0) }, extraCapabilities: [.chatAgentSlider]
+        )
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.agentSliderState?.currentStop?.id, "fast")
+        return model
+    }
+
+    /// The message ran at Fast without asking the Mac to keep it. Moving off and
+    /// back to Fast while it was out is a pick the Mac hasn't heard yet.
+    @MainActor
+    func testAPickMadeWhileAMessageIsOutIsSavedByTheNextOne() async throws {
+        try await assertAPickMadeMeanwhileIsSavedNext(waitsForResend: false)
+    }
+
+    @MainActor
+    func testAPickMadeWhileAMessageWaitsToBeResentIsSavedByTheNextOne() async throws {
+        try await assertAPickMadeMeanwhileIsSavedNext(waitsForResend: true)
+    }
+
+    @MainActor
+    private func assertAPickMadeMeanwhileIsSavedNext(waitsForResend: Bool) async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SliderMac(busyOnce: waitsForResend)
+        let preferences = AidenModelPreferenceStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "AidenPickWhileOut.\(UUID())")))
+        let model = try await sliderModel(mac, preferences: preferences)
+        let sleeper = AidenGatedSleep()
+        model.rateLimitedSendRetrySleep = { try await sleeper.sleep($0) }
+        model.draft = "Hello"
+        XCTAssertTrue(model.canSend)
+        if waitsForResend {
+            await model.send()
+            try await waitUntil { sleeper.requested == [.seconds(4)] }
+            model.selectAgentSliderStop(id: "mid")
+            model.selectAgentSliderStop(id: "fast")
+            sleeper.release()
+            try await waitUntil { mac.turns.count == 2 && model.pendingSend == nil && !model.isStarting }
+        } else {
+            let held = expectation(description: "the message is out")
+            AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/turns") { held.fulfill() }
+            let sending = Task { await model.send() }
+            await fulfillment(of: [held], timeout: 5)
+            model.selectAgentSliderStop(id: "mid")
+            model.selectAgentSliderStop(id: "fast")
+            AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+            await sending.value
+        }
+        let first = mac.turns.count
+        XCTAssertNil(try mac.savesLevel(0))
+        XCTAssertEqual(
+            preferences.chatSelection(for: "instance-progress-lifecycle", chatID: model.chat.id)?.thinkingLevel, "low",
+            "The pick is still this chat's own, waiting to be sent"
+        )
+
+        try await waitForStreamWorkToEnd(model)
+        model.draft = "Again"
+        try await waitUntil { model.canSend }
+        await model.send()
+        guard mac.turns.count == first + 1 else { return XCTFail("The next message never left") }
+        XCTAssertEqual(try mac.savesLevel(first), true, "The newer pick was taken for the one already sent")
+        XCTAssertNil(preferences.chatSelection(for: "instance-progress-lifecycle", chatID: model.chat.id))
+        model.stopProgressObservation()
+    }
+}
+
+// MARK: - The models a chat can run on
+
+extension AidenChatTests {
+    @MainActor
+    func testAFailedOrUnchangedModelReadKeepsTheModelsAlreadyShown() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SliderMac(busyOnce: false)
+        let preferences = AidenModelPreferenceStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "AidenCatalogReads.\(UUID())")))
+        let model = try await sliderModel(mac, preferences: preferences)
+        let shown = try XCTUnwrap(model.catalog)
+        for status in [503, 304] {
+            AidenChatProgressLifecycleURLProtocol.setResponseOverride { request in
+                guard request.url?.path.hasSuffix("/models") == true else { return mac.response(request) }
+                return (status, "application/json", Data(#"{"error":{"code":"internal_error","message":"Try again","requestId":"models","retryable":true}}"#.utf8))
+            }
+            await model.load(observeProgress: false)
+            XCTAssertEqual(model.catalog, shown, "\(status)")
+            XCTAssertTrue(model.hasSettledModelCatalog, "\(status)")
+            XCTAssertEqual(model.agentSliderState?.currentStop?.id, "fast", "\(status)")
+            XCTAssertNil(model.presentedError, "\(status)")
+        }
+        model.stopProgressObservation()
+    }
+}
+
+// MARK: - Home's Send
+
+extension AidenChatTests {
+    @MainActor
+    private func launchModel() async throws -> (AidenChatViewModel, SliderMac) {
+        let mac = SliderMac(busyOnce: false)
+        let preferences = AidenModelPreferenceStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "AidenLaunchSend.\(UUID())")))
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, modelPreferenceStore: preferences, initialChat: SliderMac.chat,
+            responseOverride: { mac.response($0) }, extraCapabilities: [.chatAgentSlider]
+        )
+        return (model, mac)
+    }
+
+    @MainActor
+    func testHomesWordsGoOutOnceTheChatCanSendThem() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac) = try await launchModel()
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        model.sendForLaunch()
+        await model.load(observeProgress: false)
+        XCTAssertEqual(mac.turns.count, 0)
+        XCTAssertTrue(model.isReadyForLaunchSend, "Asking too early used the words up")
+        model.sendForLaunch()
+        model.sendForLaunch()
+        try await waitUntil { mac.turns.count == 1 && !model.isStarting }
+        try await waitForStreamWorkToEnd(model)
+        model.draft = "Hello"
+        try await waitUntil { model.canSend }
+        model.sendForLaunch()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 1, "Home's words went out twice")
+
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        model.sendForLaunch()
+        try await waitUntil { mac.turns.count == 2 && !model.isStarting }
+        model.stopProgressObservation()
+    }
+
+    @MainActor
+    func testWordsThePersonChangedAreNotSentForHome() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac) = try await launchModel()
+        // Home seeds the stored draft with its words, so a launch that ends
+        // early keeps them.
+        let session = await testDraftStore.beginSession(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
+        let seeded = try await testDraftStore.save("Hello", session: session)
+        XCTAssertTrue(seeded)
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        XCTAssertEqual(model.draft, "Hello")
+        model.draft = ""
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.draft, "", "The stored copy came back over the person's edit")
+
+        model.draft = "Something else"
+        XCTAssertTrue(model.isReadyForLaunchSend)
+        model.sendForLaunch()
+        model.draft = "Hello"
+        model.sendForLaunch()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 0)
+        XCTAssertEqual(model.draft, "Hello")
+        model.setAllowsMutations(false)
+    }
+}
+
+// MARK: - Paging back while the chat changes
+
+extension AidenChatTests {
+    @MainActor
+    func testAnEarlierPageOfAReplacedTranscriptIsDropped() async throws {
+        let fixture = AidenChatMessagesWindowHTTPFixture(
+            messages: windowMessages(1...120), revision: "window-r1", advertisesWindow: true
+        )
+        let (model, root) = try await windowedChatModel(fixture: fixture)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            AidenChatProgressLifecycleURLProtocol.reset()
+        }
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.chat.messages.first?.id, "m71")
+
+        let held = expectation(description: "the page before m71 is on its way")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/messages") { held.fulfill() }
+        let paging = Task { await model.loadEarlierMessages() }
+        await fulfillment(of: [held], timeout: 5)
+        XCTAssertTrue(model.isLoadingEarlierMessages)
+        // The Mac rewrote the chat, and a refresh brought the new one.
+        fixture.replaceTranscript(windowMessages(1...40, prefix: "n"), revision: "window-r9")
+        await model.load(observeProgress: false)
+        let replaced = model.chat.messages.map(\.id)
+        XCTAssertEqual(replaced, (1...40).map { "n\($0)" })
+        XCTAssertFalse(model.hasOlderMessages)
+        XCTAssertTrue(model.isLoadingEarlierMessages)
+
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await paging.value
+        XCTAssertEqual(model.chat.messages.map(\.id), replaced)
+        XCTAssertFalse(model.hasOlderMessages)
+        XCTAssertFalse(model.isLoadingEarlierMessages)
+        XCTAssertNil(model.presentedError)
+    }
+}
+
+// MARK: - Live progress and what was last known
+
+extension AidenChatTests {
+    /// Reads answer as the Mac does, then the channel stays open and silent.
+    private final class ProgressMac: Sendable {
+        private let state = Mutex<(opened: Int, answers: [String: (Int, Data)])>((0, [:]))
+        var opened: Int { state.withLock { $0.opened } }
+
+        func answer(_ read: String, _ status: Int, _ body: String = "") {
+            state.withLock { $0.answers[read] = (status, Data(body.utf8)) }
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            state.withLock { state in
+                let read = request.url?.lastPathComponent ?? ""
+                if request.url?.path.hasSuffix("/progress/events") == true {
+                    state.opened += 1
+                    return (AidenChatProgressLifecycleURLProtocol.openEventStreamStatus, "text/event-stream", Data())
+                }
+                return state.answers[read].map { ($0.0, "application/json", $0.1) }
+            }
+        }
+    }
+
+    @MainActor
+    func testProgressIsLastKnownWhileNobodyWatchesAndLiveAgainAfterTheNextRead() async throws {
+        let mac = ProgressMac()
+        let model = try await makeProgressLifecycleModel(mode: .open, responseOverride: { mac.response($0) })
+        defer { model.stopProgressObservation(); AidenChatProgressLifecycleURLProtocol.reset() }
+        model.stopProgressObservation()
+        XCTAssertFalse(model.isProgressStale, "There is nothing to be out of date")
+
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 1 }
+        let tasks = try XCTUnwrap(model.taskProgress)
+        let roster = try XCTUnwrap(model.agentRoster)
+        XCTAssertFalse(model.isTaskProgressStale)
+        XCTAssertFalse(model.isAgentRosterStale)
+
+        model.stopProgressObservation()
+        XCTAssertEqual(model.taskProgress, tasks)
+        XCTAssertEqual(model.agentRoster, roster)
+        XCTAssertTrue(model.isTaskProgressStale)
+        XCTAssertTrue(model.isAgentRosterStale)
+
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 2 }
+        XCTAssertFalse(model.isTaskProgressStale, "The same snapshot, read again, is current")
+        XCTAssertFalse(model.isAgentRosterStale)
+    }
+
+    @MainActor
+    func testLosingAccessToTasksLeavesTheAgentsOnScreen() async throws {
+        let mac = ProgressMac()
+        let model = try await makeProgressLifecycleModel(mode: .open, responseOverride: { mac.response($0) })
+        defer { model.stopProgressObservation(); AidenChatProgressLifecycleURLProtocol.reset() }
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 1 }
+        XCTAssertNotNil(model.taskProgress)
+        model.stopProgressObservation()
+
+        mac.answer("tasks", 403, #"{"error":{"code":"capability_denied","message":"Not allowed.","requestId":"tasks","retryable":false}}"#)
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 2 }
+        XCTAssertNil(model.taskProgress)
+        XCTAssertFalse(model.isTaskProgressStale)
+        XCTAssertNotNil(model.agentRoster)
+        XCTAssertFalse(model.isAgentRosterStale)
+    }
+
+    /// A rejected pin ends a read as cancelled while the phone goes on watching.
+    @MainActor
+    func testTasksJustReadAreLiveEvenWhenTheAgentsReadEndsEarly() async throws {
+        let mac = ProgressMac()
+        let model = try await makeProgressLifecycleModel(mode: .open, responseOverride: { mac.response($0) })
+        defer { model.stopProgressObservation(); AidenChatProgressLifecycleURLProtocol.reset() }
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 1 }
+        model.stopProgressObservation()
+        XCTAssertTrue(model.isTaskProgressStale)
+
+        mac.answer("agents", AidenChatProgressLifecycleURLProtocol.urlCancelledStatus)
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 2 }
+        XCTAssertFalse(model.isTaskProgressStale, "Just read from the Mac, and still called last known")
+        XCTAssertTrue(model.isAgentRosterStale)
+    }
+}
+
+// MARK: - What the composer suggests
+
+extension AidenChatTests {
+    /// A Mac whose two workspaces hold different files and skills.
+    private final class SuggestionsMac: @unchecked Sendable {
+        let worktree = AidenNewWorktreeMacFixture()
+        private let state = Mutex<(asked: [String], down: Bool)>(([], false))
+        var asked: [String] { state.withLock { $0.asked } }
+        var isDown: Bool {
+            get { state.withLock { $0.down } }
+            set { state.withLock { $0.down = newValue } }
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/v1/server") {
+                let grants = #"["server:read","workspace:read","chat:read","chat:write","files:read","skills:invoke","agents:read"]"#
+                return (200, "application/json", Data(#"{"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Mac","appVersion":"1.0","capabilities":\#(grants),"serverCapabilities":\#(grants),"features":["chat-skills-v1","chat-agents-v1"],"connectionMode":"lan","serverTime":"2026-11-24T12:00:00Z"}"#.utf8))
+            }
+            guard ["files", "skills", "agents"].contains(request.url?.lastPathComponent) else { return worktree.response(request) }
+            let down = state.withLock { state in
+                state.asked.append(path.replacingOccurrences(of: "/api/aiden/v1/", with: ""))
+                return state.down
+            }
+            if down {
+                return (503, "application/json", Data(#"{"error":{"code":"internal_error","message":"Try again","requestId":"r","retryable":true}}"#.utf8))
+            }
+            switch request.url?.lastPathComponent {
+            case "files":
+                let name = path.contains(AidenNewWorktreeMacFixture.worktreeWorkspaceId) ? "worktree.swift" : "main.swift"
+                return (200, "application/json", Data(#"{"snapshotId":"snapshot-1","entries":[{"id":"file_\#(String(repeating: "f", count: 43))","displayPath":"\#(name)","name":"\#(name)","kind":"file","size":1}],"truncated":false,"maxEntries":4000,"maxDepth":20}"#.utf8))
+            case "skills":
+                return (200, "application/json", Data(#"{"skills":[{"invocationId":"sk1_\#(String(repeating: "s", count: 43))","name":"review","description":"","source":"workspace","available":true}]}"#.utf8))
+            default:
+                return (200, "application/json", Data(#"{"version":1,"chatId":"chat-progress-lifecycle","availability":"unavailable","unavailableReason":"unsupported","epoch":"e","revision":1,"updatedAt":"2026-09-14T12:00:00Z","agents":[]}"#.utf8))
+            }
+        }
+
+        func times(_ read: String) -> Int { asked.filter { $0.hasSuffix(read) }.count }
+    }
+
+    @MainActor
+    private func suggestionsModel(_ mac: SuggestionsMac) async throws -> AidenChatViewModel {
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, responseOverride: { mac.response($0) }, extraCapabilities: [.filesRead, .skillsInvoke]
+        )
+        await model.load(observeProgress: false)
+        return model
+    }
+
+    @MainActor
+    private func suggestedNames(_ model: AidenChatViewModel) -> [String] {
+        model.composerSuggestions.map {
+            switch $0 {
+            case .file(let entry): entry.name
+            case .skill(let entry): entry.name
+            case .agent(let agent): agent.label
+            }
+        }
+    }
+
+    @MainActor
+    func testSuggestionsAreReadOnceAndAFailedReadWaitsForThePaletteToOpenAgain() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        mac.isDown = true
+        let model = try await suggestionsModel(mac)
+        for (trigger, read, name) in [("@", "workspaces/workspace-1/files", "main.swift"), ("/", "skills", "review")] {
+            mac.isDown = true
+            model.draft = trigger
+            try await waitUntil { mac.times(read) == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            model.draft = trigger + name.prefix(1)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(mac.times(read), 1, "Typing on asked again after the read failed")
+            XCTAssertEqual(suggestedNames(model), [])
+
+            mac.isDown = false
+            model.draft = ""
+            model.draft = trigger
+            try await waitUntil { self.suggestedNames(model) == [name] }
+            model.draft = ""
+            model.draft = trigger + name.prefix(2)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(mac.times(read), 2, "What was read is kept")
+            XCTAssertEqual(suggestedNames(model), [name])
+            model.draft = ""
+        }
+        XCTAssertEqual(mac.times("agents"), 2)
+        XCTAssertNil(model.presentedError)
+        model.setAllowsMutations(false)
+    }
+
+    /// The person closed the palette and will open it again while its read is out.
+    @MainActor
+    func testAReadThatFailsAfterThePaletteClosedIsRetriedOnTheNextOpen() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        mac.isDown = true
+        let model = try await suggestionsModel(mac)
+        let held = expectation(description: "the files are being read")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/files") { held.fulfill() }
+        model.draft = "@"
+        await fulfillment(of: [held], timeout: 5)
+        model.draft = ""
+        model.draft = "@m"
+        XCTAssertEqual(mac.times("files"), 1, "One read at a time")
+        mac.isDown = false
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        try await Task.sleep(for: .milliseconds(200))
+        model.draft = "@ma"
+        try await waitUntil { self.suggestedNames(model) == ["main.swift"] }
+        XCTAssertEqual(mac.times("files"), 2)
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testAChatThatMovedToAnotherWorkspaceSuggestsThatWorkspacesFilesAndSkills() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        let model = try await suggestionsModel(mac)
+        for (trigger, name) in [("@", "main.swift"), ("/", "review")] {
+            model.draft = trigger
+            try await waitUntil { self.suggestedNames(model) == [name] }
+            model.draft = ""
+        }
+
+        mac.worktree.moveElsewhere()
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.chat.workspaceId, AidenNewWorktreeMacFixture.worktreeWorkspaceId)
+        model.draft = "@"
+        XCTAssertEqual(suggestedNames(model), [], "These files are in the workspace the chat left")
+        try await waitUntil { self.suggestedNames(model) == ["worktree.swift"] }
+        model.draft = "/"
+        try await waitUntil { mac.times("skills") == 2 && self.suggestedNames(model) == ["review"] }
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testFilesOfTheWorkspaceTheChatLeftAreDroppedWhenTheyArriveLate() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        let model = try await suggestionsModel(mac)
+        let held = expectation(description: "the old workspace's files are being read")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/files") { held.fulfill() }
+        model.draft = "@"
+        await fulfillment(of: [held], timeout: 5)
+
+        mac.worktree.moveElsewhere()
+        await model.load(observeProgress: false)
+        model.draft = "@w"
+        try await waitUntil { mac.times("files") == 2 }
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        try await Task.sleep(for: .milliseconds(200))
+        model.draft = "@"
+        XCTAssertEqual(suggestedNames(model), ["worktree.swift"])
+        model.setAllowsMutations(false)
+    }
+}
+
+// MARK: - The chat's one alert
+
+extension AidenChatTests {
+    /// A Mac whose chat reads can be made to fail, each with its own reason.
+    private final class OutageMac: Sendable {
+        private let reason = Mutex<String?>(nil)
+        func fail(_ message: String?) { reason.withLock { $0 = message } }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            guard request.url?.path.hasSuffix("/chats/chat-progress-lifecycle") == true else { return nil }
+            guard let message = reason.withLock({ $0 }) else {
+                return (200, "application/json", Data(#"{"id":"chat-progress-lifecycle","workspaceId":"workspace-1","title":"Progress lifecycle","messages":[],"createdAt":"2026-09-14T12:00:00Z","updatedAt":"2026-09-14T12:00:01Z","revision":"revision-1"}"#.utf8))
+            }
+            return (500, "application/json", Data(#"{"error":{"code":"internal_error","message":"\#(message)","requestId":"r","retryable":true}}"#.utf8))
+        }
+    }
+
+    /// What the chat's recovery says while the Mac fails with `reason`.
+    @MainActor
+    private func recoverOnce(_ model: AidenChatViewModel, _ mac: OutageMac, failing reason: String?) async throws {
+        mac.fail(reason)
+        let recovered = await model.reconcileChat(context: try XCTUnwrap(model.liveOwner))
+        XCTAssertEqual(recovered, reason == nil)
+    }
+
+    @MainActor
+    func testARecoveryWarningGoesAwayByItselfAndAnErrorStaysUntilDismissed() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        let warning = try XCTUnwrap(model.presentedError)
+        try await recoverOnce(model, mac, failing: "Still no answer")
+        XCTAssertNotEqual(model.presentedError, warning, "The newest reason shows")
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertNil(model.presentedError)
+
+        model.presentedError = "Stop was not confirmed."
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
+        model.presentedError = "Something newer went wrong."
+        XCTAssertEqual(model.presentedError, "Something newer went wrong.")
+        model.presentedError = nil
+        XCTAssertNil(model.presentedError)
+    }
+
+    @MainActor
+    func testAnErrorThatReplacesARecoveryWarningOutlivesTheOutage() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        model.presentedError = "Stop was not confirmed."
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
+    }
+
+    /// Opening an empty chat while its run is out of reach fails twice with
+    /// the same words: once for the transcript and once for the run.
+    @MainActor
+    func testAnEmptyChatsLoadErrorGoesAwayWithTheOutageThatCausedIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        for loadsFirst in [false, true] {
+            mac.fail("No answer")
+            if loadsFirst { await model.load(observeProgress: false) }
+            try await recoverOnce(model, mac, failing: "No answer")
+            if !loadsFirst { await model.load(observeProgress: false) }
+            XCTAssertEqual(model.presentedError, "No answer")
+            try await recoverOnce(model, mac, failing: nil)
+            XCTAssertNil(model.presentedError, "loadsFirst: \(loadsFirst)")
+        }
+
+        mac.fail("No answer")
+        await model.load(observeProgress: false)
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "No answer", "Nothing was recovering")
+    }
+
+    /// The Mac can give the chat's two reads different reasons.
+    @MainActor
+    func testAnEmptyChatsLoadErrorGivesWayToTheOutageEvenInOtherWords() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        mac.fail("Could not load the chat")
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.presentedError, "Could not load the chat")
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertEqual(model.presentedError, "No answer", "The newest reason shows")
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertNil(model.presentedError, "The chat is readable again")
+    }
+
+    /// Every request fails with the same words while the network is out.
+    @MainActor
+    func testAnActionsErrorWithTheSameWordsAsTheRecoveryWarningStays() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        let words = try XCTUnwrap(model.presentedError)
+        model.presentedError = nil
+        model.presentedError = words
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, words, "What the person tried still failed")
+    }
+
+    @MainActor
+    func testADismissedRecoveryWarningStaysAwayForTheRestOfTheOutage() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        let warning = try XCTUnwrap(model.presentedError)
+        model.presentedError = nil
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertNil(model.presentedError, "The same warning came back after it was dismissed")
+        try await recoverOnce(model, mac, failing: "This chat is locked")
+        XCTAssertNotNil(model.presentedError, "A new reason is news")
+        model.presentedError = nil
+
+        try await recoverOnce(model, mac, failing: nil)
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertEqual(model.presentedError, warning, "A new outage warns again")
+    }
+
+    @MainActor
+    func testARecoveryWarningDoesNotReplaceAnErrorNobodyHasReadYet() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        model.presentedError = "Stop was not confirmed."
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.", "It went away unread")
+
+        try await recoverOnce(model, mac, failing: "No answer")
+        model.presentedError = nil
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertNotNil(model.presentedError, "The warning waited for the error to be read")
     }
 }

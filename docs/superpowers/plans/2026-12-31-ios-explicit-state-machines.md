@@ -85,16 +85,16 @@ After wave 0, in parallel with the foundation kit work and with wave 2, and befo
 
 Starts with wave 1. One owner, strictly one step after another. Steps 1-2 before chat 4 and 5 and bots 3; steps 3-6 before chat 6; step 7 before chat 7 and before 2B step 6; the rest before chat 8 and home 5.
 
-- [ ] `chat-background-refresh-slots`, `chat-progress-observation` in AidenChatViewModel.swift
-- [ ] `chat-prompt-cards` in AidenChatViewModel.swift, AidenChatViewModel+ForeignRuns.swift
-- [ ] `chat-pending-send-recovery` in AidenPendingSendCoordinator.swift, AidenChatViewModel.swift
-- [ ] `chat-send-lifecycle` in AidenChatViewModel.swift, AidenChatMutationSubMachines.swift
-- [ ] `chat-foreign-run-observer` in AidenForeignRunObserver.swift, AidenChatViewModel+ForeignRuns.swift
-- [ ] `chat-owned-stream` in AidenChatViewModel.swift
-- [ ] `chat-attachment-staging`, `chat-upload-revocation` in AidenChatViewModel.swift, AidenQuickPhotoStrip.swift
-- [ ] `chat-model-selection-provenance`, `chat-model-catalog-load`, `chat-launch-send` in AidenChatViewModel.swift
-- [ ] `chat-transcript-load`, `chat-progress-projections`, `chat-composer-suggestion-loads`, `chat-presented-alert`, `chat-continue-in-new-chat` in AidenChatViewModel.swift, AidenChatViewModel+ComposerPower.swift
-- [ ] `chat-live-text-reveal` in AidenChatViewModel.swift
+- [x] `chat-background-refresh-slots`, `chat-progress-observation` in AidenChatViewModel.swift. Task slots, with no states of their own: each only runs or doesn't.
+- [x] `chat-prompt-cards` in AidenChatViewModel.swift, AidenChatViewModel+ForeignRuns.swift. The approval only: a question's card and the answer on its way can each hold without the other.
+- [x] `chat-pending-send-recovery` in AidenPendingSendCoordinator.swift, AidenChatViewModel.swift
+- [ ] `chat-send-lifecycle` in AidenChatViewModel.swift, AidenChatMutationSubMachines.swift. Left as it is: a send and guidance for the last run can overlap, and the rest is one function whose flag can't outlive it.
+- [x] `chat-foreign-run-observer` in AidenForeignRunObserver.swift, AidenChatViewModel+ForeignRuns.swift
+- [x] `chat-owned-stream` in AidenChatViewModel.swift
+- [x] `chat-attachment-staging`, `chat-upload-revocation` in AidenChatViewModel.swift. `chat-upload-revocation` was left as it is: one revocation can be owed while another is handled, so they are two facts.
+- [x] `chat-model-selection-provenance`, `chat-model-catalog-load`, `chat-launch-send` in AidenChatViewModel.swift. `chat-model-catalog-load` was left as it is: one read at a time and one flag, that it ended by itself.
+- [x] `chat-transcript-load`, `chat-progress-projections`, `chat-composer-suggestion-loads`, `chat-presented-alert`, `chat-continue-in-new-chat` in AidenChatViewModel.swift, AidenChatViewModel+ComposerPower.swift. `chat-transcript-load` and `chat-continue-in-new-chat` were left as they are: each is a few facts that can all hold at once, with one writer each, and the second one's key already has its machine.
+- [x] `chat-live-text-reveal` in AidenChatViewModel.swift
 
 ### Wave 2B: AidenBotSessionModel
 
