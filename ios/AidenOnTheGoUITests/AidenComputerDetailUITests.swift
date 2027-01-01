@@ -28,8 +28,9 @@ final class AidenComputerDetailUITests: XCTestCase {
         } else {
             XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not open")
             let row = app.buttons["Computers"].firstMatch
+            let list = app.collectionViews["aiden.drawer.list"].firstMatch
             for _ in 0..<4 where !(row.exists && row.isHittable) {
-                app.collectionViews.containing(.staticText, identifier: "Recents").firstMatch.swipeUp()
+                if list.exists { list.swipeUp() } else { app.collectionViews.firstMatch.swipeUp() }
             }
             row.tap()
         }

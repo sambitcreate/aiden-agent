@@ -123,10 +123,10 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy, startingTab: nil)
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
         openDrawer(in: app)
-        XCTAssertTrue(app.staticTexts["Recents"].firstMatch.exists, "No Recents in the drawer")
-        // Scheduled tasks, Usage and Computers stay in view above the bar:
-        // reachable without scrolling the recents.
-        for shortcut in ["Needs you", "Scheduled tasks", "Usage", "Computers"] {
+        XCTAssertFalse(app.staticTexts["Recents"].exists, "Recents should no longer appear in the drawer")
+        // All chats, Needs you, Scheduled tasks, Usage and Computers sit at the
+        // top of the drawer, directly reachable without scrolling past pins.
+        for shortcut in ["All chats", "Needs you", "Scheduled tasks", "Usage", "Computers"] {
             XCTAssertTrue(app.buttons[shortcut].firstMatch.isHittable, "\(shortcut) isn't in view in the drawer")
         }
         // The drawer is modal: what's under it is out of reach, to touch and to VoiceOver.
@@ -241,11 +241,15 @@ final class AidenShellUITests: XCTestCase {
             waitUntil(timeout: 3) { slice.frame.minX > search.frame.maxX },
             "Home's slice covers the drawer's search"
         )
-        let drawerCompose = app.buttons.matching(NSPredicate(format: "label == %@", "New chat")).allElementsBoundByIndex
-            .first { $0.frame.minX > search.frame.maxX && abs($0.frame.midY - search.frame.midY) < 24 }
-        let compose = try XCTUnwrap(drawerCompose, "No compose beside the drawer's search")
+        XCTAssertTrue(search.isHittable, "The drawer's search is out of reach")
+        let compose = app.buttons["New chat"].firstMatch
+        XCTAssertTrue(compose.waitForExistence(timeout: 5), "No compose in the drawer")
         XCTAssertLessThanOrEqual(compose.frame.maxX, slice.frame.minX + 1, "Home's slice covers the drawer's compose")
         XCTAssertTrue(compose.isHittable, "The drawer's compose is out of reach")
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.exists, "No Settings in the drawer")
+        XCTAssertLessThanOrEqual(settings.frame.maxX, slice.frame.minX + 1, "Home's slice covers the drawer's Settings")
+        XCTAssertTrue(settings.isHittable, "The drawer's Settings is out of reach")
         app.terminate()
     }
 
@@ -271,7 +275,7 @@ final class AidenShellUITests: XCTestCase {
         }
 
         openDrawer(in: app)
-        drawerRow("Show all chats", in: app).tap()
+        drawerRow("All chats", in: app).tap()
         XCTAssertTrue(app.buttons["Close menu"].waitForNonExistence(timeout: 5), "Show all chats left the drawer up")
         XCTAssertTrue(AidenStateMatrix.tabRoot("Chats", in: app).waitForExistence(timeout: 5), "Show all chats did not land on all chats")
         if AidenStateMatrix.dock(in: app).exists {
@@ -430,12 +434,12 @@ final class AidenShellUITests: XCTestCase {
         app.terminate()
     }
 
-    /// A row in the drawer's More section, scrolled into view below a long
-    /// Recents list.
+    /// A row in the drawer's list, scrolled into view if needed (e.g. at large text sizes).
     private func drawerRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
         let row = app.buttons[title].firstMatch
+        let list = app.collectionViews["aiden.drawer.list"].firstMatch
         for _ in 0..<4 where !(row.exists && row.isHittable) {
-            app.collectionViews.containing(.staticText, identifier: "Recents").firstMatch.swipeUp()
+            if list.exists { list.swipeUp() } else { app.collectionViews.firstMatch.swipeUp() }
         }
         return row
     }

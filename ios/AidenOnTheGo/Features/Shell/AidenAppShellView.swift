@@ -552,6 +552,9 @@ struct AidenAppShellView: View {
             drawer.reduceMotion = layout.reduceMotion
             drawer.rightToLeft = layout.direction == .rightToLeft
             drawer.putKeyboardAway = putKeyboardAwayForDrawer
+            drawer.onSettledDrag = {
+                coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+            }
             drawer.go = openAfterDrawer
         }
         // While the cover is up the drawer presents the flow; the shell can't.
@@ -1214,11 +1217,10 @@ struct AidenAppShellView: View {
         }
         .opacity(drawer.isSearchAlone ? 0 : 1)
         // Search covers the drawer, which stops taking touches or VoiceOver
-        // focus as the page slides in.
+        // focus as the page fades in.
         .accessibilityHidden(drawer.showsSearch)
         .allowsHitTesting(!drawer.showsSearch)
         .overlay { searchPage }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: drawer.showsSearch)
     }
 
     private var drawerContent: some View {
@@ -1280,7 +1282,7 @@ struct AidenAppShellView: View {
                 },
                 onBack: drawer.leaveSearch
             )
-            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            .transition(.opacity)
         }
     }
 

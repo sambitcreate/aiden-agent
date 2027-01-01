@@ -252,5 +252,78 @@ final class AidenShellDrawerTests: XCTestCase {
         )
         XCTAssertLessThanOrEqual(flicked.progress(at: start + .milliseconds(120)), 1)
     }
+
+    func testNormalizedVelocityHandlesZeroDistanceAndRightToLeft() {
+        XCTAssertEqual(AidenDrawerSlide.normalizedVelocity(900, from: 1, to: 1, travel: 330), 0)
+        XCTAssertEqual(AidenDrawerSlide.normalizedVelocity(900, from: 0.999, to: 1, travel: 330), 0)
+        XCTAssertEqual(AidenDrawerSlide.normalizedVelocity(900, from: 0, to: 1, travel: 0), 0)
+        XCTAssertEqual(AidenDrawerSlide.normalizedVelocity(-900, from: 0, to: 1, travel: 330), 0)
+        XCTAssertEqual(
+            AidenDrawerSlide.normalizedVelocity(-660, from: 0, to: 1, travel: 330, rightToLeft: true),
+            2,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            AidenDrawerSlide.normalizedVelocity(660, from: 1, to: 0, travel: 330, rightToLeft: true),
+            2,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(AidenDrawerSlide.normalizedVelocity(100_000, from: 0, to: 1, travel: 330), 12)
+    }
+
+    func testSettledDragPlaysHapticOnceOnlyWhenLandingOnTheOppositeSide() {
+        var settledDrags = 0
+        drawer.onSettledDrag = { settledDrags += 1 }
+
+        // Menu button open / close: no drag haptic.
+        opened()
+        drawer.close(then: .menuButton)
+        stopSlide()
+        drawer.coverLeft()
+        XCTAssertEqual(settledDrags, 0)
+
+        // Edge swipe that falls back closed: no haptic.
+        drawer.swipeBegan()
+        drawer.swiped(.init(translation: 30, velocity: 0))
+        drawer.swipeEnded(.init(translation: 30, velocity: 0))
+        stopSlide()
+        drawer.coverLeft()
+        XCTAssertEqual(settledDrags, 0)
+
+        // Cancelled edge swipe: no haptic.
+        drawer.swipeBegan()
+        drawer.swiped(.init(translation: 280, velocity: 900))
+        drawer.swipeEnded(nil)
+        stopSlide()
+        drawer.coverLeft()
+        XCTAssertEqual(settledDrags, 0)
+
+        // Edge swipe that opens: one haptic.
+        drawer.swipeBegan()
+        drawer.swiped(.init(translation: 200, velocity: 900))
+        drawer.swipeEnded(.init(translation: 200, velocity: 900))
+        stopSlide()
+        XCTAssertEqual(settledDrags, 1)
+
+        // Drag on open drawer that bounces back open: no haptic.
+        drag(by: -40)
+        drawer.dragEnded(velocity: 0)
+        stopSlide()
+        XCTAssertEqual(settledDrags, 1)
+
+        // System-cancelled drag that settles closed: no haptic.
+        drag(by: -250)
+        drawer.dragEnded(velocity: nil)
+        stopSlide()
+        drawer.coverLeft()
+        XCTAssertEqual(settledDrags, 1)
+
+        // Drag on open drawer that closes: one haptic.
+        opened()
+        drag(by: -80)
+        drawer.dragEnded(velocity: -900)
+        stopSlide()
+        XCTAssertEqual(settledDrags, 2)
+    }
 }
 #endif

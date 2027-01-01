@@ -12,8 +12,9 @@ final class AidenUsageUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance)
         XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not open")
         let row = app.buttons["Usage"].firstMatch
+        let list = app.collectionViews["aiden.drawer.list"].firstMatch
         for _ in 0..<4 where !(row.exists && row.isHittable) {
-            app.collectionViews.containing(.staticText, identifier: "Recents").firstMatch.swipeUp()
+            if list.exists { list.swipeUp() } else { app.collectionViews.firstMatch.swipeUp() }
         }
         row.tap()
         XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout: 10), "Usage didn't open")
