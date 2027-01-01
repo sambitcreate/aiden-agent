@@ -354,6 +354,18 @@ final class AidenBotMessagingSwitchMachineTests: XCTestCase {
         XCTAssertEqual(failed.message, AidenBotIdentitySaver.failedMessage)
         XCTAssertNil(failed.after(.switched(quiet)).message)
     }
+
+    func testACheckThatWorksTakesBackTheWarning() {
+        let unchecked = Machine().after(.checkFailed)
+        XCTAssertNotNil(unchecked.message)
+        XCTAssertNil(unchecked.after(.checked).message)
+    }
+
+    func testAComputerPairedAgainLetsGoOfTheSwitch() {
+        let lapsed = Machine().after(.switched(quiet), .lapsed(1))
+        XCTAssertFalse(lapsed.isSaving)
+        XCTAssertNil(lapsed.optimistic)
+    }
 }
 
 // MARK: - Profile

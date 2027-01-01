@@ -130,6 +130,7 @@ struct AidenBotMessagingSwitchMachine: Equatable, Sendable {
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
         case (.checked, _):
+            couldNotCheck = false
             return []
         case (.checkFailed, _):
             couldNotCheck = true
@@ -144,13 +145,12 @@ struct AidenBotMessagingSwitchMachine: Equatable, Sendable {
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
 
-        case (.saved(let token), .saving(_, let current)) where current == token:
+        case (.saved(let token), .saving(_, let current)) where current == token,
+             (.lapsed(let token), .saving(_, let current)) where current == token:
             state = .idle
             return []
         case (.failed(let token), .saving(_, let current)) where current == token:
             state = .failed
-            return []
-        case (.lapsed(let token), .saving(_, let current)) where current == token:
             return []
         case (.saved, _), (.failed, _), (.lapsed, _):
             return []

@@ -1503,7 +1503,11 @@ struct AidenBotMessagingSection: View {
                 guard coordinator.holds(context) else { return }
                 coordinator.botMessaging.adopt(list.messaging, context: context, generation: generation)
                 _ = saving.handle(.checked)
-            } catch { _ = saving.handle(.checkFailed) }
+            } catch where aidenIsCancellation(error) {
+                return
+            } catch {
+                _ = saving.handle(.checkFailed)
+            }
         }
     }
 
