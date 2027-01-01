@@ -22,7 +22,7 @@ struct AidenWorkspaceArtifactsView: View {
 
     var body: some View {
         AidenLargeTitlePage("Artifacts") {
-            VStack(alignment: .leading, spacing: 0) { content }
+            LazyVStack(alignment: .leading, spacing: 0) { content }
         }
         .refreshable { await load() }
         .task(id: routeKey) { await load() }

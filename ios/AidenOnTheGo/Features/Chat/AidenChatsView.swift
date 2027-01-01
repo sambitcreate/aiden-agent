@@ -191,19 +191,21 @@ struct AidenWorkspaceChatsView: View {
                     .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                     .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
             case .chats:
-                ForEach(model.chats) { chat in
-                    AidenWorkspaceChatRow(chat: chat, state: rowStates[chat.id]) {
-                        // Opened by the shell rather than a value link: a chat
-                        // another tab holds leaves it first.
-                        onOpenChat(chatID(chat.id))
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.chats) { chat in
+                        AidenWorkspaceChatRow(chat: chat, state: rowStates[chat.id]) {
+                            // Opened by the shell rather than a value link: a chat
+                            // another tab holds leaves it first.
+                            onOpenChat(chatID(chat.id))
+                        }
+                        .contextMenu {
+                            Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
+                            Divider()
+                            Button(role: .destructive) { beginDelete(chat) } label: { Label("Delete", systemImage: "trash") }
+                                .disabled(!model.isConnected)
+                        }
+                        .transition(.opacity)
                     }
-                    .contextMenu {
-                        Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
-                        Divider()
-                        Button(role: .destructive) { beginDelete(chat) } label: { Label("Delete", systemImage: "trash") }
-                            .disabled(!model.isConnected)
-                    }
-                    .transition(.opacity)
                 }
             }
         }

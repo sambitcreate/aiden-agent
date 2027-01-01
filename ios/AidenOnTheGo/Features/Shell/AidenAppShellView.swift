@@ -2321,9 +2321,8 @@ private struct AidenBottomChromeFadeBackdrop: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    /// Height the top blur feather extends above the bottom bar; matched by
-    /// `.contentMargins(.bottom, featherHeight, for: .scrollContent)` on root
-    /// lists, and by the bar's spacing on pushed pages, so the final row can always scroll clear of it.
+    /// Bottom scroll clearance matched by `.contentMargins(.bottom, featherHeight, for: .scrollContent)`
+    /// on root lists and by the bar's spacing on pushed pages so the final row can always scroll clear of the dock.
     static let featherHeight: CGFloat = 28
 
     var body: some View {

@@ -211,7 +211,7 @@ struct AidenChatTitleCapsule: View {
                 .aidenType(.rowTitle)
                 .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
-                .lineLimit(nil)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 .multilineTextAlignment(style == .plain ? .leading : .center)
                 .fixedSize(horizontal: false, vertical: true)
             if let status {
@@ -262,31 +262,42 @@ private struct AidenChatTitleStatusLine: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        Group {
             if let word = status.word {
                 if status.isActive, let startedAt = status.startedAt {
-                    AidenTitleWorkingWord(word: word, startedAt: startedAt, color: color(for: status.tone))
+                    HStack(spacing: 0) {
+                        AidenTitleWorkingWord(word: word, startedAt: startedAt, color: color(for: status.tone))
+                        if let place = status.place {
+                            Text(verbatim: " · \(place)")
+                                .foregroundStyle(secondaryColor)
+                                .lineLimit(allowsWrapping ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: allowsWrapping)
+                        }
+                    }
                 } else {
-                    Text(verbatim: word)
-                        .foregroundStyle(color(for: status.tone))
+                    inlineStatusText(word: word, place: status.place)
                         .lineLimit(allowsWrapping ? nil : 1)
-                }
-                if let place = status.place {
-                    Text(verbatim: " · \(place)")
-                        .foregroundStyle(secondaryColor)
-                        .lineLimit(allowsWrapping ? nil : 1)
-                        .truncationMode(.tail)
+                        .multilineTextAlignment(isOnGlass ? .center : .leading)
+                        .fixedSize(horizontal: false, vertical: allowsWrapping)
                 }
             } else if let place = status.place {
                 Text(verbatim: place)
                     .foregroundStyle(secondaryColor)
                     .lineLimit(allowsWrapping ? nil : 1)
-                    .truncationMode(.tail)
                     .multilineTextAlignment(isOnGlass ? .center : .leading)
                     .fixedSize(horizontal: false, vertical: allowsWrapping)
             }
         }
         .aidenType(.footnote)
+    }
+
+    /// Combines the coloured status word and place into a single flowing `Text`
+    /// so wrapping at accessibility sizes or on long branch names stays inline
+    /// rather than splitting into two side-by-side columns.
+    private func inlineStatusText(word: String, place: String?) -> Text {
+        let wordText = Text(verbatim: word).foregroundStyle(color(for: status.tone))
+        guard let place else { return wordText }
+        return Text("\(wordText)\(Text(verbatim: " · \(place)").foregroundStyle(secondaryColor))")
     }
 
     private func color(for tone: AidenChatTitleStatus.Tone) -> Color {
