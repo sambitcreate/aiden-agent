@@ -45,9 +45,15 @@ impl BotQuestionDraft {
         Self { answers, ..Self::default() }
     }
 
-    /// The answer to the question on show, as Submit would give it.
+    /// What is chosen or written for the question on show.
     pub fn answer(&self) -> Option<&BotQuestionAnswer> {
         self.answers.get(&self.index)
+    }
+
+    /// Whether Submit can go on from the question on show. With the field open only written words count
+    /// (`commitCustom`): an option left for it is not on show as chosen any more.
+    pub fn ready(&self) -> bool {
+        if self.custom_open { !self.text().trim().is_empty() } else { self.answer().is_some() }
     }
 
     /// Whether question `index` has an answer: its tab shows a check.
@@ -113,8 +119,12 @@ impl BotQuestionDraft {
     pub(crate) fn go_on(&mut self, skip: bool, count: usize) -> Option<Vec<BotQuestionAnswer>> {
         if skip {
             self.answers.remove(&self.index);
-        } else if self.answer().is_none() {
+        } else if !self.ready() {
             return None;
+        } else if self.custom_open {
+            // Words left behind by Skip are still in their field, and count again.
+            let typed = self.text().trim().to_owned();
+            self.answers.insert(self.index, answer(self.index, "custom", typed, Vec::new()));
         }
         if self.index + 1 < count {
             self.move_to(self.index + 1, count);

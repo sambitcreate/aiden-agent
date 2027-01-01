@@ -26,6 +26,7 @@ use super::{all_text, click_role, field, has_role_name, kit, mount_with, set_tex
 
 mod issue_card;
 mod look;
+mod own_answer;
 mod question_tabs;
 mod stopped_send;
 mod waiting_cards;

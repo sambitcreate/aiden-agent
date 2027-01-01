@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn asked(header: &str, question: &str, multi_select: bool, options: &[&str]) -> BotAskQuestion {
+pub(super) fn asked(header: &str, question: &str, multi_select: bool, options: &[&str]) -> BotAskQuestion {
     let options = options.iter().map(|label| BotAskOption { label: (*label).to_owned(), description: None });
     BotAskQuestion {
         question: question.to_owned(),
@@ -31,7 +31,7 @@ fn mounted() -> Harness<PaneHarness> {
     mount_pane(running(|snap| snap.question = Some(trip())))
 }
 
-fn answers(h: &Harness<PaneHarness>) -> Vec<Value> {
+pub(super) fn answers(h: &Harness<PaneHarness>) -> Vec<Value> {
     let sent = h.state().effects.iter().filter_map(|effect| match effect {
         BotChatEffect::AnswerQuestion { response, .. } => {
             Some(Value::Array(response.answers.iter().map(BotQuestionAnswer::to_wire).collect()))

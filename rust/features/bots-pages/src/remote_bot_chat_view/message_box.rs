@@ -11,7 +11,7 @@ use super::{RemoteBotChatAction, RemoteBotChatViewState, RemoteBotOperation};
 use crate::chat_pane::{BotChatPaneEdits, BotPaneText};
 use crate::composer_busy::{box_is_empty, queue_button};
 use crate::composer_extras::{BotComposerExtras, approval_key};
-use crate::look::question::{QuestionCard, QuestionStep, question_card};
+use crate::look::question::{QuestionCard, QuestionStep, custom_answer, question_card};
 use crate::look::{
     ComposerShell, attach_button, attachment_chip, attachment_strip, composer_shell, send_button, stop_button,
     stop_row, voice_button, words,
@@ -33,20 +33,19 @@ pub(super) fn question<S: 'static>(
     t: &Type,
 ) -> Option<El> {
     let (pending, asked) = (state.pending_question()?, state.question_on_card()?);
-    let custom = state.question.custom_open.then(|| {
-        let cb_text = on_text.clone();
-        text_input(&edits.question_custom, t.regular)
-            .key("rb-question-custom")
-            .label(format!("Custom answer for {}", asked.question))
-            .placeholder("Type your answer".to_owned(), p.text2)
-            .color(p.text)
-            .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).question_custom))
-            .on_input_change(move |s: &mut S, _tx| {
-                let value = edits_access(s).question_custom.text.clone();
-                cb_text(s, BotPaneText::QuestionCustom(value));
-            })
-    });
     let (cb_choose, cb_step) = (on_action.clone(), on_action.clone());
+    let step: crate::ActionCallback<S, QuestionStep> = Rc::new(move |s: &mut S, step| {
+        let action = match step {
+            QuestionStep::ToggleCustom => RemoteBotChatAction::ToggleQuestionCustom,
+            QuestionStep::Show(index) => RemoteBotChatAction::ShowQuestion { index },
+            QuestionStep::Submit => RemoteBotChatAction::SubmitQuestion,
+            QuestionStep::Skip => RemoteBotChatAction::SkipQuestion,
+            QuestionStep::Close => RemoteBotChatAction::CloseQuestion,
+        };
+        cb_step(s, action);
+    });
+    let custom =
+        (state.question.custom_open).then(|| custom_answer("rb", asked, edits, edits_access, on_text, &step, p, t));
     let card = QuestionCard {
         prefix: "rb",
         questions: &pending.questions,
@@ -55,16 +54,7 @@ pub(super) fn question<S: 'static>(
         custom,
         answering: state.is_busy(RemoteBotOperation::Answer),
         choose: Rc::new(move |s: &mut S, label| cb_choose(s, RemoteBotChatAction::SelectQuestionOption { label })),
-        step: Rc::new(move |s: &mut S, step| {
-            let action = match step {
-                QuestionStep::ToggleCustom => RemoteBotChatAction::ToggleQuestionCustom,
-                QuestionStep::Show(index) => RemoteBotChatAction::ShowQuestion { index },
-                QuestionStep::Submit => RemoteBotChatAction::SubmitQuestion,
-                QuestionStep::Skip => RemoteBotChatAction::SkipQuestion,
-                QuestionStep::Close => RemoteBotChatAction::CloseQuestion,
-            };
-            cb_step(s, action);
-        }),
+        step,
     };
     let card = question_card(card, p, t)?;
     let stop = stop_row("rb-question-stop", press(on_action, RemoteBotChatAction::Stop), p, t);

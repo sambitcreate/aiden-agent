@@ -6,10 +6,10 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Variant};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Pal, ShapeExt, Type};
-use rune::{El, Key, KeyEvent, Tx, col, el, icon, row};
+use rune::{El, Key, KeyEvent, Tx, col, edit_access, el, icon, row, text_input};
 
 use super::words;
-use crate::chat_pane::BotAskQuestion;
+use crate::chat_pane::{BotAskQuestion, BotChatPaneEdits, BotPaneText};
 use crate::composer_extras::approval_key;
 use crate::question_draft::BotQuestionDraft;
 
@@ -59,6 +59,32 @@ fn plain<S: 'static>(button: Button<S>, p: &Pal, t: &Type) -> El {
     button.variant(Variant::Transparent).build(p, t).min_h(36.0).px(14.4)
 }
 
+/// The field for a written answer. Return sends it, as Submit does; Shift+Return starts a new line.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props and edits the view binds")]
+pub(crate) fn custom_answer<S: 'static>(
+    prefix: &'static str,
+    question: &BotAskQuestion,
+    edits: &BotChatPaneEdits,
+    edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
+    on_text: &crate::ActionCallback<S, BotPaneText>,
+    step: &crate::ActionCallback<S, QuestionStep>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let (on_text, step) = (on_text.clone(), step.clone());
+    text_input(&edits.question_custom, t.regular)
+        .key(format!("{prefix}-question-custom"))
+        .label(format!("Custom answer for {}", question.question))
+        .placeholder("Type your answer".to_owned(), p.text2)
+        .color(p.text)
+        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).question_custom))
+        .on_input_change(move |s: &mut S, _tx| {
+            let value = edits_access(s).question_custom.text.clone();
+            on_text(s, BotPaneText::QuestionCustom(value));
+        })
+        .on_submit(move |s: &mut S, _tx: &mut Tx| step(s, QuestionStep::Submit))
+}
+
 pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &Type) -> Option<El> {
     let QuestionCard { prefix, slot, questions, draft, custom, answering, choose, step } = card;
     let index = draft.index;
@@ -69,7 +95,7 @@ pub(crate) fn question_card<S: 'static>(card: QuestionCard<'_, S>, p: &Pal, t: &
     };
     let last = index + 1 >= questions.len();
     let written = custom.is_some();
-    let can_submit = draft.answer().is_some();
+    let can_submit = draft.ready();
     let names = tabs(prefix, questions, draft, answering, &step, p, t);
     let close = Button::<S>::new(format!("{prefix}-question-close"), "Close questionnaire")
         .icon(&lucide::X)
