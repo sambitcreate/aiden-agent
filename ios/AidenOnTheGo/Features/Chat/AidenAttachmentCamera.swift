@@ -43,7 +43,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
         case capturing(RunID)
         case switching(RunID)
         /// Another app or Split View has the camera.
-        case interrupted(RunID?)
+        case interrupted(RunID)
         case unusable(RunID, AidenAttachmentCameraStatus)
     }
 
@@ -94,9 +94,8 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
     var run: RunID? {
         switch state {
         case .off: nil
-        case .interrupted(let id): id
         case .askingPermission(let id), .settingUp(let id), .ready(let id), .capturing(let id), .switching(let id),
-             .unusable(let id, _): id
+             .interrupted(let id), .unusable(let id, _): id
         }
     }
 
@@ -170,7 +169,9 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
             if case .capturing(let run) = state { state = .ready(run) }
             return (failed ? [.showMessage("Photo capture failed. Try again.")] : []) + [.handOverPhoto]
 
+        // The session's notices can land after it was stopped.
         case (.interrupted, _):
+            guard let run else { return [] }
             state = .interrupted(run)
             return []
         case (.interruptionEnded, _), (.mediaServicesReset, _):

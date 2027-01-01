@@ -19571,10 +19571,13 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         await eventually("ready again") { controller.status == .ready }
     }
 
-    func testPinsThatAnInterruptionReachesACameraThatIsOff() async {
-        let controller = AidenAttachmentCameraController(hardware: camera)
+    func testAnInterruptionMeansNothingToACameraThatIsOff() async {
+        let controller = await readyController()
+        controller.stop()
+        await eventually("idle") { controller.status == .idle }
         post(AVCaptureSession.wasInterruptedNotification)
-        await eventually("the pause") { controller.status == .interrupted }
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
     }
 
     func testPinsThatAFailedSwitchTakesTheWorkingCameraAway() async {
