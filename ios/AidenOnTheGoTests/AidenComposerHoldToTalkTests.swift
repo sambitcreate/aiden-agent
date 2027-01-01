@@ -145,6 +145,53 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         XCTAssertFalse(session.isHoldingToTalk)
     }
 
+    func testATapClearsALeftoverHoldAndAHoldWithNoReleaseDoesntBlockTheNext() async {
+        let voice = HoldToTalkFakeVoice()
+        let session = AidenComposerSession(voice: voice)
+        await session.beginHoldToTalk()
+        voice.interrupt()
+        await session.toggleVoice()
+        XCTAssertTrue(session.isRecording)
+        XCTAssertFalse(session.isHoldingToTalk, "a tap's recording isn't held")
+        await session.toggleVoice()
+
+        await session.beginHoldToTalk()
+        XCTAssertTrue(session.isHoldingToTalk)
+        XCTAssertEqual(voice.starts, 3)
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isRecording)
+    }
+
+    func testLeavingWhileAHoldStartsEndsItsRecordingOnceTheMicIsReady() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.holdsStart = true
+        let session = AidenComposerSession(voice: voice)
+        let hold = Task { await session.beginHoldToTalk() }
+        while !voice.isBusy { await Task.yield() }
+
+        session.stopVoice()
+        voice.finishStarting()
+        await hold.value
+
+        XCTAssertFalse(session.isRecording)
+        XCTAssertFalse(session.isHoldingToTalk)
+    }
+
+    func testAStartThatFailsEndsTheHoldAndTheNextOneWorks() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.failsStart = true
+        let session = AidenComposerSession(voice: voice)
+        await session.beginHoldToTalk()
+        XCTAssertFalse(session.isHoldingToTalk)
+        await session.endHoldToTalk()
+        XCTAssertEqual(voice.starts, 1, "the release of a hold that never recorded starts nothing")
+
+        voice.failsStart = false
+        await session.beginHoldToTalk()
+        XCTAssertTrue(session.isHoldingToTalk)
+        XCTAssertTrue(session.isRecording)
+    }
+
     // MARK: Levels
 
     func testLevelsRunFromSilenceToFullScale() {
@@ -193,6 +240,8 @@ private final class HoldToTalkFakeVoice: AidenComposerVoiceCapture {
     var errorMessage: String?
     var audioLevels: [Float] = []
     var holdsStart = false
+    /// The microphone was refused or couldn't start.
+    var failsStart = false
     private(set) var starts = 0
     private(set) var discards = 0
     @ObservationIgnored private var draftAtStart = ""
@@ -216,7 +265,7 @@ private final class HoldToTalkFakeVoice: AidenComposerVoiceCapture {
         isStarting = true
         if holdsStart { await withCheckedContinuation { startGate = $0 } }
         isStarting = false
-        isListening = true
+        isListening = !failsStart
     }
 
     func cancelDiscardingRecording() {
