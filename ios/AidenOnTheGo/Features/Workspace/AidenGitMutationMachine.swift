@@ -62,8 +62,8 @@ struct AidenGitMutationMachine: Equatable, Sendable {
         case (.make(let request, let key), .idle):
             return send(AidenGitChange(key: key, request: request))
 
-        case (.make(let request, let key), .unsettled):
-            return send(AidenGitChange(key: key, request: request))
+        case (.make(let request, let key), .unsettled(let lost)):
+            return send(lost.request == request ? lost : AidenGitChange(key: key, request: request))
 
         case (.retry, .unsettled(let lost)):
             return send(lost)

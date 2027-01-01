@@ -142,6 +142,36 @@ final class AidenWorkspaceGitModelTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    private func commit(_ model: AidenWorkspaceGitModel, _ git: Git, _ message: String) async -> Bool {
+        await model.commit(client: git.client, workspaceId: git.workspace, message: message, stagedOnly: false, isCurrent: { true })
+    }
+
+    /// Pressing Commit again after a lost answer is the same commit, not a
+    /// second one.
+    func testCommittingAgainAfterALostAnswerIsTheSameCommit() async throws {
+        let git = try git()
+        let model = AidenWorkspaceGitModel()
+        await refresh(model, git)
+        git.responder.fail(instanceId: git.instanceId, path: "\(git.root)/commit", code: .networkConnectionLost)
+        let first = await commit(model, git, "Retry uploads")
+        XCTAssertFalse(first)
+        XCTAssertTrue(model.canRetryPendingMutation)
+
+        let keys = AidenTestLog()
+        git.responder.reply(instanceId: git.instanceId, method: "POST", path: "\(git.root)/commit") { _, _, key in
+            keys.add(key ?? "")
+            return (503, Data(#"{"error":{"code":"internal_error","message":"Busy.","requestId":"r","retryable":true}}"#.utf8))
+        }
+        _ = await commit(model, git, "Retry uploads")
+        await model.retryPendingMutation(client: git.client, workspaceId: git.workspace, isCurrent: { true })
+        _ = await commit(model, git, "Retry uploads")
+        _ = await commit(model, git, "Something else")
+
+        XCTAssertEqual(keys.all.count, 4)
+        XCTAssertEqual(Set(keys.all.prefix(3)).count, 1, "The same commit went out under a new key")
+        XCTAssertNotEqual(keys.all.last, keys.all.first)
+    }
+
     // MARK: Push
 
     func testAnEarlierAnswerCannotOpenThePushConfirmation() async throws {
@@ -158,4 +188,12 @@ final class AidenWorkspaceGitModelTests: XCTestCase {
         XCTAssertNil(model.pushCapability, "Push would be confirmed on an answer from before the failure")
     }
 
+}
+
+final class AidenTestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
 }

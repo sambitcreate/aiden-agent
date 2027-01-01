@@ -321,6 +321,8 @@ final class AidenWorkspaceMachineTests: XCTestCase {
         _ = refused.handle(.ended(key: first, .refused))
         XCTAssertEqual(refused.state, .idle)
 
+        var same = unsettled
+        XCTAssertEqual(same.handle(.make(commit, key: second)), [.send(sent)], "The same commit went out as a second one")
         var other = unsettled
         XCTAssertEqual(other.handle(.make(push, key: second)), [.send(AidenGitChange(key: second, request: push))])
         var retried = unsettled
