@@ -318,3 +318,72 @@ final class AidenChatMutationSubMachinesTests: XCTestCase {
         ))
     }
 }
+
+final class AidenApprovalCardMachineTests: XCTestCase {
+    private typealias Machine = AidenApprovalCardMachine
+
+    private let first = approval("ap-1")
+    private let second = approval("ap-2")
+    private let allow = AidenApprovalCardButton(label: "Allow once", decision: .allow, scope: nil, answered: "Allowed once")
+    private let deny = AidenApprovalCardButton(label: "Deny", decision: .deny, scope: nil, answered: "Denied")
+
+    private static func approval(_ id: String) -> AidenPendingApproval {
+        AidenPendingApproval(
+            id: id, summary: "Run the tests?", expiresAt: .distantFuture, kind: .action,
+            canRespond: true, hasRequiredWriteCapability: true, hostCanAllow: true, canAllow: true
+        )
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("empty", machine()),
+            ("waiting", machine(after: .shown(first))),
+            ("answered", machine(after: .shown(first), .taken, .answered(allow))),
+        ]
+    }
+
+    func testACardReplacesWhateverStoodThere() {
+        for (name, start) in states() {
+            var machine = start
+            machine.handle(.shown(second))
+            XCTAssertEqual(machine.approval, second, name)
+            XCTAssertNil(machine.answeredButton, name)
+        }
+    }
+
+    func testTakingACardLeavesAnAnsweredLineAlone() {
+        for (name, start) in states() {
+            var machine = start
+            machine.handle(.taken)
+            XCTAssertNil(machine.approval, name)
+            XCTAssertEqual(machine.answeredButton, name == "answered" ? allow : nil, name)
+        }
+    }
+
+    func testAnUnconfirmedAnswerOrAnotherRunTakesOnlyTheLine() {
+        for (name, start) in states() {
+            for event in [Machine.Event.answerUnconfirmed, .runChanged] {
+                var machine = start
+                machine.handle(event)
+                XCTAssertNil(machine.answeredButton, name)
+                XCTAssertEqual(machine.approval, start.approval, name)
+            }
+        }
+    }
+
+    func testTheLatestAnswerIsTheOneShown() {
+        XCTAssertEqual(machine(after: .answered(allow)).state, .answered(allow))
+        XCTAssertEqual(machine(after: .answered(allow), .answered(deny)).state, .answered(deny))
+    }
+
+    func testAnAnswerBehindTheNextCardShowsOnceThatCardIsTaken() {
+        XCTAssertEqual(machine(after: .shown(first), .shown(second), .answered(allow)).approval, second)
+        XCTAssertEqual(machine(after: .shown(second), .answered(allow), .taken).state, .answered(allow))
+    }
+}

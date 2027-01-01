@@ -222,6 +222,64 @@ struct AidenContinueInNewChatAttemptMachine: Equatable {
     }
 }
 
+// MARK: - Approval Card
+
+/// What stands where a run's approval goes: its card, or the line that says
+/// how the person just answered it. An answer on its way to the Mac is not part
+/// of this, because the run's next card can come up before that answer lands.
+struct AidenApprovalCardMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case empty
+        case waiting(AidenPendingApproval, behind: AidenApprovalCardButton?)
+        case answered(AidenApprovalCardButton)
+    }
+
+    enum Event: Equatable, Sendable {
+        case shown(AidenPendingApproval)
+        case taken
+        case answered(AidenApprovalCardButton)
+        case answerUnconfirmed
+        /// A run started or ended.
+        case runChanged
+    }
+
+    private(set) var state: State = .empty
+
+    var approval: AidenPendingApproval? {
+        if case .waiting(let approval, _) = state { return approval }
+        return nil
+    }
+
+    var answeredButton: AidenApprovalCardButton? {
+        switch state {
+        case .empty: nil
+        case .waiting(_, let button): button
+        case .answered(let button): button
+        }
+    }
+
+    mutating func handle(_ event: Event) {
+        switch (event, state) {
+        case (.shown(let approval), .empty), (.shown(let approval), .waiting), (.shown(let approval), .answered):
+            state = .waiting(approval, behind: nil)
+        case (.taken, .waiting(_, let button?)):
+            state = .answered(button)
+        case (.taken, .waiting(_, nil)):
+            state = .empty
+        case (.answered(let button), .empty), (.answered(let button), .answered):
+            state = .answered(button)
+        case (.answered(let button), .waiting(let approval, _)):
+            state = .waiting(approval, behind: button)
+        case (.answerUnconfirmed, .answered), (.runChanged, .answered):
+            state = .empty
+        case (.answerUnconfirmed, .waiting(let approval, _)), (.runChanged, .waiting(let approval, _)):
+            state = .waiting(approval, behind: nil)
+        case (.taken, .empty), (.taken, .answered), (.answerUnconfirmed, .empty), (.runChanged, .empty):
+            break
+        }
+    }
+}
+
 // MARK: - Approval & Question Snapshot Generation Fences
 
 /// Monotonic fence for `restorePendingApproval` reads, including fallback

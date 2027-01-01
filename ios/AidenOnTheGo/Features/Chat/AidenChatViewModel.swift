@@ -265,7 +265,7 @@ final class AidenChatViewModel {
             let isActive = streamState.map { !$0.isTerminal } ?? false
             guard wasActive != isActive else { return }
             // A run starting or ending retires the last approval's answered line.
-            approvalAnsweredButton = nil
+            handleApprovalCard(.runChanged)
             if !isActive { runInputMode = .queue }
             if reportsChanges { onChatActivityChanged(chat.id, isActive ? .active : .idle) }
         }
@@ -326,13 +326,22 @@ final class AidenChatViewModel {
         messageRenderIDs[id] ?? id
     }
     private(set) var isRenaming = false
+    @ObservationIgnored private var approvalCard = AidenApprovalCardMachine()
+    private var shownApproval: AidenPendingApproval?
     var pendingApproval: AidenPendingApproval? {
-        // A card back on screen (a refusal, or the next request) replaces the answered line.
-        didSet { if pendingApproval != nil { approvalAnsweredButton = nil } }
+        get { shownApproval }
+        set { handleApprovalCard(newValue.map { .shown($0) } ?? .taken) }
     }
     /// Revision 61: the tapped button, whose `answered` line shows at once in
     /// the card's place until the Mac confirms or the answer fails.
     private(set) var approvalAnsweredButton: AidenApprovalCardButton?
+
+    private func handleApprovalCard(_ event: AidenApprovalCardMachine.Event) {
+        approvalCard.handle(event)
+        if shownApproval != approvalCard.approval { shownApproval = approvalCard.approval }
+        if approvalAnsweredButton != approvalCard.answeredButton { approvalAnsweredButton = approvalCard.answeredButton }
+    }
+
     var pendingQuestion: AidenPendingQuestion?
     var isRespondingToQuestion = false
     var isRespondingToApproval = false
@@ -3304,14 +3313,14 @@ final class AidenChatViewModel {
               let card = approval.card, card.buttons.contains(button),
               button.decision == .deny || button.offeredScope == .once || approval.scopes.contains(button.offeredScope) else { return }
         await respondToApproval(button.decision, approvalID: approvalID, scope: button.offeredScope) {
-            self.approvalAnsweredButton = button
+            self.handleApprovalCard(.answered(button))
         }
     }
 
     /// An answer the Mac didn't confirm takes its answered line back; a card
     /// the refresh restores would replace it anyway.
     func retractApprovalAnsweredLine() {
-        approvalAnsweredButton = nil
+        handleApprovalCard(.answerUnconfirmed)
     }
 
     func respondToApproval(
