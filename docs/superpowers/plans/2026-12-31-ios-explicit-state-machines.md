@@ -111,7 +111,7 @@ In parallel with 2A, a second single owner, strictly one step after another. Ste
 
 With the UI slice named in each item, by the SAME builder, as that slice's first commits. Move each machine out of the view into a small testable model file. Slices run in parallel except where an item names one shared owner.
 
-- [ ] `remote-pairing-attempt`, `remote-qr-scanner-session` in AidenPairingView.swift
+- [x] `remote-pairing-attempt`, `remote-qr-scanner-session` in AidenPairingView.swift
 - [ ] `models-new-chat-link`, `models-scene-foreground-refresh` in ContentView.swift
 - [ ] `shell-run-on-choice` in AidenRunOnSheet.swift
 - [ ] `chat-screen-lifetime`, `chat-detail-presentations` in AidenChatDetailView.swift

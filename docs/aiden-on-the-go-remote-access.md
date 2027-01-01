@@ -7,7 +7,7 @@ Aiden Agent can expose a small authenticated API to Aiden On The Go on phones an
 1. Open **Settings → Connections → Control this device** in Aiden Agent.
 2. In **Phone setup**, choose **Local Network**, then **Connect a device**.
 3. Review what Aiden will enable and choose **Enable and show code**.
-4. On iPhone or iPad, choose **Add Computer** in Aiden On The Go and center the QR in the viewfinder. If you're pairing by hand, enter the computer's address and setup code. The app shows input errors below the field that needs attention. On Android, open pairing and scan the QR, or type the computer's address and setup code; both work on the same Wi-Fi, with a desktop or an `aiden serve` host.
+4. On iPhone or iPad, choose **Add Computer** in Aiden On The Go and point the camera at the QR; it is read anywhere in the picture. To pair by hand, choose **Enter address and code**, which opens by itself when the app can't use the camera. The app shows input errors below the field that needs attention. On Android, open pairing and scan the QR, or type the computer's address and setup code; both work on the same Wi-Fi, with a desktop or an `aiden serve` host.
 
 After choosing the method, setup takes two desktop actions. Scanning and any phone permissions are additional steps. Once a device has paired, **Phone setup** is replaced by **Add device** in **Mobile devices**. Under **Workspace access**, approve any additional folders the phone may browse; existing workspace access is unchanged. Approving the whole home folder requires a separate confirmation.
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **2027-01-01 — A calmer way to pair.** Pairing is full screen on every device. The camera fills the screen with one frame, one line and **Enter address and code**; a QR code is read anywhere in the picture.
+  - The frame closes onto the code, a check draws and the words say which computer it is connecting to, then whether it connected. A failure says why and offers **Try again**; **Cancel** takes an attempt back.
+  - With no camera, or no permission, the page to type on opens by itself and says why. Expired codes and codes from other apps are named instead of tried.
+  - A refused certificate says so. It used to close the attempt with no words and a dead camera. The checks are unchanged.
+  - The camera starts again after the system resets it, and says when another app has it.
+
 - **2026-12-20 — Models open without a freeze.** The composer's model chip and the Agent Slider's **Other models** open a searchable list by provider instead of a menu. A model with thinking levels opens a page of them. The menu built every model and every level before it appeared, so a long catalog stalled the app; the list builds only the rows on screen. Provider artwork is decoded once instead of on every draw. No Remote wire or revision change.
 
 - **2026-12-20 — Mobile push contract & Live Activity push decoding (Remote revision 76).** Added the phone-only `push:alerts` capability, `AidenPushSeal` AES-256-GCM sealed preview decryption (verified against `protocol/aiden-remote/v1/fixtures/push-seal.json`), `AidenRemoteClient` push registration/test/Live-Activity token methods (`PUT`/`DELETE /device/push`, `POST /device/push/test`, `PUT`/`DELETE /device/push/live-activities/{runId}`), and compact non-identifying APNs push `ContentState` decoding in `AgentRunActivityAttributes` with `attributesTitle` fallback. Kept the per-Bot Schedules switch visible even when Scheduled tasks is globally off. Contract-test revision assertions now expect 76.

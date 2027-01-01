@@ -17,7 +17,7 @@ Remaining narrow deltas from mostly-shipped plans that were retired so `docs/pla
   - Ensure sheets on the inner display use system placement.
   - Close open UIKit `swipeActions` on list rows when their row leaves the screen across navigation.
   - Resolve remaining `testEveryMainScreenPassesTheAudit` failures on iPad mini portrait (two Form near-pass ceilings: `'Connection'` in machine editor and `'3 of 4 online'` in Settings; flaky Dynamic Type audit sampling under host load).
-  - Verify shell-first onboarding (`Add Computer` empty states and inline pairing sheet) at regular width on an open iPhone Duo.
+  - Verify shell-first onboarding (`Add Computer` empty states and full-screen pairing) at regular width on an open iPhone Duo.
 
 ## 3. Inline HTML & SVG Previews — Mermaid
 
