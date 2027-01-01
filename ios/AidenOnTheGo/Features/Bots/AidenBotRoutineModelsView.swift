@@ -304,11 +304,12 @@ struct AidenRoutineModelPicker: View {
             ForEach(model.catalog?.providers ?? []) { provider in
                 let models = provider.models.filter { matches($0, in: provider) }
                 if !models.isEmpty {
-                    Section(provider.available ? provider.label : "\(provider.label) · Not set up") {
+                    Section {
                         ForEach(models) { option in
-                            rows(option, of: provider)
-                                .aidenBotListCardRow()
+                            rows(option, of: provider, isLast: option.id == models.last?.id)
                         }
+                    } header: {
+                        AidenBotListCaption(provider.available ? provider.label : "\(provider.label) · Not set up")
                     }
                 }
             }
@@ -327,7 +328,7 @@ struct AidenRoutineModelPicker: View {
     }
 
     @ViewBuilder
-    private func rows(_ option: AidenRoutineModelOption, of provider: AidenRoutineModelProvider) -> some View {
+    private func rows(_ option: AidenRoutineModelOption, of provider: AidenRoutineModelProvider, isLast: Bool) -> some View {
         let isAvailable = provider.available && option.available
         let id = "\(provider.id)/\(option.id)"
         let level = chosen?.providerId == provider.id && chosen?.modelId == option.id ? chosen?.thinkingLevel : nil
@@ -338,6 +339,7 @@ struct AidenRoutineModelPicker: View {
         }
         .disabled(!isAvailable || option.thinkingLevels.isEmpty)
         .accessibilityValue(opened == id ? "Expanded" : "Collapsed")
+        .aidenBotListCardRow(isLast: isLast && opened != id)
         if opened == id {
             ForEach(option.thinkingLevels) { thinking in
                 Button {
@@ -349,6 +351,7 @@ struct AidenRoutineModelPicker: View {
                         .padding(.leading, AidenSpacing.l)
                 }
                 .disabled(!model.canEdit)
+                .aidenBotListCardRow(isLast: isLast && thinking == option.thinkingLevels.last)
             }
         }
     }

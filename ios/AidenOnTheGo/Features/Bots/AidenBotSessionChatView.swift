@@ -441,6 +441,7 @@ struct AidenBotSessionChatView: View {
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button("Done") { presentedFilesGrant = nil }
+                                    .aidenBotBarButton()
                             }
                         }
                 }

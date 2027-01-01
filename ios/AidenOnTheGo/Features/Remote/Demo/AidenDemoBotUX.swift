@@ -15,6 +15,11 @@ enum AidenDemoBotUX {
         ProcessInfo.processInfo.arguments.contains("-AidenDemoBotUXHandoff")
     }
 
+    /// `-AidenDemoNoBots`: the `one` Mac has no Bots yet, for the first-Bot page.
+    static var hasNoBots: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AidenDemoNoBots")
+    }
+
     static func handoff() -> [String: Any] {
         [
             "waitId": "9e2f3a4b-5c6d-4e7f-8a9b-b2c3d4e5f6a7", "kind": "action",

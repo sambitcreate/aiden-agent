@@ -1304,7 +1304,7 @@ private enum AidenDemoContent {
     }
 
     static func botListJSON() -> Data {
-        var list: [String: Any] = ["bots": [botSummaryObject()], "maxBots": 256]
+        var list: [String: Any] = ["bots": AidenDemoBotUX.hasNoBots ? [] : [botSummaryObject()], "maxBots": 256]
         if AidenDemoBotUX.isRequested { list["messaging"] = ["enabled": true] }
         return data(list)
     }

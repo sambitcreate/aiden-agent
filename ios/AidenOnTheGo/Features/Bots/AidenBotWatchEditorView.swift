@@ -358,7 +358,7 @@ struct AidenTimeZoneListView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .aidenBotListCardRow()
+            .aidenBotListCardRow(isLast: name == names.last)
         }
         .scrollContentBackground(.hidden)
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())

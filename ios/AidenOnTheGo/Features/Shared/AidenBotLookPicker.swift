@@ -33,7 +33,7 @@ struct AidenBotLookPicker: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             row.frame(maxWidth: .infinity)
-            ScrollView(.horizontal, showsIndicators: false) { row }
+            ScrollView(.horizontal, showsIndicators: false) { row }.scrollClipDisabled()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Look")

@@ -1,31 +1,5 @@
 import SwiftUI
 
-/// The soft wash a new Bot's colour lays over the page it's made on.
-enum AidenBotTint {
-    /// How much of the Bot's colour the wash takes at the top, light and dark.
-    static let lightStrength = 0.24
-    static let darkStrength = 0.18
-    /// The least contrast the page's text keeps on the wash (WCAG AA body text).
-    static let minimumTextContrast = 4.5
-
-    /// The wash's colour: the page canvas with some of the Bot's colour mixed
-    /// in. A colour strong enough to pull the text under 4.5:1 is mixed in
-    /// more lightly, so the name and line on it always read.
-    static func washHex(_ color: AidenBotAvatarColor, palette: AidenPalette, isDark: Bool) -> String {
-        let tint = String(format: "#%06X", color.rgb)
-        var strength = isDark ? darkStrength : lightStrength
-        while strength > 0 {
-            let mixed = Color.mixHex(palette.canvasHex, tint, fraction: strength)
-            if Color.contrastRatio(palette.foregroundHex, mixed) >= minimumTextContrast
-                && Color.contrastRatio(palette.secondaryHex, mixed) >= 3 {
-                return mixed
-            }
-            strength -= 0.02
-        }
-        return palette.canvasHex
-    }
-}
-
 /// The top of a Bot's profile: its face, its name, what it's for, and a quiet
 /// line when there is something to say about it ("Working", "Active 2 hr. ago").
 struct AidenBotProfileHeader: View {

@@ -2473,7 +2473,7 @@
     },
     {
       "test": "AidenBotWorkUITests",
-      "reason": "Extended walk through a Bot's routines, watches, open work and files, deferred from jobs.ios to stay within the 50-minute simulator budget."
+      "reason": "Extended walk through a Bot's routines, watches, open work, files and first start, deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
       "test": "AidenComputerDetailUITests",

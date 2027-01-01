@@ -688,13 +688,17 @@ struct AidenBotModelListView: View {
                let provider = catalog.providers.first(where: { $0.id == recommended.providerId }),
                let model = provider.models.first(where: { $0.id == recommended.modelId }),
                !imagesOnly || model.supportsImages {
-                Section("Recommended") { row(provider, model) }
+                Section {
+                    row(provider, model, isLast: true)
+                } header: {
+                    AidenBotListCaption("Recommended")
+                }
             }
             ForEach(aidenBotModelListSections(catalog: catalog, imagesOnly: imagesOnly, query: query)) { section in
                 Section {
-                    ForEach(section.models) { model in row(section.provider, model) }
+                    ForEach(section.models) { model in row(section.provider, model, isLast: model.id == section.models.last?.id) }
                 } header: {
-                    Text(section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
+                    AidenBotListCaption(section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
                 }
             }
         }
@@ -705,7 +709,7 @@ struct AidenBotModelListView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func row(_ provider: AidenBotProviderOption, _ model: AidenBotModelOption) -> some View {
+    private func row(_ provider: AidenBotProviderOption, _ model: AidenBotModelOption, isLast: Bool) -> some View {
         let usable = provider.available && model.available
         let isSelected = provider.id == providerID && model.id == modelID
         return Button {
@@ -729,7 +733,7 @@ struct AidenBotModelListView: View {
             }
         }
         .disabled(!usable)
-        .aidenBotListCardRow()
+        .aidenBotListCardRow(isLast: isLast)
     }
 }
 

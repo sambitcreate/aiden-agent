@@ -2,7 +2,7 @@ import XCTest
 
 /// What a Bot does by itself, on the `full` demo machine with
 /// `-AidenDemoBotWork`: its routines, watches, open work and files, each
-/// opened, changed and read back.
+/// opened, changed and read back. And the first Bot on a machine without one.
 final class AidenBotWorkUITests: XCTestCase {
     /// How the pages look in pictures: `light`, `dark`, `large` (the largest
     /// text) or a theme's name.
@@ -206,17 +206,83 @@ final class AidenBotWorkUITests: XCTestCase {
         app.terminate()
     }
 
+    func testTheFirstBotStartsFromATemplateOrFromItsLook() {
+        let app = launch(.one, arguments: ["-AidenDemoBotUX", "-AidenDemoNoBots"])
+        XCTAssertTrue(app.staticTexts["Make your first Bot"].firstMatch.waitForExistence(timeout: 15), "No first-Bot page")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("bots-first")
+
+        let template = app.buttons["bot-template-meal-planner"].firstMatch
+        XCTAssertTrue(revealed(template, in: app), "No template to start from")
+        template.tap()
+        let use = app.buttons["Use Template"].firstMatch
+        XCTAssertTrue(use.waitForExistence(timeout: 5), "The template doesn't say how to use it")
+        XCTAssertTrue(use.isHittable && use.isEnabled)
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("template")
+        app.buttons["Close"].firstMatch.tap()
+
+        let start = app.buttons.matching(NSPredicate(format: "label == %@", "New Bot")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let next = app.buttons["Continue"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 10), "New Bot didn't open")
+        let drop = app.buttons["Drop, Mint"].firstMatch
+        XCTAssertTrue(revealed(drop, above: next, in: app), "The looks can't be reached")
+        drop.tap()
+        XCTAssertTrue(drop.isSelected, "The tapped look isn't the chosen one")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("newbot-look")
+        next.tap()
+        let name = app.textFields["Name your Bot"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.typeText("Meal Planner")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("newbot-name")
+        next.tap()
+        let create = app.buttons["Create Bot"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5), "One machine asks which machine")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("newbot-can-use")
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Meal Planner", "Going back lost the name")
+        app.terminate()
+    }
+
+    func testTemplatesListOpensEachOne() {
+        let app = launch(.one, arguments: ["-AidenDemoBotUX"])
+        let templates = app.buttons["bots-templates"].firstMatch
+        XCTAssertTrue(templates.waitForExistence(timeout: 15) && revealed(templates, in: app), "No way to the templates")
+        templates.tap()
+        let template = app.buttons["bot-template-meal-planner"].firstMatch
+        XCTAssertTrue(template.waitForExistence(timeout: 5), "No templates listed")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("templates")
+        XCTAssertTrue(revealed(template, in: app))
+        template.tap()
+        XCTAssertTrue(app.buttons["Use Template"].firstMatch.waitForExistence(timeout: 5), "The template didn't open")
+        goBack(in: app)
+        XCTAssertTrue(template.waitForExistence(timeout: 5), "Back didn't return to the list")
+        app.terminate()
+    }
+
     // MARK: Helpers
 
-    private func openScoutsChat() -> XCUIApplication {
+    private func launch(_ scenario: AidenStateMatrix.Scenario, arguments: [String]) -> XCUIApplication {
         let app = AidenStateMatrix.launch(
-            scenario: .full,
+            scenario: scenario,
             appearance: Self.look == "dark" ? .dark : .light,
             contentSize: Self.look == "large" ? .accessibilityExtraExtraExtraLarge : .large,
             theme: ["light", "dark", "large"].contains(Self.look) ? nil : Self.look,
-            extraArguments: ["-AidenDemoBotWork", "-AidenDemoBotPause"]
+            extraArguments: arguments
         )
         AidenStateMatrix.openArea("Bots", in: app)
+        return app
+    }
+
+    private func openScoutsChat() -> XCUIApplication {
+        let app = launch(.full, arguments: ["-AidenDemoBotWork", "-AidenDemoBotPause"])
         let bot = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Scout")).firstMatch
         XCTAssertTrue(bot.waitForExistence(timeout: 15), "No Bot on the Bots tab")
         bot.tap()
@@ -236,9 +302,11 @@ final class AidenBotWorkUITests: XCTestCase {
         return app
     }
 
-    private func revealed(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+    /// Scrolls until `element` can be tapped. `bar` is a button pinned over the page,
+    /// which an element behind it still counts as hittable through.
+    private func revealed(_ element: XCUIElement, above bar: XCUIElement? = nil, in app: XCUIApplication) -> Bool {
         for _ in 0..<14 {
-            if element.exists, element.isHittable { return true }
+            if element.exists, element.isHittable, bar.map({ element.frame.midY < $0.frame.minY - 44 }) ?? true { return true }
             // From above the keyboard, which takes a swipe that starts on it.
             let window = AidenStateMatrix.window(of: app)
             window.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.55))

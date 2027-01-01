@@ -87,8 +87,10 @@ struct AidenBotConversationFilesView: View {
                     note("Offline — reconnect to view files.")
                 }
                 ForEach(groups) { group in
-                    Section(group.folder) {
-                        ForEach(group.files) { row($0) }
+                    Section {
+                        ForEach(group.files) { row($0, isLast: $0.id == group.files.last?.id) }
+                    } header: {
+                        AidenBotListCaption(group.folder)
                     }
                 }
                 if index.truncated {
@@ -131,7 +133,7 @@ struct AidenBotConversationFilesView: View {
         }
     }
 
-    private func row(_ entry: AidenWorkspaceFileEntry) -> some View {
+    private func row(_ entry: AidenWorkspaceFileEntry, isLast: Bool) -> some View {
         let isOpening = model.openingFileID == entry.id
         return Button {
             Task { await open(entry) }
@@ -156,7 +158,7 @@ struct AidenBotConversationFilesView: View {
         .disabled(entry.kind != .file || !isConnected)
         .accessibilityValue(isOpening ? "Opening" : "")
         .accessibilityHint("Opens the file")
-        .aidenBotListCardRow()
+        .aidenBotListCardRow(isLast: isLast)
     }
 
     private func open(_ entry: AidenWorkspaceFileEntry) async {

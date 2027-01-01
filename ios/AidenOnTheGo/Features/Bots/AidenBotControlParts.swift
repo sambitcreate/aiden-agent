@@ -117,6 +117,8 @@ struct AidenBotFieldRow: View {
 
     var body: some View {
         TextField(prompt, text: $text, axis: grows ? .vertical : .horizontal)
+            // The prompt stops naming the field once there are words in it.
+            .accessibilityLabel(prompt)
             .aidenType(.rowTitle)
             .foregroundStyle(palette.foreground)
             .lineLimit(grows ? lines.lowerBound...max(lines.upperBound, 4) : 1...1)
@@ -142,7 +144,10 @@ struct AidenBotRowsSkeleton: View {
 }
 
 private struct AidenBotListCardRow: ViewModifier {
+    let isLast: Bool
+
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
 
     func body(content: Content) -> some View {
         content
@@ -151,12 +156,40 @@ private struct AidenBotListCardRow: ViewModifier {
                 top: AidenSpacing.xs, leading: AidenSettingsTokens.rowHPadding,
                 bottom: AidenSpacing.xs, trailing: AidenSettingsTokens.rowHPadding
             ))
-            .listRowBackground(AidenSettingsTokens.cardFill(palette))
-            .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
+            .listRowBackground(
+                AidenSettingsTokens.cardFill(palette).overlay(alignment: .bottom) {
+                    if !isLast {
+                        AidenSettingsTokens.separator(palette)
+                            .frame(height: 1 / displayScale)
+                            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    }
+                }
+            )
+            .listRowSeparator(.hidden)
+    }
+}
+
+/// The caption over a long list's section, placed as a grouped card's.
+struct AidenBotListCaption: View {
+    let title: String
+
+    @Environment(\.aidenPalette) private var palette
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(verbatim: title)
+            .aidenType(.sectionCaption)
+            .foregroundStyle(palette.secondary)
+            .textCase(nil)
+            .listRowInsets(EdgeInsets(
+                top: AidenSpacing.s, leading: AidenSettingsTokens.captionHPadding,
+                bottom: AidenSpacing.s, trailing: AidenSettingsTokens.captionHPadding
+            ))
     }
 }
 
 extension View {
-    /// A long list's row, drawn as a grouped card's.
-    func aidenBotListCardRow() -> some View { modifier(AidenBotListCardRow()) }
+    /// A long list's row, drawn as a grouped card's: a hairline under each but the section's last.
+    func aidenBotListCardRow(isLast: Bool) -> some View { modifier(AidenBotListCardRow(isLast: isLast)) }
 }
