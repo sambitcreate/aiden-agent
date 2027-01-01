@@ -2149,3 +2149,125 @@ test(
     );
   },
 );
+
+test("urlWatchAuthority caches parsed grants by raw string and invalidates fail-closed on any backing change", async () => {
+  const { createBotUrlWatchAuthority } = await import("./url-watch-authority.js");
+  let doc: string | null = null;
+  let reads = 0;
+  let failRead = false;
+  const authority = createBotUrlWatchAuthority({
+    persistence: {
+      read: async () => {
+        reads += 1;
+        if (failRead) throw new Error("keychain tampered");
+        return doc;
+      },
+      write: async (_prev, next) => {
+        doc = next;
+      },
+    },
+  });
+
+  // Initial null state fails closed and reads once per check.
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/status"), false);
+  assert.equal(reads, 1);
+
+  // Approve two bots' grants and verify allOwnerSources() + ownerSourcesForBot().
+  await authority.approveOwnerSource("bot-1", "r-1", "https://a.example/status");
+  await authority.approveOwnerSource("bot-2", "r-2", "https://b.example/status");
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/status"), true);
+  assert.equal(await authority.isOwnerApproved("bot-2", "r-2", "https://b.example/status"), true);
+  const all = await authority.allOwnerSources!();
+  assert.equal(all.get("bot-1")?.get("r-1"), "https://a.example/status");
+  assert.equal(all.get("bot-2")?.get("r-2"), "https://b.example/status");
+
+  // External valid mutation underneath immediately invalidates cached snapshot.
+  doc = JSON.stringify({
+    version: 1,
+    ownerSources: [{ botId: "bot-1", routineId: "r-1", url: "https://a.example/v2" }],
+  });
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/status"), false);
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/v2"), true);
+  assert.equal(await authority.isOwnerApproved("bot-2", "r-2", "https://b.example/status"), false);
+
+  // Backing corruption / invalid grant fails closed immediately (no stale cache retained).
+  const validSnapshot = doc;
+  doc = '{"version":1,"ownerSources":[{"botId":"bot-1","routineId":"r-1","url":"not-a-url"}]}';
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/v2"), false);
+  assert.equal((await authority.allOwnerSources!()).size, 0);
+
+  // Restore valid doc -> grants come back.
+  doc = validSnapshot;
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/v2"), true);
+
+  // Backing read error fails closed immediately and drops cache.
+  failRead = true;
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/v2"), false);
+  assert.equal((await authority.ownerSourcesForBot("bot-1")).size, 0);
+  failRead = false;
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/v2"), true);
+
+  // Revoke and forgetBot keep cache consistent with persistence.
+  await authority.approveOwnerSource("bot-2", "r-2", "https://b.example/status");
+  await authority.revoke("bot-1", "r-1");
+  assert.equal(await authority.isOwnerApproved("bot-1", "r-1", "https://a.example/v2"), false);
+  assert.equal(await authority.isOwnerApproved("bot-2", "r-2", "https://b.example/status"), true);
+  await authority.forgetBot("bot-2");
+  assert.equal(await authority.isOwnerApproved("bot-2", "r-2", "https://b.example/status"), false);
+});
+
+test("store.all() reads urlWatchAuthority at most once across many Bots and skips it when no URL watches exist", async () => {
+  const { createBotUrlWatchAuthority } = await import("./url-watch-authority.js");
+  const root = tempDir("aiden-watch-all-once-");
+  let doc: string | null = null;
+  let reads = 0;
+  const authority = createBotUrlWatchAuthority({
+    persistence: {
+      read: async () => {
+        reads += 1;
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return doc;
+      },
+      write: async (_prev, next) => {
+        doc = next;
+      },
+    },
+  });
+  const store = createBotEventRoutineStore({
+    profileDir: () => root,
+    urlWatchAuthority: authority,
+  });
+
+  // Only webhook routines -> store.all() does zero authority reads.
+  for (let i = 0; i < 5; i += 1) {
+    await store.create(`bot-hook-${i}`, {
+      name: `Hook ${i}`,
+      prompt: "Run.",
+      trigger: { kind: "webhook" },
+    });
+  }
+  reads = 0;
+  assert.equal((await store.all()).length, 5);
+  assert.equal(reads, 0, "no authority read when no Bot has a URL watch");
+
+  // Add 30 Bots with URL watches -> store.all() reads authority exactly once.
+  for (let i = 0; i < 30; i += 1) {
+    await store.create(`bot-url-${i}`, {
+      name: `Watch ${i}`,
+      prompt: "Check.",
+      trigger: urlWatch(`https://status.example.com/b/${i}`),
+    });
+  }
+  reads = 0;
+  const rows = await store.all();
+  assert.equal(rows.length, 35);
+  assert.equal(reads, 1, "store.all() must read urlWatchAuthority once across all 30 Bots");
+  const urlRows = rows.filter(
+    (routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url",
+  );
+  assert.equal(urlRows.length, 30);
+  assert.ok(
+    urlRows.every((routine) => routine.trigger.kind === "watch" && !routine.trigger.agentProposed),
+    "all owner-approved URL watches remain trusted",
+  );
+});
