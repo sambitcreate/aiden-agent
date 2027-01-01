@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 /// What a Bot profile shows at a glance, worked out from what the Mac sent:
@@ -42,15 +43,27 @@ enum AidenBotProfileGlance {
         let word = statusWord(sessionState: sessionState, paused: paused)
         // A Bot at work is active now; a time would only repeat that.
         guard let lastActive, word != workingWord else { return word }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.unitsStyle = .abbreviated
-        formatter.dateTimeStyle = .numeric
-        formatter.formattingContext = .middleOfSentence
-        let ago = formatter.localizedString(for: min(lastActive, now), relativeTo: now)
+        let ago = relativeFormatters.withLock { cache -> String in
+            let key = locale.identifier
+            let formatter: RelativeDateTimeFormatter
+            if let existing = cache[key] {
+                formatter = existing
+            } else {
+                let created = RelativeDateTimeFormatter()
+                created.locale = locale
+                created.unitsStyle = .abbreviated
+                created.dateTimeStyle = .numeric
+                created.formattingContext = .middleOfSentence
+                cache[key] = created
+                formatter = created
+            }
+            return formatter.localizedString(for: min(lastActive, now), relativeTo: now)
+        }
         guard let word else { return String(localized: "Active \(ago)") }
         return String(localized: "\(word) · active \(ago)")
     }
+
+    private static let relativeFormatters = OSAllocatedUnfairLock<[String: RelativeDateTimeFormatter]>(initialState: [:])
 
     private static let workingWord = String(localized: "Working")
 

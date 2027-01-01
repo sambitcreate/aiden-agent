@@ -305,14 +305,17 @@ final class AidenBotWorkUITests: XCTestCase {
     /// Scrolls until `element` can be tapped. `bar` is a button pinned over the page,
     /// which an element behind it still counts as hittable through.
     private func revealed(_ element: XCUIElement, above bar: XCUIElement? = nil, in app: XCUIApplication) -> Bool {
+        let isClear: () -> Bool = {
+            element.exists && element.isHittable && (bar.map { element.frame.midY < $0.frame.minY - 44 } ?? true)
+        }
         for _ in 0..<14 {
-            if element.exists, element.isHittable, bar.map({ element.frame.midY < $0.frame.minY - 44 }) ?? true { return true }
+            if isClear() { return true }
             // From above the keyboard, which takes a swipe that starts on it.
             let window = AidenStateMatrix.window(of: app)
             window.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.55))
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.2)))
         }
-        return element.exists && element.isHittable
+        return isClear()
     }
 
     private func wait(for predicate: String, on element: XCUIElement, timeout: TimeInterval) -> Bool {

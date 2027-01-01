@@ -327,6 +327,14 @@ final class AidenBotMessagingMachineTests: XCTestCase {
         XCTAssertEqual(machine.after(.failed(4, held: off, message: "No")).state, .known(off, error: nil))
         XCTAssertEqual(machine.after(.lapsed(4)).state, .known(off, error: nil))
     }
+
+    func testACleanReadClearsAPriorToggleError() {
+        let failed = known.after(.switched(false), .failed(4, held: nil, message: "No"))
+        XCTAssertEqual(failed.error, "No")
+        let refreshed = failed.after(.read(on, 4))
+        XCTAssertEqual(refreshed.state, .known(on, error: nil))
+        XCTAssertNil(refreshed.error)
+    }
 }
 
 final class AidenBotMessagingSwitchMachineTests: XCTestCase {
@@ -553,10 +561,14 @@ final class AidenBotsHomeListMachineTests: XCTestCase {
 
 final class AidenBotTemplateStartMachineTests: XCTestCase {
     private typealias Machine = AidenBotTemplateStartMachine
+    private let studio = AidenBotsHomeScope(instanceID: "studio", deviceID: "phone")
+    private let laptop = AidenBotsHomeScope(instanceID: "laptop", deviceID: "phone")
     private let first = UUID()
     private let second = UUID()
 
-    private var starting: Machine { Machine().after(.used(presetID: "meals", version: 1, key: first)) }
+    private var starting: Machine {
+        Machine().after(.used(scope: studio, presetID: "meals", version: 1, key: first))
+    }
 
     func testAnOldKeyChangesNothingInAnyState() {
         expectIgnored([.made(second), .failed(second, "No", mayHaveArrived: true), .lapsed(second)], in: [
@@ -565,30 +577,48 @@ final class AidenBotTemplateStartMachineTests: XCTestCase {
     }
 
     func testOneTemplateAtATime() {
-        expectRefused(.used(presetID: "trips", version: 1, key: second), "used", in: ["starting": starting])
+        expectRefused(.used(scope: studio, presetID: "trips", version: 1, key: second), "used", in: ["starting": starting])
         expectRefused(.couldNotOpen("No"), "couldNotOpen", in: ["starting": starting])
     }
 
-    func testOnlyTheSameTemplateInTheSameVersionUsesALostAttemptsKeyAgain() {
-        func next(_ preset: String, _ version: Int?) -> [Machine.Effect] {
+    func testOnlyTheSameTemplateInTheSameVersionOnTheSameComputerUsesALostAttemptsKeyAgain() {
+        func next(_ scope: AidenBotsHomeScope, _ preset: String, _ version: Int?) -> [Machine.Effect] {
             var machine = starting.after(.failed(first, "No", mayHaveArrived: true))
-            return machine.handle(.used(presetID: preset, version: version, key: second))
+            return machine.handle(.used(scope: scope, presetID: preset, version: version, key: second))
         }
-        XCTAssertEqual(next("meals", 1), [.make(.init(presetID: "meals", version: 1, key: first))])
-        XCTAssertEqual(next("meals", 2), [.make(.init(presetID: "meals", version: 2, key: second))])
-        XCTAssertEqual(next("trips", 1), [.make(.init(presetID: "trips", version: 1, key: second))])
+        XCTAssertEqual(next(studio, "meals", 1), [.make(.init(scope: studio, presetID: "meals", version: 1, key: first))])
+        XCTAssertEqual(next(laptop, "meals", 1), [.make(.init(scope: laptop, presetID: "meals", version: 1, key: second))])
+        XCTAssertEqual(next(studio, "meals", 2), [.make(.init(scope: studio, presetID: "meals", version: 2, key: second))])
+        XCTAssertEqual(next(studio, "trips", 1), [.make(.init(scope: studio, presetID: "trips", version: 1, key: second))])
+        var lapsed = starting.after(.lapsed(first))
+        XCTAssertEqual(
+            lapsed.handle(.used(scope: laptop, presetID: "meals", version: 1, key: second)),
+            [.make(.init(scope: laptop, presetID: "meals", version: 1, key: second))],
+            "A lapsed key from one computer must never be reused on another"
+        )
         var refused = starting.after(.failed(first, "No", mayHaveArrived: false))
         XCTAssertEqual(
-            refused.handle(.used(presetID: "meals", version: 1, key: second)),
-            [.make(.init(presetID: "meals", version: 1, key: second))]
+            refused.handle(.used(scope: studio, presetID: "meals", version: 1, key: second)),
+            [.make(.init(scope: studio, presetID: "meals", version: 1, key: second))]
+        )
+    }
+
+    func testScopeChangeClearsInFlightAndKeptRetries() {
+        var changed = starting.after(.scopeChanged)
+        XCTAssertFalse(changed.isStarting)
+        XCTAssertEqual(changed.state, .idle(retry: nil))
+        XCTAssertEqual(changed.after(.failed(first, "Stale", mayHaveArrived: true)).state, .idle(retry: nil))
+        XCTAssertEqual(
+            changed.handle(.used(scope: studio, presetID: "meals", version: 1, key: second)),
+            [.make(.init(scope: studio, presetID: "meals", version: 1, key: second))]
         )
     }
 
     func testWhatWentWrongIsSaidUntilTheNextTryOrList() {
         let failed = starting.after(.failed(first, "No", mayHaveArrived: true))
         XCTAssertEqual(failed.message, "No")
-        XCTAssertNil(failed.after(.used(presetID: "meals", version: 1, key: second)).message)
-        XCTAssertEqual(failed.after(.listRead).state, .idle(retry: .init(presetID: "meals", version: 1, key: first)))
+        XCTAssertNil(failed.after(.used(scope: studio, presetID: "meals", version: 1, key: second)).message)
+        XCTAssertEqual(failed.after(.listRead).state, .idle(retry: .init(scope: studio, presetID: "meals", version: 1, key: first)))
         XCTAssertEqual(Machine().after(.couldNotOpen("Not listed")).message, "Not listed")
         XCTAssertNil(starting.after(.made(first)).message)
         XCTAssertFalse(starting.after(.lapsed(first)).isStarting)

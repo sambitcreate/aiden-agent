@@ -919,16 +919,22 @@ struct AidenBotsHomeView: View {
             return
         }
         guard !template.isStarting,
+              let context = try? coordinator.requestContext(),
               let request = try? AidenBotPresetCreateRequest(presetId: preset.id, version: preset.template?.version) else { return }
-        for case .make(let attempt) in template.handle(.used(presetID: preset.id, version: preset.template?.version, key: UUID())) {
-            await make(preset, request, key: attempt.key)
+        let scope = AidenBotsHomeScope(instanceID: context.instanceId, deviceID: context.deviceId)
+        for case .make(let attempt) in template.handle(.used(scope: scope, presetID: preset.id, version: preset.template?.version, key: UUID())) {
+            await make(preset, request, key: attempt.key, context: context)
         }
     }
 
     @MainActor
-    private func make(_ preset: AidenBotPreset, _ request: AidenBotPresetCreateRequest, key: UUID) async {
+    private func make(
+        _ preset: AidenBotPreset,
+        _ request: AidenBotPresetCreateRequest,
+        key: UUID,
+        context: AidenRemoteRequestContext
+    ) async {
         do {
-            let context = try coordinator.requestContext()
             let result = try await coordinator.remoteClient(for: context).createBotFromPreset(request, idempotencyKey: key)
             guard coordinator.isCurrent(context) else {
                 _ = template.handle(.lapsed(key))
@@ -942,6 +948,10 @@ struct AidenBotsHomeView: View {
         } catch is CancellationError {
             _ = template.handle(.lapsed(key))
         } catch {
+            guard coordinator.isCurrent(context) else {
+                _ = template.handle(.lapsed(key))
+                return
+            }
             var message = "\(preset.name) couldn’t be created. Please try again."
             var hasChanged = false
             if case let AidenRemoteClientError.server(409, body) = error, body.code.rawValue == "revision_conflict" {
@@ -951,9 +961,8 @@ struct AidenBotsHomeView: View {
             }
             _ = template.handle(.failed(key, message, mayHaveArrived: aidenBotSessionFailureIsAmbiguous(error)))
             haptics?.play(.error)
-            if hasChanged, let context = try? coordinator.requestContext(),
-               let client = try? coordinator.remoteClient(for: context) {
-                await loadPresets(client: client)
+            if hasChanged, let client = try? coordinator.remoteClient(for: context) {
+                await loadPresets(client: client, context: context)
             }
         }
     }
@@ -969,12 +978,15 @@ struct AidenBotsHomeView: View {
     }
 
     @MainActor
-    private func loadPresets(client: AidenRemoteClient) async {
+    private func loadPresets(client: AidenRemoteClient, context: AidenRemoteRequestContext) async {
+        guard coordinator.isCurrent(context) else { return }
         guard AidenBotHostFeature.isAdvertised(AidenBotHostFeature.presets, coordinator: coordinator) else {
             presets = []
             return
         }
-        if let loaded = try? await client.botPresets() { presets = loaded }
+        if let loaded = try? await client.botPresets(), coordinator.isCurrent(context) {
+            presets = loaded
+        }
     }
 
     @MainActor
@@ -1031,6 +1043,8 @@ struct AidenBotsHomeView: View {
             case .forgetList:
                 snapshot = nil
                 remoteSearchResults = nil
+                presets = []
+                _ = template.handle(.scopeChanged)
             case .read(let token):
                 if let installation = coordinator.installationStore.activeInstallation {
                     await read(token, from: installation, for: loadID)
@@ -1092,7 +1106,7 @@ struct AidenBotsHomeView: View {
             // 61) Templates is always in the New Bot menu, so it loads either way.
             let holdsTemplates = coordinator.installationStore.activeInstallation?.hasNegotiatedAccess(to: .botTemplates) == true
             if case let .success(bots) = listResult, bots?.bots.isEmpty == true || holdsTemplates {
-                await loadPresets(client: client)
+                await loadPresets(client: client, context: context)
             }
             guard coordinator.isCurrent(context), list.isCurrent(token),
                   loadID == expectedLoadID, !Task.isCancelled else { return }

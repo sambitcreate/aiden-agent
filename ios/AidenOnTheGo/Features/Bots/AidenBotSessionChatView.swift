@@ -1470,8 +1470,8 @@ struct AidenBotSessionChatView: View {
                 )
             }
         }
-        .animation(
-            reduceMotion ? nil : .smooth(duration: 0.28),
+        .aidenAnimation(
+            .change,
             value: composerSession.attachments.isEmpty && model.stagingAttachments.isEmpty
         )
     }

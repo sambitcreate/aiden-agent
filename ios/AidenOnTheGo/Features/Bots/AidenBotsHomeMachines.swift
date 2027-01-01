@@ -116,6 +116,7 @@ extension AidenBotsHomeListMachine.Note {
 /// Making a Bot from one of the computer's templates.
 struct AidenBotTemplateStartMachine: Equatable, Sendable {
     struct Attempt: Equatable, Sendable {
+        let scope: AidenBotsHomeScope
         let presetID: String
         let version: Int?
         /// The same attempt again is the same request to the computer.
@@ -130,11 +131,13 @@ struct AidenBotTemplateStartMachine: Equatable, Sendable {
     }
 
     enum Event: Equatable, Sendable {
-        case used(presetID: String, version: Int?, key: UUID)
+        case used(scope: AidenBotsHomeScope, presetID: String, version: Int?, key: UUID)
         case made(UUID)
         case failed(UUID, String, mayHaveArrived: Bool)
         /// Called off, or another computer is the one shown.
         case lapsed(UUID)
+        /// Switched to another pairing or closed: drop any in-flight or kept retry.
+        case scopeChanged
         /// A template's own Bot couldn't be opened.
         case couldNotOpen(String)
         /// The list was asked for again.
@@ -166,12 +169,13 @@ struct AidenBotTemplateStartMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
-        case (.used(let presetID, let version, let key), .idle), (.used(let presetID, let version, let key), .failed):
+        case (.used(let scope, let presetID, let version, let key), .idle),
+             (.used(let scope, let presetID, let version, let key), .failed):
             let attempt: Attempt
-            if let retry, retry.presetID == presetID, retry.version == version {
+            if let retry, retry.scope == scope, retry.presetID == presetID, retry.version == version {
                 attempt = retry
             } else {
-                attempt = Attempt(presetID: presetID, version: version, key: key)
+                attempt = Attempt(scope: scope, presetID: presetID, version: version, key: key)
             }
             state = .starting(attempt)
             return [.make(attempt)]
@@ -187,6 +191,9 @@ struct AidenBotTemplateStartMachine: Equatable, Sendable {
             return []
         case (.lapsed(let key), .starting(let attempt)):
             if attempt.key == key { state = .idle(retry: attempt) }
+            return []
+        case (.scopeChanged, _):
+            state = .idle(retry: nil)
             return []
         case (.made, _), (.failed, _), (.lapsed, _):
             return []

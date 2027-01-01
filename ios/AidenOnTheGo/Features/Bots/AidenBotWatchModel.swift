@@ -200,6 +200,18 @@ final class AidenBotWatchModel {
     private func endDraft() {
         send(.ended)
         shownDraft = nil
+        newDraftBaseline = nil
+    }
+
+    @ObservationIgnored private var newDraftBaseline: AidenBotWatchDraft?
+
+    private func defaultNewDraft() -> AidenBotWatchDraft {
+        var started = AidenBotWatchDraft()
+        if let first = list?.templates.first(where: \.available) {
+            started.templateID = first.id
+            started.everyMinutes = first.intervals.first ?? 30
+        }
+        return started
     }
 
     private func publishListRead() {
@@ -212,12 +224,14 @@ final class AidenBotWatchModel {
         guard !isBusy, !uncertain else { return }
         send(.began(watch, listRevision: nil))
         testResult = nil
-        var started = watch.map(AidenBotWatchDraft.init) ?? AidenBotWatchDraft()
-        if watch == nil, let first = list?.templates.first(where: \.available) {
-            started.templateID = first.id
-            started.everyMinutes = first.intervals.first ?? 30
+        if let watch {
+            newDraftBaseline = nil
+            draft = AidenBotWatchDraft(watch: watch)
+        } else {
+            let started = defaultNewDraft()
+            newDraftBaseline = started
+            draft = started
         }
-        draft = started
     }
 
     /// Opens a watch to look at or change. False when it can't be opened now.
@@ -228,6 +242,7 @@ final class AidenBotWatchModel {
             message = "Continue or discard your saved draft before opening another watch."
             return false
         }
+        guard !isBusy, !uncertain else { return false }
         begin(watch: watch)
         return draft != nil
     }
@@ -236,8 +251,7 @@ final class AidenBotWatchModel {
     var hasChanges: Bool {
         guard let draft else { return false }
         if let baseline { return draft != AidenBotWatchDraft(watch: baseline) }
-        return draft.sourceChoiceID != nil
-            || [draft.name, draft.prompt, draft.sender, draft.subject].contains { !$0.isEmpty }
+        return draft != (newDraftBaseline ?? defaultNewDraft())
     }
 
     /// The editor closed. A draft nobody changed is not worth keeping.
@@ -250,6 +264,7 @@ final class AidenBotWatchModel {
         guard !isBusy, !uncertain else { return }
         send(.ended)
         draft = nil
+        newDraftBaseline = nil
         testResult = nil
     }
 

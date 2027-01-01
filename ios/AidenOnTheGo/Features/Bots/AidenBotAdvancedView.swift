@@ -698,7 +698,7 @@ struct AidenBotModelListView: View {
                 Section {
                     ForEach(section.models) { model in row(section.provider, model, isLast: model.id == section.models.last?.id) }
                 } header: {
-                    AidenBotListCaption(section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
+                    AidenBotListCaption(verbatim: section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
                 }
             }
         }

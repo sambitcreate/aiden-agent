@@ -217,6 +217,13 @@ final class AidenBotRoutinesMachineTests: XCTestCase {
         XCTAssertEqual(Machine().after(.asked, .failed(1, "No"), .asked).state, .cold(.init(token: 2)))
     }
 
+    func testACalledOffFollowUpReadClearsTheFlipErrorReason() {
+        let stopped = loaded.after(.flipped(id: "brief", on: false), .flipFailed(id: "brief", "Not saved"), .stopped(2))
+        XCTAssertEqual(stopped.message, "Not saved")
+        let refreshed = stopped.after(.asked, .loaded(3, [brief]))
+        XCTAssertNil(refreshed.message, "A later clean refresh must not resurrect the cancelled flip's error")
+    }
+
     func testASavedRoutineKeepsItsPlaceAndANewOneGoesLast() {
         let two = Machine().after(.asked, .loaded(1, [brief, routine("review")]))
         XCTAssertEqual(two.after(.saved(off)).routines.map(\.id), ["brief", "review"])

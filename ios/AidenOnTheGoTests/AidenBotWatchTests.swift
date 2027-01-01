@@ -938,6 +938,49 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertEqual(model.draft?.prompt, "Typed words")
     }
 
+    func testANewWatchDraftCountsEveryEditedSettingAsAChange() async throws {
+        let (model, _) = try await setup()
+        let edits: [(String, (inout AidenBotWatchDraft) -> Void)] = [
+            ("interval", { $0.everyMinutes = 60 }),
+            ("unreadOnly", { $0.unreadOnly = true }),
+            ("templateID", { $0.templateID = .calendarUpcoming }),
+            ("lookAheadMinutes", { $0.lookAheadMinutes = 120 }),
+            ("timezone", { $0.timezone = $0.timezone == "UTC" ? "America/New_York" : "UTC" }),
+        ]
+        for (label, mutate) in edits {
+            model.begin()
+            XCTAssertFalse(model.hasChanges, "Fresh draft should start unchanged (\(label))")
+            mutate(&model.draft!)
+            XCTAssertTrue(model.hasChanges, "Changing \(label) must count as a change")
+            model.leave()
+            XCTAssertNotNil(model.draft, "Back must keep a draft whose \(label) changed")
+            model.discardDraft()
+        }
+    }
+
+    func testOpenReturnsFalseWhileBusyOrUncertainWithAnUnchangedDraft() async throws {
+        let (model, host) = try await setup()
+        let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin()
+        XCTAssertFalse(model.hasChanges)
+        await host.holdDiscovery()
+        let job = Task { await model.discover() }
+        while await host.heldDiscovery == nil { await Task.yield() }
+        XCTAssertTrue(model.isBusy)
+        XCTAssertFalse(model.open(watch), "open must refuse while busy instead of reusing the unchanged draft")
+        XCTAssertNil(model.baseline)
+        await host.releaseDiscovery(try sources())
+        await job.value
+
+        model.begin()
+        XCTAssertFalse(model.hasChanges)
+        await host.setAction(.failure(URLError(.timedOut)))
+        await model.setEnabled(watch, false)
+        XCTAssertTrue(model.uncertain)
+        XCTAssertFalse(model.open(watch), "open must refuse while uncertain instead of reusing the unchanged draft")
+        XCTAssertNil(model.baseline)
+    }
+
     func testAChangeThatWorkedIsNoAlertAndAProblemIs() async throws {
         let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
         let paused = watchObject(["revision": "2", "enabled": false])

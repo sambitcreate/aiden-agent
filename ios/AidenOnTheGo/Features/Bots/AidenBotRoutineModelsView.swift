@@ -309,7 +309,7 @@ struct AidenRoutineModelPicker: View {
                             rows(option, of: provider, isLast: option.id == models.last?.id)
                         }
                     } header: {
-                        AidenBotListCaption(provider.available ? provider.label : "\(provider.label) · Not set up")
+                        AidenBotListCaption(verbatim: provider.available ? provider.label : "\(provider.label) · Not set up")
                     }
                 }
             }
@@ -466,9 +466,9 @@ private func day(_ ms: Int) -> String {
 }
 
 private func date(_ ms: Int, timezone: String? = nil) -> String {
-    let formatter = DateFormatter()
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .medium
-    if let timezone { formatter.timeZone = TimeZone(identifier: timezone) }
-    return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    var style = Date.FormatStyle(date: .abbreviated, time: .standard)
+    if let timezone, let resolved = TimeZone(identifier: timezone) {
+        style.timeZone = resolved
+    }
+    return Date(timeIntervalSince1970: Double(ms) / 1000).formatted(style)
 }

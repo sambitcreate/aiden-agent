@@ -302,6 +302,80 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertNil(list.errorMessage, "the editor already said what went wrong")
     }
 
+    func testInvalidRoutineEditShowsAnErrorInsteadOfClosingUnchanged() async throws {
+        let existing = try decodedRoutine("brief")
+        let editor = AidenBotRoutineEditorModel(
+            coordinator: coordinator, machine: "studio", botID: Self.botID, routine: existing, onChange: { _ in }
+        )
+        var draft = AidenBotRoutineDraft(routine: existing)
+        draft.name = "   "
+        await editor.save(draft)
+        XCTAssertNil(editor.ending, "An invalid edit must not silently close as unchanged")
+        XCTAssertFalse(editor.isDone)
+        XCTAssertNotNil(editor.message)
+        editor.dismissMessage()
+        XCTAssertNil(editor.message)
+    }
+
+    func testRoutineEditorIgnoresCompletionAfterPairingChanges() async throws {
+        let existing = try decodedRoutine("brief")
+        responder.reply(instanceId: "studio", method: "PATCH", path: "\(routines)/brief", status: 200) { _, _ in
+            self.json(self.routine("brief", revision: 2))
+        }
+        let release = responder.hold(instanceId: "studio", path: "\(routines)/brief")
+        let changes = Recorder<String>()
+        let editor = AidenBotRoutineEditorModel(
+            coordinator: coordinator, machine: "studio", botID: Self.botID, routine: existing
+        ) { _ in changes.append("changed") }
+        var draft = AidenBotRoutineDraft(routine: existing)
+        draft.name = "Renamed"
+        let save = Task { await editor.save(draft) }
+        try await waitUntil("the update to go out") { self.asked("PATCH \(self.routines)/brief") == 1 }
+        await coordinator.removeInstallation("studio")
+        release()
+        await save.value
+        XCTAssertTrue(changes.all.isEmpty, "A stale pairing response must not mutate the list")
+        XCTAssertNil(editor.ending)
+        XCTAssertNil(editor.message)
+    }
+
+    func testRoutineFlipIgnoresFailureAfterPairingChanges() async throws {
+        answerRoutines([routine("brief")])
+        let model = makeRoutines()
+        await model.load()
+        responder.fail(instanceId: "studio", path: "\(routines)/brief", code: .timedOut)
+        let release = responder.hold(instanceId: "studio", path: "\(routines)/brief")
+        let readsBefore = asked("GET \(routines)")
+        let flip = try XCTUnwrap(model.setEnabled(try XCTUnwrap(model.routines.first), false))
+        try await waitUntil("the flip to go out") { self.asked("PATCH \(self.routines)/brief") == 1 }
+        await coordinator.removeInstallation("studio")
+        release()
+        let settled = await flip.value
+        XCTAssertTrue(settled, "A stale pairing failure stops quietly")
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(asked("GET \(routines)"), readsBefore)
+    }
+
+    func testRoutineSuggestionIgnoresCompletionAfterPairingChanges() async throws {
+        answerRoutines([])
+        let suggestionPath = "/bots/\(Self.botID)/routine-suggestions"
+        responder.reply(instanceId: "studio", path: suggestionPath, status: 200, json: json([
+            "suggestions": [[
+                "id": "daily-checkin", "name": "Daily check-in",
+                "schedule": ["kind": "daily", "time": "09:00"],
+                "message": "Check what needs me today.", "label": "Every day at 9:00 AM",
+            ] as [String: Any]],
+        ]))
+        let release = responder.hold(instanceId: "studio", path: suggestionPath)
+        let model = makeRoutines()
+        let load = Task { await model.load() }
+        try await waitUntil("the suggestion read to go out") { self.asked("GET \(suggestionPath)") == 1 }
+        await coordinator.removeInstallation("studio")
+        release()
+        await load.value
+        XCTAssertNil(model.suggestion, "A suggestion from a removed pairing must not stick")
+    }
+
     // MARK: Fixtures
 
     private final class Flag: @unchecked Sendable {

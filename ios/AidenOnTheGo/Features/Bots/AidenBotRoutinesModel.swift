@@ -118,6 +118,7 @@ final class AidenBotRoutinesModel {
                 hostFeatures: coordinator.botServer(on: machine)?.features,
                 load: { try await client.botRoutineSuggestions(botId: botID) }
             )
+            guard coordinator.holds(context), !Task.isCancelled else { return }
             if suggestion != suggested { suggestion = suggested }
         } catch {
             if aidenIsCancellation(error) { return await run(send(.stopped(token))) }
@@ -150,6 +151,14 @@ final class AidenBotRoutinesModel {
             return true
         } catch {
             if aidenIsCancellation(error) {
+                await run(send(.flipStopped(id: routine.id)))
+                return true
+            }
+            if await coordinator.handleCredentialRevocation(error, context: context) {
+                await run(send(.flipStopped(id: routine.id)))
+                return true
+            }
+            guard coordinator.holds(context) else {
                 await run(send(.flipStopped(id: routine.id)))
                 return true
             }

@@ -39,7 +39,6 @@ struct AidenBotOpenWorkView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            await model?.load()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled else { return }

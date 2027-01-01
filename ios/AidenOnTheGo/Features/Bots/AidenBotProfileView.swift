@@ -842,6 +842,7 @@ struct AidenBotProfileView: View {
                     if attempt.pause { return try await client.pauseBot(botId: botID, idempotencyKey: attempt.key) }
                     return try await client.unpauseBot(botId: botID, idempotencyKey: attempt.key)
                 }
+                guard coordinator.holds(context) else { return }
                 _ = pausing.handle(.accepted(attempt.key))
                 onChanged()
                 await load(for: sessionIdentity)
@@ -852,6 +853,7 @@ struct AidenBotProfileView: View {
                     pausing.handle(.failed(attempt.key, mayHaveArrived: aidenBotSessionFailureIsAmbiguous(error)))
                 }
                 if await coordinator.handleCredentialRevocation(error, context: context) { return }
+                guard coordinator.holds(context) else { return }
                 haptics?.play(.error)
                 mutationError = pause
                     ? "\(detail.name) wasn’t paused. Please try again."

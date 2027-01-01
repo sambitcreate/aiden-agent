@@ -62,6 +62,8 @@ struct AidenBotHatchView: View {
             .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
             .aidenBottomActionBar { footer }
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(AidenSettingsTokens.pageBackground(palette), for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .toolbar { bar }
         }
         .onChange(of: flow.step) { _, step in

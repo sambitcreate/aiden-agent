@@ -171,14 +171,15 @@ private struct AidenBotListCardRow: ViewModifier {
 
 /// The caption over a long list's section, placed as a grouped card's.
 struct AidenBotListCaption: View {
-    let title: String
+    private let text: Text
 
     @Environment(\.aidenPalette) private var palette
 
-    init(_ title: String) { self.title = title }
+    init(_ title: LocalizedStringKey) { text = Text(title) }
+    init(verbatim title: String) { text = Text(verbatim: title) }
 
     var body: some View {
-        Text(verbatim: title)
+        text
             .aidenType(.sectionCaption)
             .foregroundStyle(palette.secondary)
             .textCase(nil)

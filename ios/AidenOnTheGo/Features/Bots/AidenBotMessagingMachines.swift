@@ -53,9 +53,9 @@ struct AidenBotMessagingMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
-        case (.read(let settings, let readAt), .known(_, let error)):
+        case (.read(let settings, let readAt), .known):
             guard readAt == nil || readAt == generation else { return [] }
-            state = .known(settings, error: error)
+            state = .known(settings, error: nil)
             return []
         // The save says what there is.
         case (.read, .saving):

@@ -44,13 +44,22 @@ final class AidenBotRoutineEditorModel {
 
     func save(_ draft: AidenBotRoutineDraft) async {
         if let routine {
-            guard let request = try? draft.updateRequest(comparedTo: routine) else {
-                ending = .unchanged
-                return
+            do {
+                guard let request = try draft.updateRequest(comparedTo: routine) else {
+                    ending = .unchanged
+                    return
+                }
+                await run(send(.updateAsked(request)))
+            } catch {
+                message = "Check the routine’s name, instructions and schedule, then try again."
             }
-            await run(send(.updateAsked(request)))
-        } else if let request = try? draft.createRequest() {
-            await run(send(.createAsked(request, newKey: UUID())))
+        } else {
+            do {
+                let request = try draft.createRequest()
+                await run(send(.createAsked(request, newKey: UUID())))
+            } catch {
+                message = "Check the routine’s name, instructions and schedule, then try again."
+            }
         }
     }
 
@@ -91,14 +100,27 @@ final class AidenBotRoutineEditorModel {
     }
 
     private func settle(_ request: (AidenRemoteClient) async throws -> AidenBotRoutineChange) async {
+        var capturedContext: AidenRemoteRequestContext?
         do {
             let context = try coordinator.botContext(on: machine)
+            capturedContext = context
             let change = try await request(coordinator.remoteClient(for: context))
+            guard coordinator.holds(context), !Task.isCancelled else {
+                return await run(send(.stopped))
+            }
             if case .deleted = change { landed = .deleted } else { landed = .saved }
             onChange(change)
             await run(send(.landed))
         } catch {
             if aidenIsCancellation(error) { return await run(send(.stopped)) }
+            if let context = capturedContext {
+                if await coordinator.handleCredentialRevocation(error, context: context) {
+                    return await run(send(.stopped))
+                }
+                guard coordinator.holds(context) else {
+                    return await run(send(.stopped))
+                }
+            }
             let failure = AidenBotRoutineFailure(error)
             // Retrying a change with the same revision can only fail again.
             if routine != nil, failure.needsReload { return await run(send(.outdated(failure.message))) }

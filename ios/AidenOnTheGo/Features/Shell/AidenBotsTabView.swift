@@ -242,7 +242,7 @@ final class AidenBotRouteModel {
             case .read(let token):
                 await read(token, coordinator: coordinator)
             case .start:
-                let context = try? coordinator.ownerContext(for: id.instanceId)
+                let context = Self.chatOwner(for: id, coordinator: coordinator)
                 let hasStarted = if let context {
                     await starter.start(botID: id.objectId, coordinator: coordinator, context: context)
                 } else { false }

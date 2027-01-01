@@ -92,9 +92,11 @@ struct AidenBotRoutinesMachine: Equatable, Sendable {
             return []
         case (.stopped(let token), .cold(let reading?)) where reading.token == token:
             state = .cold(nil)
+            reason = nil
             return []
         case (.stopped(let token), .loaded(let routines, let reading?)) where reading.token == token:
             state = .loaded(routines, nil)
+            reason = nil
             return []
         case (.loaded, _), (.failed, _), (.stopped, _):
             return []

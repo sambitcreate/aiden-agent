@@ -90,7 +90,9 @@ struct AidenBotConversationFilesView: View {
                     Section {
                         ForEach(group.files) { row($0, isLast: $0.id == group.files.last?.id) }
                     } header: {
-                        AidenBotListCaption(group.folder)
+                        if !group.folder.isEmpty {
+                            AidenBotListCaption(verbatim: group.folder)
+                        }
                     }
                 }
                 if index.truncated {
