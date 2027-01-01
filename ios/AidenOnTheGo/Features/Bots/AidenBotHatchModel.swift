@@ -20,7 +20,7 @@ struct AidenBotHatchFlow: Equatable, Sendable {
         AidenBotHatchStep.allCases.filter { $0 != .computer || showsComputer }
     }
 
-    /// The step's place among the steps shown, for the page dots.
+    /// The step's place among the steps shown, for the count under it.
     func position(showsComputer: Bool) -> (index: Int, count: Int) {
         let steps = Self.steps(showsComputer: showsComputer)
         return (steps.firstIndex(of: resolved(in: steps)) ?? 0, steps.count)
@@ -81,8 +81,8 @@ struct AidenBotHatchFlow: Equatable, Sendable {
 
 /// What Meet your Bot says and shows.
 enum AidenBotHatchCopy {
-    static let bubble = "What can I take off your plate?"
     static let intro = "Bots are always-on helpers that run on your computer. They remember what matters, follow routines, and ask before they act."
+    static let nameTitle = "What should it be called?"
     static let namePrompt = "Name your Bot"
     static let nameFooter = "It asks what you want help with in its first message."
     static let computerTitle = "Where it lives"
@@ -110,40 +110,23 @@ enum AidenBotHatchCopy {
         )) != nil
     }
 
-    /// What a new Bot made with Full Access can reach on that computer, as the
-    /// "Can use" card shows it: every available connection, tool and skill,
-    /// the files the computer shares, and the terminal when it has one. The
-    /// recommended access a new Bot gets turns on exactly these.
-    static func canUseItems(_ catalog: AidenBotCapabilityCatalog) -> [AidenBotCapabilityItem] {
-        var items: [AidenBotCapabilityItem] = []
-        for option in catalog.connections where option.available {
-            items.append(AidenBotCapabilityItem(id: option.id, symbol: symbol(for: option, fallback: "link"), title: option.label, access: .allowed))
-        }
-        for option in catalog.otherCapabilities where option.available {
-            items.append(AidenBotCapabilityItem(id: option.id, symbol: symbol(for: option, fallback: "sparkles"), title: option.label, access: .allowed))
-        }
-        if catalog.fileScopes.contains(where: \.available) {
-            items.append(AidenBotCapabilityItem(id: "aiden-files", symbol: "folder", title: "Files", access: .allowed))
-        }
-        if catalog.shellAvailable {
-            items.append(AidenBotCapabilityItem(id: "aiden-terminal", symbol: "terminal", title: "Terminal", access: .allowed))
-        }
-        if catalog.skillsEnabled {
-            for option in catalog.skills where option.available {
-                items.append(AidenBotCapabilityItem(id: option.id, symbol: symbol(for: option, fallback: "puzzlepiece.extension"), title: option.label, access: .allowed))
-            }
-        }
-        return items
+    /// One thing a Bot can use, by name.
+    struct Usable: Identifiable, Equatable, Sendable {
+        let id: String
+        let title: String
     }
 
-    /// A familiar symbol for the common connections; anything else gets its kind's.
-    private static func symbol(for option: AidenBotCapabilityOption, fallback: String) -> String {
-        let key = "\(option.id) \(option.label)".lowercased()
-        if key.contains("mail") { return "envelope" }
-        if key.contains("calendar") { return "calendar" }
-        if key.contains("web") || key.contains("search") || key.contains("browser") { return "globe" }
-        if key.contains("note") { return "note.text" }
-        if key.contains("contact") { return "person.crop.circle" }
-        return fallback
+    /// What a new Bot made with Full Access can reach on that computer: every
+    /// available connection, tool and skill, the files the computer shares, and
+    /// the terminal when it has one. The recommended access a new Bot gets
+    /// turns on exactly these.
+    static func canUse(_ catalog: AidenBotCapabilityCatalog) -> [Usable] {
+        func usable(_ options: [AidenBotCapabilityOption]) -> [Usable] {
+            options.filter(\.available).map { Usable(id: $0.id, title: $0.label) }
+        }
+        var items = usable(catalog.connections) + usable(catalog.otherCapabilities)
+        if catalog.fileScopes.contains(where: \.available) { items.append(Usable(id: "aiden-files", title: "Files")) }
+        if catalog.shellAvailable { items.append(Usable(id: "aiden-terminal", title: "Terminal")) }
+        return catalog.skillsEnabled ? items + usable(catalog.skills) : items
     }
 }

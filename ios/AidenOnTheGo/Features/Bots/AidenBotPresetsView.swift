@@ -1,120 +1,70 @@
 import SwiftUI
 
-/// The empty Bots home on a host advertising `bot-presets-v1`: a paged
-/// carousel of starter Bots, `Start chat`, and `Create my own`.
+/// The empty Bots home on a host advertising `bot-presets-v1`: New Bot, and the
+/// starter Bots to begin from instead.
 struct AidenBotMeetFirstBotView: View {
     let presets: [AidenBotPreset]
     let isBusy: Bool
     let canCreate: Bool
-    let onStartChat: (AidenBotPreset) -> Void
+    let onUse: (AidenBotPreset) -> Void
     /// Revision 61: Open for a template that already made a Bot.
-    var onOpen: (String) -> Void = { _ in }
+    let onOpen: (String) -> Void
     let onCreateOwn: () -> Void
 
     @Environment(\.aidenPalette) private var palette
-    @State private var selection: String?
-
-    private var current: AidenBotPreset? {
-        presets.first { $0.id == selection } ?? presets.first
-    }
+    @State private var chosen: AidenBotPreset?
 
     var body: some View {
-        VStack(spacing: 18) {
-            Text("Meet your first Bot")
-                .font(.title2.bold())
-                .foregroundStyle(palette.foreground)
-                .accessibilityAddTraits(.isHeader)
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 14) {
-                    ForEach(presets) { preset in
-                        card(preset)
-                            .containerRelativeFrame(.horizontal, count: 1, spacing: 14)
-                            .id(preset.id)
-                    }
-                }
-                .scrollTargetLayout()
+        VStack(spacing: AidenSpacing.xxxl) {
+            AidenPlainNotice("Make your first Bot", message: "A Bot is a helper you can chat with anytime.") {
+                Button("New Bot", action: onCreateOwn)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                    .disabled(isBusy || !canCreate)
             }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $selection)
-            .scrollIndicators(.hidden)
-            .contentMargins(.horizontal, 28, for: .scrollContent)
-            .frame(height: 280)
-
-            VStack(spacing: 10) {
-                Button {
-                    if let existing = current?.template?.existingBotId {
-                        onOpen(existing)
-                    } else if let current {
-                        onStartChat(current)
-                    }
-                } label: {
-                    Text(current?.template?.existingBotId == nil ? "Start chat" : "Open")
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
-                .disabled(isBusy || !canCreate || current == nil)
-
-                Button(action: onCreateOwn) {
-                    Text("Create my own")
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .disabled(isBusy || !canCreate)
-            }
-            .padding(.horizontal, 28)
-        }
-        .padding(.top, 28)
-    }
-
-    private func card(_ preset: AidenBotPreset) -> some View {
-        VStack(spacing: 12) {
-            AidenBotSemanticAvatarView(avatar: .recipe(preset.avatar), name: preset.name, size: 84)
-            Text(preset.name)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(palette.foreground)
-            Text(preset.subtitle)
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-            if !preset.suggestedConnections.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(preset.suggestedConnections) { chip in
-                        Image(systemName: aidenBotConnectionSymbol(iconId: chip.iconId))
-                            .font(.footnote)
-                            .foregroundStyle(palette.foreground)
-                            .frame(width: 30, height: 30)
-                            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .accessibilityLabel(chip.name)
-                    }
-                }
-            }
-            if let routine = preset.suggestedRoutine {
-                Label(routine.label, systemImage: "clock")
-                    .font(.footnote)
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                Text("Or start from a template")
+                    .aidenType(.sectionCaption)
                     .foregroundStyle(palette.secondary)
-            }
-            if let template = preset.template {
-                Text("Version \(template.version)")
-                    .font(.caption)
-                    .foregroundStyle(palette.secondary)
+                    .padding(.horizontal, AidenSpacing.xl)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(presets) { preset in
+                    Button { chosen = preset } label: {
+                        AidenBotTemplateLine(preset: preset, isLast: preset.id == presets.last?.id)
+                    }
+                    .buttonStyle(AidenTextRowButtonStyle())
+                    .padding(.horizontal, AidenSpacing.m)
+                    .accessibilityIdentifier("bot-template-\(preset.id)")
+                }
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .padding(.top, AidenSpacing.xxxl)
+        .sheet(item: $chosen) { preset in
+            NavigationStack {
+                AidenBotTemplatePage(
+                    preset: preset,
+                    isBusy: isBusy,
+                    canCreate: canCreate,
+                    onUse: {
+                        chosen = nil
+                        onUse(preset)
+                    },
+                    onOpen: { botID in
+                        chosen = nil
+                        onOpen(botID)
+                    }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Close", systemImage: "xmark") { chosen = nil }
+                    }
+                }
+            }
+        }
     }
 }
 
-/// Revision 61 (`bot:templates`): the Mac's templates as a list, each with its
-/// version and a sample of what it says. A template that already made a Bot
-/// opens that Bot instead of making another.
+/// Revision 61 (`bot:templates`): the Mac's templates, one line each. A line
+/// opens what the template does, with the one button that uses it.
 struct AidenBotTemplatesView: View {
     let presets: [AidenBotPreset]
     let isBusy: Bool
@@ -127,12 +77,25 @@ struct AidenBotTemplatesView: View {
 
     var body: some View {
         NavigationStack {
-            List(presets) { preset in
-                row(preset)
-                    .listRowBackground(palette.raised)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(presets) { preset in
+                        NavigationLink(value: preset.id) {
+                            AidenBotTemplateLine(preset: preset, isLast: preset.id == presets.last?.id)
+                        }
+                        .buttonStyle(AidenTextRowButtonStyle())
+                        .accessibilityIdentifier("bot-template-\(preset.id)")
+                    }
+                    AidenBotPageNote("A template gives a Bot its name, look and first instructions. You can change them later in Edit.")
+                        .padding(.horizontal, AidenSpacing.xs)
+                        .padding(.top, AidenSpacing.l)
+                }
+                .padding(.horizontal, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
+                .frame(maxWidth: AidenSettingsTokens.readableWidth)
+                .frame(maxWidth: .infinity)
             }
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas)
+            .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
             .navigationTitle("Templates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -140,52 +103,128 @@ struct AidenBotTemplatesView: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .navigationDestination(for: String.self) { id in
+                if let preset = presets.first(where: { $0.id == id }) {
+                    AidenBotTemplatePage(
+                        preset: preset, isBusy: isBusy, canCreate: canCreate,
+                        onUse: { onUse(preset) }, onOpen: onOpen
+                    )
+                }
+            }
+        }
+    }
+}
+
+private struct AidenBotTemplateLine: View {
+    let preset: AidenBotPreset
+    let isLast: Bool
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        HStack(spacing: AidenSpacing.m) {
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                Text(verbatim: preset.name)
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                Text(verbatim: preset.subtitle)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            AidenDisclosureMark()
+                .foregroundStyle(palette.secondary)
+        }
+        .padding(.vertical, AidenSpacing.m)
+        .overlay(alignment: .bottom) {
+            if !isLast {
+                AidenSettingsTokens.separator(palette).frame(height: 1 / displayScale)
+            }
+        }
+        .padding(.horizontal, AidenSpacing.s)
+        .contentShape(Rectangle())
+    }
+}
+
+/// What one template makes. One that already made a Bot opens that Bot instead
+/// of making another.
+private struct AidenBotTemplatePage: View {
+    let preset: AidenBotPreset
+    let isBusy: Bool
+    let canCreate: Bool
+    let onUse: () -> Void
+    let onOpen: (String) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @ScaledMetric(relativeTo: .title) private var faceSize: CGFloat = 96
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: AidenSpacing.xl) {
+                AidenBotSemanticAvatarView(
+                    avatar: .recipe(preset.avatar), name: preset.name, size: min(faceSize, 140), isDecorative: true
+                )
+                VStack(spacing: AidenSpacing.s) {
+                    Text(verbatim: preset.name)
+                        .aidenType(.pageTitle)
+                        .foregroundStyle(palette.foreground)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(verbatim: preset.subtitle)
+                        .aidenType(.control)
+                        .foregroundStyle(palette.secondary)
+                }
+                .multilineTextAlignment(.center)
+                if let sample = preset.template?.sample.first {
+                    AidenSettingsSection("It might say") { words(sample) }
+                }
+                if !preset.suggestedConnections.isEmpty || preset.suggestedRoutine != nil {
+                    AidenGroupedCard {
+                        if !preset.suggestedConnections.isEmpty {
+                            AidenSettingsRow(
+                                title: "Works with",
+                                subtitle: "\(preset.suggestedConnections.map(\.name).formatted(.list(type: .and)))"
+                            )
+                        }
+                        if let routine = preset.suggestedRoutine {
+                            AidenSettingsRow(title: "Suggested routine", subtitle: "\(routine.label)")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.vertical, AidenSpacing.xl)
+            .frame(maxWidth: AidenSettingsTokens.readableWidth)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
+        .aidenBottomActionBar {
+            if let existing = preset.template?.existingBotId {
+                Button("Open \(preset.name)") { onOpen(existing) }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+            } else {
+                Button("Use Template") {
+                    haptics?.play(.actionStarted)
+                    onUse()
+                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                .disabled(isBusy || !canCreate)
+            }
         }
     }
 
-    private func row(_ preset: AidenBotPreset) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            AidenBotSemanticAvatarView(avatar: .recipe(preset.avatar), name: preset.name, size: 44)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(preset.name)
-                        .font(.headline)
-                        .foregroundStyle(palette.foreground)
-                    if let template = preset.template {
-                        Text("Version \(template.version)")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondary)
-                    }
-                }
-                Text(preset.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let sample = preset.template?.sample.first {
-                    Text("“\(sample)”")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(2)
-                }
-                if let existing = preset.template?.existingBotId {
-                    Button("Open") { onOpen(existing) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .padding(.top, 4)
-                        .accessibilityIdentifier("bot-template-\(preset.id)")
-                } else {
-                    Button("Use Template") { onUse(preset) }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
-                        .disabled(isBusy || !canCreate)
-                        .padding(.top, 4)
-                        .accessibilityIdentifier("bot-template-\(preset.id)")
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .contain)
+    private func words(_ text: String) -> some View {
+        Text(verbatim: text)
+            .aidenType(.rowTitle)
+            .foregroundStyle(palette.foreground)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+            .padding(.vertical, AidenSpacing.l)
+            .aidenSeparatorInset(hasIcon: false)
     }
 }

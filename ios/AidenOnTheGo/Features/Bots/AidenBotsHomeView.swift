@@ -613,7 +613,7 @@ struct AidenBotsHomeView: View {
                 presets: presets,
                 isBusy: template.isStarting,
                 canCreate: canCreateBot && canOpenNewBot,
-                onStartChat: { preset in Task { await startChat(with: preset) } },
+                onUse: { preset in Task { await startChat(with: preset) } },
                 onOpen: { botID in openExisting(botID: botID) },
                 onCreateOwn: {
                     show(.create(retrying: nil))
@@ -855,8 +855,11 @@ struct AidenBotsHomeView: View {
         run(sheets.handle(.sent))
         let operations = AidenBotCreateOperations.make(coordinator: coordinator, context: context)
         Task {
+            var isMade = false
             await createFlow.submit(input, operations: operations, retrying: retrying) { created in
+                isMade = true
                 let bot = AidenBotSummary(detail: created)
+                haptics?.play(.success)
                 if context.instanceId == coordinator.defaultInstanceId {
                     // The new Bot's chat opens from the create receipt; the list refreshes behind it.
                     openChat(for: bot)
@@ -867,6 +870,9 @@ struct AidenBotsHomeView: View {
                     )
                 }
                 await load()
+            }
+            if !isMade, createFlow.failure(instanceId: context.instanceId, deviceId: context.deviceId) != nil {
+                haptics?.play(.error)
             }
         }
     }
@@ -929,6 +935,7 @@ struct AidenBotsHomeView: View {
                 return
             }
             _ = template.handle(.made(key))
+            haptics?.play(.success)
             // Open now from the receipt; the list refreshes behind the chat.
             openChat(for: result.bot)
             await load()
@@ -943,6 +950,7 @@ struct AidenBotsHomeView: View {
                 hasChanged = true
             }
             _ = template.handle(.failed(key, message, mayHaveArrived: aidenBotSessionFailureIsAmbiguous(error)))
+            haptics?.play(.error)
             if hasChanged, let context = try? coordinator.requestContext(),
                let client = try? coordinator.remoteClient(for: context) {
                 await loadPresets(client: client)

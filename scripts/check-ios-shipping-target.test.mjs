@@ -309,7 +309,6 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceRun.swift",
   "AidenOnTheGo/Features/Shared/AidenAudioLevelMeter.swift",
   "AidenOnTheGo/Features/Shared/AidenBotActionTiles.swift",
-  "AidenOnTheGo/Features/Shared/AidenBotCanUseCard.swift",
   "AidenOnTheGo/Features/Shared/AidenBotLookPicker.swift",
   "AidenOnTheGo/Features/Shared/AidenBotProfileHeader.swift",
   "AidenOnTheGo/Features/Shared/AidenComposerPrimaryAction.swift",

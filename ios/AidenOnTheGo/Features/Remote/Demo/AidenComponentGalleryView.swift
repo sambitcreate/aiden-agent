@@ -68,13 +68,6 @@ private struct AidenGalleryBots: View {
                         AidenBotActionTile(id: "memory", symbol: "sdcard", title: "Memory", badge: "3", action: {}),
                         AidenBotActionTile(id: "routines", symbol: "repeat", title: "Routines", action: {}),
                     ])
-                    AidenBotCanUseCard(items: [
-                        AidenBotCapabilityItem(id: "mac", symbol: "desktopcomputer", title: "This Mac", access: .allowed),
-                        AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: "Shell commands", access: .asksFirst),
-                        AidenBotCapabilityItem(id: "mail", symbol: "envelope", title: "Mail", access: .allowed),
-                        AidenBotCapabilityItem(id: "web", symbol: "globe", title: "The web", access: .off),
-                        AidenBotCapabilityItem(id: "files", symbol: "folder", title: "Files", access: .allowed),
-                    ], onManage: {})
                     AidenSettingsSection("Look") {
                         AidenBotLookPicker(selection: $look, onMore: {})
                     }

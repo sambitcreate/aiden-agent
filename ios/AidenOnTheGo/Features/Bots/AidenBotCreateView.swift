@@ -16,8 +16,7 @@ struct AidenBotCreateView: View {
     var onCreate: (AidenBotCreateInput, AidenNewWorkTarget?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     /// The picked computer's models, with the one picked from them.
     @State private var models: AidenBotCreateCatalogMachine
     @State private var name = ""
@@ -32,6 +31,7 @@ struct AidenBotCreateView: View {
     /// another one never swaps the flow mid-way.
     @State private var showsHatchDecision: Bool?
     @FocusState private var nameIsFocused: Bool
+    @FocusState private var purposeIsFocused: Bool
 
     /// `pinnedTo` is a failed Bot's machine: its Try Again goes nowhere else.
     init(
@@ -141,10 +141,7 @@ struct AidenBotCreateView: View {
                     needsModel: models.needsModel,
                     canCreate: canCreate,
                     onRetryCatalog: { Task { await send(.askedAgain) } },
-                    onCreate: {
-                        onCreate(input, picker.target)
-                        dismiss()
-                    },
+                    onCreate: create,
                     onClose: { dismiss() }
                 )
             } else {
@@ -164,69 +161,70 @@ struct AidenBotCreateView: View {
         }
     }
 
+    /// It is made after the sheet closes.
+    private func create() {
+        guard canCreate else { return }
+        haptics?.play(.actionStarted)
+        onCreate(input, picker.target)
+        dismiss()
+    }
+
     /// New Bot before revision 61: the name, what it helps with and its model.
     private var legacyForm: some View {
         NavigationStack {
-            form
-                .navigationTitle("New Bot")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+            AidenLargeTitlePage("New Bot") {
+                if picker.showsPicker || picker.refusalMessage != nil { computers }
+                if isOneField {
+                    AidenSettingsSection("Name", footer: "It asks what you want help with in its first message.") {
+                        nameField("Name your Bot", submit: .done, then: create)
                     }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Create") {
-                            onCreate(input, picker.target)
-                            dismiss()
-                        }
-                        .disabled(!canCreate)
+                } else {
+                    AidenSettingsSection("Name") {
+                        nameField("Name", submit: .next) { purposeIsFocused = true }
                     }
+                    AidenSettingsSection("What should it help with?", footer: "\(accessNote)") {
+                        AidenBotFieldRow("You can also tell it in chat", text: $purpose, lines: 3...6)
+                            .focused($purposeIsFocused)
+                            .accessibilityLabel("What should it help with?")
+                    }
+                    modelSection
                 }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .aidenBottomActionBar {
+                Button("Create", action: create)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                    .disabled(!canCreate)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .onAppear { nameIsFocused = true }
         }
     }
 
-    private var form: some View {
-        Form {
-            if picker.showsPicker || picker.refusalMessage != nil {
-                Section { AidenNewWorkMachinePicker(picker: picker) }
-            }
-            if isOneField {
-                Section {
-                    TextField("Name your Bot", text: $name)
-                        .textContentType(.name)
-                        .submitLabel(.done)
-                        .focused($nameIsFocused)
-                        .onSubmit {
-                            guard canCreate else { return }
-                            onCreate(input, picker.target)
-                            dismiss()
-                        }
-                } footer: {
-                    Text("It asks what you want help with in its first message.")
-                }
-            } else {
-                Section {
-                    TextField("Name", text: $name)
-                        .textContentType(.name)
-                        .submitLabel(.next)
-                        .focused($nameIsFocused)
-                    TextField("What should it help with?", text: $purpose, axis: .vertical)
-                        .lineLimit(2...5)
-                } footer: {
-                    Text(accessNote)
-                }
-                modelSection
-            }
+    private func nameField(_ prompt: LocalizedStringKey, submit: SubmitLabel, then next: @escaping () -> Void) -> some View {
+        AidenBotFieldRow(prompt, text: $name)
+            .textContentType(.name)
+            .submitLabel(submit)
+            .focused($nameIsFocused)
+            .onSubmit(next)
+    }
+
+    private var computers: some View {
+        AidenSettingsSection("Where it lives") {
+            AidenNewWorkMachinePicker(picker: picker)
+                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .padding(.vertical, AidenSettingsTokens.rowVPadding)
         }
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
-        .onAppear { nameIsFocused = true }
     }
 
     @ViewBuilder
     private var modelSection: some View {
         if let catalog = models.catalog, let current = models.draft {
-            Section {
+            AidenSettingsSection("AI model", footer: "You can change this later in Edit.") {
                 AidenBotModelRow(
                     title: "Model",
                     catalog: catalog,
@@ -238,13 +236,7 @@ struct AidenBotCreateView: View {
                 ) { providerID, modelID in
                     pick { $0.selectModel(providerID: providerID, modelID: modelID, catalog: catalog) }
                 }
-                switch current.photoModelNeed(catalog: catalog) {
-                case .none:
-                    EmptyView()
-                case .unavailable:
-                    Text(current.noImageModelNote(catalog: catalog))
-                        .foregroundStyle(palette.secondary)
-                case .choose:
+                if current.photoModelNeed(catalog: catalog) == .choose {
                     AidenBotModelRow(
                         title: "Photos",
                         catalog: catalog,
@@ -255,39 +247,20 @@ struct AidenBotCreateView: View {
                         pick { $0.selectVisionModel(providerID: providerID, modelID: modelID, catalog: catalog) }
                     }
                 }
-            } header: {
-                Text("AI model")
-            } footer: {
-                Text("You can change this later in Edit.")
+            }
+            if current.photoModelNeed(catalog: catalog) == .unavailable {
+                AidenBotPageNote(current.noImageModelNote(catalog: catalog))
             }
         } else if !models.needsModel {
-            Section {
-                if let loadError = models.failure {
+            AidenSettingsSection("AI model", footer: "It uses the recommended model unless you pick one.") {
+                if let problem = models.failure {
                     // Never a blocking screen: the Bot is made with the recommended model.
-                    HStack(spacing: 8) {
-                        Text(loadError)
-                            .font(.footnote)
-                            .foregroundStyle(palette.secondary)
-                        Spacer(minLength: 8)
-                        Button("Try Again") { Task { await send(.askedAgain) } }
-                            .font(.footnote.weight(.semibold))
-                            .frame(minHeight: 44)
-                    }
+                    AidenSettingsRow(title: "Try Again", subtitle: "\(problem)", action: { Task { await send(.askedAgain) } })
                 } else {
-                    // The Mac's models are on their way: a skeleton row, never a spinner.
-                    HStack {
-                        AidenBotSkeletonBlock(width: 64, height: 16, radius: 8, reduceMotion: reduceMotion)
-                        Spacer()
-                        AidenBotSkeletonBlock(width: 120, height: 16, radius: 8, reduceMotion: reduceMotion)
-                    }
-                    .frame(minHeight: 28)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Loading models")
+                    AidenSkeletonRow(showsIcon: false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Loading models")
                 }
-            } header: {
-                Text("AI model")
-            } footer: {
-                Text("It uses the recommended model unless you pick one.")
             }
         }
     }

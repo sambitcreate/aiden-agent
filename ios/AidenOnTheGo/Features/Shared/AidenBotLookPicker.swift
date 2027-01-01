@@ -11,7 +11,8 @@ struct AidenBotLookPicker: View {
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .body) private var cell: CGFloat = 56
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @ScaledMetric(relativeTo: .body) private var cell: CGFloat = 52
 
     /// A spread of shapes, each in a different colour: the first row a new Bot offers.
     static let defaultLooks: [AidenBotAvatarRecipe] = [
@@ -30,35 +31,42 @@ struct AidenBotLookPicker: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AidenSpacing.s) {
-                ForEach(looks.indices, id: \.self) { index in
-                    lookButton(looks[index])
-                }
-                if let onMore {
-                    Button(action: onMore) {
-                        Image(systemName: "ellipsis")
-                            .aidenType(.rowTitle)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(palette.foreground)
-                            .frame(width: cell, height: cell)
-                            .background(palette.foreground.opacity(0.08), in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("More looks")
-                }
-            }
-            .padding(.vertical, AidenSpacing.xs)
+        ViewThatFits(in: .horizontal) {
+            row.frame(maxWidth: .infinity)
+            ScrollView(.horizontal, showsIndicators: false) { row }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Look")
     }
 
+    private var row: some View {
+        HStack(spacing: AidenSpacing.s) {
+            ForEach(looks.indices, id: \.self) { index in
+                lookButton(looks[index])
+            }
+            if let onMore {
+                Button(action: onMore) {
+                    Image(systemName: "ellipsis")
+                        .aidenType(.rowTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .frame(width: cell, height: cell)
+                        .background(palette.foreground.opacity(0.08), in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                }
+                .buttonStyle(AidenPressStyle())
+                .accessibilityLabel("More looks")
+            }
+        }
+        .padding(.vertical, AidenSpacing.xs)
+    }
+
     private func lookButton(_ look: AidenBotAvatarRecipe) -> some View {
         let isSelected = look == selection
         return Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { selection = look }
+            guard !isSelected else { return }
+            haptics?.play(.selection)
+            withAidenMotion(.choose, reduceMotion: reduceMotion) { selection = look }
         } label: {
             AidenBotSemanticAvatarView(avatar: .recipe(look), name: "", size: cell * 0.72)
                 .frame(width: cell, height: cell)
@@ -68,7 +76,7 @@ struct AidenBotLookPicker: View {
                 )
                 .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenPressStyle())
         .accessibilityLabel(Text(verbatim: "\(look.shape.displayName), \(look.color.displayName)"))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

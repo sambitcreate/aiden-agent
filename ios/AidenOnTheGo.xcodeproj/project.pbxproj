@@ -445,7 +445,6 @@
 		FB1D0000000000000000000F /* AidenSummaryChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000010 /* AidenSummaryChip.swift */; };
 		FB1D00000000000000000011 /* AidenComposerPrimaryAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000012 /* AidenComposerPrimaryAction.swift */; };
 		FB1D00000000000000000013 /* AidenBotActionTiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000014 /* AidenBotActionTiles.swift */; };
-		FB1D00000000000000000015 /* AidenBotCanUseCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000016 /* AidenBotCanUseCard.swift */; };
 		FB1D00000000000000000017 /* AidenRunChangesCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000018 /* AidenRunChangesCard.swift */; };
 		FB1D00000000000000000019 /* AidenGitReviewScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000001A /* AidenGitReviewScreen.swift */; };
 		C15A17000000000000000008 /* AidenGitDiffText.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000007 /* AidenGitDiffText.swift */; };
@@ -971,7 +970,6 @@
 		FB1D00000000000000000010 /* AidenSummaryChip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSummaryChip.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000012 /* AidenComposerPrimaryAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenComposerPrimaryAction.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000014 /* AidenBotActionTiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotActionTiles.swift; sourceTree = "<group>"; };
-		FB1D00000000000000000016 /* AidenBotCanUseCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotCanUseCard.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000018 /* AidenRunChangesCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRunChangesCard.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000001A /* AidenGitReviewScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitReviewScreen.swift; sourceTree = "<group>"; };
 		C15A17000000000000000007 /* AidenGitDiffText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitDiffText.swift; sourceTree = "<group>"; };
@@ -1534,7 +1532,6 @@
 				FB1D00000000000000000010 /* AidenSummaryChip.swift */,
 				FB1D00000000000000000012 /* AidenComposerPrimaryAction.swift */,
 				FB1D00000000000000000014 /* AidenBotActionTiles.swift */,
-				FB1D00000000000000000016 /* AidenBotCanUseCard.swift */,
 				FB1D00000000000000000018 /* AidenRunChangesCard.swift */,
 				FB1D0000000000000000001A /* AidenGitReviewScreen.swift */,
 				C15A17000000000000000007 /* AidenGitDiffText.swift */,
@@ -2080,7 +2077,6 @@
 				FB1D0000000000000000000F /* AidenSummaryChip.swift in Sources */,
 				FB1D00000000000000000011 /* AidenComposerPrimaryAction.swift in Sources */,
 				FB1D00000000000000000013 /* AidenBotActionTiles.swift in Sources */,
-				FB1D00000000000000000015 /* AidenBotCanUseCard.swift in Sources */,
 				FB1D00000000000000000017 /* AidenRunChangesCard.swift in Sources */,
 				FB1D00000000000000000019 /* AidenGitReviewScreen.swift in Sources */,
 				C15A17000000000000000008 /* AidenGitDiffText.swift in Sources */,

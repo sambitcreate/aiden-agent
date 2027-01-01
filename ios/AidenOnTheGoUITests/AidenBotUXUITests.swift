@@ -46,6 +46,10 @@ final class AidenBotUXUITests: XCTestCase {
         for _ in 0..<4 where !(template.exists && template.isHittable) { app.swipeUp() }
         XCTAssertTrue(template.isHittable, "No template to use")
         template.tap()
+        let use = app.buttons["Use Template"].firstMatch
+        XCTAssertTrue(use.waitForExistence(timeout: 5), "The template doesn't say how to use it")
+        AidenStateMatrix.keepScreenshot("template-light", in: self)
+        use.tap()
         let said = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "Meal Planner couldn’t be created")).firstMatch
         XCTAssertTrue(said.waitForExistence(timeout: 15), "Nothing says the Bot wasn’t made")

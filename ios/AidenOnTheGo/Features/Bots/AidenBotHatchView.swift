@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Meet your Bot: a warm intro in the new Bot's colour, one card per step.
-/// The look comes first, then its name, the computer it lives on (when
-/// there is more than one) and what it can use. Create sends it off at once
-/// and the Bots list shows it on its way.
+/// Meet your Bot, one question at a time: its look, its name, the computer it
+/// lives on (when there is more than one) and what it can use. The Bot stays at
+/// the top while the questions change under it. Create sends it off at once and
+/// the Bots list shows it on its way.
 struct AidenBotHatchView: View {
     @Binding var name: String
     @Binding var avatar: AidenBotAvatarRecipe
@@ -24,13 +24,15 @@ struct AidenBotHatchView: View {
     let onClose: () -> Void
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 128
-    @ScaledMetric(relativeTo: .title) private var stepAvatarSize: CGFloat = 72
+    @ScaledMetric(relativeTo: .title) private var heroSize: CGFloat = 120
     @State private var flow = AidenBotHatchFlow()
     @State private var movesForward = true
+    @State private var showsEverything = false
+    @State private var scroll = ScrollPosition(edge: .top)
     @FocusState private var nameIsFocused: Bool
+
+    private static let fewItems = 6
 
     private var showsComputer: Bool { picker.showsPicker || picker.refusalMessage != nil }
     private var nameIsValid: Bool { AidenBotHatchCopy.isValidName(name) }
@@ -40,88 +42,64 @@ struct AidenBotHatchView: View {
             && (!isLast || canCreate)
     }
 
-    private var stepAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.3)
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
+        NavigationStack {
             ScrollView {
-                card
-                    .id(flow.step)
-                    .transition(stepTransition)
-                    .frame(maxWidth: AidenSettingsTokens.readableWidth)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, AidenSpacing.l)
-                    .padding(.bottom, AidenSpacing.xl)
+                VStack(spacing: AidenSpacing.xl) {
+                    bot
+                    question
+                        .id(flow.step)
+                        .transition(stepTransition)
+                }
+                .padding(.horizontal, AidenSpacing.l)
+                .padding(.vertical, AidenSpacing.xl)
+                .frame(maxWidth: AidenSettingsTokens.readableWidth)
+                .frame(maxWidth: .infinity)
             }
+            .scrollPosition($scroll)
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+            .aidenBottomActionBar { footer }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { bar }
         }
-        .background(background)
-        .aidenBottomActionBar { footer }
         .onChange(of: flow.step) { _, step in
             nameIsFocused = step == .name
+            if step != .name { AccessibilityNotification.ScreenChanged().post() }
         }
     }
 
     // MARK: - Chrome
 
-    private var background: some View {
-        let wash = Color(aidenHex: AidenBotTint.washHex(avatar.color, palette: palette, isDark: colorScheme == .dark))
-        return LinearGradient(colors: [wash, AidenSettingsTokens.pageBackground(palette)], startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: avatar)
-            .accessibilityHidden(true)
-    }
-
-    private var topBar: some View {
-        HStack(spacing: AidenSpacing.s) {
-            circleButton(symbol: "xmark", label: "Close", action: onClose)
-            if !flow.isFirst(showsComputer: showsComputer) {
-                circleButton(symbol: "chevron.left", label: "Back") { move(forward: false) }
-                    .transition(.opacity)
+    @ToolbarContentBuilder
+    private var bar: some ToolbarContent {
+        if !flow.isFirst(showsComputer: showsComputer) {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Back", systemImage: "chevron.left") { move(forward: false) }
             }
-            Spacer()
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.vertical, AidenSpacing.s)
-        .animation(stepAnimation, value: flow.step)
-    }
-
-    private func circleButton(symbol: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(palette.foreground)
-                .frame(width: 44, height: 44)
-                .background(AidenSettingsTokens.cardFill(palette), in: Circle())
-                .contentShape(Circle())
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Close", systemImage: "xmark", action: onClose)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private var footer: some View {
         let position = flow.position(showsComputer: showsComputer)
         return VStack(spacing: AidenSpacing.m) {
-            HStack(spacing: AidenSpacing.s) {
-                ForEach(0..<position.count, id: \.self) { index in
-                    Circle()
-                        .fill(index == position.index ? palette.foreground : palette.secondary.opacity(0.35))
-                        .frame(width: 7, height: 7)
-                }
-            }
-            .animation(stepAnimation, value: position.index)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Step \(position.index + 1) of \(position.count)"))
+            Text("Step \(position.index + 1) of \(position.count)")
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+                .aidenValueTransition(Double(position.index))
             Button(action: primaryTapped) {
                 Text(isLast ? "Create Bot" : "Continue")
+                    .contentTransition(.opacity)
             }
             .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
             .disabled(!canContinue)
         }
+        // The count and the button rise over the keyboard as one.
+        .geometryGroup()
     }
 
     private var stepTransition: AnyTransition {
@@ -143,175 +121,141 @@ struct AidenBotHatchView: View {
 
     private func move(forward: Bool) {
         movesForward = forward
-        withAnimation(stepAnimation) {
+        withAidenMotion(.change, reduceMotion: reduceMotion) {
             if forward {
                 _ = flow.advance(showsComputer: showsComputer)
             } else {
                 _ = flow.back(showsComputer: showsComputer)
             }
+            scroll.scrollTo(edge: .top)
         }
     }
 
-    // MARK: - Cards
+    // MARK: - The Bot
+
+    /// Large while its look is chosen, small over the other questions.
+    private var bot: some View {
+        let hero = min(heroSize, 160)
+        let scale: CGFloat = flow.step == .look ? 1 : 0.6
+        return AidenBotSemanticAvatarView(avatar: .recipe(avatar), name: name, size: hero, isDecorative: true)
+            .id("\(avatar.shape.rawValue)-\(avatar.color.rawValue)")
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            .aidenAnimation(.change, value: avatar)
+            .scaleEffect(scale)
+            .frame(width: hero * scale, height: hero * scale)
+    }
+
+    // MARK: - Questions
 
     @ViewBuilder
-    private var card: some View {
+    private var question: some View {
         switch flow.step {
-        case .look: lookCard
-        case .name: nameCard
-        case .computer where showsComputer: computerCard
-        case .computer, .connections: connectionsCard
+        case .look: look
+        case .name: nameField
+        case .computer where showsComputer: computers
+        case .computer, .connections: connections
         }
     }
 
-    private var lookCard: some View {
-        VStack(spacing: AidenSpacing.l) {
-            VStack(spacing: AidenSpacing.s) {
-                Text(AidenBotHatchCopy.bubble)
-                    .aidenType(.rowTitle)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, AidenSpacing.l)
-                    .padding(.vertical, AidenSpacing.s)
-                    .background(AidenSettingsTokens.cardFill(palette), in: Capsule())
-                Circle()
-                    .fill(AidenSettingsTokens.cardFill(palette))
-                    .frame(width: 10, height: 10)
-                    .accessibilityHidden(true)
-            }
-            .accessibilityElement(children: .combine)
-            AidenBotSemanticAvatarView(avatar: .recipe(avatar), name: name, size: min(heroSize, 200), isDecorative: true)
-                .id("\(avatar.shape.rawValue)-\(avatar.color.rawValue)")
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
-                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: avatar)
+    private var look: some View {
+        VStack(spacing: AidenSpacing.xl) {
             heading(AidenBotHatchCopy.title(name: name), detail: AidenBotHatchCopy.intro)
             AidenBotLookPicker(selection: $avatar)
         }
-        .padding(.top, AidenSpacing.xl)
     }
 
-    private var nameCard: some View {
+    private var nameField: some View {
         VStack(spacing: AidenSpacing.xl) {
-            stepHeader(title: "What should it be called?")
-            VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                TextField(AidenBotHatchCopy.namePrompt, text: $name)
-                    .aidenType(.rowTitle)
-                    .foregroundStyle(palette.foreground)
+            heading(AidenBotHatchCopy.nameTitle)
+            AidenGroupedCard(footer: "\(AidenBotHatchCopy.nameFooter)") {
+                AidenBotFieldRow("\(AidenBotHatchCopy.namePrompt)", text: $name)
                     .textInputAutocapitalization(.words)
                     .autocorrectionDisabled()
                     .submitLabel(.next)
                     .focused($nameIsFocused)
                     .onSubmit(primaryTapped)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                    .frame(minHeight: 56)
-                    .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-                Text(AidenBotHatchCopy.nameFooter)
-                    .aidenType(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
-        .onAppear { nameIsFocused = true }
     }
 
-    private var computerCard: some View {
+    private var computers: some View {
         VStack(spacing: AidenSpacing.xl) {
-            stepHeader(title: AidenBotHatchCopy.computerTitle)
-            AidenGroupedCard(footer: "\(AidenBotHatchCopy.computerFooter)") {
-                ForEach(picker.machines) { machine in
-                    AidenRadioListRow(
-                        machine: AidenMachineLook(kind: machine.label.kind, finish: machine.label.finish),
-                        title: "\(machine.name)",
-                        subtitle: machine.detail.map { "\($0)" },
-                        isSelected: picker.target?.instanceId == machine.id,
-                        isEnabled: machine.canBePicked && canHost(machine.id)
-                    ) {
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                            _ = picker.pick(machine.id)
+            heading(AidenBotHatchCopy.computerTitle)
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                AidenGroupedCard(footer: "\(AidenBotHatchCopy.computerFooter)") {
+                    ForEach(picker.machines) { machine in
+                        AidenRadioListRow(
+                            title: "\(machine.name)",
+                            subtitle: machine.detail.map { "\($0)" },
+                            isSelected: picker.target?.instanceId == machine.id,
+                            isEnabled: machine.canBePicked && canHost(machine.id)
+                        ) {
+                            withAidenMotion(.choose, reduceMotion: reduceMotion) { _ = picker.pick(machine.id) }
                         }
                     }
                 }
-            }
-            if let refusal = picker.refusalMessage {
-                Label(refusal, systemImage: "exclamationmark.circle")
-                    .aidenType(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                if let refusal = picker.refusalMessage { AidenBotPageNote(refusal, tone: .danger) }
             }
         }
     }
 
-    private var connectionsCard: some View {
+    private var connections: some View {
         VStack(spacing: AidenSpacing.xl) {
-            stepHeader(title: AidenBotHatchCopy.connectionsTitle)
+            heading(AidenBotHatchCopy.connectionsTitle)
             if let catalog {
-                let items = AidenBotHatchCopy.canUseItems(catalog)
-                if items.isEmpty {
-                    note(AidenBotHatchCopy.nothingYet)
-                } else {
-                    AidenBotCanUseCard(items: items, limit: items.count)
+                let items = AidenBotHatchCopy.canUse(catalog)
+                let shown = showsEverything ? items : Array(items.prefix(Self.fewItems))
+                VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                    if items.isEmpty {
+                        AidenBotPageNote(AidenBotHatchCopy.nothingYet)
+                    } else {
+                        AidenGroupedCard {
+                            ForEach(shown) { item in AidenSettingsRow(title: "\(item.title)") }
+                            if shown.count < items.count {
+                                AidenSettingsRow(title: "Show all", accessory: .value("\(items.count)"), action: {
+                                    withAidenMotion(.change, reduceMotion: reduceMotion) { showsEverything = true }
+                                })
+                            }
+                        }
+                    }
+                    if needsModel {
+                        AidenBotPageNote(AidenBotHatchCopy.needsModel, tone: .warning)
+                    } else {
+                        AidenBotPageNote(AidenBotHatchCopy.fullAccess)
+                    }
+                    AidenBotPageNote(AidenBotHatchCopy.connectLater)
                 }
-                note(needsModel ? AidenBotHatchCopy.needsModel : AidenBotHatchCopy.fullAccess)
-                note(AidenBotHatchCopy.connectLater)
+                .transition(.opacity)
             } else if let catalogError {
                 VStack(spacing: AidenSpacing.m) {
-                    note(catalogError)
+                    AidenBotPageNote(catalogError, tone: .danger)
+                    AidenBotPageNote(AidenBotHatchCopy.fullAccess)
                     Button("Try Again", action: onRetryCatalog)
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                 }
-                note(AidenBotHatchCopy.fullAccess)
+                .transition(.opacity)
             } else {
-                skeleton
+                AidenBotRowsSkeleton(label: "Loading what it can use")
+                    .transition(.opacity)
             }
         }
+        .aidenAnimation(.fade, value: catalog?.revision)
     }
 
-    private var skeleton: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.m) {
-            AidenBotSkeletonBlock(width: 72, height: 12, radius: 6, reduceMotion: reduceMotion)
-            AidenBotSkeletonBlock(width: nil, height: 156, radius: AidenRadius.card, reduceMotion: reduceMotion)
-            AidenBotSkeletonBlock(width: 220, height: 12, radius: 6, reduceMotion: reduceMotion)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Loading what it can use")
-    }
-
-    // MARK: - Pieces
-
-    /// The new Bot small, in its look, over the step's question.
-    private func stepHeader(title: String) -> some View {
-        VStack(spacing: AidenSpacing.m) {
-            AidenBotSemanticAvatarView(avatar: .recipe(avatar), name: name, size: min(stepAvatarSize, 120), isDecorative: true)
-            heading(title, detail: nil)
-        }
-        .padding(.top, AidenSpacing.xl)
-    }
-
-    private func heading(_ title: String, detail: String?) -> some View {
+    private func heading(_ title: String, detail: String? = nil) -> some View {
         VStack(spacing: AidenSpacing.s) {
             Text(verbatim: title)
-                .aidenType(.statHero)
+                .aidenType(.pageTitle)
                 .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
             if let detail {
-                Text(detail)
-                    .aidenType(.rowValue)
+                Text(verbatim: detail)
+                    .aidenType(.control)
                     .foregroundStyle(palette.secondary)
-                    .multilineTextAlignment(.center)
             }
         }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .aidenType(.footnote)
-            .foregroundStyle(palette.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
     }
 }

@@ -270,8 +270,7 @@ struct AidenBotAdvancedView: View {
                 modelID: draft?.customAccess.modelID,
                 recommended: recommendedDraft(catalog).map {
                     AidenBotModelSelection(providerId: $0.customAccess.providerID, modelId: $0.customAccess.modelID)
-                },
-                inCard: true
+                }
             ) { providerID, modelID in
                 draft?.selectModel(providerID: providerID, modelID: modelID, catalog: catalog)
             }
@@ -289,8 +288,7 @@ struct AidenBotAdvancedView: View {
                     catalog: catalog,
                     providerID: draft?.visionProviderID,
                     modelID: draft?.visionModelID,
-                    imagesOnly: true,
-                    inCard: true
+                    imagesOnly: true
                 ) { providerID, modelID in
                     draft?.selectVisionModel(providerID: providerID, modelID: modelID, catalog: catalog)
                 }
@@ -646,11 +644,7 @@ struct AidenBotModelRow: View {
     let modelID: String?
     var imagesOnly = false
     var recommended: AidenBotModelSelection? = nil
-    /// A line of text in a grouped card, rather than a row of a form.
-    var inCard = false
     let onSelect: (String, String) -> Void
-
-    @Environment(\.aidenPalette) private var palette
 
     private var current: (provider: AidenBotProviderOption, model: AidenBotModelOption)? {
         guard let provider = catalog.providers.first(where: { $0.id == providerID }),
@@ -659,38 +653,15 @@ struct AidenBotModelRow: View {
     }
 
     var body: some View {
-        if inCard {
-            NavigationLink(destination: list) {
-                AidenSettingsRow(title: "\(title)", accessory: .valueChevron("\(current?.model.label ?? "Choose")"))
-            }
-            .buttonStyle(AidenSettingsRowButtonStyle())
-            .accessibilityLabel(title)
-            .accessibilityValue(current?.model.label ?? "None")
-        } else {
-            formRow
+        NavigationLink {
+            AidenBotModelListView(
+                title: title, catalog: catalog, providerID: providerID, modelID: modelID,
+                imagesOnly: imagesOnly, recommended: recommended, onSelect: onSelect
+            )
+        } label: {
+            AidenSettingsRow(title: "\(title)", accessory: .valueChevron("\(current?.model.label ?? "Choose")"))
         }
-    }
-
-    private var list: some View {
-        AidenBotModelListView(
-            title: title, catalog: catalog, providerID: providerID, modelID: modelID,
-            imagesOnly: imagesOnly, recommended: recommended, onSelect: onSelect
-        )
-    }
-
-    private var formRow: some View {
-        NavigationLink(destination: list) {
-            HStack(spacing: 8) {
-                Text(title).foregroundStyle(palette.foreground)
-                Spacer(minLength: 8)
-                if let current {
-                    AidenProviderIcon(providerID: current.provider.id, providerLabel: current.provider.label, size: 18)
-                    Text(current.model.label).foregroundStyle(palette.secondary).lineLimit(1)
-                } else {
-                    Text("Choose").foregroundStyle(palette.secondary)
-                }
-            }
-        }
+        .buttonStyle(AidenSettingsRowButtonStyle())
         .accessibilityLabel(title)
         .accessibilityValue(current?.model.label ?? "None")
     }
@@ -728,7 +699,7 @@ struct AidenBotModelListView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(palette.canvas)
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
         .searchable(text: $query, prompt: "Search models")
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -758,8 +729,7 @@ struct AidenBotModelListView: View {
             }
         }
         .disabled(!usable)
-        .listRowBackground(AidenSettingsTokens.cardFill(palette))
-        .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
+        .aidenBotListCardRow()
     }
 }
 
