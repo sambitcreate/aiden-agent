@@ -7182,11 +7182,35 @@ final class AidenChatTests: XCTestCase {
         try await assertDraftRestoration(edit: nil, expected: "Previously saved draft")
     }
 
+    /// Hands the chat attachments the way its picker does, ready to upload.
+    @MainActor
+    private func stage(_ uploads: [AidenAttachmentUpload], in model: AidenChatViewModel) -> Task<Void, Never>? {
+        model.stageAndUploadAttachments(uploads.map { upload in
+            switch upload {
+            case .image(let name, _, _):
+                AidenAttachmentStageItem(kind: .image, displayName: name) { _, _ in upload }
+            case .text(let name, _, _):
+                AidenAttachmentStageItem(kind: .file, displayName: name) { _, _ in upload }
+            }
+        })
+    }
+
+    /// One attachment that still has to be prepared.
+    @MainActor
+    private func stage(
+        in model: AidenChatViewModel,
+        prepare: @escaping @MainActor () async throws -> AidenAttachmentUpload
+    ) -> Task<Void, Never>? {
+        model.stageAndUploadAttachments([
+            AidenAttachmentStageItem(kind: .file, displayName: "fixture.txt") { _, _ in try await prepare() },
+        ])
+    }
+
     @MainActor
     func testDraftRestorationDoesNotAddOldTextToAnUploadedAttachment() async throws {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
-            let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-            XCTAssertEqual(failures, 0)
+            await self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
+            XCTAssertNil(model.presentedError)
             XCTAssertEqual(model.pendingAttachments.count, 1)
             return nil
         }
@@ -7195,8 +7219,7 @@ final class AidenChatTests: XCTestCase {
     @MainActor
     func testDraftRestorationStillLoadsAfterAnEmptyUploadSelection() async throws {
         try await assertDraftRestoration(edit: nil, expected: "Previously saved draft") { model in
-            let failures = await model.upload([])
-            XCTAssertEqual(failures, 0)
+            XCTAssertNil(self.stage([], in: model))
             return nil
         }
     }
@@ -7204,8 +7227,8 @@ final class AidenChatTests: XCTestCase {
     @MainActor
     func testDraftRestorationDoesNotResumeAfterRemovingAnUploadedAttachment() async throws {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
-            let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-            XCTAssertEqual(failures, 0)
+            await self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
+            XCTAssertNil(model.presentedError)
             await model.removeAttachment(try XCTUnwrap(model.pendingAttachments.first))
             XCTAssertTrue(model.pendingAttachments.isEmpty)
             return nil
@@ -7217,10 +7240,7 @@ final class AidenChatTests: XCTestCase {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
             let requested = self.expectation(description: "Attachment upload reached the server")
             AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/attachments") { requested.fulfill() }
-            let upload = Task {
-                let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-                XCTAssertEqual(failures, 0)
-            }
+            let upload = try XCTUnwrap(self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model))
             await self.fulfillment(of: [requested], timeout: 5)
             XCTAssertTrue(model.isUploadingAttachment)
             XCTAssertTrue(model.pendingAttachments.isEmpty)
@@ -7231,8 +7251,8 @@ final class AidenChatTests: XCTestCase {
     @MainActor
     func testDraftRestorationDoesNotResumeAfterAnAttachmentOnlySend() async throws {
         try await assertDraftRestoration(edit: nil, expected: "") { model in
-            let failures = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
-            XCTAssertEqual(failures, 0)
+            await self.stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
+            XCTAssertNil(model.presentedError)
             XCTAssertTrue(model.canSend)
             let send = Task { await model.send() }
             await Task.yield()
@@ -7258,17 +7278,16 @@ final class AidenChatTests: XCTestCase {
             return (413, "application/json", Data(#"{"error":{"code":"payload_too_large","message":"Too large.","requestId":"upload-too-large","retryable":false}}"#.utf8))
         }
 
-        let failures = await model.upload([
+        await stage([
             .text(name: "first.txt", mimeType: "text/plain", text: "first"),
             .text(name: "second.txt", mimeType: "text/plain", text: "second"),
-        ])
+        ], in: model)?.value
 
-        XCTAssertEqual(failures, 1)
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 2)
         XCTAssertEqual(model.pendingAttachments.count, 1)
         XCTAssertFalse(model.isUploadingAttachment)
         let message = try XCTUnwrap(model.presentedError)
-        XCTAssertTrue(message.contains("One attachment could not be uploaded"), message)
+        XCTAssertTrue(message.contains("One selected attachment could not be added"), message)
         XCTAssertTrue(model.canSend, "The attachment that did upload can still be sent")
         model.setAllowsMutations(false)
     }
@@ -7341,20 +7360,23 @@ final class AidenChatTests: XCTestCase {
             let preparation = AidenHeldAttachmentPreparation()
             defer { preparation.release() }
             let started = expectation(description: "preparation held")
-            let task = try XCTUnwrap(model.prepareAttachments(.success(["selection"])) { _ in
+            let task = try XCTUnwrap(stage(in: model) {
                 await preparation.wait { started.fulfill() }
                 if fails { throw CocoaError(.fileReadUnknown) }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
             await fulfillment(of: [started], timeout: 2)
-            await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
+            // Removal waits for the work it cancelled before it returns.
+            let removing = Task { await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id) }
+            try await waitUntil { !model.isPreparingAttachments }
             preparation.release()
+            await removing.value
             await task.value
             XCTAssertFalse(model.isPreparingAttachments)
             XCTAssertFalse(model.isUploadingAttachment)
             XCTAssertTrue(model.pendingAttachments.isEmpty)
             XCTAssertNil(model.presentedError)
-            XCTAssertNil(model.prepareAttachments(.success(["removed"])) { _ in
+            XCTAssertNil(stage(in: model) {
                 XCTFail("Removed detail cannot restart preparation")
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -7382,19 +7404,17 @@ final class AidenChatTests: XCTestCase {
         }
         defer { AidenChatProgressLifecycleURLProtocol.releaseHeldRequest() }
 
-        let uploading = Task {
-            await model.upload([
-                .text(name: "file-1.txt", mimeType: "text/plain", text: "1"),
-                .text(name: "file-2.txt", mimeType: "text/plain", text: "2"),
-                .text(name: "file-3.txt", mimeType: "text/plain", text: "3"),
-            ])
-        }
+        let uploading = try XCTUnwrap(stage([
+            .text(name: "file-1.txt", mimeType: "text/plain", text: "1"),
+            .text(name: "file-2.txt", mimeType: "text/plain", text: "2"),
+            .text(name: "file-3.txt", mimeType: "text/plain", text: "3"),
+        ], in: model))
         await fulfillment(of: [secondArrived], timeout: 5)
         XCTAssertEqual(model.uploadProgress?.title, "Sending 2 of 3")
         XCTAssertEqual(model.pendingAttachments.map(\.name), ["file-1.txt"])
 
         model.cancelUploads()
-        _ = await uploading.value
+        await uploading.value
 
         XCTAssertEqual(model.pendingAttachments.map(\.name), ["file-1.txt"], "what reached the Mac stays ready to send")
         XCTAssertNil(model.uploadProgress, "the bar goes away")
@@ -7783,7 +7803,7 @@ final class AidenChatTests: XCTestCase {
             ]))
         }
         await gate.arm()
-        let uploading = Task { await model.upload([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")]) }
+        let uploading = try XCTUnwrap(stage([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")], in: model))
         await waitForChatWrite(gate)
         let returned = expectation(description: "removal waits for remote cleanup")
         returned.isInverted = true
@@ -7805,11 +7825,9 @@ final class AidenChatTests: XCTestCase {
         cleanupHeld = false
         AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
         let finished = expectation(description: "upload and removal finish without self-await")
-        let completion = Task { await removing.value; _ = await uploading.value; finished.fulfill() }
+        let completion = Task { await removing.value; await uploading.value; finished.fulfill() }
         await fulfillment(of: [finished], timeout: 3)
         await completion.value
-        let failures = await uploading.value
-        XCTAssertEqual(failures, 2)
         if revokedCleanup {
             // Whichever of upload or removal cleanup claims the revoked DELETE,
             // the installation purge must be finished when the upload returns;
@@ -7825,31 +7843,6 @@ final class AidenChatTests: XCTestCase {
         let reopened = AidenChatCache(root: root)
         let persisted = await reopened.attachmentImage(instanceId: "instance-progress-lifecycle", deviceId: "device-progress-lifecycle", chatId: model.chat.id, attachment: image)
         XCTAssertNil(persisted)
-    }
-
-    @MainActor
-    func testUploadPostRevocationCompletesPurgeWithoutSelfAwait() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-upload-revocation-\(UUID())")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cache = AidenChatCache(root: root)
-        let model = try await makeProgressLifecycleModel(mode: .denied, cache: cache)
-        try await cache.saveChat(model.chat, instanceId: "instance-progress-lifecycle", writeToken: cache.reserveChatWrite())
-        AidenChatProgressLifecycleURLProtocol.setResponseOverride { request in
-            guard request.httpMethod == "POST" else { return nil }
-            return (401, "application/json", Data(#"{"error":{"code":"credential_revoked","message":"Pair again.","requestId":"revoked-upload","retryable":false}}"#.utf8))
-        }
-        let finished = expectation(description: "revoked upload finishes purge")
-        let task = Task {
-            let failed = await model.upload([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")])
-            XCTAssertEqual(failed, 1)
-            finished.fulfill()
-        }
-        await fulfillment(of: [finished], timeout: 3)
-        await task.value
-        let persisted = await AidenChatCache(root: root).loadChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
-        XCTAssertNil(persisted)
-        XCTAssertTrue(model.pendingAttachments.isEmpty)
-        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 1)
     }
 
     @MainActor
@@ -7875,14 +7868,15 @@ final class AidenChatTests: XCTestCase {
                     "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(mode == "invalid" ? -3600 : 3600)),
                 ]))
             }
-            let failed = await model.upload(.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture"))
+            await stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)?.value
             if mode == "invalid" {
-                XCTAssertEqual(failed, 1, mode)
+                XCTAssertNotNil(model.presentedError, mode)
+                XCTAssertTrue(model.pendingAttachments.isEmpty, mode)
                 await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
                 XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.attachmentDeleteCount, 0, mode)
                 continue
             }
-            XCTAssertEqual(failed, 0, mode)
+            XCTAssertNil(model.presentedError, mode)
             XCTAssertFalse(model.isUploadingAttachment, mode)
             let reference = try XCTUnwrap(model.pendingAttachments.first, mode)
             if mode == "removal_wins" {
@@ -7961,12 +7955,11 @@ final class AidenChatTests: XCTestCase {
             ]))
         }
         await gate.arm()
-        let uploading = Task { await model.upload([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")]) }
+        let uploading = try XCTUnwrap(stage([.image(name: "fixture.png", mimeType: "image/png", data: png), .text(name: "next.txt", mimeType: "text/plain", text: "next")], in: model))
         await waitForChatWrite(gate)
         uploading.cancel()
         await gate.release()
-        let failures = await uploading.value
-        XCTAssertEqual(failures, 2)
+        await uploading.value
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 1)
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.attachmentDeleteCount, 1)
         XCTAssertTrue(model.pendingAttachments.isEmpty)
@@ -8015,11 +8008,10 @@ final class AidenChatTests: XCTestCase {
             XCTAssertFalse(model.isUploadingAttachment)
             preparation.release()
         }) { model in
-            // This is the exact synchronous entry point used by both picker
-            // callbacks, with real file conversion held before its first await.
-            let task = try XCTUnwrap(model.prepareAttachments(.success([file])) { url in
+            // Real file conversion, held before its first await.
+            let task = try XCTUnwrap(self.stage(in: model) {
                 await preparation.wait { started.fulfill() }
-                return try await AidenAttachmentPreparation.fileUploadAsync(url: url)
+                return try await AidenAttachmentPreparation.fileUploadAsync(url: file)
             })
             XCTAssertTrue(model.isPreparingAttachments, "Selection must claim ownership before its task starts")
             await self.fulfillment(of: [started], timeout: 5)
@@ -8041,7 +8033,7 @@ final class AidenChatTests: XCTestCase {
             preparation.release()
         }) { model in
             XCTAssertTrue(model.canSend)
-            let task = try XCTUnwrap(model.prepareAttachments(.success(["synthetic selection"])) { _ in
+            let task = try XCTUnwrap(self.stage(in: model) {
                 await preparation.wait { started.fulfill() }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -8057,22 +8049,6 @@ final class AidenChatTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyAndCancelledPickerSelectionsLeaveDraftRestorationUntouched() async throws {
-        for selection in [Result<[URL], Error>.success([]), .failure(CancellationError()), .failure(CocoaError(.userCancelled))] {
-            try await assertDraftRestoration(edit: nil, expected: "Previously saved draft") { model in
-                let task = model.prepareAttachments(selection) { _ in
-                    XCTFail("An empty or cancelled picker must not prepare a file")
-                    return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
-                }
-                XCTAssertNil(task)
-                XCTAssertFalse(model.isPreparingAttachments)
-                XCTAssertNil(model.presentedError)
-                return nil
-            }
-        }
-    }
-
-    @MainActor
     func testCancelledPreparationCannotClearTheNextSelectionsSendBlocker() async throws {
         let oldPreparation = AidenHeldAttachmentPreparation()
         let newPreparation = AidenHeldAttachmentPreparation()
@@ -8082,14 +8058,14 @@ final class AidenChatTests: XCTestCase {
         try await assertDraftRestoration(edit: "New message", expected: "New message", afterRestore: { _ in
             newPreparation.release()
         }) { model in
-            let oldTask = try XCTUnwrap(model.prepareAttachments(.success(["old selection"])) { _ in
+            let oldTask = try XCTUnwrap(self.stage(in: model) {
                 await oldPreparation.wait { oldStarted.fulfill() }
                 return .text(name: "old.txt", mimeType: "text/plain", text: "old")
             })
             await self.fulfillment(of: [oldStarted], timeout: 5)
             model.cancelAttachmentPreparation()
             XCTAssertTrue(model.canSend)
-            let newTask = try XCTUnwrap(model.prepareAttachments(.success(["new selection"])) { _ in
+            let newTask = try XCTUnwrap(self.stage(in: model) {
                 await newPreparation.wait { newStarted.fulfill() }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -8132,7 +8108,7 @@ final class AidenChatTests: XCTestCase {
             defer { window.isHidden = true; window.rootViewController = nil }
             try await self.waitUntil({ swap.appearances == 1 })
 
-            let task = try XCTUnwrap(model.prepareAttachments(.success(["synthetic selection"])) { _ in
+            let task = try XCTUnwrap(self.stage(in: model) {
                 await preparation.wait { started.fulfill() }
                 return .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
             })
@@ -13373,13 +13349,11 @@ final class AidenChatTests: XCTestCase {
         model.draft = "This must stay local"
         await model.load()
         await model.send()
-        let rejectedUploads = await model.upload([
-            .text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")
-        ])
+        let rejectedUploads = stage([.text(name: "fixture.txt", mimeType: "text/plain", text: "fixture")], in: model)
         await model.stop()
         await model.respondToApproval(.allow, approvalID: "stale")
 
-        XCTAssertEqual(rejectedUploads, 1)
+        XCTAssertNil(rejectedUploads)
         XCTAssertEqual(model.chat, chat)
         XCTAssertEqual(model.draft, "This must stay local")
         XCTAssertTrue(model.pendingAttachments.isEmpty)

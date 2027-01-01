@@ -223,7 +223,6 @@ final class AidenChatViewModel {
     /// Home's send, held so it is owned rather than detached. Never cancelled:
     /// the send outlives the view that started it.
     @ObservationIgnored private var launchSendTask: Task<Void, Never>?
-    @ObservationIgnored private var uploadTask: Task<Int, Never>?
     @ObservationIgnored var ownedUploadReferences: [String: (AidenAttachmentReference, AidenRemoteRequestContext, AidenRemoteClient)] = [:]
     @ObservationIgnored private var attachmentCleanupTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var uploadRevocation: (AidenRemoteClientError, AidenRemoteRequestContext)?
@@ -373,8 +372,6 @@ final class AidenChatViewModel {
     /// How far the attachments being uploaded have got; nil while none are.
     private(set) var uploadProgress: AidenUploadProgress?
     @ObservationIgnored private var uploadProgressID: UUID?
-    /// Stop on the progress bar keeps the pictures that already reached the Mac.
-    @ObservationIgnored private var stopKeepsStagedUploads = false
     let appControlsCache = AidenAppControlCache()
     let appProposalsCache = AidenAppProposalCache()
     @ObservationIgnored private var appControlsRefreshTask: Task<Void, Never>?
@@ -542,16 +539,13 @@ final class AidenChatViewModel {
         let draftInstanceId = owner.instanceId
         let draftChatId = chat.id
         lifetime.onRemovalCleanup = { @MainActor [weak self] in
-            // Neither worker awaits `joinDeferredUploadRevocation()`, so joining
-            // them cannot create an upload -> purge -> upload deadlock on 401.
+            // No worker awaits `joinDeferredUploadRevocation()`, so joining them
+            // cannot create an upload -> purge -> upload deadlock on 401.
             while let workers = self?.stagingWorkerTasks.values, !workers.isEmpty {
                 let snapshot = Array(workers)
                 for worker in snapshot { worker.cancel() }
                 for worker in snapshot { await worker.value }
             }
-            let uploading = self?.uploadTask
-            uploading?.cancel()
-            _ = await uploading?.value
             await self?.cleanupOwnedAttachmentsForRemoval()
             await draftStore.remove(instanceId: draftInstanceId, chatId: draftChatId)
         }
@@ -589,7 +583,6 @@ final class AidenChatViewModel {
         attachmentPreparationTask?.cancel()
         stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
-        uploadTask?.cancel()
         skillCatalogTask?.cancel()
         mentionAgentsTask?.cancel()
         mentionFilesTask?.cancel()
@@ -618,7 +611,6 @@ final class AidenChatViewModel {
         attachmentPreparationID = nil
         activeStagingBatchID = nil
         stagingWorkerTasks.values.forEach { $0.cancel() }
-        uploadTask?.cancel()
         isUploadingAttachment = false
         uploadProgressID = nil
         uploadProgress = nil
@@ -2223,68 +2215,6 @@ final class AidenChatViewModel {
         }
     }
 
-    /// Both picker callbacks enter here synchronously, before transferring or
-    /// converting selected files. Selection already owns the composer even
-    /// though no upload reference exists yet.
-    @discardableResult
-    func prepareAttachments<Selection>(
-        _ selection: Result<[Selection], Error>,
-        prepare: @escaping @MainActor (Selection) async throws -> AidenAttachmentUpload
-    ) -> Task<Void, Never>? {
-        guard !isReadOnlyPresentation, !isRemoved else { return nil }
-        let selections: [Selection]
-        do {
-            selections = try selection.get()
-        } catch let error where aidenIsCancellation(error) {
-            return nil
-        } catch let error as CocoaError where error.code == .userCancelled {
-            return nil
-        } catch {
-            presentedError = String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
-            return nil
-        }
-        let capacity = max(0, 10 - pendingAttachments.count)
-        guard !selections.isEmpty, capacity > 0,
-              isConnected, !isPreparingAttachments, !isUploadingAttachment, !isStarting, !isStreaming,
-              let context = liveOwner else { return nil }
-        composerGeneration &+= 1
-        let preparationID = UUID()
-        attachmentPreparationID = preparationID
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if attachmentPreparationID == preparationID {
-                    attachmentPreparationID = nil
-                    attachmentPreparationTask = nil
-                }
-            }
-            var uploads: [AidenAttachmentUpload] = []
-            var failures = max(0, selections.count - capacity)
-            for selection in selections.prefix(capacity) {
-                guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
-                do {
-                    uploads.append(try await prepare(selection))
-                } catch let error where aidenIsCancellation(error) {
-                    return
-                } catch {
-                    failures += 1
-                }
-            }
-            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  attachmentPreparationID == preparationID else { return }
-            failures += await upload(uploads)
-            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  attachmentPreparationID == preparationID else { return }
-            if failures > 0 {
-                presentedError = failures == 1
-                    ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
-                    : String(localized: "\(failures) selected attachments could not be added. Other attachments are still ready to send.")
-            }
-        }
-        attachmentPreparationTask = task
-        return task
-    }
-
     /// Synchronously inserts optimistic staging cards and prepares/uploads each
     /// item sequentially with per-card circular progress and per-item cancel.
     @discardableResult
@@ -2631,26 +2561,9 @@ final class AidenChatViewModel {
         attachmentPreparationTask = nil
         attachmentPreparationID = nil
         stagingWorkerTasks.values.forEach { $0.cancel() }
-        if uploadTask == nil {
-            isUploadingAttachment = false
-            uploadProgressID = nil
-            uploadProgress = nil
-        }
-    }
-
-    @discardableResult
-    func upload(_ uploads: [AidenAttachmentUpload]) async -> Int {
-        guard uploadTask == nil, !isRemoved else { return uploads.count }
-        let task = Task { await performUpload(uploads) }
-        uploadTask = task
-        let failures = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        uploadTask = nil
-        await joinDeferredUploadRevocation()
-        return failures
+        isUploadingAttachment = false
+        uploadProgressID = nil
+        uploadProgress = nil
     }
 
     private func deferUploadRevocation(_ error: Error, context: AidenRemoteRequestContext) -> Bool {
@@ -2688,109 +2601,6 @@ final class AidenChatViewModel {
         if uploadRevocationTask == revocation { uploadRevocationTask = nil }
     }
 
-    private func performUpload(_ uploads: [AidenAttachmentUpload]) async -> Int {
-        guard !uploads.isEmpty else { return 0 }
-        guard !isReadOnlyPresentation, !isRemoved else { return uploads.count }
-        guard isConnected, !isUploadingAttachment, !isStreaming, pendingAttachments.count < 10 else {
-            return uploads.count
-        }
-        guard let context = liveOwner else { return uploads.count }
-        guard let uploadClient = try? coordinator.remoteClient(for: context) else { return uploads.count }
-        let imageWriteToken = cache.reserveChatWrite()
-        composerGeneration &+= 1
-        isUploadingAttachment = true
-        presentedError = nil
-        let progressID = UUID()
-        uploadProgressID = progressID
-        stopKeepsStagedUploads = false
-        defer {
-            isUploadingAttachment = false
-            if uploadProgressID == progressID {
-                uploadProgressID = nil
-                uploadProgress = nil
-            }
-        }
-        // Revision 50: a Mac that granted `attachments:raw` takes a picture as its own bytes.
-        let rawImages = ownerServer?.supportsRawUploads == true
-        let batch = Array(uploads.prefix(10 - pendingAttachments.count))
-        var failedCount = 0
-        var acceptedReferences: [AidenAttachmentReference] = []
-        for (index, upload) in batch.enumerated() {
-            if isRemoved || Task.isCancelled {
-                await cleanupCancelledUpload(acceptedReferences)
-                return uploads.count
-            }
-            uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
-            do {
-                let reference = try await uploadClient.uploadAttachment(
-                    chatId: chat.id,
-                    upload: upload,
-                    rawImages: rawImages,
-                    progress: { [weak self] fraction in
-                        Task { @MainActor in
-                            self?.recordUploadProgress(fraction, index: index, id: progressID)
-                        }
-                    }
-                )
-                guard reference.isValid() else { throw AidenRemoteClientError.invalidResponse }
-                ownedUploadReferences[reference.id] = (reference, context, uploadClient)
-                guard !isRemoved, coordinator.isLive(context) else {
-                    acceptedReferences.append(reference)
-                    await cleanupCancelledUpload(acceptedReferences)
-                    return uploads.count
-                }
-                if Task.isCancelled {
-                    acceptedReferences.append(reference)
-                    await cleanupCancelledUpload(acceptedReferences)
-                    return uploads.count
-                }
-                pendingAttachments.append(reference)
-                acceptedReferences.append(reference)
-                if case .image(_, let mimeType, let data) = upload {
-                    let attachment = AidenMessageAttachment(
-                        id: reference.id,
-                        name: reference.name,
-                        mimeType: mimeType,
-                        kind: .image,
-                        size: reference.size
-                    )
-                    if isRemoved || Task.isCancelled {
-                        await cleanupCancelledUpload(acceptedReferences)
-                        return uploads.count
-                    }
-                    _ = try? await cache.saveAttachmentImage(
-                        data,
-                        instanceId: instanceId,
-                        deviceId: context.deviceId,
-                        chatId: chat.id,
-                        attachment: attachment,
-                        writeToken: imageWriteToken
-                    )
-                    if isRemoved || Task.isCancelled {
-                        await cleanupCancelledUpload(acceptedReferences)
-                        return uploads.count
-                    }
-                }
-            } catch let error where aidenIsCancellation(error) {
-                await cleanupCancelledUpload(acceptedReferences)
-                return uploads.count
-            } catch {
-                if deferUploadRevocation(error, context: context) {
-                    return uploads.count
-                }
-                guard !isRemoved, coordinator.isLive(context) else { return uploads.count }
-                failedCount += 1
-            }
-        }
-        if failedCount > 0 {
-            presentedError = failedCount == 1
-                ? String(localized: "One attachment could not be uploaded. Other attachments are still ready to send.")
-                : String(localized: "\(failedCount) attachments could not be uploaded. Other attachments are still ready to send.")
-            coordinator.haptics.play(acceptedReferences.isEmpty ? .error : .warning, scope: hapticScope)
-        }
-        return failedCount
-    }
-
     /// A late report from an earlier upload or batch never moves the bar back.
     private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
         guard uploadProgressID == id, let current = uploadProgress, current.index == index,
@@ -2802,19 +2612,7 @@ final class AidenChatViewModel {
     /// reached the Mac stays ready to send, as on Android.
     func cancelUploads() {
         guard isUploadingAttachment || isPreparingAttachments || !stagingAttachments.isEmpty else { return }
-        stopKeepsStagedUploads = true
         cancelAttachmentPreparation()
-        uploadTask?.cancel()
-    }
-
-    private func cleanupCancelledUpload(
-        _ references: [AidenAttachmentReference]
-    ) async {
-        // A closed chat drops everything; Stop keeps the attachments already shown.
-        let kept = stopKeepsStagedUploads && !isRemoved ? Set(pendingAttachments.map(\.id)) : []
-        for reference in references where !kept.contains(reference.id) {
-            await cleanupOwnedAttachment(reference.id)
-        }
     }
 
     private func cleanupOwnedAttachment(_ id: String) async {
@@ -2843,11 +2641,6 @@ final class AidenChatViewModel {
         // Do not await a purge from the lifetime cleanup that purge joins. The
         // upload caller joins the owned task instead.
         startDeferredUploadRevocation()
-    }
-
-    @discardableResult
-    func upload(_ upload: AidenAttachmentUpload) async -> Int {
-        await self.upload([upload])
     }
 
     func removeAttachment(_ attachment: AidenAttachmentReference) async {
