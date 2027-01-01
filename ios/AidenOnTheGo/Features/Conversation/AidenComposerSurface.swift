@@ -1,42 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// Short, single-line sample prompts for Home's empty composer so the field
-/// stays single-line at rest on every compact iPhone width.
-enum AidenHomeComposerPlaceholder {
-    static let prompts: [String] = [
-        String(localized: "Ask anything…"),
-        String(localized: "Let’s build…"),
-        String(localized: "Plan something…"),
-        String(localized: "Start a task…"),
-    ]
-
-    static var defaultPrompt: String { prompts[0] }
-
-    static func prompt(at index: Int) -> String {
-        guard !prompts.isEmpty else { return "" }
-        return prompts[abs(index) % prompts.count]
-    }
-}
-
 /// What a composer offers. Everything that changes with the conversation's
 /// moment-to-moment state is in `AidenComposerControls`.
 struct AidenComposerConfig: Equatable {
     var placeholder: String
-    /// Stable VoiceOver label for the text field when `placeholder` cycles visually.
-    var fieldAccessibilityLabel: String? = nil
-    /// Renders the placeholder as an animatable SwiftUI overlay instead of UIKit's
-    /// static `prompt:`, allowing smooth fade-out / fade-in transitions.
-    var usesAnimatedPlaceholderOverlay = false
-    /// Opacity of the animated placeholder overlay (`0...1`).
-    var placeholderOpacity: Double = 1
     var showsModelChip: Bool
     var showsMic: Bool
     var showsAttachments: Bool
     var maxLines: Int
-    /// One round button for Send and Talk: tap Talk for the mic's own action,
-    /// or hold it to dictate into the field, with the level meter beside it.
-    var holdToTalk = false
 
     /// `model` names the chat's model; nil when the chat has no model to show.
     static func chat(model: String?) -> Self {
@@ -59,27 +31,6 @@ struct AidenComposerConfig: Equatable {
             maxLines: 6
         )
     }
-
-    /// Home's composer starts a new chat: no model to show yet and nothing to
-    /// attach to. Tapping Talk starts a voice chat; holding it dictates into
-    /// the field, and the words stay there when it's let go. The mic beside
-    /// it dictates with a tap.
-    static func home(
-        placeholder: String = AidenHomeComposerPlaceholder.defaultPrompt,
-        placeholderOpacity: Double = 1
-    ) -> Self {
-        Self(
-            placeholder: placeholder,
-            fieldAccessibilityLabel: AidenHomeComposerPlaceholder.defaultPrompt,
-            usesAnimatedPlaceholderOverlay: true,
-            placeholderOpacity: placeholderOpacity,
-            showsModelChip: false,
-            showsMic: true,
-            showsAttachments: false,
-            maxLines: 5,
-            holdToTalk: true
-        )
-    }
 }
 
 /// The conversation's current say over the composer's controls.
@@ -93,12 +44,8 @@ struct AidenComposerControls: Equatable {
     /// False while another control takes the mic's place.
     var offersMic = true
     var micIsEnabled = true
-    /// What the mic does when it isn't dictating into the field: Home's
-    /// starts a voice chat instead.
-    var micLabel = String(localized: "Start voice input")
-    var micHint: String? = nil
     var submitsOnReturn = false
-    /// What takes Send's place while there's nothing to send (Home's Live call).
+    /// What takes Send's place while there's nothing to send (a Live call).
     var idleAction: AidenComposerIdleAction? = nil
 }
 
@@ -169,7 +116,6 @@ struct AidenComposerSurface<
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @AidenComposerActionSize private var actionSize
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
     @Bindable private var session: AidenComposerSession
@@ -180,7 +126,6 @@ struct AidenComposerSurface<
     private let onStop: (() -> Void)?
     private let onToggleVoice: (() -> Void)?
     private let onIdleAction: (() -> Void)?
-    private let onFocusChange: ((Bool) -> Void)?
     private let accessory: Accessory
     private let attachButton: AttachButton
     private let modelChip: ModelChip
@@ -195,7 +140,6 @@ struct AidenComposerSurface<
         onStop: (() -> Void)?,
         onToggleVoice: (() -> Void)? = nil,
         onIdleAction: (() -> Void)? = nil,
-        onFocusChange: ((Bool) -> Void)? = nil,
         @ViewBuilder accessory: () -> Accessory = { EmptyView() },
         @ViewBuilder attachButton: () -> AttachButton = { EmptyView() },
         @ViewBuilder modelChip: () -> ModelChip = { EmptyView() },
@@ -209,7 +153,6 @@ struct AidenComposerSurface<
         self.onStop = onStop
         self.onToggleVoice = onToggleVoice
         self.onIdleAction = onIdleAction
-        self.onFocusChange = onFocusChange
         self.accessory = accessory()
         self.attachButton = attachButton()
         self.modelChip = modelChip()
@@ -257,12 +200,6 @@ struct AidenComposerSurface<
             // interactive, glass, so streamed updates don't recompute it.
             .aidenComposerGlass()
         }
-        // A finger can't let go of a button that's gone, or of a phone that
-        // left the app: either ends the hold, and keeps what was said.
-        .onDisappear(perform: endAbandonedHold)
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { endAbandonedHold() }
-        }
     }
 
     @ViewBuilder
@@ -309,33 +246,23 @@ struct AidenComposerSurface<
     }
 
     /// The run controls take a further line of their own if they need it.
-    /// The primary action never moves between layouts: a layout change would
-    /// make a new button under a finger that's holding it.
     private var chipLineControls: some View {
         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
             chip
-            if usesPrimaryAction {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: AidenSpacing.xs) {
                     attachment
                     Spacer(minLength: 0)
-                    holdToTalkActions
+                    actions
                 }
-            } else {
-                ViewThatFits(in: .horizontal) {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                     HStack(spacing: AidenSpacing.xs) {
                         attachment
-                        Spacer(minLength: 0)
-                        actions
+                        mic
                     }
-                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                        HStack(spacing: AidenSpacing.xs) {
-                            attachment
-                            mic
-                        }
-                        HStack(spacing: AidenSpacing.xs) {
-                            Spacer(minLength: 0)
-                            runControls
-                        }
+                    HStack(spacing: AidenSpacing.xs) {
+                        Spacer(minLength: 0)
+                        runControls
                     }
                 }
             }
@@ -355,25 +282,13 @@ struct AidenComposerSurface<
     private var field: some View {
         let verticalInset = AidenSpacing.s
         return TextField(
-            config.fieldAccessibilityLabel ?? config.placeholder,
-            text: fieldText,
-            prompt: config.usesAnimatedPlaceholderOverlay
-                ? Text("")
-                : Text(config.placeholder).foregroundStyle(palette.secondary),
+            config.placeholder,
+            text: $session.text,
+            prompt: Text(config.placeholder).foregroundStyle(palette.secondary),
             axis: .vertical
         )
-            .overlay(alignment: .leading) {
-                if config.usesAnimatedPlaceholderOverlay, session.text.isEmpty {
-                    Text(config.placeholder)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                        .opacity(config.placeholderOpacity)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
             .lineLimit(AidenComposerLayout.lineRange(maxLines: config.maxLines))
-            .background(AidenComposerFieldReach(request: session.keyboardRequest, onFocusChange: onFocusChange))
+            .background(AidenComposerFieldReach(request: session.keyboardRequest))
             .padding(.horizontal, isStacked ? AidenSpacing.m : AidenSpacing.xs)
             .padding(.leading, !isStacked && !config.showsAttachments ? AidenSpacing.s : 0)
             .padding(.vertical, verticalInset)
@@ -387,9 +302,7 @@ struct AidenComposerSurface<
                 )
             )
             .fixedSize(horizontal: false, vertical: true)
-            // Hold to talk keeps the field, and so the keyboard, while the mic
-            // works; the words it writes are the only edit until it's done.
-            .disabled(controls.fieldIsDisabled || (session.isVoiceBusy && !usesPrimaryAction))
+            .disabled(controls.fieldIsDisabled || session.isVoiceBusy)
             .submitLabel(controls.submitsOnReturn ? .send : .return)
             .onSubmit {
                 guard controls.submitsOnReturn, onStop == nil else { return }
@@ -397,26 +310,10 @@ struct AidenComposerSurface<
             }
     }
 
-    /// While dictation writes the field, typing waits for it.
-    private var fieldText: Binding<String> {
-        guard usesPrimaryAction else { return $session.text }
-        return Binding(
-            get: { session.text },
-            set: { newValue in
-                guard !session.isVoiceBusy else { return }
-                session.text = newValue
-            }
-        )
-    }
-
     @ViewBuilder
     private var actions: some View {
-        if usesPrimaryAction {
-            holdToTalkActions
-        } else {
-            mic
-            runControls
-        }
+        mic
+        runControls
     }
 
     @ViewBuilder
@@ -474,103 +371,13 @@ struct AidenComposerSurface<
             .frame(width: actionSize, height: actionSize)
         }
         .disabled(!session.isRecording && (!controls.micIsEnabled || session.isVoiceBusy))
-        .accessibilityLabel(session.isRecording ? String(localized: "Stop voice input") : controls.micLabel)
-        .accessibilityHint(session.isRecording ? "" : controls.micHint ?? "")
+        .accessibilityLabel(session.isRecording ? String(localized: "Stop voice input") : String(localized: "Start voice input"))
     }
 
     /// Dictation ends before Send reads the words, so nothing lands after it.
     private func send() {
         session.stopVoice()
         onSend()
-    }
-
-    // MARK: Hold to talk
-
-    /// A run's Stop keeps the usual controls.
-    private var usesPrimaryAction: Bool { config.holdToTalk && onStop == nil }
-
-    @ViewBuilder
-    private var holdToTalkActions: some View {
-        if session.isRecording {
-            AidenAudioLevelMeter(levels: session.audioLevels, maxHeight: 20)
-                .padding(.horizontal, AidenSpacing.xs)
-                // As tall as Talk, so a bottom-aligned row centres it on Stop.
-                .frame(height: actionSize)
-                .transition(reduceMotion ? .identity : .opacity)
-        } else if config.showsMic, controls.offersMic {
-            dictateButton
-        }
-        // Live voice takes Talk's place while the field is empty, as it takes
-        // Send's in a chat; the mic beside it still dictates.
-        if let idle = controls.idleAction, let onIdleAction,
-           !session.hasContent, !session.isRecording {
-            AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
-        } else {
-            holdToTalkPrimaryAction
-        }
-    }
-
-    private var holdToTalkPrimaryAction: some View {
-        AidenComposerPrimaryAction(
-            state: .resolve(
-                hasText: session.hasContent,
-                canSend: controls.canSend ?? session.hasContent,
-                isRunning: false,
-                canStop: false,
-                // Talk stays put while the mic starts, so a hold isn't cut short.
-                voiceAvailable: config.showsMic && controls.offersMic && controls.micIsEnabled,
-                isRecording: session.isRecording
-            ),
-            onSend: send,
-            onTalkTap: talkTapped,
-            onHoldBegan: { Task { await session.beginHoldToTalk() } },
-            onHoldEnded: { Task { await session.endHoldToTalk() } },
-            onDictate: dictate,
-            sendLabel: controls.sendLabel,
-            talkLabel: controls.micLabel,
-            talkHint: controls.micHint
-        )
-    }
-
-    /// The mic beside Talk dictates with a tap, the way a hold does, for
-    /// anyone who'd rather not hold, VoiceOver among them.
-    private var dictateButton: some View {
-        Button(action: dictate) {
-            Image(systemName: "mic")
-                .font(.body.weight(.medium))
-                .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
-                .frame(width: actionSize, height: actionSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .disabled(!controls.micIsEnabled || session.isVoiceBusy)
-        .accessibilityLabel(Text("Dictate"))
-        .accessibilityHint(Text("Turns what you say into text in the field."))
-    }
-
-    private func dictate() {
-        guard !session.isVoiceBusy else { return }
-        Task { await session.toggleVoice() }
-    }
-
-    private func endAbandonedHold() {
-        guard session.isHoldingToTalk else { return }
-        Task { await session.endHoldToTalk() }
-    }
-
-    /// A tap while recording ends it and keeps the words; otherwise it's the
-    /// mic's own action (Home's voice chat), once the mic is free.
-    private func talkTapped() {
-        if session.isRecording {
-            Task { await session.toggleVoice() }
-        } else if session.isVoiceBusy {
-            return
-        } else if let onToggleVoice {
-            onToggleVoice()
-        } else {
-            Task { await session.toggleVoice() }
-        }
     }
 }
 
@@ -1059,7 +866,9 @@ struct AidenComposerFieldReach: UIViewRepresentable {
                 // The field the reach covers most: a text view scrolling behind the
                 // dock overlaps it far less than the composer's own field does.
                 guard let field = fields.max(by: { $0.overlap < $1.overlap })?.input else { return }
-                if !field.isFirstResponder { field.becomeFirstResponder() }
+                // A sheet can hide the keyboard without ending the edit, so
+                // the field says nothing when it comes back. Say it here.
+                if field.isFirstResponder { onFocusChange?(true) } else { field.becomeFirstResponder() }
             } else if let field = fields.first(where: { $0.input.isFirstResponder })?.input {
                 field.resignFirstResponder()
             }

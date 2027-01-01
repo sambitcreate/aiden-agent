@@ -176,6 +176,11 @@ final class AidenNewWorkChatFlow {
     /// Home's own machine choice: its chip, apart from the New chat button's,
     /// so opening one never moves the other.
     let homePicker: AidenNewWorkPicker
+    /// What the New chat sheet's composer holds, kept here so closing the
+    /// sheet never loses it.
+    @ObservationIgnored private(set) lazy var sheetComposer = AidenNewChatComposerModel(use: .sheet, store: draftStore)
+    /// Takes the person to a chat the sheet made. Set by the shell.
+    @ObservationIgnored var openChat: @MainActor (AidenHostObjectID) -> Void = { _ in }
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -211,16 +216,29 @@ final class AidenNewWorkChatFlow {
 
     /// What Existing Workspace offers on the picked machine.
     var existingWorkspaces: [AidenWorkspace] {
-        AidenNoWorkspace.choices(AidenNoWorkspace.unarchived(
-            connection?.workspaces ?? [],
-            archivedIDs: coordinator.workspaceArchiveStore.archivedWorkspaceIDs(for: picker.target?.instanceId)
-        ))
+        homeFolders(on: picker.target?.instanceId)
     }
 
-    /// What the New chat sheet offers on the picked machine. `pinned` is the
-    /// workspace the sheet picked from All workspaces, kept among the recents.
-    func newChatChoices(keeping pinned: String? = nil) -> AidenNewChatChoices {
-        AidenNewChatChoices(listed: connection?.workspaces ?? [], existing: existingWorkspaces, pinned: pinned)
+    /// What a new-chat composer offers on a machine. `pinned` is the folder
+    /// it's on, kept among the recents.
+    func newChatChoices(on instanceId: String?, keeping pinned: String? = nil) -> AidenNewChatChoices {
+        AidenNewChatChoices(
+            listed: instanceId.flatMap { coordinator.hosts.connection(for: $0) }?.workspaces ?? [],
+            existing: homeFolders(on: instanceId),
+            pinned: pinned
+        )
+    }
+
+    func isConnected(_ instanceId: String?) -> Bool { connectedMachine(instanceId) != nil }
+
+    /// The machine, while it is connected.
+    func connectedMachine(_ instanceId: String?) -> String? {
+        instanceId.flatMap { coordinator.hosts.connection(for: $0)?.connectionState == .connected ? $0 : nil }
+    }
+
+    /// The model a composer's next chat starts on.
+    func newChatAgent() -> AidenNewChatAgent {
+        AidenNewChatAgent(coordinator: coordinator, preferences: modelPreferences)
     }
 
     /// The permission this phone gives a new workspace (Settings → Defaults).
@@ -228,48 +246,6 @@ final class AidenNewWorkChatFlow {
         UserDefaults.standard.string(forKey: AidenWorkspaceDefaultApplication.permissionKey)
             .flatMap(AidenWorkspacePermission.init(rawValue:)) ?? .ask
     }
-
-    /// Whether the machine offers the Agent Slider to this phone, so the
-    /// sheet shows the agent a chat starts on.
-    func offersAgentSlider(on target: AidenNewWorkTarget) -> Bool {
-        guard let server = coordinator.hosts.connection(for: target.instanceId)?.server else { return false }
-        return server.serverCapabilities?.contains(.chatAgentSlider) == true
-            && server.capabilities.contains(.chatAgentSlider)
-    }
-
-    /// The Agent Slider stop a new chat on `target` starts on, "Custom" when
-    /// that start is no stop, or nil when the machine has none or didn't
-    /// answer. The start is the one the chat itself resolves: this phone's
-    /// remembered choice for the machine, else the Mac's last model and level.
-    func agentStopLabel(on target: AidenNewWorkTarget) async -> String? {
-        guard offersAgentSlider(on: target), let owner = try? coordinator.ownerContext(for: target.instanceId) else {
-            return nil
-        }
-        do {
-            let catalog = try await coordinator.remoteClient(for: owner).modelCatalog()
-            guard coordinator.isLive(owner), let slider = catalog.agentSlider, !slider.stops.isEmpty else { return nil }
-            let start = AidenChatModelAuthority.resolvedSelection(
-                chat: Self.unsentChat,
-                catalog: catalog,
-                selectedProviderId: nil,
-                selectedModelId: nil,
-                selectedThinkingLevel: nil,
-                remembered: modelPreferences.selection(for: target.instanceId),
-                exactLevels: true
-            )
-            return AidenAgentSliderState(slider: slider, catalog: catalog, selection: start).currentStop?.label
-                ?? String(localized: "Custom")
-        } catch {
-            _ = await coordinator.handleCredentialRevocation(error, context: owner)
-            return nil
-        }
-    }
-
-    /// A Workspace chat with nothing sent and no model yet, as the Mac makes one.
-    private static let unsentChat = AidenChat(
-        id: "", workspaceId: "", title: "", providerId: nil, modelId: nil, messages: [],
-        createdAt: .distantPast, updatedAt: .distantPast, revision: ""
-    )
 
     var choices: [AidenNewAgentChoice] {
         AidenNewAgentChoice.available(noWorkspace: AidenNoWorkspace.home(in: connection?.workspaces ?? []) != nil)
@@ -319,7 +295,13 @@ final class AidenNewWorkChatFlow {
         }
     }
 
-    private func refuseStart(_ message: String) {
+    /// Takes over saying what the app was about to.
+    func takeReason() -> String? {
+        defer { coordinator.presentedError = nil }
+        return coordinator.presentedError
+    }
+
+    func refuseStart(_ message: String) {
         coordinator.presentedError = message
         coordinator.haptics.play(.error, scope: hapticScope)
     }
@@ -478,17 +460,19 @@ final class AidenNewWorkChatFlow {
         return list.worktrees
     }
 
-    /// Home's Send: a chat on `target` that sends `prompt` as soon as it opens,
-    /// in the folder `workspaceId` names, or a Just chat when it's nil.
-    /// `inNewWorktree` has the first message make a worktree of that folder.
+    /// A new-chat composer's Send: a chat on `target` that sends `launch` as
+    /// soon as it opens, in the folder `workspaceId` names, in a workspace made
+    /// for it, or a Just chat when both are nil. `onWorkspaceMade` hears of
+    /// that workspace at once, so trying again never makes a second one.
     /// Each call carries its own prompt to its own chat, so a second Send while
     /// the first is still on its way never reaches the first's chat, and
     /// nothing here gates the New chat button (`isCreating`).
     func startChat(
-        sending prompt: String,
+        sending launch: AidenLaunchSend,
         on target: AidenNewWorkTarget,
         in workspaceId: String? = nil,
-        inNewWorktree: Bool = false
+        makingWorkspace newWorkspace: AidenNewWorkspaceChoice? = nil,
+        onWorkspaceMade: (String) -> Void = { _ in }
     ) async -> AidenHomeSendOutcome {
         guard await awaitReady(target, showsStatus: false) else {
             return .failed(unavailableMessage(target))
@@ -498,7 +482,22 @@ final class AidenNewWorkChatFlow {
             return .failed(AidenNewWorkMachine.noLongerPaired)
         }
         let workspace: AidenWorkspace
-        if let workspaceId {
+        if let newWorkspace {
+            do {
+                guard let made = try await makeWorkspace(newWorkspace, on: target) else { return .failed(nil) }
+                onWorkspaceMade(made.workspace.id)
+                // Nothing is sent into a workspace with another permission
+                // than the one chosen.
+                guard made.feedback == .success else {
+                    return .failed(String(localized: "The new workspace was made, but its permission couldn’t be set. Check it before you send again."))
+                }
+                workspace = made.workspace
+            } catch let error where aidenIsCancellation(error) {
+                return .failed(nil)
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        } else if let workspaceId {
             func folder() -> AidenWorkspace? { homeFolders(on: target.instanceId).first { $0.id == workspaceId } }
             if folder() == nil { await coordinator.refreshWorkspaces(on: target) }
             guard let found = folder() else {
@@ -514,10 +513,8 @@ final class AidenNewWorkChatFlow {
             guard let found = home() else { return .needsChoice }
             workspace = found
         }
-        let launch = AidenLaunchSend(
-            prompt: prompt,
-            inNewWorktree: inNewWorktree && homeOffersNewWorktree(in: workspaceId, on: target.instanceId)
-        )
+        var launch = launch
+        launch.inNewWorktree = launch.inNewWorktree && homeOffersNewWorktree(in: workspaceId, on: target.instanceId)
         do {
             guard let created = try await coordinator.createChat(on: target, in: workspace) else {
                 // The coordinator has already said why.
@@ -526,14 +523,9 @@ final class AidenNewWorkChatFlow {
             latestReceipt = (created.id, created.chat)
             // Also the chat's draft, so a launch that ends before it sends
             // leaves the words in the chat rather than nowhere.
-            _ = await seedComposer(prompt, for: created.id)
+            _ = await seedComposer(launch.prompt, for: created.id)
             guard coordinator.isLive(owner) else { return .failed(AidenNewWorkMachine.noLongerPaired) }
             onCreated(created.chat, created.id, launch)
-            coordinator.haptics.play(
-                .success,
-                scope: hapticScope,
-                dedupeKey: "new-agent:\(workspace.id):\(created.chat.id):\(created.chat.revision)"
-            )
             return .started(created.id)
         } catch let error where aidenIsCancellation(error) {
             return .failed(nil)
@@ -542,6 +534,15 @@ final class AidenNewWorkChatFlow {
             await coordinator.refreshWorkspaces(on: target)
             return .failed(error.localizedDescription)
         }
+    }
+
+    private func makeWorkspace(_ choice: AidenNewWorkspaceChoice, on target: AidenNewWorkTarget) async throws -> AidenWorkspaceDefaultApplication? {
+        let create: AidenWorkspaceCreate = switch choice.kind {
+        case .named(let name): .folderless(name: name)
+        case .scratch: .scratch
+        }
+        guard let made = try await coordinator.createWorkspace(create, on: target) else { return nil }
+        return await coordinator.applyDefaultPermission(to: made, on: target, permission: choice.permission)
     }
 
     /// Creates a new no-workspace ("Just chat") chat on `target` and prefills
@@ -626,11 +627,17 @@ final class AidenNewWorkChatFlow {
     }
 }
 
-/// What a chat Home's Send made does as soon as it can: send `prompt`, in a
-/// new worktree of its folder when `inNewWorktree` is on.
+/// What a chat made by a composer's Send does as soon as it can: send `prompt`
+/// and `files` on `model`, in a new worktree of its folder when
+/// `inNewWorktree` is on.
 struct AidenLaunchSend: Equatable {
     var prompt: String
+    var files: [AidenNewChatFile] = []
+    /// Nil leaves the chat to start on the model it would anyway.
+    var model: AidenChatModelSelection?
     var inNewWorktree = false
+
+    var isEmpty: Bool { files.isEmpty && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 /// The compose button, in the Inbox and on the Workspaces tab. It opens on the

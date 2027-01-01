@@ -108,10 +108,10 @@ final class AidenDockRecentsUITests: XCTestCase {
 
         XCTAssertTrue(AidenStateMatrix.dockRecents(in: app).waitForNonExistence(timeout: 5), "The recents stayed up")
         XCTAssertTrue(app.buttons["newchat.start"].waitForExistence(timeout: 10), "New workspace chat didn't open New chat")
-        let workspaces = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'newchat.choice.workspace.'"))
-        XCTAssertTrue(workspaces.firstMatch.waitForExistence(timeout: 10), "New chat offered no workspace")
-        XCTAssertTrue(workspaces.firstMatch.isSelected, "New workspace chat didn't start on the latest workspace")
-        XCTAssertFalse(app.buttons["newchat.choice.justChat"].isSelected)
+        let folder = AidenStateMatrix.newChatFolder(in: app)
+        XCTAssertTrue(folder.waitForExistence(timeout: 10), "New chat doesn't say where it starts")
+        let place = folder.value as? String ?? ""
+        XCTAssertFalse(place.isEmpty || place.contains("Just chat"), "It didn't start on the latest workspace: \(place)")
         app.terminate()
     }
 }

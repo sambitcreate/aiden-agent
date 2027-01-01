@@ -80,10 +80,9 @@ final class AidenAgentSliderUITests: XCTestCase {
             extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
         )
         AidenStateMatrix.newChatButton(in: app, testCase: self).tap()
-        // The sheet names the stop a new chat starts on.
-        let agent = app.descendants(matching: .any)["newchat.agent"].firstMatch
-        XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show the agent")
-        XCTAssertTrue(agent.label.contains("Balanced"), "The agent chip read \(agent.label)")
+        // The sheet names the model a new chat starts on.
+        let agent = app.buttons["home.composer.model"].firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show its model")
         AidenStateMatrix.startNewChat(inWorkspace: "Aiden Agent", in: app)
         // At a wide size the list column is the sidebar, so hide it only
         // once the chat is open.

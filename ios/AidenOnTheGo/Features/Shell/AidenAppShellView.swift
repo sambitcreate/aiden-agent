@@ -331,6 +331,7 @@ struct AidenAppShellView: View {
                 }
                 navigation.openNewChat(id)
             }
+            newWork.openChat = { [weak navigation] id in navigation?.openNewChat(id) }
             let homeComposer = AidenNewChatComposerModel()
             homeComposer.place = AidenNewChatSendPlace(
                 isOnHome: { [weak navigation] in
@@ -930,7 +931,12 @@ struct AidenAppShellView: View {
         // It sits under the composer's inset: a tap on the composer keeps the
         // keyboard. A UIKit tap, as in a chat: a SwiftUI one on a scroll view
         // never fires on iOS 26, and this one lets the tapped row still open.
-        .scrollDismissesKeyboard(.immediately)
+        // A drag asks the same way. `scrollDismissesKeyboard` drops the keyboard
+        // in one frame, and the open card would jump after it.
+        .scrollDismissesKeyboard(.never)
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { homeComposer.session.putAwayKeyboard() }
+        }
         .gesture(AidenTranscriptTap { homeComposer.session.putAwayKeyboard() })
         .safeAreaInset(edge: .top, spacing: 0) {
             AidenConnectionNotice(coordinator: coordinator)
@@ -943,7 +949,9 @@ struct AidenAppShellView: View {
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if tabChrome == .system, showsHome, !hasNoComputers {
-                AidenHomeComposerSlot(flow: newWork, model: homeComposer, liveVoice: coordinator)
+                AidenNewChatComposer(
+                    flow: newWork, model: homeComposer, picker: newWork.homePicker, liveVoice: coordinator
+                )
                     .padding(.horizontal, AidenSpacing.m)
                     .padding(.bottom, AidenSpacing.s)
             }
@@ -1059,9 +1067,10 @@ struct AidenAppShellView: View {
                             .padding(.bottom, AidenSpacing.s)
                     }
                     if plan.showsHomeComposer {
-                        AidenHomeComposerSlot(
+                        AidenNewChatComposer(
                             flow: newWork,
                             model: homeComposer,
+                            picker: newWork.homePicker,
                             liveVoice: coordinator,
                             isDrawerOpen: drawerIsOpen || drawerCoverIsUp,
                             onExpandedChange: { isComposerExpanded.wrappedValue = $0 },

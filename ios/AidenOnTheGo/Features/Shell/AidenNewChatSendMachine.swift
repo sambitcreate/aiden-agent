@@ -1,6 +1,6 @@
 import Foundation
 
-/// Home's Sends that are still making a chat, and the one line under the
+/// A new-chat composer's Sends that are still making a chat, and the one line under the
 /// composer that says how the last of them went.
 struct AidenNewChatSendMachine: Equatable, Sendable {
     struct Send: Equatable, Sendable, Identifiable {
@@ -8,6 +8,16 @@ struct AidenNewChatSendMachine: Equatable, Sendable {
         let prompt: String
         /// The computer's name as the person saw it when they sent.
         let machine: String?
+        var files: [AidenNewChatFile] = []
+        var place: Place?
+    }
+
+    /// Where the chat was to start, so a retry starts from the same choices.
+    struct Place: Equatable, Sendable {
+        let instanceId: String
+        var folder: String?
+        var newWorkspace: AidenNewWorkspaceChoice?
+        var inNewWorktree = false
     }
 
     /// What the line says once it isn't about a Send on its way.

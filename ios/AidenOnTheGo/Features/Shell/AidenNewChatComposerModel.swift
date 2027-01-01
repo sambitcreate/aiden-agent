@@ -1,33 +1,36 @@
 import SwiftUI
 
-/// Where Home's Send can take the person once its chat exists: only while
-/// they are still on Home, so a slow send never pulls them off what they
-/// moved on to.
+/// Where a composer's Send can take the person once its chat exists: only
+/// while they are still at that composer, so a slow send never pulls them off
+/// what they moved on to.
 struct AidenNewChatSendPlace {
-    /// True while Home's root is on screen.
+    /// True while the composer's own screen is up.
     var isOnHome: @MainActor () -> Bool
     var open: @MainActor (AidenHostObjectID) -> Void
 
     static let stays = AidenNewChatSendPlace(isOnHome: { false }, open: { _ in })
 }
 
-/// What Home's composer holds, kept by the shell so the words survive the
+/// What a new-chat composer holds, kept by the shell so the words survive the
 /// layout rebuilding (a Duo folding or unfolding) and, saved on this device
-/// like a chat's draft, a relaunch.
+/// like a chat's draft, a relaunch. Home has one and the New chat sheet another.
 ///
-/// Send starts a chat at once: the words leave the field, a chat is made on
-/// the machine the chip shows, and the chat sends them as soon as it can.
+/// Send starts a chat at once: the words and files leave the field, a chat is
+/// made on the computer shown, and the chat sends them as soon as it can.
 /// Nothing waits on the tap. Until the chat exists the words stay in the
 /// saved draft, so a relaunch mid-send finds them back in the field. If no
-/// chat can be made, the words come back quietly, ahead of anything typed
-/// since, with the reason below the field.
+/// chat can be made, the words, files and choices come back together, ahead
+/// of anything added since, with the reason beside them.
 @MainActor
 @Observable
 final class AidenNewChatComposerModel {
+    enum Use { case home, sheet }
+
     /// Where the draft is kept: a reserved place no paired machine or chat
     /// can name.
     static let draftInstanceId = "aiden.home"
     static let draftChatId = "composer"
+    static let sheetDraftChatId = "sheet"
     static let lastMachineKey = "aiden.home.lastMachine"
     /// The folder Home's composer last chose on each machine, by machine id.
     static let foldersKey = "aiden.home.folders"
@@ -43,7 +46,16 @@ final class AidenNewChatComposerModel {
         return .standard
     }
 
+    let use: Use
     let session: AidenComposerSession
+    let files = AidenNewChatFiles()
+    let worktrees = AidenNewChatWorktrees()
+    /// The model the chat starts on, once a composer shows this.
+    private(set) var agent: AidenNewChatAgent?
+    /// A workspace the next Send makes for its chat.
+    private(set) var newWorkspace: AidenNewWorkspaceChoice?
+    /// How many Sends have come back, for the error haptic.
+    private(set) var givenBack = 0
     /// "Starting a chat on Studio…" while sends are on their way.
     private(set) var status: String?
     /// Why the last Send made no chat, or that it made one the person can
@@ -54,12 +66,15 @@ final class AidenNewChatComposerModel {
     /// Where a finished Send may take the person. Set by the shell.
     var place: AidenNewChatSendPlace = .stays
     /// The folder chosen on each machine, by machine id; a machine missing
-    /// here starts a Just chat. Kept on this device.
+    /// here starts a Just chat. Home's are kept on this device.
     private(set) var folders: [String: String] = [:]
     /// The next Send's chat starts in a new worktree of its folder. Off again
     /// once a Send takes it, since each worktree is its own.
-    var startsInNewWorktree = false
+    private(set) var startsInNewWorktree = false
 
+    /// Workspaces made for Sends still on their way, so one that fails later
+    /// is tried again in the same workspace.
+    @ObservationIgnored private var madeWorkspaces: [UUID: String] = [:]
     @ObservationIgnored private let store: AidenChatDraftStore
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let saveDelay: Duration
@@ -72,18 +87,58 @@ final class AidenNewChatComposerModel {
     @ObservationIgnored private var aiming = AidenNewChatAimMachine()
 
     init(
+        use: Use = .home,
         store: AidenChatDraftStore = .shared,
         defaults: UserDefaults? = nil,
         saveDelay: Duration = .milliseconds(250),
         voice: (any AidenComposerVoiceCapture)? = nil
     ) {
+        self.use = use
         session = AidenComposerSession(voice: voice)
         let defaults = defaults ?? Self.appDefaults
         self.store = store
         self.defaults = defaults
         self.saveDelay = saveDelay
-        folders = defaults.dictionary(forKey: Self.foldersKey) as? [String: String] ?? [:]
+        if use == .home { folders = defaults.dictionary(forKey: Self.foldersKey) as? [String: String] ?? [:] }
         restoring = Task { [weak self] in await self?.restore() }
+    }
+
+    /// Something to send.
+    var hasContent: Bool { session.hasContent || !files.ready.isEmpty }
+
+    func picker(in flow: AidenNewWorkChatFlow) -> AidenNewWorkPicker {
+        use == .home ? flow.homePicker : flow.picker
+    }
+
+    /// A composer is showing this.
+    func prepare(using flow: AidenNewWorkChatFlow) {
+        if agent == nil { agent = flow.newChatAgent() }
+        if use == .sheet { settlePlace(using: flow) }
+    }
+
+    // MARK: Where it starts
+
+    /// The New chat sheet opened. Unless a message is waiting in it, it starts
+    /// from the usual place, or on the latest workspace.
+    func begin(inWorkspace: Bool, using flow: AidenNewWorkChatFlow) {
+        guard !hasContent, pendingSends == 0 else { return }
+        tell(AidenNewChatSendMachine.Event.typed)
+        folders = [:]
+        newWorkspace = nil
+        startsInNewWorktree = false
+        if inWorkspace, let instanceId = flow.picker.target?.instanceId,
+           let latest = flow.newChatChoices(on: instanceId).recents.first {
+            choose(folder: latest.id, on: instanceId)
+        }
+        settlePlace(using: flow)
+    }
+
+    /// A computer with no place for a Just chat starts on its latest workspace.
+    private func settlePlace(using flow: AidenNewWorkChatFlow) {
+        guard let instanceId = flow.picker.target?.instanceId, newWorkspace == nil,
+              sendFolder(on: instanceId, using: flow) == nil else { return }
+        let choices = flow.newChatChoices(on: instanceId)
+        if choices.home == nil, let latest = choices.recents.first { choose(folder: latest.id, on: instanceId) }
     }
 
     /// The folder chosen on the machine: nil for Just chat.
@@ -95,17 +150,36 @@ final class AidenNewChatComposerModel {
     /// for Just chat. Picking any checkout (including re-picking the current
     /// main folder) clears "New worktree".
     func choose(folder workspaceId: String?, on instanceId: String) {
+        newWorkspace = nil
         startsInNewWorktree = false
         guard folders[instanceId] != workspaceId else { return }
         folders[instanceId] = workspaceId
-        defaults.set(folders, forKey: Self.foldersKey)
+        if use == .home { defaults.set(folders, forKey: Self.foldersKey) }
+    }
+
+    /// The next chat's first message makes a worktree of the folder.
+    func chooseNewWorktree(of workspaceId: String?, on instanceId: String) {
+        choose(folder: workspaceId, on: instanceId)
+        startsInNewWorktree = true
+    }
+
+    /// The next Send makes a workspace for its chat.
+    func makeWorkspace(_ kind: AidenNewWorkspaceChoice.Kind, permission: AidenWorkspacePermission) {
+        startsInNewWorktree = false
+        newWorkspace = AidenNewWorkspaceChoice(kind: kind, permission: permission)
     }
 
     /// The folder Send uses on the machine: the chosen one while the machine
     /// still lists it, otherwise Just chat.
     func sendFolder(on instanceId: String?, using flow: AidenNewWorkChatFlow) -> AidenWorkspace? {
-        guard let id = folder(on: instanceId) else { return nil }
+        guard newWorkspace == nil, let id = folder(on: instanceId) else { return nil }
         return flow.homeFolders(on: instanceId).first { $0.id == id }
+    }
+
+    /// What Aiden may do there, which the sheet shows before Send.
+    func permission(on instanceId: String?, using flow: AidenNewWorkChatFlow) -> AidenWorkspacePermission? {
+        if let newWorkspace { return newWorkspace.permission }
+        return sendFolder(on: instanceId, using: flow)?.permission ?? flow.newChatChoices(on: instanceId).home?.permission
     }
 
     /// Finished once the saved draft, if any, is back in the field.
@@ -123,13 +197,16 @@ final class AidenNewChatComposerModel {
     /// What the saved draft holds: the words of sends still on their way,
     /// which stay until their chat exists, then the field.
     private var durableText: String {
-        sending.inFlight.reversed().reduce(session.text) { current, send in
-            AidenDraftSendReconciliation.failedDraft(submitted: send.prompt, current: current)
-        }
+        sending.inFlight.reversed().reduce(session.text) { Self.returning($1.prompt, to: $0) }
+    }
+
+    /// The field with a message's words back in it, ahead of what's there.
+    private static func returning(_ prompt: String, to current: String) -> String {
+        prompt.isEmpty ? current : AidenDraftSendReconciliation.failedDraft(submitted: prompt, current: current)
     }
 
     private func restore() async {
-        let session = await store.beginSession(instanceId: Self.draftInstanceId, chatId: Self.draftChatId)
+        let session = await store.beginSession(instanceId: Self.draftInstanceId, chatId: use == .home ? Self.draftChatId : Self.sheetDraftChatId)
         storeSession = session
         let saved = await store.load(session: session)
         tell(.readBack(saved: saved, fieldIsEmpty: self.session.text.isEmpty))
@@ -173,7 +250,7 @@ final class AidenNewChatComposerModel {
         }
     }
 
-    /// The machine Home's chip starts on: the last one Home used while it
+    /// The machine Home's composer starts on: the last one Home used while it
     /// can still take a chat, otherwise the picker's own default. A machine
     /// picked by hand stays picked.
     func aim(_ picker: AidenNewWorkPicker) {
@@ -183,6 +260,8 @@ final class AidenNewChatComposerModel {
             guard let picker else { throw AidenComposerSession.noComputerToTranscribe }
             return try await picker.transcribeSpeech(pcm16)
         }
+        // The sheet starts where its button said.
+        guard use == .home else { return }
         for effect in aiming.handle(.looked(AidenNewChatAimMachine.Look(
             picker: ObjectIdentifier(picker),
             machine: picker.target?.instanceId,
@@ -202,30 +281,55 @@ final class AidenNewChatComposerModel {
         _ = aiming.handle(.pickedByHand(picker: ObjectIdentifier(picker), machine: instanceId))
     }
 
-    /// Send: hands the field's words to a new chat on exactly the machine the
-    /// chip shows, and empties the field.
-    func send(using flow: AidenNewWorkChatFlow) {
-        let prompt = session.text
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let picker = flow.homePicker
+    /// Send: hands the words and files to a new chat on exactly the machine
+    /// shown, and empties the composer. False when nothing went.
+    @discardableResult
+    func send(using flow: AidenNewWorkChatFlow) -> Bool {
+        let prompt = session.hasContent ? session.text : ""
+        guard hasContent, !files.isReading else { return false }
+        let picker = picker(in: flow)
         if picker.target == nil { aim(picker) }
         guard let target = picker.target else {
             tell(.foundNoComputer)
-            return
+            return false
         }
-        // Exactly what the chip shows: a folder the machine no longer lists
+        if agent?.chat?.acceptsImageAttachments == false, files.ready.contains(where: \.isImage) {
+            files.say(String(localized: "This model can’t see photos. Choose another, or remove them."))
+            return false
+        }
+        // Exactly what the pills show: a folder the machine no longer lists
         // reads as Just chat there, and goes as one.
         let workspaceId = sendFolder(on: target.instanceId, using: flow)?.id
-        let worktree = startsInNewWorktree && flow.homeOffersNewWorktree(in: workspaceId, on: target.instanceId)
-        startsInNewWorktree = false
-        let send = AidenNewChatSendMachine.Send(id: UUID(), prompt: prompt, machine: picker.pickedMachine?.label.name)
+        let place = AidenNewChatSendMachine.Place(
+            instanceId: target.instanceId,
+            folder: workspaceId,
+            newWorkspace: newWorkspace,
+            inNewWorktree: startsInNewWorktree && flow.homeOffersNewWorktree(in: workspaceId, on: target.instanceId)
+        )
+        let send = AidenNewChatSendMachine.Send(
+            id: UUID(), prompt: prompt, machine: picker.pickedMachine?.label.name, files: files.take(), place: place
+        )
+        let launch = AidenLaunchSend(
+            prompt: prompt, files: send.files, model: agent?.selection(on: target.instanceId),
+            inNewWorktree: place.inNewWorktree
+        )
+        // Each of these is its own chat's. The sheet closes with its chat, so
+        // there the choice stays in view while the chat is made.
+        if use == .home {
+            newWorkspace = nil
+            startsInNewWorktree = false
+        }
         tell(.sent(send))
         write("")
         // It outlives this screen: the chat is made wherever the person goes next.
         Task { [weak self] in
-            let outcome = await flow.startChat(sending: prompt, on: target, in: workspaceId, inNewWorktree: worktree)
-            self?.finish(send.id, on: target, outcome: outcome)
+            let outcome = await flow.startChat(
+                sending: launch, on: target, in: workspaceId, makingWorkspace: place.newWorkspace,
+                onWorkspaceMade: { self?.madeWorkspaces[send.id] = $0 }
+            )
+            self?.finish(send, outcome: outcome, flow: flow)
         }
+        return true
     }
 
     /// Opens the chat a Send made while the person was elsewhere.
@@ -234,15 +338,38 @@ final class AidenNewChatComposerModel {
         tell(.openedReady)
     }
 
-    private func finish(_ id: UUID, on target: AidenNewWorkTarget, outcome: AidenHomeSendOutcome) {
+    private func finish(_ send: AidenNewChatSendMachine.Send, outcome: AidenHomeSendOutcome, flow: AidenNewWorkChatFlow) {
+        let isHere = place.isOnHome()
         switch outcome {
         case .started(let chat):
-            defaults.set(target.instanceId, forKey: Self.lastMachineKey)
-            tell(.started(id, chat, isOnHome: place.isOnHome()))
+            if use == .home { defaults.set(chat.instanceId, forKey: Self.lastMachineKey) }
+            // A workspace the person named is where they now work. A scratch
+            // one was for this chat alone.
+            if let made = madeWorkspaces.removeValue(forKey: send.id), let place = send.place,
+               case .named = place.newWorkspace?.kind, folder(on: place.instanceId) == nil, newWorkspace == nil {
+                choose(folder: made, on: place.instanceId)
+            }
+            tell(.started(send.id, chat, isOnHome: isHere))
         case .needsChoice:
-            tell(.refused(id, .needsChoice))
+            tell(.refused(send.id, .needsChoice))
         case .failed(let reason):
-            tell(.refused(id, .failed(reason)))
+            // The app's own alert can't come up over the sheet.
+            tell(.refused(send.id, .failed(reason ?? (use == .sheet && isHere ? flow.takeReason() : nil))))
+        }
+        // Nobody is at the sheet to read why.
+        if use == .sheet, !isHere, case .gaveBack = sending.state, let notice { flow.refuseStart(notice) }
+    }
+
+    /// The message's choices return with it, unless newer ones were made.
+    private func restorePlace(of send: AidenNewChatSendMachine.Send) {
+        let made = madeWorkspaces.removeValue(forKey: send.id)
+        guard let place = send.place, newWorkspace == nil || newWorkspace == place.newWorkspace else { return }
+        if let made {
+            choose(folder: made, on: place.instanceId)
+        } else if let wanted = place.newWorkspace {
+            newWorkspace = wanted
+        } else if place.inNewWorktree, folder(on: place.instanceId) == place.folder {
+            startsInNewWorktree = true
         }
     }
 
@@ -254,8 +381,11 @@ final class AidenNewChatComposerModel {
             case .open(let chat):
                 place.open(chat)
             case .giveBack(let send):
-                // Ahead of anything typed since Send.
-                write(AidenDraftSendReconciliation.failedDraft(submitted: send.prompt, current: session.text))
+                // Ahead of anything added since Send.
+                write(Self.returning(send.prompt, to: session.text))
+                files.giveBack(send.files)
+                restorePlace(of: send)
+                givenBack += 1
             case .save:
                 scheduleSave(immediately: true)
             }
@@ -270,9 +400,9 @@ final class AidenNewChatComposerModel {
         case .quiet: nil
         case .noComputer: String(localized: "Pair a computer to start a chat.")
         case .gaveBack(.needsChoice):
-            String(localized: "That computer can’t start a chat on its own yet. Use New chat to choose a workspace.")
+            String(localized: "That computer needs a folder to start a chat in. Choose one, then send again.")
         case .gaveBack(.failed(let reason)):
-            reason ?? String(localized: "The chat didn’t start. Your words are back in the field.")
+            reason ?? String(localized: "The chat didn’t start. Your message is back.")
         case .ready: String(localized: "Chat started. Tap to open it.")
         }
         let readyChat: AidenHostObjectID? = if case .ready(let chat) = sending.state { chat } else { nil }

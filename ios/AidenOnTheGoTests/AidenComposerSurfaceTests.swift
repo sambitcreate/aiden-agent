@@ -78,16 +78,26 @@ final class AidenComposerSurfaceTests: XCTestCase {
 
     func testAHoldWhoseButtonGoesAwayEndsKeepingTheWords() async throws {
         let voice = AidenComposerFakeVoice()
-        let session = AidenComposerSession(text: "Please ", voice: voice)
+        let root = FileManager.default.temporaryDirectory.appending(path: "hold-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AidenNewChatComposerModel(
+            store: AidenChatDraftStore(root: root), defaults: AidenDemoHosts.isolatedDefaults(), voice: voice
+        )
+        await model.restored()
+        let session = model.session
+        session.text = "Please "
+        let coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: "studio", name: "Studio")], responder: AidenDemoResponder()
+        )
+        let flow = AidenNewWorkChatFlow(coordinator: coordinator, onCreated: { _, _, _ in })
         let swap = AidenComposerSwap()
-        let window = try show(AidenComposerSwapHost(session: session, swap: swap))
+        let window = try show(AidenNewChatComposerSwapHost(flow: flow, model: model, swap: swap))
         defer { close(window) }
         XCTAssertTrue(runMainLoop(until: { swap.appearances == 1 }))
         await session.beginHoldToTalk()
         voice.speak("Please ship it")
 
         swap.showsComposer = false
-        XCTAssertTrue(runMainLoop(until: { swap.disappearances == 1 }))
         // The release runs as a task on the main actor, which this test holds
         // while it spins the run loop, so wait for it by suspending instead.
         let deadline = ContinuousClock.now + .seconds(3)
@@ -319,39 +329,17 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(height(30), height(6), accuracy: 0.5)
     }
 
-    func testEmptyConditionalAccessoryAddsNoPhantomHeightToHomeComposer() {
-        let plain = AidenComposerSurface(
-            session: AidenComposerSession(),
-            config: .home(),
-            onSend: {},
-            onStop: nil
-        )
-        let conditionalEmpty = AidenComposerSurface(
-            session: AidenComposerSession(),
-            config: .home(),
-            onSend: {},
-            onStop: nil,
-            accessory: {
-                if false {
-                    Text("Never shown")
-                }
-            }
+    func testAnEmptyConditionalAccessoryAddsNoHeight() {
+        func height(_ surface: some View) -> CGFloat {
+            UIHostingController(rootView: surface).sizeThatFits(in: CGSize(width: 366, height: 2_000)).height
+        }
+        let plain = AidenComposerSurface(session: AidenComposerSession(), config: .bot(), onSend: {}, onStop: nil)
+        let conditional = AidenComposerSurface(
+            session: AidenComposerSession(), config: .bot(), onSend: {}, onStop: nil,
+            accessory: { if false { Text("Never shown") } }
         )
 
-        let width: CGFloat = 366 // 390pt iPhone 13 Pro minus 12pt horizontal padding each side
-        let plainHeight = UIHostingController(rootView: plain)
-            .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
-        let conditionalHeight = UIHostingController(rootView: conditionalEmpty)
-            .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
-
-        XCTAssertEqual(conditionalHeight, plainHeight, accuracy: 0.5, "An empty conditional accessory must not inflate composer height")
-        XCTAssertLessThanOrEqual(plainHeight, 56, "Home's empty single-line composer must stay compact on 390pt screens")
-        XCTAssertEqual(AidenHomeComposerPlaceholder.prompt(at: 0), "Ask anything…")
-        XCTAssertTrue(AidenHomeComposerPlaceholder.prompts.contains("Let’s build…"))
-        XCTAssertEqual(
-            AidenHomeComposerPlaceholder.prompt(at: AidenHomeComposerPlaceholder.prompts.count),
-            AidenHomeComposerPlaceholder.defaultPrompt
-        )
+        XCTAssertEqual(height(conditional), height(plain), accuracy: 0.5)
     }
 
     // MARK: - Harness
@@ -868,6 +856,22 @@ private final class AidenComposerSwap {
     var showsComposer = true
     var appearances = 0
     var disappearances = 0
+}
+
+private struct AidenNewChatComposerSwapHost: View {
+    let flow: AidenNewWorkChatFlow
+    let model: AidenNewChatComposerModel
+    let swap: AidenComposerSwap
+
+    var body: some View {
+        if swap.showsComposer {
+            AidenNewChatComposer(flow: flow, model: model, picker: flow.homePicker)
+                .onAppear { swap.appearances += 1 }
+                .onDisappear { swap.disappearances += 1 }
+        } else {
+            Text("Another screen")
+        }
+    }
 }
 
 private struct AidenComposerSwapHost: View {

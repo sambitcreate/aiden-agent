@@ -698,7 +698,6 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(onMain?.primary?.id, "ws_app")
         XCTAssertEqual(onMain?.existingWorktrees.map(\.id), ["ws_wt"])
         XCTAssertEqual(onMain?.canCreateNewWorktree, true)
-        XCTAssertEqual(onMain?.isHighlighted, false)
 
         // Selecting an existing managed worktree keeps the repo pill and still
         // offers switching back to main or starting a new worktree from main.
@@ -713,9 +712,8 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(onExisting?.pillTitle, "fix/upload-retry")
         XCTAssertEqual(onExisting?.primary?.id, "ws_app")
         XCTAssertEqual(onExisting?.canCreateNewWorktree, true)
-        XCTAssertEqual(onExisting?.isHighlighted, true)
 
-        // Choosing New worktree highlights the pill with its canonical label.
+        // Choosing New worktree names it in the pill.
         let onNew = AidenHomeWorktreeOptions.resolve(
             selected: repo,
             folders: folders,
@@ -724,16 +722,15 @@ final class AidenShellIATests: XCTestCase {
             startsInNewWorktree: true
         )
         XCTAssertEqual(onNew?.pillTitle, AidenNewWorktreeCopy.toggle)
-        XCTAssertEqual(onNew?.isHighlighted, true)
 
         // Re-choosing the already-selected primary folder clears startsInNewWorktree
-        // so the user can turn "New worktree" back off from the worktree pill.
+        // so the user can turn "New worktree" back off from the folder pill.
         let composerModel = AidenNewChatComposerModel(
             defaults: AidenDemoHosts.isolatedDefaults(),
             saveDelay: .zero
         )
         composerModel.choose(folder: repo.id, on: "studio")
-        composerModel.startsInNewWorktree = true
+        composerModel.chooseNewWorktree(of: repo.id, on: "studio")
         composerModel.choose(folder: repo.id, on: "studio")
         XCTAssertFalse(composerModel.startsInNewWorktree)
 

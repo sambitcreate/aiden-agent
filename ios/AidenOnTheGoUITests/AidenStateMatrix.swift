@@ -16,6 +16,8 @@ enum AidenStateMatrix {
         /// Every screen has data: two Bots (one running), an archived
         /// workspace, usage, scheduled tasks, Bot memory and git.
         case full
+        /// `full`, plus a server that is asleep and a Bot computer that is off.
+        case fleet
     }
 
     enum Appearance: String, CaseIterable {
@@ -209,21 +211,34 @@ enum AidenStateMatrix {
         window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.96)).tap()
     }
 
-    /// The New chat sheet's workspace row whose name starts with `name`.
-    static func newChatWorkspace(_ name: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "newchat.choice.workspace.", name
-        )).firstMatch
+    /// The pill over an open new-chat composer that names the folder the chat
+    /// starts in.
+    static func newChatFolder(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["home.composer.environment"].firstMatch
     }
 
-    /// In an open New chat sheet: picks the workspace and starts the chat there.
+    /// An item of a pill's open menu, by the start of its name.
+    static func menuItem(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    }
+
+    /// Picks a folder from the pill's menu and waits for the pill to name it.
+    static func chooseNewChatFolder(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let folder = newChatFolder(in: app)
+        XCTAssertTrue(folder.waitForExistence(timeout: 5), "No folder pill", file: file, line: line)
+        folder.tap()
+        let item = menuItem(name, in: app)
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "The folder menu doesn't offer \(name)", file: file, line: line)
+        item.tap()
+        let named = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", name), object: folder)
+        XCTAssertEqual(XCTWaiter.wait(for: [named], timeout: 5), .completed, "The pill doesn't name \(name)", file: file, line: line)
+    }
+
+    /// In an open New chat sheet: picks the workspace and opens an empty chat there.
     static func startNewChat(inWorkspace name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let start = app.buttons["newchat.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5), "New chat did not open", file: file, line: line)
-        let workspace = newChatWorkspace(name, in: app)
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "New chat doesn't offer \(name)", file: file, line: line)
-        workspace.tap()
-        XCTAssertTrue(workspace.isSelected, "\(name) wasn't picked", file: file, line: line)
+        chooseNewChatFolder(name, in: app, file: file, line: line)
         start.tap()
     }
 

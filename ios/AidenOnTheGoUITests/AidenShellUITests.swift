@@ -953,8 +953,8 @@ final class AidenShellUITests: XCTestCase {
         app.terminate()
     }
 
-    /// Opening Home's composer shows where the chat will run; the sheet picks a
-    /// folder, the chip names it, and Send still opens the new chat.
+    /// Opening Home's composer shows where the chat will run. Its menu and the
+    /// full list each pick a folder, the pill names it, and Send opens the chat.
     func testHomeComposerChoosesWhereTheChatRuns() {
         let app = AidenStateMatrix.launch(scenario: .full)
         AidenStateMatrix.openArea("Chats", in: app)
@@ -967,7 +967,12 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue((chip.value as? String ?? "").contains("Just chat"), "A new chat starts as Just chat")
         AidenStateMatrix.capture("home-environment-chip", in: self)
 
+        AidenStateMatrix.chooseNewChatFolder("Aiden Agent", in: app)
         chip.tap()
+        let all = AidenStateMatrix.menuItem("All folders", in: app)
+        XCTAssertTrue(all.waitForExistence(timeout: 5), "The menu has no way to every folder")
+        AidenStateMatrix.capture("home-folder-menu", in: self)
+        all.tap()
         let justChat = app.descendants(matching: .any)["home.environment.justChat"].firstMatch
         XCTAssertTrue(justChat.waitForExistence(timeout: 5), "No Just chat choice")
         let notes = app.descendants(matching: .any)["home.environment.folder.workspace_notes"].firstMatch
@@ -981,8 +986,8 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(notes.waitForExistence(timeout: 5), "The computer's folders aren't offered")
         AidenStateMatrix.capture("home-environment-sheet", in: self)
         notes.tap()
-        app.buttons["home.environment.done"].firstMatch.tap()
 
+        XCTAssertTrue(notes.waitForNonExistence(timeout: 5), "A choice didn't close the list")
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
         XCTAssertTrue((chip.value as? String ?? "").contains("Notes"), "The chip doesn't name the chosen folder")
         field.tap()
@@ -1303,8 +1308,8 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(compose.waitForExistence(timeout: 10), "No compose button on \(area)")
             compose.tap()
             XCTAssertTrue(
-                AidenStateMatrix.newChatWorkspace("Aiden Agent", in: app).waitForExistence(timeout: 5),
-                "Compose on \(area) did not offer a workspace"
+                AidenStateMatrix.newChatFolder(in: app).waitForExistence(timeout: 5),
+                "Compose on \(area) doesn't say where the chat starts"
             )
             AidenStateMatrix.cancelNewChat(in: app)
         }

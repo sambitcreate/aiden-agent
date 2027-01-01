@@ -406,7 +406,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         await home.restored()
         Self.setAccessibilityAutomation(true)
         defer { Self.setAccessibilityAutomation(false) }
-        let window = try showSynchronously(AidenHomeComposerSlot(flow: flow, model: home))
+        let window = try showSynchronously(AidenNewChatComposer(flow: flow, model: home, picker: flow.homePicker))
         defer { close(window) }
         _ = runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "New voice chat" } })
 
@@ -427,7 +427,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         var launched: [(AidenHostObjectID, String?)] = []
         let flow = flow(draftStore: drafts, onLaunch: { launched.append(($0, $1)) })
 
-        let outcome = await flow.startChat(sending: "Summarise yesterday's PRs", on: AidenNewWorkTarget(instanceId: "laptop"))
+        let outcome = await flow.startChat(sending: AidenLaunchSend(prompt: "Summarise yesterday's PRs"), on: AidenNewWorkTarget(instanceId: "laptop"))
 
         let id = AidenHostObjectID(instanceId: "laptop", deviceId: try connection("laptop").installation.deviceId, objectId: "chat_new_laptop")
         XCTAssertEqual(outcome, .started(id))
@@ -591,11 +591,11 @@ final class AidenNewWorkTargetTests: XCTestCase {
         var launched: [String: String?] = [:]
         let flow = flow(draftStore: temporaryDraftStore(), onLaunch: { launched[$0.instanceId] = $1 })
 
-        let first = Task { await flow.startChat(sending: "First", on: AidenNewWorkTarget(instanceId: "laptop")) }
+        let first = Task { await flow.startChat(sending: AidenLaunchSend(prompt: "First"), on: AidenNewWorkTarget(instanceId: "laptop")) }
         await assertSettles { self.responder.requests(instanceId: "laptop").contains("POST /chats") }
         XCTAssertFalse(flow.isCreating, "Home's Send leaves the New chat button free")
         XCTAssertEqual(flow.status, "", "Home's Send says nothing in New chat's status line")
-        let second = await flow.startChat(sending: "Second", on: AidenNewWorkTarget(instanceId: "mini"))
+        let second = await flow.startChat(sending: AidenLaunchSend(prompt: "Second"), on: AidenNewWorkTarget(instanceId: "mini"))
         release()
         let firstOutcome = await first.value
 
@@ -617,7 +617,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         var launched = 0
         let flow = flow(draftStore: temporaryDraftStore(), onLaunch: { _, _ in launched += 1 })
 
-        let outcome = await flow.startChat(sending: "Hello", on: AidenNewWorkTarget(instanceId: "laptop"))
+        let outcome = await flow.startChat(sending: AidenLaunchSend(prompt: "Hello"), on: AidenNewWorkTarget(instanceId: "laptop"))
 
         XCTAssertEqual(outcome, .needsChoice)
         XCTAssertEqual(posts("/chats", on: "laptop"), 0)
@@ -1009,7 +1009,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(flow.homeOffersNewWorktree(in: nil, on: "laptop"), "Just chat has no folder to branch")
         home.choose(folder: "workspace_app", on: "laptop")
         XCTAssertTrue(flow.homeOffersNewWorktree(in: "workspace_app", on: "laptop"))
-        home.startsInNewWorktree = true
+        home.chooseNewWorktree(of: home.folder(on: flow.homePicker.target?.instanceId), on: flow.homePicker.target?.instanceId ?? "")
         home.session.text = "Try the new parser"
         home.send(using: flow)
         XCTAssertFalse(home.startsInNewWorktree, "Each worktree is its own: the next Send starts without one")
@@ -1027,7 +1027,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         home.choose(folder: "workspace_app", on: "laptop")
 
         XCTAssertFalse(flow.homeOffersNewWorktree(in: "workspace_app", on: "laptop"))
-        home.startsInNewWorktree = true
+        home.chooseNewWorktree(of: home.folder(on: flow.homePicker.target?.instanceId), on: flow.homePicker.target?.instanceId ?? "")
         home.session.text = "Hello"
         home.send(using: flow)
         await assertSettles { home.pendingSends == 0 }
@@ -1040,7 +1040,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         let flow = flow(draftStore: temporaryDraftStore())
         let home = await homeOnLaptop(flow)
         home.choose(folder: "workspace_app", on: "laptop")
-        home.startsInNewWorktree = true
+        home.chooseNewWorktree(of: home.folder(on: flow.homePicker.target?.instanceId), on: flow.homePicker.target?.instanceId ?? "")
 
         home.choose(folder: "workspace_notes", on: "laptop")
 
