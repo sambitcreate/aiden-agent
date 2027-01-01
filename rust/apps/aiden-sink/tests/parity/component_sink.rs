@@ -62,6 +62,7 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
     ("save_banner::settings_save_banner", "the callout, with Retry and Dismiss, shown in Settings"),
     ("settings::settings_disclosure_with", "the settings fold, with its optional slots filled"),
     ("shell::divider_line", "the line of a panel divider, which the split view shows"),
+    ("shell::drop_to_attach", "the sign over a message box while files are dragged; it fills the box it lies on"),
     ("shell::sidebar_scroller", "the soft fade on a sidebar's list, with room for a focus ring"),
     ("shell::edge_faded", "the soft fade on a scroller; it draws nothing without one"),
     ("shell::scroll_area", "the chat scroller, which needs a sized window pane"),
