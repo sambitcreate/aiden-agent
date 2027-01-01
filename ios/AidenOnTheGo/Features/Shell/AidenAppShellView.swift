@@ -1465,8 +1465,7 @@ struct AidenAppShellView: View {
             // view's state, so the old chat would stay on screen.
             .id(id)
             .onDisappear {
-                navigation.finishStartingVoice(id)
-                navigation.finishStartingCamera(id)
+                navigation.chatClosed(id)
                 newWork.forgetReceipt(id)
             }
         case .bot(let id):

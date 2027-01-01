@@ -208,10 +208,10 @@ final class AidenAppShellTests: XCTestCase {
         navigation.open(.chat(voice), startsVoice: true)
         XCTAssertEqual(navigation.chatStartingVoice, voice)
 
-        navigation.finishStartingVoice(id("chat_other"))
+        navigation.chatClosed(id("chat_other"))
         XCTAssertEqual(navigation.chatStartingVoice, voice, "Another chat closing ended the voice start")
 
-        navigation.finishStartingVoice(voice)
+        navigation.chatClosed(voice)
         XCTAssertNil(navigation.chatStartingVoice)
 
         navigation.open(.chat(voice), startsVoice: true)
