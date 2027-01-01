@@ -649,6 +649,7 @@ final class AidenChatViewModel {
         tools = []
         activityTimeline = nil
         pendingApproval = nil
+        pendingQuestion = nil
         streamState = nil
         networkWaitStreamID = nil
         clearRecoveryWarning()

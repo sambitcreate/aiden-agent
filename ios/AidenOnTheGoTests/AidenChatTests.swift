@@ -20537,4 +20537,15 @@ extension AidenChatTests {
         try await waitForCondition("the second card to go") { model.pendingApproval == nil }
         XCTAssertNil(model.approvalAnsweredButton, "Denied on the Mac, but the phone says Allowed once")
     }
+
+    @MainActor
+    func testARemovedChatTakesItsQuestionOffTheScreen() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-question-removal-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, cache, _) = try await makeControlModel(mode: .questions, root: root)
+        XCTAssertNotNil(model.pendingQuestion)
+        await cache.removeChat(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
+        XCTAssertNil(model.pendingApproval)
+        XCTAssertNil(model.pendingQuestion, "The question's words outlive the chat they came from")
+    }
 }
