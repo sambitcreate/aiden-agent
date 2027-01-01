@@ -822,6 +822,28 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(transport.streamRequests, requests, "a cancelled chat stops reconnecting")
     }
 
+    func testReopeningTheFeedBetweenConnectionsWaitsForTheNextOne() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([event(seq: 2, .snapshot(try session(seq: 2, entries: [])))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+        model.reopenFeed()
+        try await eventually("the one that fails") { model.isStreamDown }
+        XCTAssertEqual(transport.streamRequests, 2)
+
+        model.reopenFeed()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(transport.streamRequests, 2, "a connection that just failed isn't tried again sooner")
+        XCTAssertTrue(model.isStreamDown)
+        try await eventually("the next connection") { model.seq == 2 }
+        XCTAssertFalse(model.isStreamDown)
+        listener.cancel()
+        await listener.value
+    }
+
     func testListenStopsWhenItsTaskIsCancelled() async throws {
         let transport = FakeBotSessionTransport()
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
@@ -5816,6 +5838,39 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         XCTAssertEqual(transport.uploads.count, 2, "cancelled queued middle item never left the phone")
         XCTAssertTrue(transport.removedAttachmentIds.isEmpty, "in-flight cancel aborts cleanly and keeps already-staged photo")
         XCTAssertTrue(model.canAttach)
+    }
+
+    func testANewBatchStartsWhileTheStoppedOneUnwinds() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = try await loaded(transport)
+        func item(_ name: String, behind gate: TestGate) -> AidenAttachmentStageItem {
+            gate.hold()
+            return AidenAttachmentStageItem(kind: .file, displayName: name) { _, _ in
+                await gate.pass()
+                return .text(name: name, mimeType: "text/plain", text: "ok")
+            }
+        }
+        let (firstFile, secondFile) = (TestGate(), TestGate())
+        let first = try XCTUnwrap(model.stageAndAttach([item("first.txt", behind: firstFile)]))
+        try await eventually("the first file being read") { firstFile.isHolding }
+
+        model.cancelUploads()
+        XCTAssertFalse(model.isAttaching)
+        XCTAssertTrue(model.canAttach, "Stop frees the + while the file is still being read")
+        let second = try XCTUnwrap(model.stageAndAttach([item("second.txt", behind: secondFile)]))
+        try await eventually("the second file being read") { secondFile.isHolding }
+        firstFile.releaseAll()
+        _ = await first.value
+        XCTAssertTrue(model.isAttaching, "the stopped batch doesn't end the new one")
+        XCTAssertEqual(model.stagingAttachments.map(\.displayName), ["second.txt"])
+
+        secondFile.releaseAll()
+        let failures = await second.value
+        XCTAssertEqual(failures, 0)
+        XCTAssertEqual(transport.uploads.count, 1, "the stopped file never left the phone")
+        XCTAssertEqual(model.pendingAttachments.map(\.name), ["second.txt"])
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertNil(model.uploadProgress)
     }
 
     func testBotStagedUploadCancelRacingServerAcceptanceDeletesInUncancelledTask() async throws {
