@@ -1781,6 +1781,21 @@ final class AidenAppShellTests: XCTestCase {
         XCTAssertFalse(responder.requests(instanceId: "studio").contains { $0.hasPrefix("POST") })
     }
 
+    /// The page says a computer is out of reach. An alert is for what the
+    /// person has to know and no page says.
+    func testAComputerOutOfReachRaisesNoAlertAndOneThatCantBeTrustedDoes() async {
+        for (code, alerts) in [
+            (URLError.Code.notConnectedToInternet, false), (.cannotConnectToHost, false), (.serverCertificateUntrusted, true),
+        ] {
+            let responder = AidenDemoResponder()
+            let coordinator = AidenDemoHosts.coordinator(.one, responder: responder)
+            responder.fail(instanceId: "studio", path: "*", code: code)
+            await coordinator.start()
+            XCTAssertNotNil(coordinator.connectionIssue, "\(code)")
+            XCTAssertEqual(coordinator.presentedError != nil, alerts, "\(code)")
+        }
+    }
+
     func testAnOfflineBotRouteWithNothingSavedExplainsItself() async throws {
         let responder = AidenDemoResponder()
         var installation = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
