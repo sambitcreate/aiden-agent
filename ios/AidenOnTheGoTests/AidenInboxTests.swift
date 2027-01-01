@@ -1675,5 +1675,59 @@ extension AidenInboxTests {
             XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "asked in \(from.state)")
         }
     }
+
+    // MARK: Two writes on one row
+
+    /// A chat opened while its swipe is out has been read, so the swipe's
+    /// refusal puts the row back without its dot.
+    @MainActor
+    func testARefusedSwipeLeavesAChatOpenedMeanwhileRead() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 5, unread: true)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.responder.reply(instanceId: "studio", method: "POST", path: "/chats/row/triage", status: 500, json: Data("{}".utf8))
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+
+        model.markViewed(chatID: "row")
+        release()
+        let landed = await swipe.value
+
+        XCTAssertFalse(landed)
+        XCTAssertNil(model.chats.first?.inbox.doneAt)
+        XCTAssertEqual(model.chats.first?.unread, false)
+    }
+
+    /// Each write puts back only what it changed.
+    @MainActor
+    func testARefusedMarkReadLeavesASwipeThatLanded() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        let row = fixture.row("row", age: 5, unread: true)
+        fixture.serve([row.merging(["lastAssistantAt": row["updatedAt"]!, "lastAssistantMessageId": "msg_1"]) { $1 }], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.responder.reply(instanceId: "studio", method: "POST", path: "/chats/row/read", status: 500, json: Data("{}".utf8))
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/read")
+        let read = Task { await model.markRead(chatID: "row", host: studio) }
+        await fixture.waitUntil("the read to go out") { fixture.requests("POST /chats/row/read", on: "studio") == 1 }
+
+        let landed = await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now)
+        XCTAssertTrue(landed)
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        release()
+        await read.value
+
+        XCTAssertEqual(model.chats.first?.inbox.triageRevision, 1)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The refused read undid the swipe")
+        XCTAssertEqual(model.chats.first?.unread, true)
+    }
 }
 #endif
