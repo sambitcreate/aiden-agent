@@ -156,8 +156,7 @@ final class AidenUnifiedInboxStore {
         guard isRunning else { return }
         isRunning = false
         for (instanceId, poller) in pollers {
-            poller.hintStreamRefused = false
-            stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: false)
+            tellHints(poller, instanceId, .unwanted)
             tell(poller, instanceId, .paused)
         }
     }
@@ -707,7 +706,7 @@ final class AidenUnifiedInboxStore {
 
     private func endPolling(_ instanceId: String) {
         guard let poller = pollers[instanceId] else { return }
-        stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: false)
+        tellHints(poller, instanceId, .unwanted)
         tell(poller, instanceId, .paused)
         pollers[instanceId] = nil
     }
@@ -743,169 +742,80 @@ final class AidenUnifiedInboxStore {
         let grantChanged = reading.hasInboxEvents != poller.hasInboxEvents
         poller.hasInboxEvents = reading.hasInboxEvents
         poller.connectionGeneration = reading.connectionGeneration
-        guard wantsHints else {
-            poller.hintStreamRefused = false
-            stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: true)
-            return
-        }
-        if connectionChanged || grantChanged {
-            poller.hintStreamRefused = false
-            if hintLoops[instanceId] != nil {
-                stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: true)
+        guard wantsHints else { return tellHints(poller, instanceId, .unwanted) }
+        tellHints(poller, instanceId, connectionChanged || grantChanged ? .changed(nextToken()) : .wanted(nextToken()))
+    }
+
+    private func tellHints(_ poller: Poller, _ instanceId: String, _ event: AidenInboxHintMachine.Event) {
+        for effect in poller.hints.handle(event) {
+            switch effect {
+            case .open(let token):
+                hintLoops[instanceId] = listen(to: instanceId, as: token)
+            case .close:
+                hintLoops.removeValue(forKey: instanceId)?.cancel()
+            case .backOff(let token, let failures):
+                hintLoops[instanceId] = Task { [weak self] in
+                    try? await Task.sleep(for: AidenInboxHintMachine.backoff(failures: failures))
+                    guard let self, let poller = self.pollers[instanceId] else { return }
+                    self.tellHints(poller, instanceId, .retried(token))
+                }
+            case .wakePoller:
+                poller.nap?.cancel()
+            case .pollNow:
+                tell(poller, instanceId, .asked)
             }
         }
-        guard hintLoops[instanceId] == nil, !poller.hintStreamRefused else { return }
-        hintLoops[instanceId] = hintLoop(instanceId, run: poller.cycle.run, hintEpoch: poller.hintEpoch)
     }
 
-    private func stopHintStream(for instanceId: String, poller: Poller, wakePollerIfWasLive: Bool) {
-        poller.hintEpoch &+= 1
-        hintLoops.removeValue(forKey: instanceId)?.cancel()
-        if poller.isHintStreamLive {
-            poller.isHintStreamLive = false
-            if wakePollerIfWasLive { poller.nap?.cancel() }
+    /// One stream, from opening it to its end. Holds no reference to the store
+    /// while it waits for the machine to say something.
+    private func listen(to instanceId: String, as token: UInt64) -> Task<Void, Never> {
+        Task { [weak self] in
+            guard let connection = self?.hosts.connection(for: instanceId),
+                  connection.connectionState == .connected,
+                  connection.installation.hasNegotiatedAccess(to: .inboxEvents) else {
+                self?.endStream(instanceId, .gaveUp(token))
+                return
+            }
+            let connectBefore = connection.connectionGeneration
+            do {
+                guard let stream = try self?.openHintStream(connection) else { return }
+                for try await event in stream {
+                    guard let self, let poller = self.pollers[instanceId], poller.hints.isCurrent(token) else { return }
+                    switch event {
+                    case .ready: self.tellHints(poller, instanceId, .ready(token))
+                    case .hint(let domains): self.handleInboxHint(domains, for: poller, instanceId)
+                    }
+                }
+                self?.endStream(instanceId, .lost(token))
+            } catch is CancellationError {
+                self?.endStream(instanceId, .gaveUp(token))
+            } catch {
+                let clientError = error as? AidenRemoteClientError
+                if clientError?.isCredentialRevoked == true {
+                    guard self?.pollers[instanceId]?.hints.isCurrent(token) == true else { return }
+                    self?.endStream(instanceId, .gaveUp(token))
+                    _ = await connection.handlePollError(error, sinceConnect: connectBefore)
+                } else if case .server(let statusCode, _) = clientError, statusCode == 403 || statusCode == 404 {
+                    self?.endStream(instanceId, .gaveUp(token))
+                } else {
+                    self?.endStream(instanceId, .lost(token))
+                }
+            }
         }
     }
 
-    private func isHintLoopActive(_ instanceId: String, run: UInt64?, hintEpoch: UInt64) -> Bool {
-        isRunning && pollers[instanceId]?.cycle.run == run && pollers[instanceId]?.hintEpoch == hintEpoch
+    private func endStream(_ instanceId: String, _ event: AidenInboxHintMachine.Event) {
+        guard let poller = pollers[instanceId] else { return }
+        tellHints(poller, instanceId, event)
     }
 
-    private func setHintStreamLive(
-        _ live: Bool,
-        for instanceId: String,
-        run: UInt64?,
-        hintEpoch: UInt64,
-        markDue: Bool = false
-    ) {
-        guard let poller = pollers[instanceId],
-              poller.cycle.run == run,
-              poller.hintEpoch == hintEpoch else {
-            return
-        }
-        let changed = poller.isHintStreamLive != live
-        poller.isHintStreamLive = live
-        if markDue {
-            tell(poller, instanceId, .asked)
-        } else if changed {
-            poller.nap?.cancel()
-        }
-    }
-
-    private func handleInboxHint(
-        _ domains: [AidenInboxHintDomain],
-        for instanceId: String,
-        run: UInt64?,
-        hintEpoch: UInt64
-    ) {
-        guard isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch),
-              let poller = pollers[instanceId],
-              domains.contains(where: { Self.inboxRelevantHintDomains.contains($0) }) else {
-            return
-        }
+    private func handleInboxHint(_ domains: [AidenInboxHintDomain], for poller: Poller, _ instanceId: String) {
+        guard domains.contains(where: { Self.inboxRelevantHintDomains.contains($0) }) else { return }
         if domains.contains(.workspaces) {
             poller.workspacesHinted = true
         }
         tell(poller, instanceId, .asked)
-    }
-
-    private func sleepHintBackoff(failures: Int) async -> Bool {
-        let exponent = Double(min(max(failures - 1, 0), 5))
-        let delay = min(30.0, pow(2.0, exponent))
-        do {
-            try await Task.sleep(for: .seconds(delay))
-            return !Task.isCancelled
-        } catch {
-            return false
-        }
-    }
-
-    private func hintLoop(_ instanceId: String, run: UInt64?, hintEpoch: UInt64) -> Task<Void, Never> {
-        Task { [weak self] in
-            var failures = 0
-            while !Task.isCancelled {
-                guard let self,
-                      self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch),
-                      let connection = self.hosts.connection(for: instanceId),
-                      connection.connectionState == .connected,
-                      connection.installation.hasNegotiatedAccess(to: .inboxEvents) else {
-                    return
-                }
-                let connectBefore = connection.connectionGeneration
-                let stream: AsyncThrowingStream<AidenInboxHintEvent, Error>
-                do {
-                    stream = try self.openHintStream(connection)
-                } catch {
-                    guard self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else { return }
-                    if (error as? AidenRemoteClientError)?.isCredentialRevoked == true {
-                        _ = await connection.handlePollError(error, sinceConnect: connectBefore)
-                        return
-                    }
-                    self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
-                    failures += 1
-                    guard await self.sleepHintBackoff(failures: failures) else { return }
-                    continue
-                }
-                var receivedReady = false
-                do {
-                    for try await event in stream {
-                        guard self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else { return }
-                        switch event {
-                        case .ready:
-                            receivedReady = true
-                            failures = 0
-                            // The host keeps no hint history, so trigger one immediate
-                            // conditional catch-up poll on every ready frame before
-                            // relaxing to the 120 s safety heartbeat.
-                            self.setHintStreamLive(
-                                true,
-                                for: instanceId,
-                                run: run,
-                                hintEpoch: hintEpoch,
-                                markDue: true
-                            )
-                        case .hint(let domains):
-                            self.handleInboxHint(domains, for: instanceId, run: run, hintEpoch: hintEpoch)
-                        }
-                    }
-                } catch is CancellationError {
-                    self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
-                    return
-                } catch {
-                    self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
-                    guard !Task.isCancelled,
-                          self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else {
-                        return
-                    }
-                    if let clientError = error as? AidenRemoteClientError {
-                        if clientError.isCredentialRevoked {
-                            _ = await connection.handlePollError(clientError, sinceConnect: connectBefore)
-                            return
-                        }
-                        if case .server(let statusCode, _) = clientError,
-                           statusCode == 403 || statusCode == 404 {
-                            if let poller = self.pollers[instanceId],
-                               poller.cycle.run == run,
-                               poller.hintEpoch == hintEpoch {
-                                poller.hintStreamRefused = true
-                                self.hintLoops.removeValue(forKey: instanceId)
-                            }
-                            return
-                        }
-                    }
-                    failures += 1
-                    guard await self.sleepHintBackoff(failures: failures) else { return }
-                    continue
-                }
-                self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
-                guard !Task.isCancelled,
-                      self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else {
-                    return
-                }
-                failures = receivedReady ? max(failures, 1) : failures + 1
-                guard await self.sleepHintBackoff(failures: failures) else { return }
-            }
-        }
     }
 
     private func wakeEveryPoller() {
@@ -945,7 +855,7 @@ final class AidenUnifiedInboxStore {
     private func wait(for poller: Poller, _ instanceId: String) -> Duration {
         guard !poller.cycle.isDue, let sinceLastPoll = poller.sinceLastPoll else { return .zero }
         let baseDelay: Duration
-        if poller.isHintStreamLive, poller.failures == 0 {
+        if poller.hints.isLive, poller.failures == 0 {
             let clampedJitter = min(
                 max(poller.jitter, AidenInboxPollPolicy.jitterRange.lowerBound),
                 AidenInboxPollPolicy.jitterRange.upperBound
@@ -1250,6 +1160,120 @@ struct AidenInboxPollMachine: Equatable, Sendable {
     }
 }
 
+/// Where one machine's invalidation stream stands. A token names one stream,
+/// with every retry of it, so one that was replaced can't speak for the next.
+struct AidenInboxHintMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    enum State: Equatable, Sendable {
+        case off
+        /// `failures` in a row since a stream last said it was ready.
+        case opening(Token, failures: Int)
+        /// The machine says when something changes, so the poller relaxes.
+        case live(Token)
+        case backingOff(Token, failures: Int)
+        /// The machine turned the stream down, so this connection asks no more.
+        case givenUp
+    }
+
+    enum Event: Equatable, Sendable {
+        /// The machine is connected and offers hints. The token is for a stream
+        /// that has to be opened, and unused when there is one.
+        case wanted(Token)
+        /// As `wanted`, over a new connection or under a new grant.
+        case changed(Token)
+        case unwanted
+        case ready(Token)
+        case lost(Token)
+        case retried(Token)
+        case gaveUp(Token)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case open(Token)
+        case close
+        case backOff(Token, failures: Int)
+        /// The poller's delay changed.
+        case wakePoller
+        /// A machine keeps no hint history, so a stream that is ready starts
+        /// from a poll.
+        case pollNow
+    }
+
+    private(set) var state: State = .off
+
+    var isLive: Bool {
+        if case .live = state { return true }
+        return false
+    }
+
+    func isCurrent(_ token: Token) -> Bool {
+        switch state {
+        case .off, .givenUp: false
+        case .opening(let current, _), .live(let current), .backingOff(let current, _): current == token
+        }
+    }
+
+    static func backoff(failures: Int) -> Duration {
+        .seconds(min(30.0, pow(2.0, Double(min(max(failures - 1, 0), 5)))))
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.off, .wanted(let token)), (.off, .changed(let token)), (.givenUp, .changed(let token)):
+            state = .opening(token, failures: 0)
+            return [.open(token)]
+        case (.opening, .wanted), (.live, .wanted), (.backingOff, .wanted), (.givenUp, .wanted), (.off, .unwanted):
+            return []
+        case (.opening, .changed(let token)), (.backingOff, .changed(let token)):
+            state = .opening(token, failures: 0)
+            return [.close, .open(token)]
+        case (.live, .changed(let token)):
+            state = .opening(token, failures: 0)
+            return [.close, .wakePoller, .open(token)]
+        case (.opening, .unwanted), (.backingOff, .unwanted), (.givenUp, .unwanted):
+            state = .off
+            return [.close]
+        case (.live, .unwanted):
+            state = .off
+            return [.close, .wakePoller]
+        case (.opening(let current, _), .ready(let token)), (.live(let current), .ready(let token)):
+            guard token == current else { return [] }
+            state = .live(token)
+            return [.pollNow]
+        case (.opening(let current, let failures), .lost(let token)):
+            guard token == current else { return [] }
+            state = .backingOff(token, failures: failures + 1)
+            return [.backOff(token, failures: failures + 1)]
+        case (.live(let current), .lost(let token)):
+            guard token == current else { return [] }
+            state = .backingOff(token, failures: 1)
+            return [.wakePoller, .backOff(token, failures: 1)]
+        case (.backingOff(let current, let failures), .retried(let token)):
+            guard token == current else { return [] }
+            state = .opening(token, failures: failures)
+            return [.open(token)]
+        case (.opening(let current, _), .gaveUp(let token)), (.backingOff(let current, _), .gaveUp(let token)):
+            guard token == current else { return [] }
+            state = .givenUp
+            return []
+        case (.live(let current), .gaveUp(let token)):
+            guard token == current else { return [] }
+            state = .givenUp
+            return [.wakePoller]
+        case (.opening(let current, _), .retried(let token)), (.live(let current), .retried(let token)),
+             (.backingOff(let current, _), .ready(let token)), (.backingOff(let current, _), .lost(let token)):
+            guard token == current else { return [] }
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        // No stream is out, so these are from one that was closed.
+        case (.off, .ready), (.off, .lost), (.off, .retried), (.off, .gaveUp),
+             (.givenUp, .ready), (.givenUp, .lost), (.givenUp, .retried), (.givenUp, .gaveUp):
+            return []
+        }
+    }
+}
+
 /// An Inbox banner, and the machine whose model holds it.
 struct AidenInboxMachineNotice: Equatable {
     let instanceId: String
@@ -1322,12 +1346,9 @@ private final class Poller {
     var readsBots: Bool
     var hasInboxEvents: Bool
     var connectionGeneration: Int
-    var isHintStreamLive = false
-    var hintStreamRefused = false
     var workspacesHinted = false
     var cycle = AidenInboxPollMachine()
-    /// Incremented whenever the hint stream is stopped or restarted.
-    var hintEpoch: UInt64 = 0
+    var hints = AidenInboxHintMachine()
     var nap: Task<Void, Never>?
     /// Nil until the first poll, so that one is due at once.
     var sinceLastPoll: (@MainActor () -> Duration)?

@@ -2671,5 +2671,90 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
             }
         }
     }
+
+    func testAHintStreamMovesEachStateOneWay() {
+        typealias Machine = AidenInboxHintMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let off = machine(), opening = machine(after: .wanted(1))
+        let live = machine(after: .wanted(1), .ready(1))
+        let backingOff = machine(after: .wanted(1), .lost(1))
+        let givenUp = machine(after: .wanted(1), .gaveUp(1))
+        XCTAssertEqual(off.state, .off)
+        XCTAssertEqual(opening.state, .opening(1, failures: 0))
+        XCTAssertEqual(live.state, .live(1))
+        XCTAssertEqual(backingOff.state, .backingOff(1, failures: 1))
+        XCTAssertEqual(givenUp.state, .givenUp)
+        XCTAssertEqual([off, opening, live, backingOff, givenUp].map(\.isLive), [false, false, true, false, false])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (off, .wanted(2), .opening(2, failures: 0), [.open(2)]),
+            (off, .changed(2), .opening(2, failures: 0), [.open(2)]),
+            (off, .unwanted, .off, []),
+            (opening, .wanted(2), .opening(1, failures: 0), []),
+            (opening, .changed(2), .opening(2, failures: 0), [.close, .open(2)]),
+            (opening, .unwanted, .off, [.close]),
+            (opening, .ready(1), .live(1), [.pollNow]),
+            (opening, .lost(1), .backingOff(1, failures: 1), [.backOff(1, failures: 1)]),
+            (opening, .gaveUp(1), .givenUp, []),
+            (live, .wanted(2), .live(1), []),
+            (live, .changed(2), .opening(2, failures: 0), [.close, .wakePoller, .open(2)]),
+            (live, .unwanted, .off, [.close, .wakePoller]),
+            (live, .ready(1), .live(1), [.pollNow]),
+            (live, .lost(1), .backingOff(1, failures: 1), [.wakePoller, .backOff(1, failures: 1)]),
+            (live, .gaveUp(1), .givenUp, [.wakePoller]),
+            (backingOff, .wanted(2), .backingOff(1, failures: 1), []),
+            (backingOff, .changed(2), .opening(2, failures: 0), [.close, .open(2)]),
+            (backingOff, .unwanted, .off, [.close]),
+            (backingOff, .retried(1), .opening(1, failures: 1), [.open(1)]),
+            (backingOff, .gaveUp(1), .givenUp, []),
+            (givenUp, .wanted(2), .givenUp, []),
+            (givenUp, .changed(2), .opening(2, failures: 0), [.open(2)]),
+            (givenUp, .unwanted, .off, [.close]),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [off, opening, live, backingOff, givenUp] {
+            for event in [Machine.Event.ready(9), .lost(9), .retried(9), .gaveUp(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A stream that was replaced changed \(from.state)")
+            }
+            XCTAssertFalse(from.isCurrent(9))
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        for (from, events) in [(opening, [Machine.Event.retried(1)]), (live, [.retried(1)]), (backingOff, [.ready(1), .lost(1)])] {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
+
+    func testAHintStreamWaitsLongerEachTimeItFailsToOpen() {
+        var hints = AidenInboxHintMachine()
+        _ = hints.handle(.wanted(1))
+        var waits: [Duration] = []
+        for failures in 1...7 {
+            XCTAssertEqual(hints.handle(.lost(1)), [.backOff(1, failures: failures)])
+            waits.append(AidenInboxHintMachine.backoff(failures: failures))
+            _ = hints.handle(.retried(1))
+        }
+        XCTAssertEqual(waits, [1, 2, 4, 8, 16, 30, 30].map { .seconds($0) })
+
+        _ = hints.handle(.ready(1))
+        XCTAssertEqual(hints.handle(.lost(1)), [.wakePoller, .backOff(1, failures: 1)], "A stream that was ready starts over")
+    }
 }
 #endif
