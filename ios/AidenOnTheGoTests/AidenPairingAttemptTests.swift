@@ -139,21 +139,18 @@ final class AidenPairingAttemptTests: XCTestCase {
         XCTAssertEqual(pairer.paired, 0)
     }
 
-    /// Pins a bug: an attempt the page didn't stop can still come back
-    /// cancelled, and then the camera never returns and nothing says why.
-    func testPinsThatACancelledAttemptLeavesNoCameraAndNoReason() async {
+    /// The page didn't stop it, and the camera was put away for it.
+    func testAnAttemptThatComesBackCancelledGivesTheCameraBack() async {
         let pairer = Pairer()
         let model = pairer.makeModel()
 
         model.scanned("code")
         await settle("asked") { pairer.isAsked }
-        pairer.reason = "Revoke the pending device."
         pairer.answer(.cancelled)
         await settle("over") { !model.isPairing }
 
-        XCTAssertTrue(model.hasReadCode)
-        XCTAssertNil(model.failure)
-        XCTAssertNotNil(pairer.reason, "the reason is never read")
+        XCTAssertFalse(model.hasReadCode)
+        XCTAssertTrue(pairer.haptics.isEmpty)
     }
 
     func testACodeReadDuringATypedAttemptIsNotTried() async {
@@ -192,8 +189,6 @@ final class AidenPairingAttemptMachineTests: XCTestCase {
         ("typed attempt", [.submitted(.success(typed))]),
         ("failed", [.scanned("code"), .finished(1, .failed("No"))]),
         ("succeeded", [.scanned("code"), .finished(1, .succeeded)]),
-        ("ended scan", [.scanned("code"), .finished(1, .cancelled)]),
-        ("ended typing", [.submitted(.success(typed)), .finished(1, .cancelled)]),
     ]
 
     /// What each event leads to from each state, in the order of `states`.
@@ -202,22 +197,21 @@ final class AidenPairingAttemptMachineTests: XCTestCase {
         let table: [(event: Machine.Event, leadsTo: [Machine.State?], refusedIn: Set<Int>)] = [
             (.scanned("other"),
              [.attempting(1, .payload("other"), isScan: true), .attempting(1, .payload("other"), isScan: true), nil, nil,
-              .attempting(2, .payload("other"), isScan: true), nil, nil, .attempting(2, .payload("other"), isScan: true)],
-             [2, 3, 5, 6]),
+              .attempting(2, .payload("other"), isScan: true), nil],
+             [2, 3, 5]),
             (.submitted(.success(typed)),
              [.attempting(1, typed, isScan: false), .attempting(1, typed, isScan: false), nil, nil,
-              .attempting(2, typed, isScan: false), nil,
-              .attempting(2, typed, isScan: false), .attempting(2, typed, isScan: false)],
+              .attempting(2, typed, isScan: false), nil],
              [2, 3, 5]),
             (.submitted(.failure(.insecureAddress)),
-             [.entering(.insecureAddress), .entering(.insecureAddress), nil, nil, .entering(.insecureAddress), nil,
-              .entering(.insecureAddress), .entering(.insecureAddress)],
+             [.entering(.insecureAddress), .entering(.insecureAddress), nil, nil, .entering(.insecureAddress), nil],
              [2, 3, 5]),
-            (.edited(address: false), [nil, .entering(nil), nil, nil, .entering(nil), nil, nil, nil], []),
-            (.edited(address: true), [nil, nil, nil, nil, .entering(nil), nil, nil, nil], []),
-            (.finished(1, .succeeded), [nil, nil, .succeeded, .succeeded, nil, nil, nil, nil], []),
-            (.finished(1, .failed("Late")), [nil, nil, .failed("Late"), .failed("Late"), nil, nil, nil, nil], []),
-            (.left, [nil] + Array(repeating: .entering(nil), count: 7), []),
+            (.edited(address: false), [nil, .entering(nil), nil, nil, .entering(nil), nil], []),
+            (.edited(address: true), [nil, nil, nil, nil, .entering(nil), nil], []),
+            (.finished(1, .succeeded), [nil, nil, .succeeded, .succeeded, nil, nil], []),
+            (.finished(1, .failed("Late")), [nil, nil, .failed("Late"), .failed("Late"), nil, nil], []),
+            (.finished(1, .cancelled), [nil, nil, .entering(nil), .entering(nil), nil, nil], []),
+            (.left, [nil, .entering(nil), .entering(nil), .entering(nil), .entering(nil), .entering(nil)], []),
         ]
         for row in table {
             for (index, state) in states.enumerated() {

@@ -1333,6 +1333,28 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         }
     }
 
+    /// URLSession ends a request it gave up on, such as one to a computer whose
+    /// certificate was refused, with the same code as one the person stopped.
+    func testAPairingTheConnectionGaveUpOnFailsUnlessItWasStopped() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+
+        let refused = await coordinator.pair(exchanging: { throw URLError(.cancelled) })
+        XCTAssertEqual(refused, .failed)
+
+        let stopping = Task {
+            await coordinator.pair(exchanging: {
+                try? await Task.sleep(for: .seconds(60))
+                throw URLError(.cancelled)
+            })
+        }
+        try await waitUntil("the pairing to be out") { coordinator.isMutating }
+        stopping.cancel()
+        let stopped = await stopping.value
+        XCTAssertEqual(stopped, .cancelled)
+        XCTAssertNil(coordinator.presentedError)
+    }
+
     func testAFirstPairingThatFailsStillAsksForPairing() async throws {
         let coordinator = AidenDemoHosts.coordinator(installations: [], responder: responder)
 

@@ -11,8 +11,6 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
         case entering(AidenPairingInputError?)
         case attempting(AttemptID, AidenPairingSubmission, isScan: Bool)
         case failed(String)
-        /// Came back cancelled, though this page didn't stop it.
-        case ended(isScan: Bool)
         case succeeded
     }
 
@@ -45,15 +43,12 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
-        case (.scanned(let payload), .entering), (.scanned(let payload), .failed),
-             (.scanned(let payload), .ended(isScan: false)):
+        case (.scanned(let payload), .entering), (.scanned(let payload), .failed):
             guard payload != ignoredPayload else { return [] }
             return begin(.payload(payload), isScan: true)
-        case (.submitted(.success(let submission)), .entering), (.submitted(.success(let submission)), .failed),
-             (.submitted(.success(let submission)), .ended):
+        case (.submitted(.success(let submission)), .entering), (.submitted(.success(let submission)), .failed):
             return begin(submission, isScan: false)
-        case (.submitted(.failure(let error)), .entering), (.submitted(.failure(let error)), .failed),
-             (.submitted(.failure(let error)), .ended):
+        case (.submitted(.failure(let error)), .entering), (.submitted(.failure(let error)), .failed):
             state = .entering(error)
             return []
 
@@ -64,7 +59,7 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
         case (.edited, .failed):
             state = .entering(nil)
             return []
-        case (.edited, .entering(nil)), (.edited, .attempting), (.edited, .ended), (.edited, .succeeded):
+        case (.edited, .entering(nil)), (.edited, .attempting), (.edited, .succeeded):
             return []
 
         case (.finished(let id, let outcome), .attempting(let current, let submission, let isScan)):
@@ -75,7 +70,7 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
                 ignoredPayload = nil
                 return [.haptic(.success, id), .paired]
             case .cancelled:
-                state = .ended(isScan: isScan)
+                state = .entering(nil)
                 return []
             case .failed(let reason):
                 state = .failed(reason)
@@ -83,7 +78,7 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
                 return [.haptic(.error, id)]
             }
         // One that was let go.
-        case (.finished, .entering), (.finished, .failed), (.finished, .ended), (.finished, .succeeded):
+        case (.finished, .entering), (.finished, .failed), (.finished, .succeeded):
             return []
 
         case (.left, _):
@@ -91,7 +86,7 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
             ignoredPayload = nil
             return [.cancel]
 
-        case (.scanned, .attempting), (.scanned, .ended(isScan: true)), (.scanned, .succeeded),
+        case (.scanned, .attempting), (.scanned, .succeeded),
              (.submitted, .attempting), (.submitted, .succeeded):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
@@ -159,7 +154,7 @@ final class AidenPairingAttemptModel {
     /// A code was read, so the camera is put away.
     var hasReadCode: Bool {
         switch machine.state {
-        case .attempting(_, _, let isScan), .ended(let isScan): isScan
+        case .attempting(_, _, let isScan): isScan
         case .succeeded: true
         case .entering, .failed: false
         }

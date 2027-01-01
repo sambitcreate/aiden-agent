@@ -1309,6 +1309,57 @@ final class AidenRemotePhase0Tests: XCTestCase {
         XCTAssertFalse(pinned.allowsRedirect(to: try XCTUnwrap(URL(string: "https://other.example.test:7443/api/aiden/v1/health"))))
     }
 
+    /// URLSession reports a certificate its delegate refused as a cancel. The
+    /// person scanned a code and waits, so they are told what was refused.
+    func testPairingWithAComputerThatFailsItsCertificateCheckSaysSo() async throws {
+        let ca = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: caCertificateDER)) as CFData))
+        let leaf = try XCTUnwrap(SecCertificateCreateWithData(nil, try XCTUnwrap(Data(base64Encoded: originalCertificateDER)) as CFData))
+        let host = "aiden-phase0.example.test"
+        let pinned = AidenPinnedServerSessionDelegate(
+            expectedHost: host,
+            expectedPort: 7443,
+            expectedFingerprint: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            trustPolicy: .privateCA(SecCertificateCopyData(ca) as Data)
+        )
+        let challenge = URLAuthenticationChallenge(
+            protectionSpace: AidenTrustedProtectionSpace(serverTrust: try trust(for: leaf, ca: ca, host: host), host: host, port: 7443),
+            proposedCredential: nil,
+            previousFailureCount: 0,
+            failureResponse: nil,
+            error: nil,
+            sender: AidenNoopChallengeSender()
+        )
+        XCTAssertEqual(pinned.handle(challenge).0, .cancelAuthenticationChallenge)
+        let refusal = try XCTUnwrap(pinned.lastTrustError)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AidenRefusedCertificateProtocol.self]
+        let session = URLSession(configuration: configuration, delegate: pinned, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let payload = AidenRemotePairing.PairingPayload(
+            bootstrap: AidenRemotePairing.PairingBootstrap(
+                protocolVersion: AidenRemoteProtocol.version,
+                instanceId: "studio",
+                endpoint: try XCTUnwrap(URL(string: "https://\(host):7443\(AidenRemoteProtocol.basePath)")),
+                serverSpkiSha256: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                secret: String(repeating: "A", count: 43),
+                expiresAt: Date().addingTimeInterval(120)
+            ),
+            trust: .init(mode: .system)
+        )
+
+        do {
+            _ = try await AidenRemoteClient.pair(
+                payload: payload, deviceName: "Phone", deviceType: .iphone, clientVersion: "1", session: session
+            )
+            XCTFail("A refused certificate must not pair")
+        } catch {
+            XCTAssertEqual(error as? AidenServerTrustError, refusal)
+            XCTAssertFalse(aidenIsCancellation(error))
+            XCTAssertNotEqual((error as? any LocalizedError)?.errorDescription, nil)
+        }
+    }
+
     func testStreamEnvelopeRejectsInvalidIdentityAndSequence() throws {
         let invalidEvents = [
             #"{"protocolVersion":2,"streamId":"stream-1","sequence":1,"timestamp":"2026-08-18T19:00:00Z","type":"heartbeat","terminal":false,"payload":{}}"#,
@@ -2496,4 +2547,13 @@ private extension AidenRunSSEParser {
         var parser = self
         return try lines.compactMap { try parser.consume(line: $0) }
     }
+}
+
+/// Ends every request the way URLSession does when its delegate refuses the
+/// server's certificate.
+private final class AidenRefusedCertificateProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.cancelled)) }
+    override func stopLoading() {}
 }
