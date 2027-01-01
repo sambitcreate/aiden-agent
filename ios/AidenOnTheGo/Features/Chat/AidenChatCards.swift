@@ -733,12 +733,8 @@ struct AidenNativeAppControlPanel: View {
     var cache: AidenAppControlCache? = nil
     let load: ((AidenAppControlPanel) async throws -> AidenAppControlSnapshot)?
     let apply: ((AidenAppControlPanel, AidenAppControlOperation) async throws -> AidenAppControlReceipt)?
-    @State private var localSnapshot: AidenAppControlSnapshot?
-    @State private var pending = false
-    @State private var status = ""
-    @State private var confirmation: AidenAppControlOperation?
-    @State private var retryOperation: AidenAppControlOperation?
-    private var snapshot: AidenAppControlSnapshot? { if let cache { return cache.snapshots[panel.id] }; return localSnapshot }
+    @State private var machine = AidenAppControlPanelMachine()
+    private var snapshot: AidenAppControlSnapshot? { if let cache { return cache.snapshots[panel.id] }; return machine.snapshot }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(snapshot?.title ?? "Aiden settings").font(.headline)
@@ -749,11 +745,11 @@ struct AidenNativeAppControlPanel: View {
                         if let options = row.options {
                             Picker(row.label, selection: Binding(get: { row.value.label }, set: { propose(row, .text($0)) })) {
                                 ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
-                            }.disabled(pending || row.disabledReason != nil || snapshot.policy == "disabled")
+                            }.disabled(machine.isPending || row.disabledReason != nil || snapshot.policy == "disabled")
                         } else if case .boolean(let flag) = row.value {
                             Toggle(row.label, isOn: Binding(get: { flag }, set: { propose(row, .boolean($0)) }))
                                 .aidenSwitchStyle()
-                                .disabled(pending || row.disabledReason != nil || snapshot.policy == "disabled")
+                                .disabled(machine.isPending || row.disabledReason != nil || snapshot.policy == "disabled")
                         }
                         Text(row.description).font(.caption).foregroundStyle(palette.secondary)
                         Text(row.scope).font(.caption2).foregroundStyle(palette.secondary)
@@ -761,40 +757,80 @@ struct AidenNativeAppControlPanel: View {
                     }
                 }
             } else { Text(panel.fallback).font(.subheadline) }
-            if !status.isEmpty { Text(status).font(.caption).accessibilityAddTraits(.updatesFrequently) }
+            if !machine.status.isEmpty { Text(machine.status).font(.caption).accessibilityAddTraits(.updatesFrequently) }
             HStack {
-                Button("Refresh") { Task { await refresh() } }.disabled(pending || !available)
-                if retryOperation != nil { Button("Check change") { if let operation = retryOperation { Task { await commit(operation) } } }.disabled(pending || !available) }
+                Button("Refresh") { Task { await dispatch(.refreshRequested) } }.disabled(machine.isPending || !available)
+                if machine.retryOperation != nil {
+                    Button("Check change") { Task { await dispatch(.checkChangeRequested) } }
+                        .disabled(machine.isPending || !available)
+                }
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .task(id: available) { localSnapshot = nil; confirmation = nil; if available { await refresh() } else { cache?.remove(panel) } }
-        .onDisappear { cache?.remove(panel) }
-        .confirmationDialog("Change this preference on the paired computer?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
-            Button("Apply change") { if let operation = confirmation { confirmation = nil; Task { await commit(operation) } } }
-            Button("Cancel", role: .cancel) { confirmation = nil }
-        } message: { Text(snapshot?.rows.first { $0.id == confirmation?.control }?.scope ?? "Paired computer") }
+        .task(id: available) { await dispatch(.availabilityChanged(available)) }
+        .onDisappear { _ = machine.handle(.disappeared); cache?.remove(panel) }
+        .confirmationDialog(
+            "Change this preference on the paired computer?",
+            isPresented: Binding(
+                get: { machine.confirmation != nil },
+                set: { if !$0 { _ = machine.handle(.confirmationDismissed) } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Apply change") { Task { await dispatch(.applyConfirmed) } }
+            Button("Cancel", role: .cancel) { _ = machine.handle(.confirmationDismissed) }
+        } message: { Text(snapshot?.rows.first { $0.id == machine.confirmation?.control }?.scope ?? "Paired computer") }
     }
     private func propose(_ row: AidenAppControlRow, _ value: AidenAppControlValue) {
-        guard !pending, row.disabledReason == nil, value != row.value else { return }
-        confirmation = AidenAppControlOperation(control: row.id, value: value, expectedRevision: row.revision, operationId: UUID().uuidString)
+        guard !machine.isPending, row.disabledReason == nil, value != row.value else { return }
+        _ = machine.handle(.proposed(AidenAppControlOperation(
+            control: row.id,
+            value: value,
+            expectedRevision: row.revision,
+            operationId: UUID().uuidString
+        )))
     }
-    @MainActor private func refresh() async {
-        do { guard available, let load else { return }; let value = try await load(panel); if cache == nil { localSnapshot = value } }
-        catch is CancellationError { return }
-        catch { localSnapshot = nil; status = "Current settings are unavailable. Reconnect, or turn on paired chat controls in Aiden Agent on your computer." }
+    @MainActor private func dispatch(_ event: AidenAppControlPanelMachine.Event) async {
+        let effects = machine.handle(event)
+        for effect in effects {
+            switch effect {
+            case .clearCache:
+                cache?.remove(panel)
+            case .load(let token):
+                await runLoad(token: token)
+            case .apply(let operation, let token):
+                await runApply(operation: operation, token: token)
+            }
+        }
     }
-    @MainActor private func commit(_ operation: AidenAppControlOperation) async {
-        guard !pending, available, let apply else { return }
-        pending = true; retryOperation = operation
-        defer { pending = false }
+    @MainActor private func runLoad(token: AidenAppControlPanelMachine.Token) async {
+        guard available, let load else { return }
+        do {
+            let value = try await load(panel)
+            _ = machine.handle(.loaded(token: token, value))
+        } catch is CancellationError {
+            return
+        } catch {
+            _ = machine.handle(.loadFailed(
+                token: token,
+                message: "Current settings are unavailable. Reconnect, or turn on paired chat controls in Aiden Agent on your computer."
+            ))
+        }
+    }
+    @MainActor private func runApply(operation: AidenAppControlOperation, token: AidenAppControlPanelMachine.Token) async {
+        guard available, let apply else { return }
         do {
             let receipt = try await apply(panel, operation)
-            if receipt.status == "outcome_unknown" { status = "The change could not be confirmed. Refresh its current value; checking the change will not repeat it." }
-            else { retryOperation = nil; status = receipt.warning ?? (receipt.effective == "now" ? "Saved." : "Saved. Applies to subsequent agent work.") }
-            await refresh()
-        } catch { localSnapshot = nil; status = "The change could not be confirmed. Check the change after reconnecting." }
+            await dispatch(.applied(token: token, receipt))
+        } catch is CancellationError {
+            return
+        } catch {
+            _ = machine.handle(.applyFailed(
+                token: token,
+                message: "The change could not be confirmed. Check the change after reconnecting."
+            ))
+        }
     }
 }
 
@@ -807,26 +843,16 @@ struct AidenAppProposalCard: View {
     let load: ((AidenAppProposalRef) async throws -> AidenAppProposalView)?
     let respond: ((AidenAppProposalRef, AidenAppProposalDecision) async throws -> AidenAppProposalView)?
 
-    @State private var localView: AidenAppProposalView?
-    @State private var selectedScopeId: String?
-    @State private var secretValues: [String: String] = [:]
-    @State private var busy = false
-    @State private var errorMessage = ""
+    @State private var machine = AidenAppProposalCardMachine()
 
     private var view: AidenAppProposalView? {
         if let cache { return cache.views[proposal.id] }
-        return localView
+        return machine.view
     }
 
     private var activeScope: AidenAppProposalScopeOption? {
-        guard let options = view?.scopeOptions, !options.isEmpty else { return nil }
-        if let selectedScopeId, let match = options.first(where: { $0.id == selectedScopeId }) {
-            return match
-        }
-        if let defaultId = view?.defaultScopeId, let match = options.first(where: { $0.id == defaultId }) {
-            return match
-        }
-        return options.first
+        guard let view else { return nil }
+        return AidenAppProposalCardMachine.activeScope(for: view, selectedScopeId: machine.selectedScopeId)
     }
 
     private static func defaultOutcomeLabel(for status: String) -> String {
@@ -906,21 +932,21 @@ struct AidenAppProposalCard: View {
                             .foregroundStyle(palette.secondary)
                         HStack(spacing: 10) {
                             Button("Decline", role: .destructive) {
-                                Task { await submit(decision: "decline", for: view) }
+                                Task { await dispatch(.submitRequested(decision: "decline", canRespond: canRespond)) }
                             }
-                            .disabled(busy || !available)
+                            .disabled(machine.isBusy || !available)
                         }
                     } else {
                         if let options = view.scopeOptions, !options.isEmpty {
                             Picker("Scope", selection: Binding(
                                 get: { activeScope?.id ?? options[0].id },
-                                set: { selectedScopeId = $0 }
+                                set: { _ = machine.handle(.scopeSelected($0)) }
                             )) {
                                 ForEach(options) { option in
                                     Text(option.label).tag(option.id)
                                 }
                             }
-                            .disabled(busy)
+                            .disabled(machine.isBusy)
                             if let desc = activeScope?.description, !desc.isEmpty {
                                 Text(desc).font(.caption2).foregroundStyle(palette.secondary)
                             }
@@ -934,14 +960,14 @@ struct AidenAppProposalCard: View {
                                         SecureField(
                                             field.placeholder ?? field.label,
                                             text: Binding(
-                                                get: { secretValues[field.key] ?? "" },
-                                                set: { secretValues[field.key] = $0 }
+                                                get: { machine.secretValues[field.key] ?? "" },
+                                                set: { _ = machine.handle(.secretChanged(key: field.key, value: $0)) }
                                             )
                                         )
                                         .textFieldStyle(.roundedBorder)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled()
-                                        .disabled(busy)
+                                        .disabled(machine.isBusy)
                                         if let desc = field.description, !desc.isEmpty {
                                             Text(desc).font(.caption2).foregroundStyle(palette.secondary)
                                         }
@@ -952,15 +978,15 @@ struct AidenAppProposalCard: View {
 
                         HStack(spacing: 10) {
                             Button(view.approveLabel ?? "Approve") {
-                                Task { await submit(decision: "approve", for: view) }
+                                Task { await dispatch(.submitRequested(decision: "approve", canRespond: canRespond)) }
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(busy || !available)
+                            .disabled(machine.isBusy || !available)
 
                             Button("Decline", role: .cancel) {
-                                Task { await submit(decision: "decline", for: view) }
+                                Task { await dispatch(.submitRequested(decision: "decline", canRespond: canRespond)) }
                             }
-                            .disabled(busy || !available)
+                            .disabled(machine.isBusy || !available)
                         }
                     }
                 }
@@ -971,71 +997,62 @@ struct AidenAppProposalCard: View {
                     .foregroundStyle(palette.secondary)
             }
 
-            if !errorMessage.isEmpty {
-                Text(errorMessage).font(.caption).foregroundStyle(palette.danger)
+            if !machine.errorMessage.isEmpty {
+                Text(machine.errorMessage).font(.caption).foregroundStyle(palette.danger)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .task(id: "\(proposal.id):\(available)") {
-            errorMessage = ""
-            if available {
-                await refresh()
-            } else {
-                secretValues.removeAll()
-                localView = nil
-                cache?.remove(proposal)
-            }
+            await dispatch(.availabilityChanged(available))
         }
-        .onChange(of: view?.status) { _, newStatus in
-            if let newStatus, newStatus != "pending" {
-                secretValues.removeAll()
+        .onChange(of: cache?.views[proposal.id]) { _, updated in
+            if let updated {
+                _ = machine.handle(.externalViewChanged(updated))
             }
         }
         .onDisappear {
-            secretValues.removeAll()
+            _ = machine.handle(.disappeared)
             cache?.remove(proposal)
         }
     }
 
-    @MainActor private func refresh() async {
-        guard available, let load else { return }
-        do {
-            let loaded = try await load(proposal)
-            if cache == nil { localView = loaded }
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = "Could not load proposal."
+    @MainActor private func dispatch(_ event: AidenAppProposalCardMachine.Event) async {
+        let effects = machine.handle(event)
+        for effect in effects {
+            switch effect {
+            case .clearCache:
+                cache?.remove(proposal)
+            case .load(let token):
+                await runLoad(token: token)
+            case .submit(let payload, let token):
+                await runSubmit(payload: payload, token: token)
+            }
         }
     }
 
-    @MainActor private func submit(decision: String, for view: AidenAppProposalView) async {
-        guard !busy, available, canRespond, let respond else { return }
-        busy = true
-        errorMessage = ""
-        let submittedSecrets: [String: String]? = decision == "approve"
-            ? secretValues.filter { !$0.value.isEmpty }
-            : nil
-        let payload = AidenAppProposalDecision(
-            decision: decision,
-            digest: activeScope?.digest ?? view.digest,
-            scopeId: activeScope?.id,
-            secrets: (submittedSecrets?.isEmpty == false) ? submittedSecrets : nil
-        )
-        defer {
-            busy = false
-        }
+    @MainActor private func runLoad(token: AidenAppProposalCardMachine.Token) async {
+        guard available, let load else { return }
         do {
-            let updated = try await respond(proposal, payload)
-            secretValues.removeAll()
-            if cache == nil { localView = updated }
+            let loaded = try await load(proposal)
+            _ = machine.handle(.loaded(token: token, loaded))
         } catch is CancellationError {
             return
         } catch {
-            secretValues.removeAll()
-            errorMessage = error.localizedDescription
+            _ = machine.handle(.loadFailed(token: token, message: "Could not load proposal."))
+        }
+    }
+
+    @MainActor private func runSubmit(payload: AidenAppProposalDecision, token: AidenAppProposalCardMachine.Token) async {
+        guard available, canRespond, let respond else { return }
+        do {
+            let updated = try await respond(proposal, payload)
+            _ = machine.handle(.submitted(token: token, updated))
+        } catch is CancellationError {
+            return
+        } catch {
+            _ = machine.handle(.submitFailed(token: token, message: error.localizedDescription))
         }
     }
 }

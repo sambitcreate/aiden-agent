@@ -15,14 +15,11 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
     let attachmentPicker = AidenAttachmentPickerState()
     /// The conversation whose feed is running, while one is.
     private(set) var model: AidenBotSessionModel?
+    /// Explicit start and feed lifecycle (`bots-chat-start-and-feed`).
+    private(set) var lifecycle = AidenBotSessionFeedLifecycleMachine()
     /// The grants its feed opened with (`aidenBotSessionFeedGrants`).
-    var feedOpenedWith: Set<AidenRemoteCapability> = []
-    private var feed: Task<Void, Never>?
-    /// Which start the feed is for: the machine and the Try again count.
-    private var startKey: String?
-    /// Counts feeds opened, so a feed that ends clears only its own state,
-    /// never a newer feed's.
-    private var feedsOpened = 0
+    var feedOpenedWith: Set<AidenRemoteCapability> { lifecycle.grants }
+    private var feedSlot = AidenTaskSlot<AidenBotSessionFeedLifecycleMachine.Token>()
 
     init(composerSession: AidenComposerSession? = nil) {
         self.composerSession = composerSession ?? AidenComposerSession()
@@ -34,7 +31,7 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
     /// (its machine was forgotten, or it was stopped) there is none, and the
     /// next start opens a new conversation.
     func runningModel(for key: String) -> AidenBotSessionModel? {
-        guard key == startKey, feed != nil else { return nil }
+        guard lifecycle.isRunning(for: key), feedSlot.token != nil else { return nil }
         return model
     }
 
@@ -42,41 +39,71 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
     /// snapshot and its stream, with the outbox it sends. Returns the feed,
     /// for tests.
     @discardableResult
-    func run(_ model: AidenBotSessionModel, for key: String) -> Task<Void, Never> {
-        stop()
-        self.model = model
-        startKey = key
-        feedsOpened += 1
-        let opened = feedsOpened
-        let feed = Task { @MainActor [weak self] in
-            // Hydrate local disk cache, draft, and outbox first, then let the
-            // SSE stream's opening snapshot reconcile state once (avoiding a
-            // duplicate concurrent `GET /bots/{id}/session` full snapshot).
-            await model.hydrateLocalState()
-            await model.listen()
-            // Leaving stops the sending at once.
-            model.release()
-            // The listener also returns by itself once its machine's pairing
-            // is gone: a released model is no longer a running conversation.
-            self?.ended(opened)
+    func run(
+        _ model: AidenBotSessionModel,
+        for key: String,
+        grants: Set<AidenRemoteCapability> = []
+    ) -> Task<Void, Never> {
+        let effects = lifecycle.handle(.startFeed(key: key, grants: grants))
+        var createdTask: Task<Void, Never>?
+        for effect in effects {
+            switch effect {
+            case .cancelFeed:
+                feedSlot.cancel()
+            case .clearModel:
+                self.model = nil
+            case .reopenFeed:
+                break
+            case .openFeed(let token):
+                self.model = model
+                createdTask = feedSlot.start(token) { [weak self] in
+                    // Hydrate local disk cache, draft, and outbox first, then let the
+                    // SSE stream's opening snapshot reconcile state once (avoiding a
+                    // duplicate concurrent `GET /bots/{id}/session` full snapshot).
+                    await model.hydrateLocalState()
+                    await model.listen()
+                    // Leaving stops the sending at once.
+                    model.release()
+                    // The listener also returns by itself once its machine's pairing
+                    // is gone: a released model is no longer a running conversation.
+                    self?.ended(token)
+                }
+            }
         }
-        self.feed = feed
-        return feed
+        return createdTask ?? Task {}
     }
 
-    private func ended(_ opened: Int) {
-        guard opened == feedsOpened else { return }
-        feed = nil
-        model = nil
-        startKey = nil
+    func updateGrants(_ grants: Set<AidenRemoteCapability>) {
+        for effect in lifecycle.handle(.grantsChanged(grants)) {
+            if case .reopenFeed(let updated) = effect, let model {
+                model.allowedSupported = updated.contains(.botAllowed)
+                model.plansSupported = updated.contains(.botPlans)
+                model.reopenFeed()
+            }
+        }
+    }
+
+    private func ended(_ token: AidenBotSessionFeedLifecycleMachine.Token) {
+        for effect in lifecycle.handle(.feedEnded(token: token)) {
+            if case .clearModel = effect {
+                feedSlot.finish(token)
+                model = nil
+            }
+        }
     }
 
     /// Ends the feed: the screen is hidden, or another start replaces it.
     func stop() {
-        feed?.cancel()
-        feed = nil
-        model = nil
-        startKey = nil
+        for effect in lifecycle.handle(.stop) {
+            switch effect {
+            case .cancelFeed:
+                feedSlot.cancel()
+            case .clearModel:
+                model = nil
+            case .openFeed, .reopenFeed:
+                break
+            }
+        }
     }
 }
 
@@ -101,31 +128,26 @@ struct AidenBotSessionChatView: View {
     @AppStorage(AidenToolActivityPreference.defaultsKey) private var showToolActivity = false
     /// Lives here, not in the composer: the composer leaves while the Bot needs a model.
     @State private var composerSession: AidenComposerSession
-    @State private var peerExchangeID: String?
-    @State private var isShowingProfile = false
+    /// Exclusive push route over the Bot chat (`bots-chat-route`).
+    @State private var pushRoute: AidenBotChatPushRoute?
+    /// Exclusive modal sheet + session-sheet handoff (`bots-chat-route`).
+    @State private var sheetMachine = AidenBotChatSheetMachine<AidenBotConversationFileGrant>()
     /// What the header avatar shows, spoken by the title capsule.
     @State private var settledAvatar: AidenBotAvatarState = .idle
-    /// The page Profile opens straight to: Memory from "Saved to memory", Edit from the session sheet.
-    @State private var profileOpens: AidenBotProfilePage?
     /// The profile's Voice button: dictation starts once the chat is back.
     @State private var startsVoiceOnReturn = false
-    /// The Bot's settings opened from a card here that asks for them.
-    @State private var settingsPage: AidenBotAdvancedPage?
     @State private var isConfirmingDelete = false
     /// A settings Save that didn't reach the Mac after its page closed (R15).
     @State private var settingsSaveError: String?
     /// The Bot's conversation tools, loaded once it has a conversation; Files
     /// is offered only when they grant file access.
     @State private var filesTools: AidenBotChatToolsModel?
-    @State private var presentedFilesGrant: AidenBotConversationFileGrant?
     /// Steer or Queue while the Bot works; back to Queue when the turn ends.
     @State private var busyMode = aidenBotBusyMode(nil, isRunning: false)
     /// Bumped by Try again after the chat couldn't start, to start it again.
     @State private var startAttempt = 0
     /// The chat couldn't start (no pairing or credential to reach the Mac with).
     @State private var startFailed = false
-    /// The grants this chat's feed opened with (`aidenBotSessionFeedGrants`).
-    @State private var feedOpenedWith: Set<AidenRemoteCapability> = []
     /// Content growth must not be mistaken for the reader scrolling away.
     @State private var follow: AidenTranscriptFollowController
     /// Bumped by the person's own send: the transcript scrolls to it wherever it was.
@@ -137,9 +159,6 @@ struct AidenBotSessionChatView: View {
     @State private var isFileImporterPresented = false
     @State private var attachButtonCenter: CGPoint?
     @State private var composerTopY: CGFloat?
-    @State private var showsSessionSheet = false
-    /// Runs once the sheet has closed, so what it opens has the screen to itself.
-    @State private var pendingSessionAction: AidenSessionAction?
 
     /// The shell's hold on this chat's screen, when it keeps one.
     private let screen: AidenChatScreen?
@@ -175,8 +194,8 @@ struct AidenBotSessionChatView: View {
     /// Only while the chat itself is in front: any sheet over it, the session
     /// sheet included, ends the foreground visit.
     private var resumeVisitIsActive: Bool {
-        isChatVisible && scenePhase == .active && !isShowingProfile && settingsPage == nil && !showsSessionSheet
-            && peerExchangeID == nil && presentedFilesGrant == nil && !isFileImporterPresented && !attachmentPicker.isPresented
+        isChatVisible && scenePhase == .active && pushRoute == nil && !sheetMachine.hasActiveModal
+            && !isFileImporterPresented && !attachmentPicker.isPresented
     }
 
     private var bot: AidenBotSummary? { summary ?? initialSummary }
@@ -325,12 +344,7 @@ struct AidenBotSessionChatView: View {
         // once it is negotiated, a feed that opened without it opens again.
         .onChange(of: showToolActivity) { _, _ in applyWording() }
         .onChange(of: aidenBotSessionFeedGrants(ownerConnection?.installation)) { _, grants in
-            guard let model, grants != feedOpenedWith else { return }
-            feedOpenedWith = grants
-            parts.feedOpenedWith = grants
-            model.allowedSupported = grants.contains(.botAllowed)
-            model.plansSupported = grants.contains(.botPlans)
-            model.reopenFeed()
+            parts.updateGrants(grants)
         }
         // A first load that failed is a quiet hint while the chat keeps
         // reconnecting; once a snapshot arrives it is no longer news.
@@ -432,76 +446,92 @@ struct AidenBotSessionChatView: View {
             onConfirm: deleteBot
         )
         .sheet(isPresented: Binding(
-            get: { presentedFilesGrant != nil },
-            set: { if !$0 { presentedFilesGrant = nil } }
+            get: { sheetMachine.filesGrant != nil },
+            set: { if !$0 { _ = sheetMachine.handle(.dismissModal) } }
         )) {
-            if let grant = presentedFilesGrant {
+            if let grant = sheetMachine.filesGrant {
                 NavigationStack {
                     AidenBotConversationFilesView(coordinator: coordinator, grant: grant)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { presentedFilesGrant = nil }
+                                Button("Done") { _ = sheetMachine.handle(.dismissModal) }
                                     .aidenBotBarButton()
                             }
                         }
                 }
             }
         }
-        .sheet(isPresented: $showsSessionSheet, onDismiss: runPendingSessionAction) {
+        .sheet(
+            isPresented: Binding(
+                get: { sheetMachine.isShowingSession },
+                set: { isPresented in
+                    if isPresented {
+                        _ = sheetMachine.handle(.openSession)
+                    } else if sheetMachine.isShowingSession {
+                        _ = sheetMachine.handle(.dismissModal)
+                    }
+                }
+            ),
+            onDismiss: runPendingSessionAction
+        ) {
             AidenSessionSheet(
                 config: sessionSheetConfig,
-                actions: AidenSessionActions { pendingSessionAction = $0 }
+                actions: AidenSessionActions { _ = sheetMachine.handle(.chooseSessionAction($0)) }
             )
         }
-        .sheet(isPresented: Binding(get: { peerExchangeID != nil }, set: { if !$0 { peerExchangeID = nil } })) {
-            if let peerExchangeID {
+        .sheet(isPresented: Binding(
+            get: { sheetMachine.peerExchangeID != nil },
+            set: { if !$0 { _ = sheetMachine.handle(.dismissModal) } }
+        )) {
+            if let peerExchangeID = sheetMachine.peerExchangeID {
                 NavigationStack {
                     AidenBotPeerExchangeView(coordinator: coordinator, machine: openedOn, botID: botID, exchangeID: peerExchangeID)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.peerExchangeID = nil } } }
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { _ = sheetMachine.handle(.dismissModal) } } }
                 }
             }
         }
-        // The profile is pushed over the chat; Chat and Voice come back to it.
-        .navigationDestination(isPresented: $isShowingProfile) {
-            if let bot {
-                tools.profile(
-                    // The chat may have seen the Bot work since the Bot list said.
-                    bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
-                    opensFirst: profileOpens,
-                    onChanged: { Task { await loadSummary() } },
-                    onDeleted: {
-                        isShowingProfile = false
-                        dismiss()
+        // Exclusive push destinations over the Bot chat: Profile (optionally opening Memory/Edit) or Settings.
+        .navigationDestination(item: $pushRoute) { route in
+            switch route {
+            case .profile(let opensFirst):
+                if let bot {
+                    tools.profile(
+                        // The chat may have seen the Bot work since the Bot list said.
+                        bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
+                        opensFirst: opensFirst,
+                        onChanged: { Task { await loadSummary() } },
+                        onDeleted: {
+                            pushRoute = nil
+                            dismiss()
+                        },
+                        onChat: { pushRoute = nil },
+                        onVoice: canStartVoice ? {
+                            startsVoiceOnReturn = true
+                            pushRoute = nil
+                        } : nil
+                    )
+                }
+            case .settings(let page):
+                // "Set up" and "Can use" land here; a saved model or access
+                // change refreshes the session state.
+                tools.settings(
+                    page,
+                    onSaved: { updated in
+                        summary = AidenBotSummary(detail: updated, listed: bot)
+                        storedWording = updated.chatActivity?.wording
+                        applyWording()
+                        Task { await model?.load() }
                     },
-                    onChat: { isShowingProfile = false },
-                    onVoice: canStartVoice ? {
-                        startsVoiceOnReturn = true
-                        isShowingProfile = false
-                    } : nil
+                    onSaveFailed: { settingsSaveError = $0 }
                 )
             }
         }
-        .onChange(of: isShowingProfile) { _, showing in
-            guard !showing else { return }
-            profileOpens = nil
+        .onChange(of: pushRoute) { oldRoute, newRoute in
+            guard case .profile = oldRoute, newRoute == nil else { return }
             guard startsVoiceOnReturn else { return }
             startsVoiceOnReturn = false
             guard canStartVoice, !composerSession.isRecording else { return }
             Task { await composerSession.toggleVoice() }
-        }
-        .navigationDestination(item: $settingsPage) { page in
-            // "Set up" and "Can use" land here; a saved model or access
-            // change refreshes the session state.
-            tools.settings(
-                page,
-                onSaved: { updated in
-                    summary = AidenBotSummary(detail: updated, listed: bot)
-                    storedWording = updated.chatActivity?.wording
-                    applyWording()
-                    Task { await model?.load() }
-                },
-                onSaveFailed: { settingsSaveError = $0 }
-            )
         }
     }
 
@@ -532,7 +562,7 @@ struct AidenBotSessionChatView: View {
     /// Profile, Files, Memory, Edit and Delete for this Bot.
     private var moreMenu: some View {
         Button {
-            showsSessionSheet = true
+            _ = sheetMachine.handle(.openSession)
         } label: {
             // A title as well as the symbol, for the side rail's overflow.
             Label("More", systemImage: AidenChromeSymbols.overflowMenu)
@@ -552,24 +582,25 @@ struct AidenBotSessionChatView: View {
     }
 
     private func runPendingSessionAction() {
-        guard let action = pendingSessionAction else { return }
-        pendingSessionAction = nil
-        switch action {
-        case .profile:
-            isShowingProfile = true
-        case .files:
-            presentedFilesGrant = filesGrant
-        case .memory:
-            profileOpens = .memory
-            isShowingProfile = true
-        case .edit:
-            profileOpens = .edit
-            isShowingProfile = true
-        case .delete:
-            isConfirmingDelete = true
-        case .rename, .fork, .readAloud:
-            // A durable Bot's chat has no rename, forks or read aloud today.
-            break
+        for effect in sheetMachine.handle(.sessionDismissed) {
+            guard case .runSessionAction(let action) = effect else { continue }
+            switch action {
+            case .profile:
+                pushRoute = .profile(opens: nil)
+            case .files:
+                if let grant = filesGrant {
+                    _ = sheetMachine.handle(.openFiles(grant))
+                }
+            case .memory:
+                pushRoute = .profile(opens: .memory)
+            case .edit:
+                pushRoute = .profile(opens: .edit)
+            case .delete:
+                isConfirmingDelete = true
+            case .rename, .fork, .readAloud:
+                // A durable Bot's chat has no rename, forks or read aloud today.
+                break
+            }
         }
     }
 
@@ -616,7 +647,7 @@ struct AidenBotSessionChatView: View {
             settledAvatar: bot == nil ? nil : settledAvatar
         ) {
             // Nothing to open until the Bot has loaded.
-            if bot != nil { isShowingProfile = true }
+            if bot != nil { pushRoute = .profile(opens: nil) }
         }
     }
 
@@ -649,7 +680,7 @@ struct AidenBotSessionChatView: View {
     /// capsule's status line says the same in words for VoiceOver.
     private var avatarHeader: some View {
         AidenChatHeaderAvatar {
-            isShowingProfile = true
+            if bot != nil { pushRoute = .profile(opens: nil) }
         } avatar: {
             if let bot {
                 AidenBotSettledAvatarState(signal: avatarSignal, onShownChange: { settledAvatar = $0 }) { state in
@@ -908,8 +939,7 @@ struct AidenBotSessionChatView: View {
             entryView(entry, model: model)
         case let .memoryUpdated(_, texts):
             AidenBotMemoryUpdatedCaption(texts: texts) {
-                profileOpens = .memory
-                isShowingProfile = true
+                pushRoute = .profile(opens: .memory)
             }
             .disabled(bot == nil)
         }
@@ -1002,7 +1032,7 @@ struct AidenBotSessionChatView: View {
             )
         case let .peer(peer):
             if ownerConnection?.server?.supportsBotPeerExchanges == true {
-                AidenBotPeerTranscriptRow(peer: peer) { peerExchangeID = peer.exchangeId }
+                AidenBotPeerTranscriptRow(peer: peer) { _ = sheetMachine.handle(.openPeerExchange(peer.exchangeId)) }
             }
         case let .sharedImage(image):
             // Revision 45: the image the Bot shared, read from the Mac when it is drawn.
@@ -1318,7 +1348,7 @@ struct AidenBotSessionChatView: View {
             AidenBotNeedsModelCard(
                 botName: bot?.name ?? "this Bot",
                 canSetUp: canWrite,
-                onSetUp: { settingsPage = .model }
+                onSetUp: { pushRoute = .settings(.model) }
             )
         } else if model.isPaused {
             AidenBotPausedCard(
@@ -1334,7 +1364,7 @@ struct AidenBotSessionChatView: View {
                 canAct: canWrite,
                 onResume: { Task { await model.resume() } },
                 onDismiss: { Task { await model.dismiss() } },
-                onReviewAccess: { settingsPage = .access }
+                onReviewAccess: { pushRoute = .settings(.access) }
             )
         }
     }
@@ -1609,7 +1639,6 @@ struct AidenBotSessionChatView: View {
             // the conversation its last view left running.
             startFailed = false
             model = running
-            feedOpenedWith = parts.feedOpenedWith
             running.setResumeForegroundVisit(active: resumeVisitIsActive)
             await loadSummary()
             return
@@ -1656,7 +1685,7 @@ struct AidenBotSessionChatView: View {
             hostOffersBotUX: ownerConnection?.installation.offersBotUX == true,
             showToolActivity: showToolActivity
         )
-        feedOpenedWith = aidenBotSessionFeedGrants(ownerConnection?.installation)
+        let initialGrants = aidenBotSessionFeedGrants(ownerConnection?.installation)
         // G24: a hand-off that arrives while the person is away from this
         // chat (the app went to the background) alerts once, on this phone.
         let instanceID = context.instanceId
@@ -1680,10 +1709,9 @@ struct AidenBotSessionChatView: View {
         self.model = model
         composerSession.draftOwner = model
         composerSession.attachmentOwner = model
-        parts.feedOpenedWith = feedOpenedWith
         // Nothing waits on another: the first snapshot, the stream (with the
         // outbox it sends) and the Bot's detail start together.
-        parts.run(model, for: startKey)
+        parts.run(model, for: startKey, grants: initialGrants)
         await loadSummary()
     }
 
