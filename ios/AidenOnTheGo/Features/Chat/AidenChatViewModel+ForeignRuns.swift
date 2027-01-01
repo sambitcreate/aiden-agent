@@ -454,6 +454,7 @@ extension AidenChatViewModel {
             }
         } catch let error where aidenIsCancellation(error) {
             retractApprovalAnsweredLine()
+            foreignRunObserver.answerUnconfirmed(approval.id)
             return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
@@ -491,6 +492,7 @@ extension AidenChatViewModel {
             guard coordinator.isLive(context) else { return }
             coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
         } catch let error where aidenIsCancellation(error) {
+            foreignRunObserver.answerUnconfirmed(question.id)
             return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }

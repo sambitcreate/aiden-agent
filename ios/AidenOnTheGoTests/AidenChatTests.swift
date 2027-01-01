@@ -20493,4 +20493,25 @@ extension AidenChatTests {
         XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.controlWriteCount, 0)
         XCTAssertEqual(model.streamState, .reconciling, "The run says it waits for an approval the phone no longer shows")
     }
+
+    @MainActor
+    func testACancelledAnswerToAMacRunLetsItsCardComeBack() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let question = ForeignPromptMac.question("q-1")
+        let mac = ForeignPromptMac(prompts: [
+            ForeignPromptMac.frame(2, "approval_required", ForeignPromptMac.approval("ap-1")),
+            ForeignPromptMac.frame(3, "question_required", question),
+        ]) { _ in (AidenChatProgressLifecycleURLProtocol.urlCancelledStatus, "", Data()) }
+        let model = try await foreignPromptModel(mac)
+        try await waitForCondition("both prompts") { model.pendingApproval != nil && model.pendingQuestion != nil }
+        await model.respondToApproval(.allow, approvalID: "ap-1")
+        await model.respondToQuestion(.init(cancelled: true, answers: []), promptID: "q-1", idempotencyKey: UUID())
+        XCTAssertEqual(mac.answers, ["ap-1", "q-1"])
+        XCTAssertNil(model.pendingApproval)
+
+        // The Mac never took either answer and says so the next time it lists them.
+        AidenChatProgressLifecycleURLProtocol.pushEvent(ForeignPromptMac.frame(4, "snapshot", #"{"runId":"run-approval","chatId":"chat-progress-lifecycle","reason":"gap","epoch":"e1","state":"running","pendingApprovalIds":["ap-1"],"pendingQuestionIds":["q-1"],"approvals":[\#(ForeignPromptMac.approval("ap-1"))],"questions":[\#(question)],"nextSequence":5}"#))
+        try await waitForCondition("the approval's card") { model.pendingApproval?.id == "ap-1" }
+        try await waitForCondition("the question's card") { model.pendingQuestion?.id == "q-1" }
+    }
 }
