@@ -1139,7 +1139,7 @@ final class AidenHomeModel {
                 }
                 continue
             }
-            guard editIsNewer else { continue }
+            guard editIsNewer || writesOut[id] != nil else { continue }
             if edit.activityOnly {
                 if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary { chats[index].activity = row.activity }
             } else {

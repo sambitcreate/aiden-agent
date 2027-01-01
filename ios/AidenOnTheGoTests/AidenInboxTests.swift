@@ -1766,5 +1766,31 @@ extension AidenInboxTests {
         XCTAssertTrue(edit(.activity, over: activity, persisted: 0).activityOnly)
         XCTAssertNil(edit(.activity, over: swipe).readThrough)
     }
+
+    /// No page knows of a swipe that is still out, and opening the chat
+    /// meanwhile doesn't change that.
+    @MainActor
+    func testAPageLandingDuringASwipeKeepsARowOpenedMeanwhileMoved() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 5, unread: true)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+
+        model.markViewed(chatID: "row")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The page brought the row back")
+        XCTAssertEqual(model.chats.first?.unread, false, "The page brought the dot back")
+        release()
+        let landed = await swipe.value
+        XCTAssertTrue(landed)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+    }
 }
 #endif
