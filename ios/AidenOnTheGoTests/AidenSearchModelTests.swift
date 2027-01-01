@@ -913,6 +913,27 @@ final class AidenSearchModelTests: XCTestCase {
         XCTAssertEqual(coordinator.connectionState, .connected)
     }
 
+    /// A machine whose certificate no longer matches its pin is refused as a
+    /// cancelled request. The person stopped nothing, so it wasn't searched.
+    func testAMachineWhoseCertificateIsRefusedIsNamedAndAskedAgain() async throws {
+        let (coordinator, responder) = try await demoMachines()
+        responder.fail(instanceId: "laptop", path: "/bot-conversations", code: .cancelled)
+        let model = realModel(coordinator)
+
+        model.query = "scout"
+        await runToEnd(model)
+        XCTAssertEqual(Set(model.bots.map(\.title)), ["Scout on studio", "Scout on mini"])
+        XCTAssertEqual(model.unsearchedMachines, ["Laptop"])
+        XCTAssertFalse(model.isSearchingBots)
+
+        // Nothing stands for a search that missed a machine.
+        let again = Task { await model.run() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(clock.sleeperCount, 1, "The same query wasn't asked again")
+        again.cancel()
+        await again.value
+    }
+
     // MARK: Hidden and revoked machines
 
     func testHitsFromAMachineThatLeavesTheListAreDropped() async {

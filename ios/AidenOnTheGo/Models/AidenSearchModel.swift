@@ -480,9 +480,11 @@ final class AidenSearchModel {
                 switch outcome.result {
                 case .success(let items):
                     send(.answered(id, machine: outcome.machine.instanceId, Self.hits(from: items, on: outcome.machine)))
-                case .failure(let error):
-                    // Stopping a search isn't a machine failing.
-                    guard !aidenIsCancellation(error) else { continue }
+                case .failure:
+                    // Stopping a search isn't a machine failing. Asked of the
+                    // search, not the error: a refused certificate also ends
+                    // as a cancelled request.
+                    guard !Task.isCancelled else { continue }
                     send(.failed(id, machine: outcome.machine.instanceId))
                 }
             }
