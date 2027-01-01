@@ -1,5 +1,6 @@
 import CoreGraphics
 import ImageIO
+import Network
 import UniformTypeIdentifiers
 import XCTest
 @testable import AidenOnTheGo
@@ -864,4 +865,741 @@ private final class AidenSimulatorMockURLProtocol: URLProtocol, @unchecked Senda
     }
 
     override func stopLoading() {}
+}
+
+// MARK: - One stream connection
+
+/// A stream's connection as the test plays it: nothing arrives until told.
+private final class AidenSimulatorStreamStub: URLProtocol {
+    private static let lock = NSLock()
+    private static var loading: AidenSimulatorStreamStub?
+
+    static var current: AidenSimulatorStreamStub? {
+        get { lock.withLock { loading } }
+        set { lock.withLock { loading = newValue } }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.current = self }
+    override func stopLoading() {}
+
+    func respond(_ status: Int = 200) {
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(
+            url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["Content-Type": "multipart/x-mixed-replace; boundary=sim"]
+        )!, cacheStoragePolicy: .notAllowed)
+    }
+
+    func send(_ data: Data) { client?.urlProtocol(self, didLoad: data) }
+    func sendPart(_ jpeg: Data) {
+        send(Data("--sim\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\n\r\n".utf8) + jpeg + Data("\r\n".utf8))
+    }
+
+    func finish() { client?.urlProtocolDidFinishLoading(self) }
+}
+
+/// The names of the events a stream or socket sent, in order.
+private final class AidenSimulatorEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: [String] = []
+    var all: [String] { lock.withLock { names } }
+    func add(_ name: String) { lock.withLock { names.append(name) } }
+
+    func add(_ event: AidenSimulatorFrameStream.Event) {
+        switch event {
+        case .receiving: add("receiving")
+        case .frame(let image): add("frame \(image.width)")
+        case .failed(let failure): add("failed \(failure)")
+        }
+    }
+
+    func add(_ event: AidenSimulatorInputSocket.Event) {
+        switch event {
+        case .connected: add("connected")
+        case .screen(let screen): add("screen \(Int(screen.width))x\(Int(screen.height))")
+        case .closed(let code, let status): add("closed \(code.map(String.init) ?? "-") \(status.map(String.init) ?? "-")")
+        }
+    }
+}
+
+private func aidenTestJPEG(width: Int, height: Int) throws -> Data {
+    let data = NSMutableData()
+    let context = try XCTUnwrap(CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    ))
+    context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+    return data as Data
+}
+
+@MainActor
+private func aidenEventually(
+    _ what: String,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ condition: () -> Bool
+) async {
+    for _ in 0..<600 {
+        if condition() { return }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    XCTFail("timed out waiting for \(what)", file: file, line: line)
+}
+
+@MainActor
+final class AidenSimulatorConnectionTests: XCTestCase {
+    override func tearDown() {
+        AidenSimulatorStreamStub.current = nil
+        super.tearDown()
+    }
+
+    private func transport(stubbed: Bool = true) -> AidenSimulatorTransport {
+        AidenSimulatorTransport(
+            trust: AidenSimulatorTransportTrust(host: "aiden.test", port: 7443, fingerprint: "pin", policy: .system),
+            protocolClasses: stubbed ? [AidenSimulatorStreamStub.self] : nil
+        )
+    }
+
+    private func openStream(_ log: AidenSimulatorEventLog, on transport: AidenSimulatorTransport) async throws
+        -> (stream: AidenSimulatorFrameStream, connection: AidenSimulatorStreamStub) {
+        let stream = transport.makeFrameStream(request: URLRequest(url: URL(string: "https://aiden.test:7443/stream.mjpeg")!)) { log.add($0) }
+        stream.start()
+        await aidenEventually("the request") { AidenSimulatorStreamStub.current != nil }
+        return (stream, try XCTUnwrap(AidenSimulatorStreamStub.current))
+    }
+
+    private func settle() async { try? await Task.sleep(for: .milliseconds(60)) }
+
+    func testAStreamSaysOnceThatBytesArriveThenSendsFramesUntilItDrops() async throws {
+        let log = AidenSimulatorEventLog()
+        let transport = transport()
+        let (stream, connection) = try await openStream(log, on: transport)
+        connection.respond()
+        connection.sendPart(try aidenTestJPEG(width: 6, height: 4))
+        await aidenEventually("the first frame") { log.all.count == 2 }
+        connection.sendPart(try aidenTestJPEG(width: 8, height: 4))
+        await aidenEventually("the second frame") { log.all.count == 3 }
+        connection.finish()
+        await aidenEventually("the end") { log.all.count == 4 }
+        XCTAssertEqual(log.all, ["receiving", "frame 6", "frame 8", "failed disconnected"])
+        stream.cancel()
+        await settle()
+        XCTAssertEqual(log.all.count, 4)
+    }
+
+    func testARefusedStreamEndsOnce() async throws {
+        for (status, failure) in [(403, "refused"), (404, "notFound"), (429, "capacity"), (500, "status(500)")] {
+            AidenSimulatorStreamStub.current = nil
+            let log = AidenSimulatorEventLog()
+            let transport = transport()
+            let (_, connection) = try await openStream(log, on: transport)
+            connection.respond(status)
+            await aidenEventually("the refusal") { !log.all.isEmpty }
+            await settle()
+            XCTAssertEqual(log.all, ["failed \(failure)"])
+        }
+    }
+
+    func testAPartOverTheLimitEndsTheStreamOnce() async throws {
+        let log = AidenSimulatorEventLog()
+        let transport = transport()
+        let (_, connection) = try await openStream(log, on: transport)
+        connection.respond()
+        connection.send(Data("--sim\r\nContent-Type: image/jpeg\r\nContent-Length: 99999999\r\n\r\n".utf8))
+        await aidenEventually("the end") { log.all.count >= 2 }
+        await settle()
+        XCTAssertEqual(log.all, ["receiving", "failed partTooLarge"])
+    }
+
+    func testACancelledStreamSaysNothingMore() async throws {
+        let log = AidenSimulatorEventLog()
+        let transport = transport()
+        let (stream, connection) = try await openStream(log, on: transport)
+        connection.respond()
+        connection.sendPart(try aidenTestJPEG(width: 6, height: 4))
+        await aidenEventually("the first frame") { log.all.count == 2 }
+        stream.cancel()
+        connection.finish()
+        await settle()
+        XCTAssertEqual(log.all, ["receiving", "frame 6"])
+    }
+
+    // MARK: The input socket
+
+    private func openSocket(_ log: AidenSimulatorEventLog, to port: UInt16, on transport: AidenSimulatorTransport) -> AidenSimulatorInputSocket {
+        transport.makeInputSocket(request: URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/ws")!)) { log.add($0) }
+    }
+
+    func testASocketSendsOnlyWhileItIsOpenAndClosesQuietlyWhenAsked() async throws {
+        let helper = try await SimulatorHelperServer.started()
+        let log = AidenSimulatorEventLog()
+        let transport = transport(stubbed: false)
+        let socket = openSocket(log, to: helper.port, on: transport)
+        socket.send(Data([1]))
+        socket.start()
+        socket.send(Data([2]))
+        await aidenEventually("the socket to open") { log.all == ["connected"] }
+        socket.send(Data([3]))
+        await aidenEventually("the message") { helper.received.count == 2 }
+        XCTAssertEqual(helper.received, [AidenSimulatorHelperMessage.hardwareKeyboard(enabled: false), Data([3])])
+
+        helper.send(Data([0x82]) + Data(#"{"width":1206,"height":2622,"orientation":"portrait"}"#.utf8))
+        await aidenEventually("the screen") { log.all.count == 2 }
+        XCTAssertEqual(log.all.last, "screen 1206x2622")
+
+        socket.close()
+        socket.send(Data([4]))
+        await settle()
+        XCTAssertEqual(log.all.count, 2, "closing it itself isn't news")
+        XCTAssertEqual(helper.received.count, 2)
+    }
+
+    func testTheHelperClosingASocketIsReportedOnceWithItsCode() async throws {
+        let helper = try await SimulatorHelperServer.started()
+        let log = AidenSimulatorEventLog()
+        let transport = transport(stubbed: false)
+        let socket = openSocket(log, to: helper.port, on: transport)
+        socket.start()
+        await aidenEventually("the socket to open") { log.all == ["connected"] }
+        helper.close(code: 4401)
+        await aidenEventually("the close") { log.all.count == 2 }
+        await settle()
+        XCTAssertEqual(log.all, ["connected", "closed 4401 101"])
+        socket.close()
+        await settle()
+        XCTAssertEqual(log.all.count, 2)
+    }
+
+    func testASocketNothingAnswersIsReportedClosedOnce() async throws {
+        let helper = try await SimulatorHelperServer.started()
+        let port = helper.port
+        helper.stop()
+        await settle()
+        let log = AidenSimulatorEventLog()
+        let transport = transport(stubbed: false)
+        openSocket(log, to: port, on: transport).start()
+        await aidenEventually("the failure") { !log.all.isEmpty }
+        await settle()
+        XCTAssertEqual(log.all, ["closed - -"])
+    }
+}
+
+/// A WebSocket server on this machine, standing in for the simulator helper.
+private final class SimulatorHelperServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "SimulatorHelperServer")
+    private let lock = NSLock()
+    private var connection: NWConnection?
+    private var messages: [Data] = []
+
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var received: [Data] { lock.withLock { messages } }
+
+    private init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            lock.withLock { self.connection = connection }
+            connection.start(queue: queue)
+            receive(on: connection)
+        }
+    }
+
+    deinit { stop() }
+
+    static func started() async throws -> SimulatorHelperServer {
+        let server = try SimulatorHelperServer()
+        server.listener.start(queue: server.queue)
+        await aidenEventually("the helper to listen") { server.port != 0 && server.listener.state == .ready }
+        return server
+    }
+
+    func send(_ data: Data) {
+        let context = NWConnection.ContentContext(identifier: "data", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
+        lock.withLock { connection }?.send(content: data, contentContext: context, completion: .contentProcessed { _ in })
+    }
+
+    func close(code: UInt16) {
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .close)
+        metadata.closeCode = .privateCode(code)
+        let context = NWConnection.ContentContext(identifier: "close", metadata: [metadata])
+        lock.withLock { connection }?.send(content: nil, contentContext: context, completion: .contentProcessed { _ in })
+    }
+
+    func stop() {
+        lock.withLock { connection }?.cancel()
+        listener.cancel()
+    }
+
+    private func receive(on connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, _, _, error in
+            guard let self, error == nil else { return }
+            if let data, !data.isEmpty { lock.withLock { self.messages.append(data) } }
+            receive(on: connection)
+        }
+    }
+}
+
+// MARK: - One viewer session
+
+private final class FakeSimulatorStream: AidenSimulatorFrameSource {
+    let url: URL
+    private let onEvent: @Sendable (AidenSimulatorFrameStream.Event) -> Void
+    private(set) var isStarted = false
+    private(set) var isCancelled = false
+
+    init(url: URL, onEvent: @escaping @Sendable (AidenSimulatorFrameStream.Event) -> Void) {
+        self.url = url
+        self.onEvent = onEvent
+    }
+
+    func start() { isStarted = true }
+    func cancel() { isCancelled = true }
+    func say(_ event: AidenSimulatorFrameStream.Event) { onEvent(event) }
+}
+
+private final class FakeSimulatorSocket: AidenSimulatorInputChannel {
+    private let onEvent: @Sendable (AidenSimulatorInputSocket.Event) -> Void
+    private(set) var sent: [Data] = []
+    private(set) var isClosed = false
+
+    init(onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void) { self.onEvent = onEvent }
+
+    func start() {}
+    func send(_ message: Data) { sent.append(message) }
+    func close() { isClosed = true }
+    func say(_ event: AidenSimulatorInputSocket.Event) { onEvent(event) }
+}
+
+private final class FakeSimulatorTransport: AidenSimulatorViewerTransport {
+    private(set) var streams: [FakeSimulatorStream] = []
+    private(set) var sockets: [FakeSimulatorSocket] = []
+    private(set) var closes = 0
+
+    func openFrames(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorFrameStream.Event) -> Void
+    ) -> any AidenSimulatorFrameSource {
+        streams.append(FakeSimulatorStream(url: request.url!, onEvent: onEvent))
+        return streams.last!
+    }
+
+    func openInput(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
+    ) -> any AidenSimulatorInputChannel {
+        sockets.append(FakeSimulatorSocket(onEvent: onEvent))
+        return sockets.last!
+    }
+
+    func close() { closes += 1 }
+}
+
+@MainActor
+final class AidenSimulatorViewerModelTests: XCTestCase {
+    private static let phone = AidenSimulatorDevice(id: "phone", name: "iPhone", platform: .ios, version: "26.0", booted: true, kind: .iphone)
+    private static let tablet = AidenSimulatorDevice(id: "tablet", name: "iPad", platform: .ios, version: "26.0", booted: true, kind: .ipad)
+    private static let pixel = AidenSimulatorDevice(id: "pixel", name: "Pixel", platform: .android, version: "16", booted: true, kind: .other)
+
+    private let transport = FakeSimulatorTransport()
+    private let pauses = Pauses()
+    private let mac = Mac()
+
+    /// The waits before a dropped connection is opened again.
+    @MainActor
+    private final class Pauses {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var count: Int { waiting.count }
+        func wait(_ delay: TimeInterval) async { await withCheckedContinuation { waiting.append($0) } }
+        func elapse() {
+            let held = waiting
+            waiting = []
+            held.forEach { $0.resume() }
+        }
+    }
+
+    /// The simulator routes, with an answer that can be held back.
+    private final class Mac: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [String] = []
+        private var refused = false
+        let held = DispatchSemaphore(value: 0)
+        private var holds = false
+        var listing = #"{"sharing":true,"status":"ready","devices":[]}"#
+
+        var requests: [String] { lock.withLock { seen } }
+        func refuse(_ value: Bool = true) { lock.withLock { refused = value } }
+        /// The next answers wait for `held`.
+        func hold() { lock.withLock { holds = true } }
+        func release() {
+            lock.withLock { holds = false }
+            held.signal()
+        }
+
+        func answer(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
+            let path = request.url!.lastPathComponent
+            let (fails, waits) = lock.withLock { () -> (Bool, Bool) in
+                seen.append(path)
+                return (refused, holds)
+            }
+            if waits { held.wait() }
+            let body = switch path {
+            case "open": #"{"device":{"id":"phone","name":"iPhone","platform":"ios","version":"26.0","booted":true,"kind":"iphone"}}"#
+            case "shutdown": #"{"ok":true}"#
+            default: listing
+            }
+            if fails { throw URLError(.timedOut) }
+            return (HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]
+            )!, Data(body.utf8))
+        }
+    }
+
+    override func setUp() {
+        super.setUp()
+        AidenSimulatorMockURLProtocol.handler = { [mac] in try mac.answer($0) }
+    }
+
+    override func tearDown() {
+        mac.release()
+        AidenSimulatorMockURLProtocol.handler = nil
+        super.tearDown()
+    }
+
+    private func listing(
+        _ devices: [AidenSimulatorDevice]? = nil,
+        sharing: Bool = true,
+        chat: [String] = []
+    ) -> AidenSimulatorListing {
+        AidenSimulatorListing(sharing: sharing, status: .ready, devices: devices ?? [Self.phone, Self.tablet, Self.pixel], chatDeviceIds: chat)
+    }
+
+    private func viewer(_ listing: AidenSimulatorListing? = nil) -> AidenSimulatorViewerModel {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AidenSimulatorMockURLProtocol.self]
+        let client = AidenRemoteClient(
+            endpoint: URL(string: "https://aiden.test:7443/api/aiden/v1")!,
+            credential: "device-credential",
+            session: URLSession(configuration: configuration)
+        )
+        return AidenSimulatorViewerModel(
+            client: client,
+            listing: listing ?? self.listing(),
+            makeTransport: { [transport] in transport },
+            pause: pauses.wait
+        )
+    }
+
+    private func off(_ device: AidenSimulatorDevice) -> AidenSimulatorDevice {
+        AidenSimulatorDevice(
+            id: device.id, name: device.name, platform: device.platform, version: device.version, booted: false, kind: device.kind
+        )
+    }
+
+    private func picture(_ width: Int = 4) throws -> CGImage {
+        try XCTUnwrap(AidenSimulatorFrameDecoder.decode(aidenTestJPEG(width: width, height: 4)))
+    }
+
+    /// Lets events that hop to the main queue land.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(30)) }
+
+    /// A viewer showing the phone, with its input connected.
+    private func streamingViewer(_ listing: AidenSimulatorListing? = nil) async throws -> AidenSimulatorViewerModel {
+        let model = viewer(listing)
+        model.activate()
+        await aidenEventually("the stream to open") { transport.streams.count == 1 && model.phase == .connecting }
+        transport.streams[0].say(.receiving)
+        await aidenEventually("the socket to open") { transport.sockets.count == 1 }
+        transport.sockets[0].say(.connected)
+        transport.streams[0].say(.frame(try picture()))
+        await aidenEventually("the picture") { model.phase == .streaming && model.inputConnected }
+        return model
+    }
+
+    func testAViewerConnectsThenShowsFramesAndTakesTouches() async throws {
+        let model = viewer()
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(model.selectedDeviceId, "phone")
+        model.activate()
+        model.activate()
+        await aidenEventually("the stream to open") { transport.streams.count == 1 && model.phase == .connecting }
+        XCTAssertTrue(transport.streams[0].isStarted)
+        XCTAssertTrue(transport.streams[0].url.path.contains("/helper/phone/"))
+        XCTAssertTrue(transport.sockets.isEmpty, "input waits for the picture's bytes")
+
+        transport.streams[0].say(.receiving)
+        transport.streams[0].say(.receiving)
+        await aidenEventually("the socket to open") { transport.sockets.count == 1 }
+        model.home()
+        XCTAssertTrue(transport.sockets[0].sent.isEmpty, "nothing is sent before input connects")
+        transport.sockets[0].say(.connected)
+        transport.sockets[0].say(.screen(AidenSimulatorScreenConfig(width: 1206, height: 2622, orientation: .portrait)))
+        await aidenEventually("input") { model.inputConnected && model.screen != nil }
+        XCTAssertFalse(model.controls.isVisible)
+        XCTAssertEqual(model.phase, .connecting, "only a frame is streaming")
+
+        transport.streams[0].say(.frame(try picture()))
+        await aidenEventually("the picture") { model.phase == .streaming }
+        XCTAssertNotNil(model.frame)
+        model.home()
+        XCTAssertEqual(transport.sockets[0].sent, [AidenSimulatorHelperMessage.button(.home)])
+        await settle()
+        XCTAssertEqual(transport.streams.count, 1)
+        XCTAssertEqual(transport.sockets.count, 1)
+        XCTAssertTrue(mac.requests.isEmpty)
+    }
+
+    func testAStoppedSimulatorIsStartedFirst() async throws {
+        mac.hold()
+        let model = viewer(listing([off(Self.phone)]))
+        model.activate()
+        await aidenEventually("the boot") { model.phase == .starting("iPhone") && mac.requests == ["open"] }
+        XCTAssertTrue(transport.streams.isEmpty)
+        mac.release()
+        await aidenEventually("the stream to open") { transport.streams.count == 1 && model.phase == .connecting }
+        XCTAssertEqual(model.selectedDevice?.booted, true)
+    }
+
+    func testABootThatFailsSaysSoAndLeavingDuringOneDropsItsAnswer() async throws {
+        mac.refuse()
+        let model = viewer(listing([off(Self.phone)]))
+        model.activate()
+        await aidenEventually("the failure") { model.phase == .failed(AidenSimulatorViewerCopy.generic) }
+
+        mac.refuse(false)
+        mac.hold()
+        model.reload()
+        await aidenEventually("the second boot") { model.phase == .starting("iPhone") && mac.requests.count == 2 }
+        model.deactivate()
+        XCTAssertEqual(model.phase, .starting("iPhone"))
+        mac.release()
+        await settle()
+        XCTAssertTrue(transport.streams.isEmpty)
+        XCTAssertEqual(model.phase, .starting("iPhone"))
+    }
+
+    func testLeavingLiftsTheFingerLetsGoAndKeepsTheLastFrame() async throws {
+        let model = try await streamingViewer()
+        model.touchChanged(inside: CGPoint(x: 0.5, y: 0.5), clamped: CGPoint(x: 0.5, y: 0.5))
+        model.deactivate()
+        XCTAssertEqual(transport.sockets[0].sent, [
+            AidenSimulatorHelperMessage.touch(.begin, x: 0.5, y: 0.5, screen: nil),
+            AidenSimulatorHelperMessage.touch(.end, x: 0.5, y: 0.5, screen: nil),
+        ])
+        XCTAssertTrue(transport.sockets[0].isClosed)
+        XCTAssertTrue(transport.streams[0].isCancelled)
+        XCTAssertEqual(transport.closes, 1)
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertFalse(model.inputConnected)
+        XCTAssertNotNil(model.frame)
+
+        transport.streams[0].say(.frame(try picture()))
+        transport.sockets[0].say(.connected)
+        await settle()
+        XCTAssertEqual(model.phase, .idle, "nothing late brings it back")
+        XCTAssertFalse(model.inputConnected)
+
+        model.activate()
+        await aidenEventually("a new stream") { transport.streams.count == 2 && model.phase == .connecting }
+        XCTAssertTrue(model.controls.isVisible)
+    }
+
+    func testADroppedStreamIsReopenedOnceAndASecondDropFails() async throws {
+        let model = try await streamingViewer()
+        transport.streams[0].say(.failed(.disconnected))
+        await aidenEventually("the wait") { pauses.count == 1 }
+        XCTAssertEqual(model.phase, .streaming, "the picture stays while it reconnects")
+        XCTAssertTrue(transport.sockets[0].isClosed)
+        XCTAssertFalse(model.inputConnected)
+        pauses.elapse()
+        await aidenEventually("the second stream") { transport.streams.count == 2 }
+        XCTAssertEqual(model.phase, .streaming)
+        transport.streams[1].say(.receiving)
+        await aidenEventually("the second socket") { transport.sockets.count == 2 }
+
+        transport.streams[1].say(.failed(.disconnected))
+        await aidenEventually("the failure") { model.phase == .failed(AidenSimulatorViewerCopy.generic) }
+        XCTAssertEqual(pauses.count, 0)
+        XCTAssertEqual(transport.streams.count, 2)
+
+        model.reload()
+        await aidenEventually("another try") { transport.streams.count == 3 && model.phase == .connecting }
+    }
+
+    func testADropBeforeTheFirstFrameKeepsConnecting() async throws {
+        let model = viewer()
+        model.activate()
+        await aidenEventually("the stream to open") { transport.streams.count == 1 }
+        transport.streams[0].say(.failed(.disconnected))
+        await aidenEventually("the wait") { pauses.count == 1 }
+        XCTAssertEqual(model.phase, .connecting)
+        model.deactivate()
+        pauses.elapse()
+        await settle()
+        XCTAssertEqual(transport.streams.count, 1, "a viewer that left opens nothing")
+    }
+
+    func testARefusedStreamFailsAtOnce() async throws {
+        let model = viewer()
+        model.activate()
+        await aidenEventually("the stream to open") { transport.streams.count == 1 }
+        transport.streams[0].say(.failed(.refused))
+        await aidenEventually("the refusal") { model.phase == .failed(AidenSimulatorViewerCopy.refused) }
+        XCTAssertEqual(pauses.count, 0)
+    }
+
+    func testDroppedInputIsRetriedOnceThenSaysSoWhileThePictureStays() async throws {
+        let model = try await streamingViewer()
+        transport.sockets[0].say(.closed(closeCode: 1006, httpStatus: 101))
+        await aidenEventually("the wait") { pauses.count == 1 }
+        XCTAssertFalse(model.inputConnected)
+        XCTAssertNil(model.inputMessage)
+        pauses.elapse()
+        await aidenEventually("the second socket") { transport.sockets.count == 2 }
+        transport.sockets[1].say(.closed(closeCode: nil, httpStatus: nil))
+        await aidenEventually("the message") { model.inputMessage == AidenSimulatorViewerCopy.generic }
+        XCTAssertEqual(model.phase, .streaming)
+        transport.streams[0].say(.receiving)
+        await settle()
+        XCTAssertEqual(transport.sockets.count, 2, "once it gave up, only a reload asks again")
+
+        model.reload()
+        XCTAssertNil(model.inputMessage)
+    }
+
+    func testRefusedInputSaysSoAtOnce() async throws {
+        let model = try await streamingViewer()
+        transport.sockets[0].say(.closed(closeCode: 4401, httpStatus: 101))
+        await aidenEventually("the message") { model.inputMessage == AidenSimulatorViewerCopy.refused }
+        XCTAssertEqual(pauses.count, 0)
+    }
+
+    func testChoosingAnotherDeviceStartsOverOnIt() async throws {
+        let model = try await streamingViewer()
+        model.select("pixel")
+        model.select("missing")
+        XCTAssertEqual(model.selectedDeviceId, "phone", "only a device the phone can show")
+        model.select("tablet")
+        XCTAssertNil(model.frame)
+        XCTAssertTrue(transport.streams[0].isCancelled)
+        await aidenEventually("its stream") { transport.streams.count == 2 && model.phase == .connecting }
+        XCTAssertTrue(transport.streams[1].url.path.contains("/helper/tablet/"))
+        transport.streams[0].say(.frame(try picture()))
+        await settle()
+        XCTAssertNil(model.frame, "the other device's late frame isn't shown")
+    }
+
+    func testWhatCannotBeShownSaysWhyAndStaysWhenLeaving() async throws {
+        let sharingOff = viewer(listing([], sharing: false))
+        sharingOff.activate()
+        XCTAssertEqual(sharingOff.phase, .failed(AidenSimulatorViewerCopy.sharingOff))
+        sharingOff.deactivate()
+        XCTAssertEqual(sharingOff.phase, .failed(AidenSimulatorViewerCopy.sharingOff))
+
+        let empty = viewer(listing([]))
+        empty.activate()
+        XCTAssertEqual(empty.phase, .failed(AidenSimulatorViewerCopy.generic))
+
+        let onMac = viewer(listing([Self.pixel], chat: ["pixel"]))
+        onMac.activate()
+        XCTAssertEqual(onMac.phase, .openOnMac)
+        onMac.deactivate()
+        XCTAssertEqual(onMac.phase, .openOnMac)
+        XCTAssertTrue(transport.streams.isEmpty)
+    }
+
+    func testShuttingDownStopsTheStreamAndStartingItAgainIsAsked() async throws {
+        let model = try await streamingViewer()
+        mac.hold()
+        let first = Task { await model.shutDown() }
+        await aidenEventually("the request") { model.isShuttingDown && mac.requests == ["shutdown"] }
+        await model.shutDown()
+        XCTAssertEqual(model.phase, .streaming, "the picture stays until the Mac says it's off")
+        mac.release()
+        await first.value
+        XCTAssertEqual(mac.requests, ["shutdown"])
+        XCTAssertFalse(model.isShuttingDown)
+        XCTAssertEqual(model.phase, .shutDown("iPhone"))
+        XCTAssertNil(model.frame)
+        XCTAssertEqual(model.selectedDevice?.booted, false)
+        XCTAssertTrue(transport.streams[0].isCancelled)
+
+        model.reload()
+        await aidenEventually("its stream") { transport.streams.count == 2 }
+        XCTAssertEqual(mac.requests, ["shutdown", "open"])
+    }
+
+    func testAShutdownThatFailsAlertsAndTheStreamGoesOn() async throws {
+        let model = try await streamingViewer()
+        mac.refuse()
+        await model.shutDown()
+        XCTAssertEqual(model.alertMessage, AidenSimulatorViewerCopy.generic)
+        XCTAssertEqual(model.phase, .streaming)
+        XCTAssertFalse(transport.streams[0].isCancelled)
+        XCTAssertFalse(model.isShuttingDown)
+    }
+
+    func testRetryReadsTheListingAndStartsOver() async throws {
+        let model = viewer(listing([], sharing: false))
+        model.activate()
+        mac.refuse()
+        await model.retry()
+        XCTAssertEqual(model.phase, .failed(AidenSimulatorViewerCopy.generic))
+        XCTAssertFalse(model.isRefreshing)
+
+        mac.refuse(false)
+        mac.listing = #"{"sharing":true,"status":"ready","devices":[{"id":"phone","name":"iPhone","platform":"ios","version":"26.0","booted":true,"kind":"iphone"}]}"#
+        await model.retry()
+        await aidenEventually("the stream to open") { transport.streams.count == 1 && model.phase == .connecting }
+        XCTAssertEqual(model.selectedDeviceId, "phone")
+    }
+
+    // MARK: Pinned bugs
+
+    func testPinsThatReturningToAShutDownSimulatorStartsItAgain() async throws {
+        let model = try await streamingViewer()
+        await model.shutDown()
+        model.deactivate()
+        XCTAssertEqual(model.phase, .shutDown("iPhone"))
+        model.activate()
+        await aidenEventually("the boot nobody asked for") { mac.requests == ["shutdown", "open"] }
+    }
+
+    func testPinsThatAShutdownTakesDownTheDeviceChosenMeanwhile() async throws {
+        let model = try await streamingViewer()
+        mac.hold()
+        let shutDown = Task { await model.shutDown() }
+        await aidenEventually("the request") { mac.requests == ["shutdown"] }
+        model.select("tablet")
+        await aidenEventually("the tablet's stream") { transport.streams.count == 2 }
+        mac.release()
+        await shutDown.value
+        XCTAssertEqual(model.selectedDeviceId, "tablet")
+        XCTAssertEqual(model.phase, .shutDown("iPhone"))
+        XCTAssertTrue(transport.streams[1].isCancelled)
+    }
+
+    func testPinsThatAFailedRetryHidesAWorkingStream() async throws {
+        let model = try await streamingViewer()
+        mac.refuse()
+        await model.retry()
+        XCTAssertEqual(model.phase, .failed(AidenSimulatorViewerCopy.generic))
+        XCTAssertFalse(transport.streams[0].isCancelled)
+    }
+
+    func testPinsThatAFrameAfterTheFailureReadsAsStreaming() async throws {
+        let model = try await streamingViewer()
+        transport.streams[0].say(.failed(.refused))
+        transport.streams[0].say(.frame(try picture(8)))
+        await aidenEventually("the late frame") { model.frame?.width == 8 }
+        XCTAssertEqual(model.phase, .streaming)
+    }
 }

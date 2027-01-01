@@ -21,7 +21,7 @@ final class AidenSimulatorTransport: @unchecked Sendable {
     let session: URLSession
     private let router: AidenSimulatorSessionRouter
 
-    init(trust: AidenSimulatorTransportTrust) {
+    init(trust: AidenSimulatorTransportTrust, protocolClasses: [AnyClass]? = nil) {
         router = AidenSimulatorSessionRouter(trust: AidenPinnedServerSessionDelegate(
             expectedHost: trust.host,
             expectedPort: trust.port,
@@ -29,6 +29,7 @@ final class AidenSimulatorTransport: @unchecked Sendable {
             trustPolicy: trust.policy
         ))
         let configuration = URLSessionConfiguration.ephemeral
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForRequest = Self.idleTimeout
         configuration.timeoutIntervalForResource = 24 * 60 * 60
@@ -63,6 +64,49 @@ final class AidenSimulatorTransport: @unchecked Sendable {
         onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
     ) -> AidenSimulatorInputSocket {
         AidenSimulatorInputSocket(session: session, router: router, request: request, onEvent: onEvent)
+    }
+}
+
+protocol AidenSimulatorFrameSource: AnyObject {
+    func start()
+    func cancel()
+}
+
+protocol AidenSimulatorInputChannel: AnyObject {
+    func start()
+    func send(_ message: Data)
+    func close()
+}
+
+/// What one viewer session opens its stream and input socket through.
+protocol AidenSimulatorViewerTransport: AnyObject {
+    func openFrames(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorFrameStream.Event) -> Void
+    ) -> any AidenSimulatorFrameSource
+    func openInput(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
+    ) -> any AidenSimulatorInputChannel
+    func close()
+}
+
+extension AidenSimulatorFrameStream: AidenSimulatorFrameSource {}
+extension AidenSimulatorInputSocket: AidenSimulatorInputChannel {}
+
+extension AidenSimulatorTransport: AidenSimulatorViewerTransport {
+    func openFrames(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorFrameStream.Event) -> Void
+    ) -> any AidenSimulatorFrameSource {
+        makeFrameStream(request: request, onEvent: onEvent)
+    }
+
+    func openInput(
+        request: URLRequest,
+        onEvent: @escaping @Sendable (AidenSimulatorInputSocket.Event) -> Void
+    ) -> any AidenSimulatorInputChannel {
+        makeInputSocket(request: request, onEvent: onEvent)
     }
 }
 

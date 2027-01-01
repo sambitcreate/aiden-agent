@@ -228,9 +228,11 @@ final class AidenSimulatorViewerModel: Identifiable {
     var alertMessage: String?
 
     @ObservationIgnored private let client: AidenRemoteClient
-    @ObservationIgnored private var transport: AidenSimulatorTransport?
-    @ObservationIgnored private var stream: AidenSimulatorFrameStream?
-    @ObservationIgnored private var socket: AidenSimulatorInputSocket?
+    @ObservationIgnored private let makeTransport: () throws -> any AidenSimulatorViewerTransport
+    @ObservationIgnored private let pause: @MainActor (TimeInterval) async -> Void
+    @ObservationIgnored private var transport: (any AidenSimulatorViewerTransport)?
+    @ObservationIgnored private var stream: (any AidenSimulatorFrameSource)?
+    @ObservationIgnored private var socket: (any AidenSimulatorInputChannel)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var inputRetries = AidenSimulatorRetryBudget()
     @ObservationIgnored private var streamRetries = AidenSimulatorRetryBudget()
@@ -238,9 +240,16 @@ final class AidenSimulatorViewerModel: Identifiable {
     @ObservationIgnored private var touches = AidenSimulatorTouchTracker()
     @ObservationIgnored private var work: Task<Void, Never>?
 
-    init(client: AidenRemoteClient, listing: AidenSimulatorListing) {
+    init(
+        client: AidenRemoteClient,
+        listing: AidenSimulatorListing,
+        makeTransport: (() throws -> any AidenSimulatorViewerTransport)? = nil,
+        pause: @escaping @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    ) {
         self.client = client
         self.listing = listing
+        self.makeTransport = makeTransport ?? { try client.makeSimulatorTransport() }
+        self.pause = pause
         selectedDeviceId = listing.defaultViewerDeviceId
     }
 
@@ -420,9 +429,9 @@ final class AidenSimulatorViewerModel: Identifiable {
         if controls.inputConnected { controls.apply(.inputDisconnected) }
     }
 
-    private func currentTransport() throws -> AidenSimulatorTransport {
+    private func currentTransport() throws -> any AidenSimulatorViewerTransport {
         if let transport { return transport }
-        let created = try client.makeSimulatorTransport()
+        let created = try makeTransport()
         transport = created
         return created
     }
@@ -432,7 +441,7 @@ final class AidenSimulatorViewerModel: Identifiable {
             let request = try client.simulatorStreamRequest(deviceId: deviceId)
             let sink = AidenSimulatorEventSink(self)
             let frames = AidenLatestFrameSlot<CGImage>()
-            let stream = try currentTransport().makeFrameStream(request: request) { event in
+            let stream = try currentTransport().openFrames(request: request) { event in
                 if case .frame(let image) = event {
                     // At most one frame waits for the main thread; newer ones replace it.
                     guard frames.offer(image) else { return }
@@ -459,7 +468,7 @@ final class AidenSimulatorViewerModel: Identifiable {
         do {
             let request = try client.simulatorInputRequest(deviceId: deviceId)
             let sink = AidenSimulatorEventSink(self)
-            let socket = try currentTransport().makeInputSocket(request: request) { event in
+            let socket = try currentTransport().openInput(request: request) { event in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { sink.model?.handle(event, deviceId: deviceId, generation: current) }
                 }
@@ -537,7 +546,8 @@ final class AidenSimulatorViewerModel: Identifiable {
         _ action: @escaping @MainActor () -> Void
     ) {
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
+            guard let pause = self?.pause else { return }
+            await pause(delay)
             guard let self, current == generation, isActive else { return }
             action()
         }
