@@ -138,13 +138,13 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [x] `remote-git-push` in AidenWorkspaceGitView.swift
 - [x] `remote-visual-viewer-page` in AidenVisualViewer.swift
 - [x] `remote-workspace-access-switch`. The switch is gone: access is chosen in Workspace Settings, and its draft asks before Save
-- [ ] `remote-mac-speech-models`, `remote-settings-per-computer-readings` in AidenMacTranscriptionSettingsView.swift, AidenAppSettingsView.swift
+- [x] `remote-mac-speech-models`, `remote-settings-per-computer-readings` in AidenMacTranscriptionSettingsView.swift, AidenAppSettingsView.swift
 - [ ] `chat-agent-slider-settings-load` in AidenAgentSliderSettingsView.swift
-- [ ] `remote-approval-mode-load`, `remote-approval-rules-writes`, `remote-approval-picker-load` in AidenApprovalSettingsModel.swift, AidenApprovalSettingsView.swift
-- [ ] `remote-providers-load`, `remote-provider-creation-save` in AidenProvidersView.swift
-- [ ] `shell-machine-forget` in AidenMachinesView.swift
-- [ ] `remote-scheduled-list-load`, `remote-scheduled-enabled-sync`, `remote-scheduled-editor-inventory`, `remote-scheduled-preview`, `remote-scheduled-detail-runs` in AidenScheduledTasksView.swift
-- [ ] `remote-scheduled-assistant-chat-start` in AidenScheduledTasksListView.swift
+- [x] `remote-approval-mode-load`, `remote-approval-rules-writes`, `remote-approval-picker-load` in AidenApprovalSettingsModel.swift, AidenApprovalSettingsView.swift
+- [x] `remote-providers-load`, `remote-provider-creation-save` in AidenProvidersView.swift
+- [x] `shell-machine-forget` in AidenMachinesView.swift
+- [x] `remote-scheduled-list-load`, `remote-scheduled-enabled-sync`, `remote-scheduled-editor-inventory`, `remote-scheduled-preview`, `remote-scheduled-detail-runs` in AidenScheduledTasksView.swift
+- [x] `remote-scheduled-assistant-chat-start` in AidenScheduledTasksListView.swift
 - [ ] `shell-home-machine-aim`, `shell-home-send`, `shell-home-draft-restore`, `shell-home-composer-focus` in AidenHomeView.swift
 - [ ] `remote-new-chat-agent-label` in AidenNewChatSheet.swift
 - [ ] `shell-chat-autostart`, `shell-chat-route-load`, `shell-drawer`, `shell-sheet-handoff` in AidenAppShellView.swift, AidenAppNavigation.swift, AidenDrawerView.swift
@@ -156,7 +156,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 - [ ] `shell-dock-loupe` in AidenDock.swift
 - [ ] `chat-scroll-gesture-session` in AidenChatScrollPolicy.swift
 - [ ] `io-chat-cache-presence` in AidenChatCache.swift
-- [ ] `remote-memory-switch` in AidenMemorySettingsModel.swift
+- [x] `remote-memory-switch` in AidenMemorySettingsModel.swift
 
 ## Left as they are
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **2027-01-01 — Calmer Settings and the pages under it.**
+  - Settings is a short set of groups. Each choice says its value on its row, and each page keeps its privacy and safety notes.
+  - Approvals lists its rules in one card, in the order your computer keeps them, and each says what happens now. **Add a rule** says what a choice will do before you add it.
+  - Usage opens on the token count with a bar for each day. The hosted cost is a row under it.
+  - Scheduled shows when each task runs and whether it failed or is running, and its switch is always there. A task's page has its next run, past runs and **Run now**. A new task is one short page, then a review.
+  - Forgetting a computer, running a task now and deleting one ask on a card first.
+  - A list that couldn't be read says so with Try again, instead of saying there is nothing in it.
+  - A choice made while a page is refreshing is no longer undone by the older answer.
+
 - **2026-12-31 — Calmer workspaces.**
   - Workspaces is a plain list by computer, with Archived folded under it. **+** opens one sheet with a new workspace, a scratch copy and the folders you approved.
   - A workspace's page holds Files, Git and Artifacts in one card over its chats. What Aiden may do there is set in Workspace Settings, which asks before a change is saved.
