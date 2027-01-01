@@ -200,6 +200,269 @@ enum AidenSimulatorViewerCopy {
     }
 }
 
+/// What one viewer is doing about the selected device. The listing, the picked
+/// device, the newest frame, the finger on it and whether the Mac is being asked
+/// for a listing or a shutdown are the model's: each can be true of any state.
+struct AidenSimulatorViewerMachine: Equatable, Sendable {
+    typealias Phase = AidenSimulatorViewerModel.Phase
+    /// One go at showing a device. Never reused, so nothing late reaches another.
+    typealias RunID = Int
+
+    /// What there is to show when the viewer starts over.
+    enum Target: Equatable, Sendable {
+        case nothing(message: String)
+        case openOnMac
+        case device(AidenSimulatorDevice)
+    }
+
+    enum Stream: Equatable, Sendable { case open, reopening }
+
+    enum Input: Equatable, Sendable {
+        /// Input is accepted only while the screen is captured, so it opens once
+        /// the stream's bytes arrive.
+        case waitingForStream
+        case connecting
+        case connected
+        case reopening
+        /// It said why it can't be used. Only starting over asks again.
+        case givenUp
+    }
+
+    struct Live: Equatable, Sendable {
+        let deviceId: String
+        var stream: Stream = .open
+        var input: Input = .waitingForStream
+        var streamRetries = AidenSimulatorRetryBudget()
+        var inputRetries = AidenSimulatorRetryBudget()
+    }
+
+    enum State: Equatable, Sendable {
+        /// Not on screen, or the app is in the background.
+        case away
+        /// Nothing to stream. The run is the one that failed, if one did.
+        case still(RunID?)
+        case booting(RunID, deviceId: String)
+        case live(RunID, Live)
+    }
+
+    enum Event: Equatable, Sendable {
+        case activate(Target)
+        case deactivate
+        /// Another device, a reload, or a fresh listing.
+        case restart(Target)
+        case booted(RunID)
+        case bootRefused(RunID, message: String)
+        case bytesArrived(RunID)
+        case frameArrived(RunID, at: TimeInterval)
+        case streamEnded(RunID, AidenSimulatorStreamFailure, at: TimeInterval)
+        case streamUnavailable(RunID, message: String)
+        case streamDue(RunID)
+        case inputOpened(RunID, at: TimeInterval)
+        case screenReported(RunID, AidenSimulatorScreenConfig)
+        case inputEnded(RunID, closeCode: Int?, httpStatus: Int?, at: TimeInterval)
+        case inputUnavailable(RunID, message: String)
+        case inputDue(RunID)
+        case listingFailed(message: String)
+        case shutDown(AidenSimulatorDevice)
+
+        var run: RunID? {
+            switch self {
+            case .activate, .deactivate, .restart, .listingFailed, .shutDown: nil
+            case .booted(let id), .bootRefused(let id, _), .bytesArrived(let id), .frameArrived(let id, _),
+                 .streamEnded(let id, _, _), .streamUnavailable(let id, _), .streamDue(let id), .inputOpened(let id, _),
+                 .screenReported(let id, _), .inputEnded(let id, _, _, _), .inputUnavailable(let id, _),
+                 .inputDue(let id): id
+            }
+        }
+    }
+
+    enum Effect: Equatable, Sendable {
+        /// Lets the stream, the input and their session go.
+        case release
+        case liftFinger
+        /// Back to no screen size, no message and the controls showing.
+        case resetInput
+        case boot(RunID, AidenSimulatorDevice)
+        case openStream(RunID, deviceId: String)
+        case reopenStream(RunID, after: TimeInterval)
+        case openInput(RunID, deviceId: String)
+        case reopenInput(RunID, after: TimeInterval)
+        /// The stream ended; its input goes with it.
+        case dropStream
+        case inputOpened
+        case inputEnded
+        case showInputMessage(String)
+        case setScreen(AidenSimulatorScreenConfig)
+        case showFrame
+        case clearFrame
+        case markShutDown(AidenSimulatorDevice)
+    }
+
+    private(set) var state: State = .away
+    private(set) var phase: Phase = .idle
+    private var lastRunID: RunID = 0
+
+    var run: RunID? {
+        switch state {
+        case .away: nil
+        case .still(let id): id
+        case .booting(let id, _), .live(let id, _): id
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        if let id = event.run, id != run { return [] }
+        switch (event, state) {
+        case (.activate(let target), .away):
+            return begin(target)
+        case (.activate, .still), (.activate, .booting), (.activate, .live):
+            return []
+        case (.restart(let target), .still), (.restart(let target), .booting), (.restart(let target), .live):
+            return begin(target)
+        // It starts on whatever is picked when the viewer comes back.
+        case (.restart, .away), (.deactivate, .away):
+            return []
+        case (.deactivate, .still), (.deactivate, .booting):
+            state = .away
+            return [.liftFinger, .release]
+        case (.deactivate, .live):
+            state = .away
+            if phase == .streaming || phase == .connecting { phase = .idle }
+            return [.liftFinger, .release]
+
+        case (.booted(let id), .booting(_, let deviceId)):
+            return goLive(id, deviceId)
+        case (.bootRefused(let id, let message), .booting),
+             (.streamUnavailable(let id, let message), .live):
+            return fail(id, message)
+
+        case (.bytesArrived(let id), .live(_, var live)):
+            guard live.input == .waitingForStream else { return [] }
+            live.input = .connecting
+            state = .live(id, live)
+            return [.openInput(id, deviceId: live.deviceId)]
+        case (.frameArrived(let id, let now), .live(_, var live)):
+            live.streamRetries.succeeded(at: now)
+            state = .live(id, live)
+            phase = .streaming
+            return [.showFrame]
+        case (.frameArrived, .still):
+            phase = .streaming
+            return [.showFrame]
+        case (.streamEnded(let id, let failure, let now), .live(_, var live)) where live.stream == .open:
+            guard failure == .disconnected, live.streamRetries.ended(at: now) < 1 else {
+                return [.dropStream] + fail(id, AidenSimulatorViewerCopy.message(for: failure))
+            }
+            live.streamRetries.spend()
+            live.stream = .reopening
+            if live.input != .givenUp { live.input = .waitingForStream }
+            state = .live(id, live)
+            return [.dropStream, .reopenStream(id, after: AidenSimulatorInputRetryPolicy.retryDelay)]
+        case (.streamDue(let id), .live(_, var live)) where live.stream == .reopening:
+            live.stream = .open
+            state = .live(id, live)
+            return [.openStream(id, deviceId: live.deviceId)]
+
+        case (.inputOpened(let id, let now), .live(_, var live)) where live.input == .connecting:
+            live.inputRetries.succeeded(at: now)
+            live.input = .connected
+            state = .live(id, live)
+            return [.inputOpened]
+        case (.screenReported(_, let screen), .live(_, let live)) where live.input == .connecting || live.input == .connected:
+            return [.setScreen(screen)]
+        case (.inputEnded(let id, let code, let status, let now), .live(_, var live))
+            where live.input == .connecting || live.input == .connected:
+            let decision = AidenSimulatorInputRetryPolicy.decision(
+                closeCode: code, httpStatus: status, retriesUsed: live.inputRetries.ended(at: now)
+            )
+            let after: [Effect]
+            switch decision {
+            case .refused:
+                live.input = .givenUp
+                after = [.showInputMessage(AidenSimulatorViewerCopy.refused)]
+            case .giveUp:
+                live.input = .givenUp
+                after = [.showInputMessage(AidenSimulatorViewerCopy.generic)]
+            case .retry(let delay):
+                live.inputRetries.spend()
+                live.input = .reopening
+                after = [.reopenInput(id, after: delay)]
+            }
+            state = .live(id, live)
+            return [.inputEnded] + after
+        case (.inputUnavailable(let id, let message), .live(_, var live)) where live.input == .connecting:
+            live.input = .givenUp
+            state = .live(id, live)
+            return [.showInputMessage(message)]
+        case (.inputDue(let id), .live(_, var live)):
+            // The stream dropped meanwhile; its bytes open the input again.
+            guard live.input == .reopening else { return [] }
+            live.input = .connecting
+            state = .live(id, live)
+            return [.openInput(id, deviceId: live.deviceId)]
+
+        case (.listingFailed(let message), _):
+            phase = .failed(message)
+            return []
+        case (.shutDown(let device), _):
+            if state != .away { state = .still(nil) }
+            phase = .shutDown(device.name)
+            return [.release, .clearFrame, .markShutDown(device)]
+
+        // The connection that failed is still winding down.
+        case (.bytesArrived, .still), (.streamEnded, .still), (.inputOpened, .still), (.screenReported, .still),
+             (.inputEnded, .still):
+            return []
+
+        case (.booted, .away), (.booted, .still), (.booted, .live),
+             (.bootRefused, .away), (.bootRefused, .still), (.bootRefused, .live),
+             (.bytesArrived, .away), (.bytesArrived, .booting),
+             (.frameArrived, .away), (.frameArrived, .booting),
+             (.streamEnded, .away), (.streamEnded, .booting), (.streamEnded, .live),
+             (.streamUnavailable, .away), (.streamUnavailable, .still), (.streamUnavailable, .booting),
+             (.streamDue, .away), (.streamDue, .still), (.streamDue, .booting), (.streamDue, .live),
+             (.inputOpened, .away), (.inputOpened, .booting), (.inputOpened, .live),
+             (.screenReported, .away), (.screenReported, .booting), (.screenReported, .live),
+             (.inputEnded, .away), (.inputEnded, .booting), (.inputEnded, .live),
+             (.inputUnavailable, .away), (.inputUnavailable, .still), (.inputUnavailable, .booting), (.inputUnavailable, .live),
+             (.inputDue, .away), (.inputDue, .still), (.inputDue, .booting):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+
+    private mutating func begin(_ target: Target) -> [Effect] {
+        lastRunID += 1
+        switch target {
+        case .nothing(let message):
+            state = .still(nil)
+            phase = .failed(message)
+        case .openOnMac:
+            state = .still(nil)
+            phase = .openOnMac
+        case .device(let device) where device.booted:
+            return [.release, .resetInput] + goLive(lastRunID, device.id)
+        case .device(let device):
+            state = .booting(lastRunID, deviceId: device.id)
+            phase = .starting(device.name)
+            return [.release, .resetInput, .boot(lastRunID, device)]
+        }
+        return [.release, .resetInput]
+    }
+
+    private mutating func goLive(_ id: RunID, _ deviceId: String) -> [Effect] {
+        state = .live(id, Live(deviceId: deviceId))
+        phase = .connecting
+        return [.openStream(id, deviceId: deviceId)]
+    }
+
+    private mutating func fail(_ id: RunID, _ message: String) -> [Effect] {
+        state = .still(id)
+        phase = .failed(message)
+        return []
+    }
+}
+
 /// One full-screen viewer session: the listing it was opened from, the
 /// selected device, the newest decoded frame, and the input socket.
 @MainActor
@@ -233,12 +496,9 @@ final class AidenSimulatorViewerModel: Identifiable {
     @ObservationIgnored private var transport: (any AidenSimulatorViewerTransport)?
     @ObservationIgnored private var stream: (any AidenSimulatorFrameSource)?
     @ObservationIgnored private var socket: (any AidenSimulatorInputChannel)?
-    @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var inputRetries = AidenSimulatorRetryBudget()
-    @ObservationIgnored private var streamRetries = AidenSimulatorRetryBudget()
-    @ObservationIgnored private var isActive = false
+    @ObservationIgnored private var machine = AidenSimulatorViewerMachine()
+    @ObservationIgnored private var boot = AidenTaskSlot<AidenSimulatorViewerMachine.RunID>()
     @ObservationIgnored private var touches = AidenSimulatorTouchTracker()
-    @ObservationIgnored private var work: Task<Void, Never>?
 
     init(
         client: AidenRemoteClient,
@@ -271,23 +531,11 @@ final class AidenSimulatorViewerModel: Identifiable {
     // MARK: Lifecycle
 
     /// The viewer is visible and the app is in the foreground.
-    func activate() {
-        guard !isActive else { return }
-        isActive = true
-        startStreaming()
-    }
+    func activate() { send(.activate(target)) }
 
     /// The app went to the background or the viewer closed: release the
     /// stream, the socket and their session. The last frame stays on screen.
-    func deactivate() {
-        guard isActive else { return }
-        // A finger still down when the app leaves is lifted before the socket closes.
-        touchCancelled()
-        isActive = false
-        stopStreaming()
-        if case .streaming = phase { phase = .idle }
-        if case .connecting = phase { phase = .idle }
-    }
+    func deactivate() { send(.deactivate) }
 
     func select(_ deviceId: String) {
         guard deviceId != selectedDeviceId,
@@ -295,13 +543,10 @@ final class AidenSimulatorViewerModel: Identifiable {
               device.platform.isViewableOnPhone else { return }
         selectedDeviceId = deviceId
         frame = nil
-        if isActive { startStreaming() }
+        send(.restart(target))
     }
 
-    func reload() {
-        guard isActive else { return }
-        startStreaming()
-    }
+    func reload() { send(.restart(target)) }
 
     /// Explicit refetch of the Mac's listing. It may start an installed hub.
     func retry() async {
@@ -312,9 +557,9 @@ final class AidenSimulatorViewerModel: Identifiable {
             let refreshed = try await client.simulators()
             listing = refreshed.keepingChatDevices(of: listing)
             if selectedDevice == nil { selectedDeviceId = listing.defaultViewerDeviceId }
-            if isActive { startStreaming() }
+            send(.restart(target))
         } catch {
-            phase = .failed(AidenSimulatorViewerCopy.message(for: error))
+            send(.listingFailed(message: AidenSimulatorViewerCopy.message(for: error)))
         }
     }
 
@@ -363,10 +608,7 @@ final class AidenSimulatorViewerModel: Identifiable {
         defer { isShuttingDown = false }
         do {
             try await client.shutdownSimulator(deviceId: device.id)
-            stopStreaming()
-            frame = nil
-            listing = listing.replacing(device.withBooted(false))
-            phase = .shutDown(device.name)
+            send(.shutDown(device))
         } catch {
             alertMessage = AidenSimulatorViewerCopy.message(for: error)
         }
@@ -374,59 +616,79 @@ final class AidenSimulatorViewerModel: Identifiable {
 
     // MARK: Streaming
 
-    private func startStreaming() {
-        stopStreaming()
-        generation &+= 1
-        let current = generation
-        inputRetries = AidenSimulatorRetryBudget()
-        streamRetries = AidenSimulatorRetryBudget()
-        inputMessage = nil
-        screen = nil
-        controls.apply(.connecting)
-        guard listing.sharing else {
-            phase = .failed(AidenSimulatorViewerCopy.sharingOff)
-            return
-        }
-        guard let device = selectedDevice else {
-            phase = .failed(AidenSimulatorViewerCopy.generic)
-            return
-        }
-        guard device.platform.isViewableOnPhone else {
-            phase = .openOnMac
-            return
-        }
-        work = Task { [weak self] in
-            guard let self else { return }
-            if !device.booted {
-                phase = .starting(device.name)
-                do {
-                    let opened = try await client.openSimulator(deviceId: device.id)
-                    guard current == generation else { return }
-                    listing = listing.replacing(opened)
-                } catch {
-                    guard current == generation, !Task.isCancelled else { return }
-                    phase = .failed(AidenSimulatorViewerCopy.message(for: error))
-                    return
-                }
-            }
-            guard current == generation else { return }
-            phase = .connecting
-            openStream(deviceId: device.id, generation: current)
+    private var target: AidenSimulatorViewerMachine.Target {
+        guard listing.sharing else { return .nothing(message: AidenSimulatorViewerCopy.sharingOff) }
+        guard let device = selectedDevice else { return .nothing(message: AidenSimulatorViewerCopy.generic) }
+        return device.platform.isViewableOnPhone ? .device(device) : .openOnMac
+    }
+
+    /// `image` is the frame a `frameArrived` is about.
+    private func send(_ event: AidenSimulatorViewerMachine.Event, image: CGImage? = nil) {
+        let effects = machine.handle(event)
+        if phase != machine.phase { phase = machine.phase }
+        for effect in effects { perform(effect, image: image) }
+    }
+
+    private func perform(_ effect: AidenSimulatorViewerMachine.Effect, image: CGImage?) {
+        switch effect {
+        case .release:
+            boot.cancel()
+            dropStream()
+            touches.reset()
+            transport?.close()
+            transport = nil
+        // A finger still down when the app leaves is lifted before the socket closes.
+        case .liftFinger: touchCancelled()
+        case .resetInput:
+            inputMessage = nil
+            screen = nil
+            controls.apply(.connecting)
+        case .boot(let run, let device): boot.start(run) { [weak self] in await self?.start(device, run) }
+        case .openStream(let run, let deviceId): openStream(deviceId: deviceId, run: run)
+        case .reopenStream(let run, let delay): send(.streamDue(run), after: delay)
+        case .openInput(let run, let deviceId): openInput(deviceId: deviceId, run: run)
+        case .reopenInput(let run, let delay): send(.inputDue(run), after: delay)
+        case .dropStream: dropStream()
+        case .inputOpened:
+            inputMessage = nil
+            controls.apply(.inputConnected)
+        case .inputEnded:
+            socket = nil
+            touches.reset()
+            if controls.inputConnected { controls.apply(.inputDisconnected) }
+        case .showInputMessage(let message): inputMessage = message
+        case .setScreen(let config): screen = config
+        case .showFrame: if let image { frame = image }
+        case .clearFrame: frame = nil
+        case .markShutDown(let device): listing = listing.replacing(device.withBooted(false))
         }
     }
 
-    private func stopStreaming() {
-        generation &+= 1
-        work?.cancel()
-        work = nil
+    private func dropStream() {
         stream?.cancel()
         stream = nil
         socket?.close()
         socket = nil
-        touches.reset()
-        transport?.close()
-        transport = nil
         if controls.inputConnected { controls.apply(.inputDisconnected) }
+    }
+
+    private func start(_ device: AidenSimulatorDevice, _ run: AidenSimulatorViewerMachine.RunID) async {
+        do {
+            let opened = try await client.openSimulator(deviceId: device.id)
+            guard boot.finish(run) else { return }
+            listing = listing.replacing(opened)
+            send(.booted(run))
+        } catch {
+            guard boot.finish(run) else { return }
+            send(.bootRefused(run, message: AidenSimulatorViewerCopy.message(for: error)))
+        }
+    }
+
+    private func send(_ event: AidenSimulatorViewerMachine.Event, after delay: TimeInterval) {
+        Task { [weak self, pause] in
+            await pause(delay)
+            self?.send(event)
+        }
     }
 
     private func currentTransport() throws -> any AidenSimulatorViewerTransport {
@@ -436,7 +698,7 @@ final class AidenSimulatorViewerModel: Identifiable {
         return created
     }
 
-    private func openStream(deviceId: String, generation current: Int) {
+    private func openStream(deviceId: String, run: AidenSimulatorViewerMachine.RunID) {
         do {
             let request = try client.simulatorStreamRequest(deviceId: deviceId)
             let sink = AidenSimulatorEventSink(self)
@@ -448,110 +710,55 @@ final class AidenSimulatorViewerModel: Identifiable {
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
                             guard let image = frames.take() else { return }
-                            sink.model?.handle(.frame(image), deviceId: deviceId, generation: current)
+                            sink.model?.handle(.frame(image), run: run)
                         }
                     }
                     return
                 }
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { sink.model?.handle(event, deviceId: deviceId, generation: current) }
+                    MainActor.assumeIsolated { sink.model?.handle(event, run: run) }
                 }
             }
             self.stream = stream
             stream.start()
         } catch {
-            phase = .failed(AidenSimulatorViewerCopy.message(for: error))
+            send(.streamUnavailable(run, message: AidenSimulatorViewerCopy.message(for: error)))
         }
     }
 
-    private func connectInput(deviceId: String, generation current: Int) {
+    private func openInput(deviceId: String, run: AidenSimulatorViewerMachine.RunID) {
         do {
             let request = try client.simulatorInputRequest(deviceId: deviceId)
             let sink = AidenSimulatorEventSink(self)
             let socket = try currentTransport().openInput(request: request) { event in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { sink.model?.handle(event, deviceId: deviceId, generation: current) }
+                    MainActor.assumeIsolated { sink.model?.handle(event, run: run) }
                 }
             }
             self.socket = socket
             socket.start()
         } catch {
-            inputMessage = AidenSimulatorViewerCopy.message(for: error)
+            send(.inputUnavailable(run, message: AidenSimulatorViewerCopy.message(for: error)))
         }
     }
 
-    fileprivate func handle(_ event: AidenSimulatorFrameStream.Event, deviceId: String, generation current: Int) {
-        guard current == generation, isActive else { return }
+    fileprivate func handle(_ event: AidenSimulatorFrameStream.Event, run: AidenSimulatorViewerMachine.RunID) {
         switch event {
-        case .receiving:
-            if socket == nil, inputMessage == nil { connectInput(deviceId: deviceId, generation: current) }
-        case .frame(let image):
-            frame = image
-            streamRetries.succeeded(at: Self.now())
-            if phase != .streaming { phase = .streaming }
-        case .failed(let failure):
-            stream?.cancel()
-            stream = nil
-            socket?.close()
-            socket = nil
-            if controls.inputConnected { controls.apply(.inputDisconnected) }
-            if failure == .disconnected, streamRetries.ended(at: Self.now()) < 1 {
-                streamRetries.spend()
-                scheduleAfterDelay(generation: current) { [weak self] in
-                    self?.openStream(deviceId: deviceId, generation: current)
-                }
-            } else {
-                phase = .failed(AidenSimulatorViewerCopy.message(for: failure))
-            }
+        case .receiving: send(.bytesArrived(run))
+        case .frame(let image): send(.frameArrived(run, at: Self.now()), image: image)
+        case .failed(let failure): send(.streamEnded(run, failure, at: Self.now()))
         }
     }
 
-    fileprivate func handle(_ event: AidenSimulatorInputSocket.Event, deviceId: String, generation current: Int) {
-        guard current == generation, isActive else { return }
+    fileprivate func handle(_ event: AidenSimulatorInputSocket.Event, run: AidenSimulatorViewerMachine.RunID) {
         switch event {
-        case .connected:
-            inputMessage = nil
-            inputRetries.succeeded(at: Self.now())
-            controls.apply(.inputConnected)
-        case .screen(let config):
-            screen = config
-        case .closed(let closeCode, let httpStatus):
-            socket = nil
-            touches.reset()
-            if controls.inputConnected { controls.apply(.inputDisconnected) }
-            switch AidenSimulatorInputRetryPolicy.decision(
-                closeCode: closeCode,
-                httpStatus: httpStatus,
-                retriesUsed: inputRetries.ended(at: Self.now())
-            ) {
-            case .refused:
-                inputMessage = AidenSimulatorViewerCopy.refused
-            case .giveUp:
-                inputMessage = AidenSimulatorViewerCopy.generic
-            case .retry(let delay):
-                inputRetries.spend()
-                scheduleAfterDelay(delay, generation: current) { [weak self] in
-                    guard let self, stream != nil else { return }
-                    connectInput(deviceId: deviceId, generation: current)
-                }
-            }
+        case .connected: send(.inputOpened(run, at: Self.now()))
+        case .screen(let config): send(.screenReported(run, config))
+        case .closed(let code, let status): send(.inputEnded(run, closeCode: code, httpStatus: status, at: Self.now()))
         }
     }
 
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
-
-    private func scheduleAfterDelay(
-        _ delay: TimeInterval = AidenSimulatorInputRetryPolicy.retryDelay,
-        generation current: Int,
-        _ action: @escaping @MainActor () -> Void
-    ) {
-        Task { [weak self] in
-            guard let pause = self?.pause else { return }
-            await pause(delay)
-            guard let self, current == generation, isActive else { return }
-            action()
-        }
-    }
 }
 
 /// Hands background stream events to the viewer model without keeping it alive.

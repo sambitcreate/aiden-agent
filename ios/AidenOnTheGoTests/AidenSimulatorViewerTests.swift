@@ -1094,6 +1094,7 @@ final class AidenSimulatorConnectionTests: XCTestCase {
 final class AidenSimulatorMachineTests: XCTestCase {
     private typealias Stream = AidenSimulatorFrameStreamMachine
     private typealias Socket = AidenSimulatorInputSocketMachine
+    private typealias Viewer = AidenSimulatorViewerMachine
 
     private func name(_ event: Any) -> String { Mirror(reflecting: event).children.first?.label ?? "\(event)" }
 
@@ -1179,6 +1180,145 @@ final class AidenSimulatorMachineTests: XCTestCase {
                 XCTAssertEqual(AidenMachineTrace.take(from: Socket.self).map(\.event), answer == nil ? [name(event)] : [], "\(state)")
             }
         }
+    }
+
+    // MARK: The viewer's
+
+    private let phone = AidenSimulatorDevice(id: "phone", name: "iPhone", platform: .ios, version: "26.0", booted: true, kind: .iphone)
+    private var phoneOff: AidenSimulatorDevice {
+        AidenSimulatorDevice(id: "phone", name: "iPhone", platform: .ios, version: "26.0", booted: false, kind: .iphone)
+    }
+
+    /// One viewer in each state, all but the first two on run 1.
+    private var everyViewer: [String: Viewer] {
+        let live: [Viewer.Event] = [.activate(.device(phone))]
+        let connecting = live + [.bytesArrived(1)]
+        let connected = connecting + [.inputOpened(1, at: 0)]
+        return [
+            "away": [],
+            "on the Mac": [.activate(.openOnMac)],
+            "failed": live + [.streamEnded(1, .refused, at: 0)],
+            "booting": [.activate(.device(phoneOff))],
+            "waiting for bytes": live,
+            "connecting input": connecting,
+            "connected": connected,
+            "reopening input": connected + [.inputEnded(1, closeCode: nil, httpStatus: nil, at: 1)],
+            "without input": connected + [.inputEnded(1, closeCode: 4401, httpStatus: nil, at: 1)],
+            "reopening the stream": connected + [.streamEnded(1, .disconnected, at: 1)],
+        ].mapValues { (events: [Viewer.Event]) in
+            var machine = Viewer()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+    }
+
+    private let screen = AidenSimulatorScreenConfig(width: 1206, height: 2622, orientation: .portrait)
+
+    private func everyRunEvent(_ id: Int) -> [Viewer.Event] {
+        [
+            .booted(id), .bootRefused(id, message: "No"), .bytesArrived(id), .frameArrived(id, at: 2),
+            .streamEnded(id, .disconnected, at: 2), .streamUnavailable(id, message: "No"), .streamDue(id),
+            .inputOpened(id, at: 2), .screenReported(id, screen), .inputEnded(id, closeCode: nil, httpStatus: nil, at: 2),
+            .inputUnavailable(id, message: "No"), .inputDue(id),
+        ]
+    }
+
+    func testEveryViewerStateAnswersTheEventsOfItsRunAndRefusesTheRest() {
+        let openInput = Viewer.Effect.openInput(1, deviceId: "phone")
+        let openStream = Viewer.Effect.openStream(1, deviceId: "phone")
+        let streamDropped: [Viewer.Effect] = [.dropStream, .reopenStream(1, after: 1)]
+        let live: [String: [Viewer.Effect]] = [
+            "bytesArrived": [], "frameArrived": [.showFrame], "streamEnded": streamDropped, "streamUnavailable": [], "inputDue": [],
+        ]
+        let answers: [String: [String: [Viewer.Effect]]] = [
+            "booting": ["booted": [openStream], "bootRefused": []],
+            "failed": [
+                "bytesArrived": [], "frameArrived": [.showFrame], "streamEnded": [], "inputOpened": [],
+                "screenReported": [], "inputEnded": [],
+            ],
+            "waiting for bytes": live.merging(["bytesArrived": [openInput]]) { $1 },
+            "connecting input": live.merging([
+                "inputOpened": [.inputOpened], "screenReported": [.setScreen(screen)],
+                "inputEnded": [.inputEnded, .reopenInput(1, after: 1)], "inputUnavailable": [.showInputMessage("No")],
+            ]) { $1 },
+            "connected": live.merging([
+                "screenReported": [.setScreen(screen)], "inputEnded": [.inputEnded, .reopenInput(1, after: 1)],
+            ]) { $1 },
+            "reopening input": live.merging(["inputDue": [openInput]]) { $1 },
+            "without input": live,
+            "reopening the stream": live.merging(["streamDue": [openStream], "bytesArrived": [openInput]]) { $1 }
+                .filter { $0.key != "streamEnded" },
+        ]
+        for (label, start) in everyViewer where start.run != nil {
+            for event in everyRunEvent(1) {
+                _ = AidenMachineTrace.take(from: Viewer.self)
+                var machine = start
+                let effects = machine.handle(event)
+                if let expected = answers[label]?[name(event)] {
+                    XCTAssertEqual(effects, expected, "\(label) + \(event)")
+                    XCTAssertEqual(AidenMachineTrace.take(from: Viewer.self), [], "\(label) + \(event)")
+                } else {
+                    XCTAssertEqual(effects, [], "\(label) + \(event)")
+                    XCTAssertEqual(machine, start, "\(label) + \(event)")
+                    XCTAssertEqual(AidenMachineTrace.take(from: Viewer.self).map(\.event), [name(event)], "\(label) + \(event)")
+                }
+            }
+        }
+    }
+
+    func testAnEarlierRunsEventsChangeNothingInAViewer() {
+        _ = AidenMachineTrace.take(from: Viewer.self)
+        for (label, start) in everyViewer {
+            for event in everyRunEvent(99) {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(label) + \(event)")
+                XCTAssertEqual(machine, start, "\(label) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Viewer.self), [], "a late answer is normal")
+    }
+
+    func testEveryViewerStateStartsOverLeavesAndShutsDown() {
+        for (label, start) in everyViewer {
+            let isAway = start.state == .away
+            var machine = start
+            let wasRun = start.run
+            let restarted = machine.handle(.restart(.device(phone)))
+            if isAway {
+                XCTAssertEqual(restarted, [], label)
+                XCTAssertEqual(machine, start, label)
+            } else {
+                XCTAssertEqual(restarted.prefix(2), [.release, .resetInput], label)
+                XCTAssertNotEqual(machine.run, wasRun, label)
+                XCTAssertEqual(machine.phase, .connecting, label)
+            }
+
+            machine = start
+            let activated = machine.handle(.activate(.openOnMac))
+            XCTAssertEqual(activated, isAway ? [.release, .resetInput] : [], label)
+            XCTAssertEqual(machine.phase, isAway ? .openOnMac : start.phase, label)
+
+            machine = start
+            XCTAssertEqual(machine.handle(.deactivate), isAway ? [] : [.liftFinger, .release], label)
+            XCTAssertEqual(machine.state, .away, label)
+            XCTAssertEqual(machine.phase, [.connecting, .streaming].contains(start.phase) ? .idle : start.phase, label)
+
+            machine = start
+            XCTAssertEqual(machine.handle(.shutDown(phone)), [.release, .clearFrame, .markShutDown(phone)], label)
+            XCTAssertEqual(machine.phase, .shutDown("iPhone"), label)
+            XCTAssertNil(machine.run, label)
+        }
+    }
+
+    func testAStreamThatHeldForAWhileMayDropAgain() {
+        var machine = everyViewer["reopening the stream"]!
+        _ = machine.handle(.streamDue(1))
+        _ = machine.handle(.frameArrived(1, at: 10))
+        XCTAssertEqual(machine.handle(.streamEnded(1, .disconnected, at: 15)), [.dropStream, .reopenStream(1, after: 1)])
+        _ = machine.handle(.streamDue(1))
+        _ = machine.handle(.frameArrived(1, at: 20))
+        XCTAssertEqual(machine.handle(.streamEnded(1, .disconnected, at: 24)), [.dropStream])
+        XCTAssertEqual(machine.phase, .failed(AidenSimulatorViewerCopy.generic))
     }
 }
 
