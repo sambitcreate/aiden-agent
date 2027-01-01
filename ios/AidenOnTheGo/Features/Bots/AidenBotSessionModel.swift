@@ -467,122 +467,6 @@ struct AidenBotSessionKey: Hashable, Sendable {
     let botID: String
 }
 
-/// A message the person sent that the Mac's transcript doesn't show yet (R14).
-/// It shows at once and is replaced by the Mac's own entry or Queued bubble.
-struct AidenBotOutgoingMessage: Equatable, Identifiable, Sendable {
-    enum Status: Equatable, Sendable {
-        /// Waiting for a connection, or on its way to the Mac.
-        case sending
-        /// The Mac took it; its transcript entry or Queued bubble is on the way.
-        case sent(submissionId: String)
-        /// It didn't reach the Mac: "Couldn’t send · Try again".
-        case failed
-    }
-
-    /// The Idempotency-Key. Every attempt of one message uses it, unless the Mac
-    /// definitely refused it; then Try again is a new request with a new key.
-    fileprivate(set) var key: UUID
-    let text: String
-    /// Steer or Queue, when it was sent while the Bot worked on a Mac that offers them.
-    let mode: AidenStreamInputMode?
-    /// Sent while the Bot worked: it reads as Queued until the turn takes it in.
-    let enqueuedWhileRunning: Bool
-    /// The failed turn this message sends again (R18), or nil.
-    let retryOf: String?
-    let createdAt: Date
-    fileprivate(set) var status: Status
-    /// Revision 33: the photos and files it carries, staged on the Mac before it was sent.
-    fileprivate(set) var attachments: [AidenAttachmentReference] = []
-
-    var id: String { "outgoing:\(key.uuidString)" }
-
-    /// The request body of the first attempt; later attempts with the same key resend it unchanged.
-    fileprivate var request: AidenBotMessageRequest?
-    /// Entry ids the transcript held at the first attempt: the Mac's echo is a newer entry.
-    fileprivate var baseline: Set<String> = []
-    /// The Mac's Queued bubble for it; while that shows, this copy is hidden.
-    fileprivate var queuedID: String?
-    /// A transcript entry already stands for it while its request is unsettled;
-    /// it stays (hidden) until the receipt or failure settles it.
-    fileprivate var echoed = false
-    fileprivate var echoEntryID: String?
-    /// The submission that entry names, if any: only a receipt with that id settles it.
-    fileprivate var echoSubmissionID: String?
-    /// Submissions known not to be this message: entries naming them never settle it.
-    fileprivate var foreignSubmissionIDs: Set<String> = []
-    /// Waits for the next connection or backoff before trying again.
-    fileprivate var deferred = false
-    fileprivate var connectionAttempts = 0
-    /// The last failure may have reached the Mac, so Try again keeps the key.
-    fileprivate var keepsKey = false
-    /// The Mac no longer holds its staged uploads (they expire after ten minutes).
-    fileprivate var attachmentsGone = false
-    /// When a snapshot first showed nothing on the Mac holding it (FR-m5). The
-    /// queued list caps at 20 and the Mac leaves out inputs it can't classify,
-    /// so one snapshot is not proof: it goes only after a grace period.
-    fileprivate var unheldSince: Date?
-    /// An earlier visit or launch saw the Mac take it. Its entry may sit beyond
-    /// the transcript window a snapshot carries, so it never draws as its own
-    /// bubble while nothing on the Mac shows it.
-    fileprivate var takenBeforeVisit = false
-
-    fileprivate var submissionId: String? {
-        if case let .sent(id) = status { return id }
-        return nil
-    }
-
-    /// Too old to send: "Couldn’t send · Try again", keeping the key if the Mac may hold it.
-    fileprivate mutating func expire() {
-        status = .failed
-        keepsKey = request != nil
-        deferred = false
-        dropEcho()
-    }
-
-    /// Forgets the entry it waited on; one that names another submission stays foreign.
-    fileprivate mutating func dropEcho() {
-        if let theirs = echoSubmissionID { foreignSubmissionIDs.insert(theirs) }
-        echoed = false
-        echoEntryID = nil
-        echoSubmissionID = nil
-    }
-
-    /// Whether the Mac may hold it, so its echo can stand in for it.
-    fileprivate var mayHaveReachedMac: Bool {
-        guard request != nil else { return false }
-        if case .failed = status { return keepsKey }
-        return true
-    }
-}
-
-/// What a failed send does to a message in the outbox. Only a definite refusal
-/// gives up the key: anything that may have reached the Mac keeps it, whatever
-/// the bubble says, so a retry can never become a second request.
-enum AidenBotOutboxFailureStep: Equatable {
-    /// The Mac answered without running it; Try again is a new request.
-    case refused(attachmentsGone: Bool)
-    /// It keeps its place and key for the next connection or backoff.
-    case retryLater
-    /// Out of tries, but an entry with no submission id already shows it.
-    case settledByEcho
-    /// Out of tries: "Couldn’t send", and Try again keeps the key.
-    case outOfTries
-}
-
-/// `attempts` counts the tries before this failure.
-func aidenBotOutboxFailureStep(
-    ambiguous: Bool,
-    lostAttachment: Bool,
-    attempts: Int,
-    maxAttempts: Int,
-    echoed: Bool,
-    echoNamesSubmission: Bool
-) -> AidenBotOutboxFailureStep {
-    guard ambiguous else { return .refused(attachmentsGone: lostAttachment) }
-    if attempts + 1 < maxAttempts { return .retryLater }
-    return echoed && !echoNamesSubmission ? .settledByEcho : .outOfTries
-}
-
 /// How the chat draws an outgoing message (R14).
 enum AidenBotOutgoingLook: Equatable {
     /// On its way: drawn as sent; the status line carries the wait.
@@ -838,6 +722,13 @@ actor AidenBotOutboxStore {
                 changed = true
                 continue
             }
+            let phase: AidenBotOutgoingMessage.Phase = if record.failed {
+                .failed(record.keepsKey ? .mayHaveArrived : .refused)
+            } else if let submissionID = record.submissionId {
+                .taken(submissionID: submissionID, unheldSince: nil, onEarlierVisit: false)
+            } else {
+                .waiting(isDeferred: false, mayHaveArrived: record.keepsKey)
+            }
             var message = AidenBotOutgoingMessage(
                 key: record.key,
                 text: record.text,
@@ -845,16 +736,15 @@ actor AidenBotOutboxStore {
                 enqueuedWhileRunning: record.enqueuedWhileRunning,
                 retryOf: record.retryOf,
                 createdAt: record.createdAt,
-                status: record.failed ? .failed : record.submissionId.map { .sent(submissionId: $0) } ?? .sending,
-                attachments: record.attachments ?? []
+                phase: phase,
+                attachments: record.attachments ?? [],
+                request: record.request,
+                baseline: Set(record.baseline),
+                connectionAttempts: record.connectionAttempts,
+                foreignSubmissionIDs: Set(record.foreignSubmissionIDs ?? [])
             )
-            message.request = record.request
-            message.baseline = Set(record.baseline)
-            message.connectionAttempts = record.connectionAttempts
-            message.keepsKey = record.keepsKey
-            message.foreignSubmissionIDs = Set(record.foreignSubmissionIDs ?? [])
             if expired, message.status == .sending {
-                message.expire()
+                message.handle(.gaveUp)
                 changed = true
             }
             messages.append(message)
@@ -918,7 +808,7 @@ actor AidenBotOutboxStore {
                 connectionAttempts: message.connectionAttempts,
                 keepsKey: message.keepsKey,
                 // The entry it waited on goes with it too, as adopting it in memory does.
-                foreignSubmissionIDs: message.foreignSubmissionIDs.union(message.echoSubmissionID.map { [$0] } ?? []).sorted(),
+                foreignSubmissionIDs: message.foreignSubmissionIDs.union(message.echo?.submissionID.map { [$0] } ?? []).sorted(),
                 attachments: message.attachments.isEmpty ? nil : message.attachments
             )
         }
@@ -1565,18 +1455,8 @@ final class AidenBotSessionModel {
     /// stale, and one still unsent after 24 hours says it couldn't be sent.
     private static func adopted(_ message: AidenBotOutgoingMessage, now: Date) -> AidenBotOutgoingMessage {
         var message = message
-        message.deferred = false
-        message.dropEcho()
-        message.queuedID = nil
-        // Unheld when last seen stays hidden until the Mac shows it again; its grace starts over.
-        message.unheldSince = message.unheldSince == nil ? nil : now
-        message.takenBeforeVisit = message.submissionId != nil
-        if message.status == .sending, isExpired(message, now: now) { message.expire() }
+        message.handle(.revisited(at: now))
         return message
-    }
-
-    private static func isExpired(_ message: AidenBotOutgoingMessage, now: Date) -> Bool {
-        now.timeIntervalSince(message.createdAt) >= AidenBotOutboxStore.lifetime
     }
 
     /// The chat closed: sending and retry timers stop at once, nothing more is
@@ -1674,7 +1554,7 @@ final class AidenBotSessionModel {
 
     /// The outgoing messages to draw after the transcript and the Mac's Queued bubbles.
     var outgoing: [AidenBotOutgoingMessage] {
-        outbox.filter { !$0.echoed && !isShownAsQueued($0) && !($0.takenBeforeVisit && $0.unheldSince != nil) }
+        outbox.filter { $0.echo == nil && !isShownAsQueued($0) && !$0.isHiddenUntilShown }
     }
 
     private func isShownAsQueued(_ message: AidenBotOutgoingMessage) -> Bool {
@@ -2210,31 +2090,24 @@ final class AidenBotSessionModel {
                 kept.append(message)
                 continue
             }
-            if !message.echoed, let echo = echoEntry(for: message, owned: owned) {
+            if message.echo == nil, let echo = echoEntry(for: message, owned: owned) {
                 claimedEntries.insert(echo.id)
-                guard message.status == .sending else { continue }
-                message.echoed = true
-                message.echoEntryID = echo.id
-                message.echoSubmissionID = echo.submissionId
+                guard message.handle(.echoed(.init(entryID: echo.id, submissionID: echo.submissionId))).isEmpty else { continue }
             }
-            if !message.echoed {
+            if message.echo == nil {
                 if let id = message.submissionId {
                     if queuedIDs.contains(id) {
-                        message.queuedID = id
-                        message.unheldSince = nil
+                        message.handle(.queued(submissionID: id))
                     } else if activitySupported {
                         // Taken, not queued and not in the transcript: nothing on the Mac shows it.
-                        if let since = message.unheldSince {
-                            if now().timeIntervalSince(since) >= Self.unheldGrace { continue }
-                        } else if snapshot {
-                            message.unheldSince = now()
-                        }
+                        let effects = message.handle(.notShown(at: now(), isSnapshot: snapshot, grace: Self.unheldGrace))
+                        guard effects.isEmpty else { continue }
                     }
                 } else if message.queuedID == nil,
                           let match = queued.first(where: { !claimedQueued.contains($0.submissionId) && $0.text == message.text }) {
                     // The Queued frame can beat the receipt.
                     claimedQueued.insert(match.submissionId)
-                    message.queuedID = match.submissionId
+                    message.handle(.queued(submissionID: match.submissionId))
                 }
             }
             kept.append(message)
@@ -2367,7 +2240,7 @@ final class AidenBotSessionModel {
 
     /// The Mac is reachable again: deferred messages get another try.
     private func wakeOutbox() {
-        for index in outbox.indices where outbox[index].deferred { outbox[index].deferred = false }
+        for index in outbox.indices where outbox[index].isDeferred { handleOutgoing(.woken, at: index) }
         scheduleFlush()
     }
 
@@ -2391,7 +2264,7 @@ final class AidenBotSessionModel {
     /// The oldest unsettled message, unless it waits for a retry: nothing
     /// overtakes it, so messages reach the Mac in the order they were sent.
     private func nextToDeliver() -> UUID? {
-        guard isConnected, !released, isOwnerLive(), let head = outbox.first(where: { $0.status == .sending }), !head.deferred else {
+        guard isConnected, !released, isOwnerLive(), let head = outbox.first(where: { $0.status == .sending }), !head.isDeferred else {
             return nil
         }
         return head.key
@@ -2409,46 +2282,32 @@ final class AidenBotSessionModel {
     private func deliver(_ key: UUID) async {
         guard let index = outbox.firstIndex(where: { $0.key == key }) else { return }
         // A paused Bot (revision 37) takes nothing either, as on Android: the
-        // message waits as "Couldn't send · Try again".
-        if !canSend {
-            // A frozen request may have reached the Mac: Try again replays its key.
-            outbox[index].status = .failed
-            outbox[index].keepsKey = outbox[index].request != nil
-            releaseEcho(at: index)
-            return
-        }
-        if Self.isExpired(outbox[index], now: now()) {
-            // Unsent for a day: it says so instead of going out late.
-            releaseEcho(at: index)
-            outbox[index].expire()
-            return
-        }
-        if outbox[index].request == nil,
-           outbox[index].attachments.contains(where: { $0.expiresAt <= now() }) {
-            // Never sent, and its uploads are gone from the Mac: sending would only be
-            // refused, so it asks for them again instead.
-            releaseEcho(at: index)
-            outbox[index].status = .failed
-            outbox[index].keepsKey = false
-            outbox[index].attachmentsGone = true
+        // message waits as "Couldn't send · Try again". One unsent for a day
+        // says so instead of going out late.
+        guard canSend, !outbox[index].isExpired(at: now()) else {
+            handleOutgoing(.gaveUp, at: index)
             return
         }
         let request: AidenBotMessageRequest
         if let frozen = outbox[index].request {
             request = frozen
         } else {
+            guard !outbox[index].attachments.contains(where: { $0.expiresAt <= now() }) else {
+                // Sending would only be refused, so it asks for them again instead.
+                handleOutgoing(.uploadsLapsed, at: index)
+                return
+            }
             let whenBusy = offersBusyModes ? outbox[index].mode : nil
             guard let made = try? AidenBotMessageRequest(
                 text: outbox[index].text,
                 whenBusy: whenBusy,
                 attachmentIds: outbox[index].attachments.map(\.id)
             ) else {
-                outbox[index].status = .failed
+                handleOutgoing(.gaveUp, at: index)
                 return
             }
             request = made
-            outbox[index].request = made
-            outbox[index].baseline = Set(entries.map(\.id))
+            handleOutgoing(.frozen(made, baseline: Set(entries.map(\.id))), at: index)
         }
         let isRetry = outbox[index].retryOf != nil
         let writes = stateWrites
@@ -2464,17 +2323,7 @@ final class AidenBotSessionModel {
             }
             if stateWrites == writes { setStateView(receipt.stateView) }
             guard let current = outbox.firstIndex(where: { $0.key == key }) else { return }
-            if outbox[current].echoed, let echoID = outbox[current].echoSubmissionID, echoID != receipt.submissionId {
-                // The entry it waited on was another submission's: give it back.
-                releaseEcho(at: current)
-            }
-            if outbox[current].echoed {
-                outbox.remove(at: current)
-            } else {
-                outbox[current].status = .sent(submissionId: receipt.submissionId)
-                outbox[current].deferred = false
-                outbox[current].keepsKey = false
-            }
+            handleOutgoing(.took(key: key, submissionID: receipt.submissionId), at: current)
             reconcileOutbox(snapshot: false)
         } catch {
             // A closed chat, or a cancelled send (leaving the chat), leaves the message
@@ -2486,50 +2335,28 @@ final class AidenBotSessionModel {
                 purgeForAccessLoss()
                 return
             }
-            let step = aidenBotOutboxFailureStep(
-                ambiguous: Self.messageFailureIsAmbiguous(error),
-                lostAttachment: !outbox[current].attachments.isEmpty && Self.isLostAttachment(error),
-                attempts: outbox[current].connectionAttempts,
-                maxAttempts: Self.maxConnectionAttempts,
-                echoed: outbox[current].echoed,
-                echoNamesSubmission: outbox[current].echoSubmissionID != nil
-            )
-            if case let .refused(attachmentsGone) = step {
-                // Refused outright (R22): the Mac answered this key without running it,
-                // and replays that answer for as long as it keeps the key, so Try again
-                // is a new request with a new key, as on Android.
-                outbox[current].status = .failed
-                outbox[current].keepsKey = false
-                if attachmentsGone { outbox[current].attachmentsGone = true }
-                releaseEcho(at: current)
-                return
-            }
-            outbox[current].keepsKey = true
-            outbox[current].connectionAttempts += 1
-            switch step {
-            case .refused:
-                break
-            case .retryLater:
-                // It keeps its place and key: the next connection, or a short wait while
-                // connected, tries again. Nothing behind it overtakes it.
-                outbox[current].deferred = true
-                scheduleBackoff(after: outbox[current].connectionAttempts)
-            case .settledByEcho:
-                // The Mac's transcript already shows it.
-                outbox.remove(at: current)
-            case .outOfTries:
-                // An entry naming another submission isn't this one: it says
-                // "Couldn’t send", and Try again keeps the key.
-                releaseEcho(at: current)
-                outbox[current].status = .failed
-            }
+            let effects = handleOutgoing(.failed(
+                key: key,
+                isAmbiguous: Self.messageFailureIsAmbiguous(error),
+                lostUpload: !outbox[current].attachments.isEmpty && Self.isLostAttachment(error),
+                maxAttempts: Self.maxConnectionAttempts
+            ), at: current)
+            for case let .retryLater(attempts) in effects { scheduleBackoff(after: attempts) }
         }
     }
 
-    /// Gives the entry a message waited on back to the other messages.
-    private func releaseEcho(at index: Int) {
-        if let entry = outbox[index].echoEntryID { claimedEntries.remove(entry) }
-        outbox[index].dropEcho()
+    /// The one place a message that waits to go out, or is on its way, moves on.
+    @discardableResult
+    private func handleOutgoing(_ event: AidenBotOutgoingMessage.Event, at index: Int) -> [AidenBotOutgoingMessage.Effect] {
+        var message = outbox[index]
+        let effects = message.handle(event)
+        for case let .releaseEntry(id) in effects { claimedEntries.remove(id) }
+        if effects.contains(.remove) {
+            outbox.remove(at: index)
+        } else if outbox[index] != message {
+            outbox[index] = message
+        }
+        return effects
     }
 
     private func scheduleBackoff(after attempts: Int) {
@@ -3407,7 +3234,6 @@ final class AidenBotSessionModel {
             enqueuedWhileRunning: isRunning,
             retryOf: retryOf,
             createdAt: now(),
-            status: .sending,
             attachments: attachments
         ))
         return true
@@ -3419,25 +3245,7 @@ final class AidenBotSessionModel {
     func retrySend(_ id: String) async -> Bool {
         guard let index = outbox.firstIndex(where: { $0.id == id }), outbox[index].status == .failed,
               !attachmentsExpired(outbox[index]) else { return false }
-        if !outbox[index].keepsKey {
-            outbox[index].key = UUID()
-            outbox[index].request = nil
-        }
-        outbox[index] = AidenBotOutgoingMessage(
-            key: outbox[index].key,
-            text: outbox[index].text,
-            mode: outbox[index].mode,
-            enqueuedWhileRunning: outbox[index].enqueuedWhileRunning,
-            retryOf: outbox[index].retryOf,
-            // Try again starts its day again.
-            createdAt: now(),
-            status: .sending,
-            attachments: outbox[index].attachments,
-            request: outbox[index].request,
-            baseline: outbox[index].baseline,
-            foreignSubmissionIDs: outbox[index].foreignSubmissionIDs,
-            keepsKey: outbox[index].keepsKey
-        )
+        handleOutgoing(.retried(newKey: UUID(), at: now()), at: index)
         await runFlush()
         return true
     }
@@ -3446,8 +3254,8 @@ final class AidenBotSessionModel {
     /// gone from the Mac. One that may have reached the Mac keeps its key and
     /// is tried as it was, so a sent message is never sent twice.
     func attachmentsExpired(_ message: AidenBotOutgoingMessage) -> Bool {
-        guard message.status == .failed, !message.keepsKey, !message.attachments.isEmpty else { return false }
-        return message.attachmentsGone || message.attachments.contains { $0.expiresAt <= now() }
+        guard case .failed(let failure) = message.phase, failure != .mayHaveArrived, !message.attachments.isEmpty else { return false }
+        return failure == .uploadsGone || message.attachments.contains { $0.expiresAt <= now() }
     }
 
     /// Takes a message whose uploads expired off the list and returns the

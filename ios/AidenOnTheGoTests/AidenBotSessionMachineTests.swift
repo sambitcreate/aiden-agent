@@ -20,6 +20,7 @@ extension AidenBotPlanMachine: BotSessionMachine {}
 extension AidenBotTurnControlMachine: BotSessionMachine {}
 extension AidenBotIssueMachine: BotSessionMachine {}
 extension AidenBotOutboxRestoreMachine: BotSessionMachine {}
+extension AidenBotOutgoingMessage: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -456,5 +457,157 @@ final class AidenBotOutboxRestoreMachineTests: XCTestCase {
             XCTAssertEqual(machine.handle(.purged), name == "reading" ? [.cancelRead] : [], name)
             XCTAssertEqual(machine.state, .done, name)
         }
+    }
+}
+
+// MARK: - A message on its way
+
+final class AidenBotOutgoingMessageTests: XCTestCase {
+    private typealias Machine = AidenBotOutgoingMessage
+    private let key = UUID()
+    private let start = Date(timeIntervalSince1970: 1_000_000)
+
+    private func sent(at date: Date? = nil) -> Machine {
+        Machine(key: key, text: "Hi", mode: nil, enqueuedWhileRunning: false, retryOf: nil, createdAt: date ?? start)
+    }
+    private func outNow() throws -> Machine { sent().after(.frozen(try AidenBotMessageRequest(text: "Hi"), baseline: ["entry_1"])) }
+    private func lost(_ machine: Machine, lastTry: Bool = false) -> Machine {
+        machine.after(.failed(key: key, isAmbiguous: true, lostUpload: false, maxAttempts: lastTry ? 1 : 4))
+    }
+    private func refused(_ machine: Machine, lostUpload: Bool = false) -> Machine {
+        machine.after(.failed(key: key, isAmbiguous: false, lostUpload: lostUpload, maxAttempts: 4))
+    }
+
+    /// One of each, by the name its phase is traced under.
+    private func states() throws -> [(phase: String, machine: Machine)] {
+        let out = try outNow()
+        let echoed = out.after(.echoed(.init(entryID: "entry_2", submissionID: "99")))
+        let taken = out.after(.took(key: key, submissionID: "17"))
+        return [
+            ("waiting", sent()), ("waiting", out), ("waiting", lost(out)), ("waiting", echoed), ("waiting", lost(echoed)),
+            ("taken", taken), ("taken", taken.after(.notShown(at: start, isSnapshot: true, grace: 10))),
+            ("failed", lost(out, lastTry: true)), ("failed", refused(out)), ("failed", refused(out, lostUpload: true)),
+        ]
+    }
+
+    func testTheAnswerToAnEarlierKeyChangesNothingInAnyState() throws {
+        let stale: [Machine.Event] = [
+            .took(key: UUID(), submissionID: "17"), .failed(key: UUID(), isAmbiguous: true, lostUpload: false, maxAttempts: 4),
+        ]
+        for (phase, machine) in try states() { expectStale(stale, in: [phase: machine]) }
+    }
+
+    func testEventsAPhaseDoesNotAllowAreRefused() throws {
+        let request = try AidenBotMessageRequest(text: "Hi")
+        let events: [(name: String, event: Machine.Event, allowed: Set<String>)] = [
+            ("gaveUp", .gaveUp, ["waiting"]),
+            ("notShown", .notShown(at: start, isSnapshot: true, grace: 10), ["taken"]),
+        ]
+        for (phase, machine) in try states() {
+            for (name, event, allowed) in events where !allowed.contains(phase) { expectRefused(event, name, in: [phase: machine]) }
+            if machine.request != nil {
+                expectRefused(.frozen(request, baseline: []), "frozen", in: [phase: machine])
+                expectRefused(.uploadsLapsed, "uploadsLapsed", in: [phase: machine])
+            }
+            if phase == "taken" { expectRefused(.took(key: key, submissionID: "17"), "took", in: [phase: machine]) }
+            if phase != "waiting" {
+                expectRefused(.failed(key: key, isAmbiguous: true, lostUpload: false, maxAttempts: 4), "failed", in: [phase: machine])
+            }
+            if phase != "failed" { expectRefused(.retried(newKey: UUID(), at: start), "retried", in: [phase: machine]) }
+            if !machine.mayHaveReachedMac { expectRefused(.echoed(.init(entryID: "entry_3", submissionID: nil)), "echoed", in: [phase: machine]) }
+        }
+        let out = try outNow()
+        for failed in [refused(out), refused(out, lostUpload: true)] {
+            expectRefused(.queued(submissionID: "17"), "queued", in: ["failed": failed])
+        }
+        expectRefused(.retried(newKey: UUID(), at: start), "retried", in: ["failed": refused(out, lostUpload: true)])
+    }
+
+    func testAMessageKeepsItsKeyUnlessTheMacTurnedItDownOrNeverSawIt() throws {
+        let newKey = UUID()
+        func keyAfterRetry(_ machine: Machine) -> UUID { machine.after(.retried(newKey: newKey, at: start)).key }
+        let out = try outNow()
+        XCTAssertEqual(keyAfterRetry(lost(out, lastTry: true)), key)
+        XCTAssertEqual(keyAfterRetry(out.after(.gaveUp)), key)
+        XCTAssertEqual(keyAfterRetry(lost(out).after(.gaveUp)), key)
+        XCTAssertEqual(keyAfterRetry(refused(out)), newKey)
+        XCTAssertEqual(keyAfterRetry(sent().after(.gaveUp)), newKey)
+
+        let again = lost(out, lastTry: true).after(.retried(newKey: newKey, at: start.addingTimeInterval(60)))
+        XCTAssertEqual(again.request, out.request)
+        XCTAssertEqual(again.connectionAttempts, 0)
+        XCTAssertEqual(again.createdAt, start.addingTimeInterval(60), "its day starts again")
+        XCTAssertNil(refused(out).after(.retried(newKey: newKey, at: start)).request)
+    }
+
+    func testALostTryKeepsItsPlaceUntilTheTriesRunOut() throws {
+        var message = try outNow()
+        for attempt in 1...3 {
+            XCTAssertEqual(message.handle(.failed(key: key, isAmbiguous: true, lostUpload: false, maxAttempts: 4)), [.retryLater(attempts: attempt)])
+            XCTAssertTrue(message.isDeferred)
+            XCTAssertEqual(message.after(.revisited(at: start)).phase, .waiting(isDeferred: false, mayHaveArrived: true))
+            message.handle(.woken)
+            XCTAssertEqual(message.phase, .waiting(isDeferred: false, mayHaveArrived: true))
+        }
+        XCTAssertEqual(message.handle(.failed(key: key, isAmbiguous: true, lostUpload: false, maxAttempts: 4)), [])
+        XCTAssertEqual(message.phase, .failed(.mayHaveArrived))
+    }
+
+    func testAnEntryStandsForAMessageOnlyUntilItsOwnAnswer() throws {
+        func answered(_ submissionID: String?, by event: Machine.Event) throws -> (effects: [Machine.Effect], message: Machine) {
+            var message = try outNow().after(.echoed(.init(entryID: "entry_2", submissionID: submissionID)))
+            return (message.handle(event), message)
+        }
+        let receipt = Machine.Event.took(key: key, submissionID: "17")
+        XCTAssertEqual(try answered(nil, by: receipt).effects, [.remove])
+        XCTAssertEqual(try answered("17", by: receipt).effects, [.remove])
+        let other = try answered("99", by: receipt)
+        XCTAssertEqual(other.effects, [.releaseEntry("entry_2")])
+        XCTAssertEqual(other.message.phase, .taken(submissionID: "17", unheldSince: nil, onEarlierVisit: false))
+        XCTAssertEqual(other.message.foreignSubmissionIDs, ["99"])
+
+        let lastTry = Machine.Event.failed(key: key, isAmbiguous: true, lostUpload: false, maxAttempts: 1)
+        XCTAssertEqual(try answered(nil, by: lastTry).effects, [.remove])
+        XCTAssertEqual(try answered("99", by: lastTry).effects, [.releaseEntry("entry_2")])
+        XCTAssertEqual(try answered("99", by: lastTry).message.phase, .failed(.mayHaveArrived))
+        for end in [Machine.Event.gaveUp, .failed(key: key, isAmbiguous: false, lostUpload: false, maxAttempts: 4)] {
+            XCTAssertEqual(try answered("99", by: end).effects, [.releaseEntry("entry_2")])
+            XCTAssertNil(try answered("99", by: end).message.echo)
+        }
+        for settled in [try outNow().after(receipt), lost(try outNow(), lastTry: true)] {
+            var message = settled
+            XCTAssertEqual(message.handle(.echoed(.init(entryID: "entry_2", submissionID: nil))), [.remove])
+        }
+    }
+
+    func testATakenMessageGoesOnlyAfterItWasMissingForTheWholeGrace() throws {
+        func missing(_ seconds: TimeInterval, isSnapshot: Bool = true) -> Machine.Event {
+            .notShown(at: start.addingTimeInterval(seconds), isSnapshot: isSnapshot, grace: 10)
+        }
+        let taken = try outNow().after(.took(key: key, submissionID: "17"))
+        XCTAssertEqual(taken.after(missing(0, isSnapshot: false)), taken, "only a snapshot can say so first")
+        var unheld = taken.after(missing(0))
+        XCTAssertEqual(unheld.handle(missing(9)), [])
+        XCTAssertEqual(unheld.handle(missing(10, isSnapshot: false)), [.remove])
+        XCTAssertEqual(unheld.after(.queued(submissionID: "17")).phase, taken.phase, "the Mac shows it again")
+
+        XCTAssertFalse(taken.after(.revisited(at: start)).isHiddenUntilShown)
+        var revisited = unheld.after(.revisited(at: start.addingTimeInterval(60)))
+        XCTAssertTrue(revisited.isHiddenUntilShown)
+        XCTAssertEqual(revisited.handle(missing(69)), [], "its grace starts over")
+        XCTAssertFalse(revisited.after(.queued(submissionID: "17")).isHiddenUntilShown)
+    }
+
+    func testAnotherVisitForgetsWhatTheLastOneSawAndADayIsTheLimit() throws {
+        let day = start.addingTimeInterval(AidenBotOutboxStore.lifetime)
+        let seen = try outNow().after(.echoed(.init(entryID: "entry_2", submissionID: "99")))
+        let revisited = seen.after(.revisited(at: start))
+        XCTAssertNil(revisited.echo)
+        XCTAssertEqual(revisited.foreignSubmissionIDs, ["99"])
+        XCTAssertNil(try outNow().after(.queued(submissionID: "17"), .revisited(at: start)).queuedID)
+        XCTAssertEqual(try outNow().after(.revisited(at: day)).phase, .failed(.mayHaveArrived))
+        XCTAssertEqual(sent().after(.revisited(at: day)).phase, .failed(.refused))
+        XCTAssertEqual(sent().after(.revisited(at: day.addingTimeInterval(-1))).status, .sending)
+        XCTAssertEqual(sent().after(.uploadsLapsed).phase, .failed(.uploadsGone))
     }
 }
