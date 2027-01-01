@@ -362,7 +362,6 @@ final class AidenRemoteCoordinator {
         presentedError = nil
         defer { isMutating = false }
 
-        let previousConnectionState = connectionState
         var credentialIssued = false
         do {
             let (payload, exchange) = try await exchange()
@@ -370,11 +369,7 @@ final class AidenRemoteCoordinator {
             try await activatePairing(payload: payload, exchange: exchange)
             return .succeeded
         } catch {
-            if installationStore.activeInstallation == nil {
-                askForPairing()
-            } else {
-                selectedConnection?.adopt(connectionState: previousConnectionState)
-            }
+            if installationStore.activeInstallation == nil { askForPairing() }
             let wasCancelled = aidenIsCancellation(error)
             if credentialIssued {
                 presentedError = Self.pendingCredentialRecoveryMessage

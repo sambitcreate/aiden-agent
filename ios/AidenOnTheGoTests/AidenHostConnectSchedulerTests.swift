@@ -1353,6 +1353,39 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         XCTAssertFalse(studio.isConnectInFlight)
     }
 
+    /// The selected machine's own connect goes on while another is paired, so
+    /// what it did meanwhile stands when the pairing ends.
+    func testAPairingThatEndsKeepsWhatTheSelectedMachineDidMeanwhile() async throws {
+        let coordinator = fourOnlineMachines()
+        let studio = try connection("studio", in: coordinator)
+        let newcomer = try await AidenSilentMachine.start()
+        defer { newcomer.stop() }
+
+        for (index, pair) in pairings(with: newcomer, in: coordinator).enumerated() {
+            studio.adopt(connectionState: .connecting)
+            newcomer.goSilent()
+            let pairing = Task { await pair() }
+            try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
+            await studio.connect()
+            XCTAssertEqual(coordinator.connectionState, .connected)
+            if index == 1 { pairing.cancel() }
+            newcomer.refuse()
+
+            let result = await pairing.value
+            XCTAssertEqual(result, index == 1 ? .cancelled : .failed)
+            XCTAssertEqual(coordinator.connectionState, .connected, "Nothing is connecting it any more")
+
+            newcomer.goSilent()
+            let another = Task { await pair() }
+            try await waitUntil("the newcomer to be asked again") { newcomer.isBeingAsked }
+            studio.adopt(connectionState: .offline(message: "Away"))
+            newcomer.refuse()
+
+            _ = await another.value
+            XCTAssertEqual(coordinator.connectionState, .offline(message: "Away"))
+        }
+    }
+
     /// Both ways to pair, with a machine that takes the connection and says nothing.
     private func pairings(
         with newcomer: AidenSilentMachine,
