@@ -1,5 +1,6 @@
 #if DEBUG
 import CryptoKit
+import Network
 import XCTest
 @testable import AidenOnTheGo
 
@@ -33,6 +34,59 @@ private final class AidenUnreliableKeychain: KeychainStoring {
 
     func delete(_ key: KeychainStore.Key, scope: String) throws {
         values[KeychainStore.scopedKey(key, scope: scope)] = nil
+    }
+}
+
+/// A machine that takes the connection and doesn't answer until `refuse()`,
+/// which breaks the handshake.
+@MainActor
+private final class AidenSilentMachine {
+    private let listener: NWListener
+    private var callers: [NWConnection] = []
+    private(set) var endpoint = URL(fileURLWithPath: "/")
+
+    var isBeingAsked: Bool { !callers.isEmpty }
+
+    private init(listener: NWListener) { self.listener = listener }
+
+    static func start() async throws -> AidenSilentMachine {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let machine = AidenSilentMachine(listener: try NWListener(using: parameters))
+        machine.listener.newConnectionHandler = { [weak machine] caller in
+            MainActor.assumeIsolated {
+                caller.start(queue: .main)
+                machine?.callers.append(caller)
+            }
+        }
+        let port = await withCheckedContinuation { continuation in
+            machine.listener.stateUpdateHandler = { [listener = machine.listener] state in
+                switch state {
+                case .ready: continuation.resume(returning: listener.port)
+                case .failed, .cancelled: continuation.resume(returning: nil)
+                default: return
+                }
+                listener.stateUpdateHandler = nil
+            }
+            machine.listener.start(queue: .main)
+        }
+        let number = try XCTUnwrap(port?.rawValue)
+        machine.endpoint = try XCTUnwrap(URL(string: "https://127.0.0.1:\(number)\(AidenRemoteProtocol.basePath)"))
+        return machine
+    }
+
+    func refuse() {
+        for caller in callers {
+            caller.send(content: Data("no".utf8), isComplete: true, completion: .contentProcessed { _ in
+                caller.cancel()
+            })
+        }
+        callers = []
+    }
+
+    func stop() {
+        refuse()
+        listener.cancel()
     }
 }
 
@@ -1208,6 +1262,100 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         XCTAssertFalse(fresh.isRevoked)
         XCTAssertEqual(coordinator.connectionState, .connected)
         XCTAssertNoThrow(try coordinator.remoteClient(for: coordinator.ownerContext(for: "laptop")))
+    }
+
+    // MARK: Pairing another machine
+
+    private let refusedManualCode = "AAAAA-AAAAA-AAAAA-AAAAA"
+
+    func testAPairingThatFailsLeavesTheSelectedMachineAsItStood() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        let newcomer = try await AidenSilentMachine.start()
+        defer { newcomer.stop() }
+
+        for pair in pairings(with: newcomer, in: coordinator) {
+            let pairing = Task { await pair() }
+            try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
+            newcomer.refuse()
+
+            let result = await pairing.value
+            XCTAssertEqual(result, .failed)
+            XCTAssertEqual(coordinator.connectionState, .connected)
+            XCTAssertNotNil(coordinator.presentedError)
+        }
+
+        let issue = AidenConnectionIssue.classify(URLError(.cannotConnectToHost))
+        let studio = try connection("studio", in: coordinator)
+        studio.adopt(connectionState: .offline(message: "Away"))
+        studio.adopt(connectionIssue: issue)
+        let result = await coordinator.pair(qrPayload: "not a code")
+
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(coordinator.connectionState, .offline(message: "Away"))
+        XCTAssertEqual(coordinator.connectionIssue, issue)
+    }
+
+    func testAPairingThatIsStoppedLeavesTheSelectedMachineAsItStood() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        let newcomer = try await AidenSilentMachine.start()
+        defer { newcomer.stop() }
+
+        for pair in pairings(with: newcomer, in: coordinator) {
+            let pairing = Task { await pair() }
+            try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
+            pairing.cancel()
+
+            let result = await pairing.value
+            XCTAssertEqual(result, .cancelled)
+            XCTAssertEqual(coordinator.connectionState, .connected)
+            XCTAssertNil(coordinator.presentedError)
+            newcomer.refuse()
+        }
+    }
+
+    func testAFirstPairingThatFailsStillAsksForPairing() async throws {
+        let coordinator = AidenDemoHosts.coordinator(installations: [], responder: responder)
+
+        let result = await coordinator.pair(qrPayload: "not a code")
+
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(coordinator.connectionState, .needsPairing)
+        XCTAssertNil(coordinator.selectedConnection)
+    }
+
+    func testAWorkspaceReadThatAnswersBringsAnOfflineMachineBack() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        let studio = try connection("studio", in: coordinator)
+        studio.adopt(connectionState: .offline(message: "Away"))
+        studio.adopt(connectionIssue: AidenConnectionIssue.classify(URLError(.cannotConnectToHost)))
+
+        await coordinator.refreshWorkspaces()
+
+        XCTAssertEqual(coordinator.connectionState, .connected)
+        XCTAssertNil(coordinator.connectionIssue)
+        XCTAssertFalse(studio.isConnectInFlight)
+    }
+
+    /// Both ways to pair, with a machine that takes the connection and says nothing.
+    private func pairings(
+        with newcomer: AidenSilentMachine,
+        in coordinator: AidenRemoteCoordinator
+    ) -> [@MainActor () async -> AidenPairingAttemptResult] {
+        let endpoint = newcomer.endpoint
+        let expiresAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(240))
+        let payload = """
+        {"kind":"aiden-pairing-v1","bootstrap":{"protocolVersion":1,"instanceId":"newcomer",
+        "endpoint":"\(endpoint.absoluteString)","serverSpkiSha256":"sha256/\(String(repeating: "A", count: 43))=",
+        "secret":"\(String(repeating: "A", count: 43))","expiresAt":"\(expiresAt)"},"trust":{"mode":"system"}}
+        """
+        let code = refusedManualCode
+        return [
+            { await coordinator.pair(qrPayload: payload) },
+            { await coordinator.pair(manualCode: code, endpoint: endpoint) },
+        ]
     }
 
     // MARK: Arriving at a machine
