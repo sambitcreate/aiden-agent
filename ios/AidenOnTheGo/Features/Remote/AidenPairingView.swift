@@ -312,8 +312,7 @@ struct AidenNoComputersEmptyView: View {
     }
 }
 
-/// A computer found on this Wi-Fi: a desktop symbol, its name and "Use",
-/// which fills the address and moves to the code.
+/// A computer found on this Wi-Fi: its name and "Use", which fills the address and moves to the code.
 struct AidenNearbyComputerRow: View {
     let agent: AidenDiscoveredAgent
     let isSelected: Bool
@@ -323,7 +322,6 @@ struct AidenNearbyComputerRow: View {
 
     var body: some View {
         AidenSettingsRow(
-            icon: "desktopcomputer",
             title: "\(agent.name)",
             action: onUse
         ) {
