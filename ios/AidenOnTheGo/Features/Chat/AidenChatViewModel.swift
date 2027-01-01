@@ -1383,8 +1383,9 @@ final class AidenChatViewModel {
     ) async {
         guard isCurrentProgressObservation(observationGeneration, context: context),
               canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
-        var taskFetchFailed = false
-        var rosterFetchFailed = false
+        // Each projection owns its freshness. A failed roster refresh must not
+        // label a successfully refreshed task snapshot as last-known, or vice
+        // versa.
         do {
             let client = try coordinator.remoteClient(for: context)
             if canReadTaskProgress {
@@ -1392,13 +1393,14 @@ final class AidenChatViewModel {
                     let snapshot = try await client.taskProgress(chatId: chat.id)
                     guard isCurrentProgressObservation(observationGeneration, context: context) else { return }
                     acceptTaskProgress(snapshot)
+                    handleTaskProjection(.confirmed)
                 } catch let error where aidenIsCancellation(error) {
                     return
                 } catch {
-                    taskFetchFailed = true
                     clearProgressStateIfCredentialRevoked(error)
                     if await coordinator.handleCredentialRevocation(error, context: context) { return }
                     if isProgressAccessDenied(error) { clearTaskProgressState() }
+                    handleTaskProjection(.lapsed)
                 }
             }
             if canReadAgentRoster {
@@ -1406,13 +1408,14 @@ final class AidenChatViewModel {
                     let snapshot = try await client.agentRoster(chatId: chat.id)
                     guard isCurrentProgressObservation(observationGeneration, context: context) else { return }
                     acceptAgentRoster(snapshot)
+                    handleRosterProjection(.confirmed)
                 } catch let error where aidenIsCancellation(error) {
                     return
                 } catch {
-                    rosterFetchFailed = true
                     clearProgressStateIfCredentialRevoked(error)
                     if await coordinator.handleCredentialRevocation(error, context: context) { return }
                     if isProgressAccessDenied(error) { clearAgentProgressState() }
+                    handleRosterProjection(.lapsed)
                 }
             }
         } catch let error where aidenIsCancellation(error) {
@@ -1422,11 +1425,6 @@ final class AidenChatViewModel {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             if isProgressAccessDenied(error) { clearProgressStateForLostAccess() }
         }
-        // Each projection owns its freshness. A failed roster refresh must not
-        // label a successfully refreshed task snapshot as last-known, or vice
-        // versa.
-        handleTaskProjection(taskFetchFailed ? .lapsed : .confirmed)
-        handleRosterProjection(rosterFetchFailed ? .lapsed : .confirmed)
     }
 
     private func observeProgress(generation: UInt64, initialSnapshotLoaded: Bool = false) async {

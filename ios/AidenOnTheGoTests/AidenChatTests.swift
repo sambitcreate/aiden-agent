@@ -21071,4 +21071,22 @@ extension AidenChatTests {
         XCTAssertNotNil(model.agentRoster)
         XCTAssertFalse(model.isAgentRosterStale)
     }
+
+    /// A rejected pin ends a read as cancelled while the phone goes on watching.
+    @MainActor
+    func testTasksJustReadAreLiveEvenWhenTheAgentsReadEndsEarly() async throws {
+        let mac = ProgressMac()
+        let model = try await makeProgressLifecycleModel(mode: .open, responseOverride: { mac.response($0) })
+        defer { model.stopProgressObservation(); AidenChatProgressLifecycleURLProtocol.reset() }
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 1 }
+        model.stopProgressObservation()
+        XCTAssertTrue(model.isTaskProgressStale)
+
+        mac.answer("agents", AidenChatProgressLifecycleURLProtocol.urlCancelledStatus)
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 2 }
+        XCTAssertFalse(model.isTaskProgressStale, "Just read from the Mac, and still called last known")
+        XCTAssertTrue(model.isAgentRosterStale)
+    }
 }
