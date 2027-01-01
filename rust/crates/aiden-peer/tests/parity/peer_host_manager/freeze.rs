@@ -217,7 +217,7 @@ async fn a_pause_carries_how_far_the_other_clock_is_ahead() {
     const AHEAD: i64 = 3 * 3_600_000;
     let answers = |host: &FakeHost, capabilities: &'static [&'static str]| {
         host.set_server(Arc::new(move || {
-            let theirs = aiden_remote_proto::time::iso_millis(real_now_ms() + AHEAD);
+            let theirs = aiden_remote_proto::time::iso_millis(crate::support::now_ms() + AHEAD);
             Box::pin(async move {
                 Ok(json!({
                     "protocolVersion": 1, "instanceId": HOST, "capabilities": capabilities, "features": FEATURES,
@@ -247,9 +247,4 @@ async fn a_pause_carries_how_far_the_other_clock_is_ahead() {
     settle().await;
     assert!((ahead(&harness) - AHEAD).abs() < 60_000, "{}", ahead(&harness));
     harness.close();
-}
-
-fn real_now_ms() -> i64 {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-    i64::try_from(since.as_millis()).unwrap()
 }

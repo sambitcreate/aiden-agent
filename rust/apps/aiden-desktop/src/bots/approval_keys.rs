@@ -48,7 +48,7 @@ fn covered(app: &App) -> bool {
     let bots = &app.bots_ui;
     let pane = &bots.chat_pane;
     crate::type_to_compose::overlay_or_drawer_open(app)
-        || crate::approval_keys::transcript_layer_open(app)
+        || crate::commands::approval_keys::transcript_layer_open(app)
         || bots.create_menu_open
         || bots.create_dialog_open
         || bots.create.templates_open
@@ -73,7 +73,7 @@ fn covered(app: &App) -> bool {
 
 /// The surfaces every page has, and the screen of a Bot's computer (`bot-computer-tab.tsx:266`).
 fn types_elsewhere(tx: &Tx) -> bool {
-    crate::approval_keys::types_elsewhere(tx)
+    crate::commands::approval_keys::types_elsewhere(tx)
         || tx.focused().is_some_and(|key| key.contains(aiden_feature_bots_pages::computer_tab::SCREEN_KEY_PREFIX))
 }
 

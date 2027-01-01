@@ -1156,7 +1156,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
     // A Bot's page hears its own keys.
-    let page = crate::approval_keys::heard_first(page);
+    let page = crate::commands::approval_keys::heard_first(page);
     let cw = s.environment_container_width();
     let page = if is_chat_route && !s.is_open_chat_design_mode_on() && s.environment_ui.is_docked(cw) {
         row()

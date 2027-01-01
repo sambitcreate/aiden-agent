@@ -44,6 +44,7 @@ mod serve_parity {
     mod connector_app_tools;
     pub mod daemon_hooks_and_remote;
     mod entra_sign_in;
+    pub mod file_look_ups;
     pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
     pub mod mcp_secret_masking;

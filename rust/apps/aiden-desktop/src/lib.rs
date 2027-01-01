@@ -7,7 +7,6 @@ pub mod analytics_wiring;
 pub mod app;
 pub mod app_controls;
 pub mod app_proposals;
-pub mod approval_keys;
 pub mod attach_workspace;
 mod attachment_intake;
 pub mod mention_index;
@@ -177,7 +176,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         return true;
     }
     bots::approval_keys::handle_key(s, ev, tx)
-        || approval_keys::handle_key(s, ev, tx)
+        || commands::approval_keys::handle_key(s, ev, tx)
         || menu::on_key(s, ev, tx)
         || commands::dispatch_key(s, ev, tx)
         || type_to_compose::handle_key(s, ev, tx)

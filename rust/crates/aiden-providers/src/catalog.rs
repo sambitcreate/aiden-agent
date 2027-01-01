@@ -1,6 +1,7 @@
 //! Port of `main/services/models-catalog-core.ts`: the bundled models.dev display catalog,
 //! capability lookup, and request-time limits. Prices here are display-only and never route.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -13,6 +14,7 @@ mod rows;
 mod working_limits;
 
 pub use rows::ModelCatalog;
+pub(crate) use rows::pack_row;
 pub use working_limits::{
     CLAUDE_WORKING_CONTEXT_CAP, OPENAI_DEFAULT_WORKING_CONTEXT_CAP, OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP,
     with_working_limits,
@@ -234,6 +236,30 @@ pub fn parse_model_catalog(value: &Value) -> Result<ModelCatalog, String> {
 }
 
 fn validated(value: &Value) -> Result<&Object, String> {
+    validated_with(value, validate_raw_model)
+}
+
+/// A list whose rows were checked by [`validate_packed_row`] and packed while it was read.
+pub(crate) fn packed_model_catalog(value: Value) -> Result<ModelCatalog, String> {
+    // What was not packed is no object, or an empty one, and says which model it is.
+    validated_with(
+        &value,
+        |row, provider_id, model_id| {
+            if rows::is_packed(row) { Ok(()) } else { validate_raw_model(row, provider_id, model_id) }
+        },
+    )?;
+    let Value::Object(providers) = value else { return Ok(ModelCatalog::new()) };
+    Ok(ModelCatalog::from_packed(providers))
+}
+
+/// Checks a row before it is packed, when its provider and id are not known yet.
+pub(crate) fn validate_packed_row(row: &Value) -> Result<(), String> {
+    validate_raw_model(row, "?", "?")
+}
+
+type ModelCheck = fn(&Value, &str, &str) -> Result<(), String>;
+
+fn validated_with(value: &Value, check: ModelCheck) -> Result<&Object, String> {
     let Some(catalog) = value.as_object() else { return Err("Bundled model catalog must be an object.".into()) };
     if catalog.len() > MAX_MODELS_DEV_PROVIDERS {
         return Err("Bundled model catalog contains too many providers.".into());
@@ -252,7 +278,7 @@ fn validated(value: &Value) -> Result<&Object, String> {
             if length == 0 || length > MAX_MODELS_DEV_ID_LENGTH {
                 return Err(format!("Bundled model catalog provider {provider_id} contains an invalid model id."));
             }
-            validate_raw_model(model, provider_id, model_id)?;
+            check(model, provider_id, model_id)?;
             count += 1;
             if count > MAX_MODELS_DEV_MODELS {
                 return Err("Bundled model catalog contains too many models.".into());
@@ -301,12 +327,12 @@ fn slug_of(provider_id: &str) -> &'static str {
     catalog_provider_slug(provider_id).unwrap_or("")
 }
 
-fn find_raw_for_provider<'a>(catalog: &'a ModelCatalog, provider_id: &str, model_id: &str) -> Option<&'a Value> {
+fn find_raw_for_provider<'a>(catalog: &'a ModelCatalog, provider_id: &str, model_id: &str) -> Option<Cow<'a, Value>> {
     let listed = if catalog.contains_key(provider_id) { provider_id } else { slug_of(provider_id) };
     catalog.find_in(listed, model_id)
 }
 
-fn find_raw<'a>(catalog: &'a ModelCatalog, provider_id: &str, model_id: &str) -> Option<&'a Value> {
+fn find_raw<'a>(catalog: &'a ModelCatalog, provider_id: &str, model_id: &str) -> Option<Cow<'a, Value>> {
     catalog.find_in(slug_of(provider_id), model_id).or_else(|| catalog.find_anywhere(model_id))
 }
 
@@ -388,8 +414,8 @@ fn models_dev_info(catalog: &ModelCatalog, provider_id: &str, model_id: &str) ->
         reasoning: bool_of("reasoning"),
         open_weights: bool_of("open_weights"),
         model_type: model_type.map(str::to_owned),
-        context_length: limit_of(Some(raw), "context"),
-        output_limit: limit_of(Some(raw), "output"),
+        context_length: limit_of(Some(&raw), "context"),
+        output_limit: limit_of(Some(&raw), "output"),
         input_modalities: (!inputs.is_empty()).then_some(inputs),
         knowledge: raw.get("knowledge").and_then(Value::as_str).map(str::to_owned),
         release_date: raw.get("release_date").and_then(Value::as_str).map(str::to_owned),
@@ -424,6 +450,7 @@ pub fn resolve_runtime_limits(
     exact: Option<&RuntimeModelMetadata>,
 ) -> RuntimeModelLimits {
     let bundled = find_raw_for_provider(catalog, provider_id, model_id);
+    let bundled = bundled.as_deref();
     let bundled_inputs = bundled.and_then(|b| strings(b.get("modalities").and_then(|m| m.get("input"))));
     let attachment = bundled.and_then(|b| b.get("attachment")).and_then(Value::as_bool);
     let bundled_vision = bundled.and_then(|_| {
