@@ -156,8 +156,9 @@ struct AidenScanScreen<Feed: View>: View {
     private func controls(_ layout: AidenScanLayout) -> some View {
         // Words at their largest scroll before they take the frame's room or
         // push a button off the screen. On its side a phone has no room for
-        // both, so everything scrolls.
-        let room = (layout.size.height - layout.insets.top - layout.insets.bottom) * (layout.isCompactHeight ? 1 : 0.62)
+        // both, so everything scrolls. Why it failed matters more than the frame.
+        let share = layout.isCompactHeight ? 1 : failure == nil ? 0.62 : 0.75
+        let room = (layout.size.height - layout.insets.top - layout.insets.bottom) * share
         return ViewThatFits(in: .vertical) {
             controlStack(room) { words }
             if layout.isCompactHeight {
