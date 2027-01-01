@@ -222,7 +222,9 @@ final class AidenUsageBotSpendModel {
             case true?:
                 break
             }
-            if refresh || requests[instanceId] == nil || requests[instanceId] == .failed { due.append(instanceId) }
+            // One still being asked is asked again: that request ends with the
+            // load that made it, or stops counting when its computer drops.
+            if refresh || asked.isDue(instanceId) { due.append(instanceId) }
         }
         if hydratedAny { revision += 1 }
         await withTaskGroup(of: Void.self) { group in

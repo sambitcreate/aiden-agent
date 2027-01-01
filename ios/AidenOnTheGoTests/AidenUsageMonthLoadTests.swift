@@ -352,4 +352,51 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         XCTAssertEqual(model.readings.map(\.phase), [.answered])
         XCTAssertTrue(model.overview.showsCost)
     }
+
+    /// The page's load starts again while the first one's spend is still on
+    /// its way, and then the first one goes.
+    func testSpendALaterLoadWaitedOnIsStillAskedForWhenTheFirstLoadGoes() async throws {
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        try replyWithBots(on: "studio", [("relay", "Relay", 6, nil)])
+        await connectAll()
+        let model = usageModel()
+        model.select(.machine("studio"))
+        let release = responder.hold(instanceId: "studio", path: "/spending/bots")
+        let releaseUsage = responder.hold(instanceId: "studio", path: "/usage")
+        let first = Task { await model.load() }
+        await waitFor { self.usageRequests(on: "studio") == 1 && self.spendingRequests(on: "studio") == 1 }
+        let second = Task { await model.load() }
+        await waitFor { self.usageRequests(on: "studio") == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+
+        first.cancel()
+        await first.value
+        release()
+        releaseUsage()
+        await second.value
+
+        guard case let .rows(rows) = model.botSection else { return XCTFail("\(model.botSection)") }
+        XCTAssertEqual(rows.map(\.name), ["Relay"])
+    }
+
+    func testSpendIsAskedForAgainOnceItsComputerIsBack() async throws {
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        try replyWithBots(on: "studio", [("relay", "Relay", 6, nil)])
+        await connectAll()
+        let model = usageModel()
+        model.select(.machine("studio"))
+        let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+        let release = responder.hold(instanceId: "studio", path: "/spending/bots")
+        let dropped = Task { await model.load() }
+        await waitFor { self.spendingRequests(on: "studio") == 1 }
+
+        studio.disconnect()
+        release()
+        await dropped.value
+        await studio.connect()
+        await model.load()
+
+        guard case let .rows(rows) = model.botSection else { return XCTFail("\(model.botSection)") }
+        XCTAssertEqual(rows.map(\.name), ["Relay"])
+    }
 }
