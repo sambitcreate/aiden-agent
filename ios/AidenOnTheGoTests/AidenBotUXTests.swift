@@ -502,6 +502,132 @@ extension AidenBotUXTests {
         }
     }
 
+    // MARK: One approval's answer against what the Mac sends meanwhile
+
+    private func approval(_ waitID: String? = nil) throws -> AidenRemoteBotApproval {
+        var object = botApprovalObject(card: try card("botAlways"), alwaysCount: 4)
+        if let waitID { object["waitId"] = waitID }
+        return try decode(AidenRemoteBotApproval.self, object)
+    }
+
+    private func frame(_ seq: Int, _ kind: AidenBotSessionEvent.Kind) -> AidenBotSessionEvent {
+        AidenBotSessionEvent(botId: "bot_fixture_01", epoch: "epoch_61", seq: seq, kind: kind)
+    }
+
+    /// A snapshot of a running turn, as the next connection opens with.
+    private func snapshot(_ seq: Int, approval: AidenRemoteBotApproval?) throws -> AidenBotSessionEvent {
+        frame(seq, .snapshot(AidenBotSession(
+            botId: "bot_fixture_01", epoch: "epoch_61", seq: seq, stateView: try AidenBotSessionStateView(state: .running),
+            partial: nil, entries: [], hasOlder: false, approval: approval
+        )))
+    }
+
+    /// A model of a running turn whose first allow is held on its way to the Mac.
+    private func answering() async throws -> (AidenBotSessionModel, UXTransport, UXGate, Task<Void, Never>) {
+        let (model, transport) = try await loadedModel()
+        _ = await model.apply(try snapshot(1, approval: try approval()))
+        let once = try XCTUnwrap(model.approval?.card?.allowButtons.first)
+        let gate = UXGate()
+        transport.gate = gate
+        let task = Task { await model.answerApproval(button: once) }
+        await gate.entered()
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+        return (model, transport, gate, task)
+    }
+
+    func testAnotherApprovalThatArrivesMidAnswerShowsAndWaitsForTheAnswerToEnd() async throws {
+        for fails in [false, true] {
+            let (model, transport, gate, task) = try await answering()
+            if fails { transport.failure = URLError(.timedOut) }
+            _ = await model.apply(frame(2, .approval(try approval("second"))))
+            XCTAssertEqual(model.approval?.waitId, "second")
+            XCTAssertNil(model.approvalAnsweredButton)
+            XCTAssertFalse(model.canAnswerApproval, "one answer at a time")
+            await gate.release()
+            await task.value
+            XCTAssertEqual(model.approval?.waitId, "second", "the late result leaves the new card alone")
+            XCTAssertNil(model.approvalAnsweredButton)
+            XCTAssertTrue(model.canAnswerApproval)
+            XCTAssertEqual(model.errorMessage != nil, fails)
+        }
+    }
+
+    func testTheMacClearingTheCardMidAnswerKeepsTheLineOnlyWhenTheAnswerLands() async throws {
+        for fails in [false, true] {
+            let (model, transport, gate, task) = try await answering()
+            if fails { transport.failure = URLError(.timedOut) }
+            _ = await model.apply(frame(2, .approval(nil)))
+            XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+            await gate.release()
+            await task.value
+            XCTAssertNil(model.approval, "the Mac's word stands")
+            XCTAssertEqual(model.approvalAnsweredButton?.answered, fails ? nil : "Allowed once")
+            XCTAssertEqual(model.errorMessage != nil, fails)
+        }
+    }
+
+    func testACancelledApprovalAnswerComesBackQuietlyAndKeepsItsKey() async throws {
+        let (model, transport, gate, task) = try await answering()
+        task.cancel()
+        await gate.release()
+        await task.value
+        XCTAssertNotNil(model.approval)
+        XCTAssertNil(model.approvalAnsweredButton)
+        XCTAssertNil(model.errorMessage)
+        await model.answerApproval(.allow)
+        XCTAssertEqual(Set(transport.approvals.map(\.key)).count, 1, "it may have reached the Mac")
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+    }
+
+    func testASnapshotThatStillShowsTheAnsweredCardGivesWayToItsLine() async throws {
+        let (model, _, gate, task) = try await answering()
+        _ = await model.apply(try snapshot(2, approval: try approval()))
+        XCTAssertNotNil(model.approval, "the Mac still waited when it sent this")
+        await gate.release()
+        await task.value
+        XCTAssertNotNil(model.approval)
+        _ = await model.apply(frame(3, .approval(nil)))
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once")
+    }
+
+    func testAnApprovalReopenedMidAnswerCanBeAnsweredAgainUnderItsKey() async throws {
+        let (model, transport, gate, task) = try await answering()
+        model.reopenFeed()
+        _ = await model.apply(try snapshot(2, approval: try approval()))
+        XCTAssertTrue(model.canAnswerApproval, "the answer before the reopen no longer holds the card")
+        await model.answerApproval(.allow)
+        XCTAssertEqual(transport.approvals.count, 2)
+        XCTAssertEqual(transport.approvals.first?.key, transport.approvals.last?.key)
+        transport.failure = URLError(.timedOut)
+        await gate.release()
+        await task.value
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.approvalAnsweredButton?.answered, "Allowed once", "the earlier answer can't take the newer one's line")
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testTheAnsweredLineGoesOnceTheTurnMovesOn() async throws {
+        let reply = AidenBotSessionEntry.message(AidenBotSessionMessage(
+            id: "entry_reply", role: .assistant, text: "Done.", createdAt: nil, label: nil, interrupted: false
+        ))
+        for kind in [AidenBotSessionEvent.Kind.entry(reply), .activity(nil)] {
+            let (model, _, gate, task) = try await answering()
+            await gate.release()
+            await task.value
+            _ = await model.apply(frame(2, .activity(AidenBotSessionActivity(phase: "reading", startedAt: 1))))
+            XCTAssertNotNil(model.approvalAnsweredButton)
+            _ = await model.apply(frame(3, kind))
+            XCTAssertNil(model.approvalAnsweredButton)
+        }
+        let (model, _, gate, task) = try await answering()
+        await gate.release()
+        await task.value
+        _ = await model.send("And then?")
+        XCTAssertNil(model.approvalAnsweredButton)
+    }
+
     func testBotApprovalWithoutAnAllowButtonNeverSendsAllow() async throws {
         let (model, transport) = try await loadedModel(approval: botApprovalObject(card: try card("allowOnMac"), canAllow: true))
         await model.answerApproval(.allow)
@@ -725,7 +851,7 @@ private actor UXGate {
 
 private final class UXTransport: AidenBotSessionTransport, @unchecked Sendable {
     struct SettingsCall { let changeId: String; let decision: AidenBotSettingsChangeDecision }
-    struct ApprovalCall { let decision: AidenApprovalDecision; let scope: AidenApprovalScope? }
+    struct ApprovalCall { let waitID: String; let decision: AidenApprovalDecision; let scope: AidenApprovalScope?; let key: UUID }
     let snapshot: AidenBotSession
     var gate: UXGate?
     var failure: Error?
@@ -772,7 +898,7 @@ private final class UXTransport: AidenBotSessionTransport, @unchecked Sendable {
     }
 
     func respondToApproval(id: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, idempotencyKey: UUID) async throws -> AidenApprovalResponse {
-        approvals.append(ApprovalCall(decision: decision, scope: scope))
+        approvals.append(ApprovalCall(waitID: id, decision: decision, scope: scope, key: idempotencyKey))
         try await pass()
         return try AidenRemoteJSONDecoder.decode(AidenApprovalResponse.self, from: Data(#"{"approvalId":"\#(id)","decision":"\#(decision.rawValue)","resolvedAt":"2026-11-13T09:00:00.000Z"}"#.utf8))
     }
