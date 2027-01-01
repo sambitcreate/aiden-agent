@@ -598,3 +598,89 @@ final class AidenAttachmentStagingMachineTests: XCTestCase {
         XCTAssertFalse(stoppedFirst.keepsUploads(of: next))
     }
 }
+
+final class AidenModelPickMachineTests: XCTestCase {
+    private typealias Machine = AidenModelPickMachine
+
+    private let key = UUID()
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("derived", machine(after: .sendBuilt(key))),
+            ("picked", machine(after: .picked, .sendBuilt(key))),
+            ("restored", machine(after: .restored, .sendBuilt(key))),
+            ("sent", machine(after: .picked, .sendBuilt(key), .delivered(key))),
+        ]
+    }
+
+    func testAnotherSendsNewsChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.delivered(UUID()), .sendRekeyed(UUID(), to: UUID())] {
+                var machine = start
+                machine.handle(event)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testWhatAStateCannotTakeIsRecordedAndChangesNothing() {
+        for (name, event) in [
+            ("picked", Machine.Event.restored), ("restored", .restored), ("sent", .restored),
+            ("picked", .heldFromSend), ("restored", .heldFromSend),
+        ] {
+            let start = states().first { $0.name == name }!.machine
+            var machine = start
+            machine.handle(event)
+            XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, name)
+        }
+    }
+
+    func testOnlyAPickTheMacHasntHeardIsUnsent() {
+        XCTAssertEqual(states().map(\.machine.isPicked), [false, true, true, true])
+        XCTAssertEqual(states().map(\.machine.isUnsent), [false, true, true, false])
+        var delivered = states()[2].machine
+        delivered.handle(.delivered(key))
+        XCTAssertEqual(delivered.state, .sent)
+        var derived = states()[0].machine
+        derived.handle(.delivered(key))
+        XCTAssertEqual(derived.state, .derived)
+        derived.handle(.heldFromSend)
+        XCTAssertEqual(derived.state, .unsent(restored: false))
+        XCTAssertFalse(derived.isNewer(than: key, carryingNoPick: true))
+    }
+
+    func testAPickAfterTheSendIsNewerAndStaysNewerThroughItsRetries() {
+        let fresh = UUID()
+        for (name, start) in states() {
+            var machine = start
+            XCTAssertFalse(machine.isNewer(than: key, carryingNoPick: false), name)
+            machine.handle(.picked)
+            XCTAssertTrue(machine.isNewer(than: key, carryingNoPick: false), name)
+            machine.handle(.sendRekeyed(key, to: fresh))
+            machine.handle(.sendRetried(fresh))
+            XCTAssertTrue(machine.isNewer(than: fresh, carryingNoPick: false), name)
+            XCTAssertFalse(machine.isNewer(than: key, carryingNoPick: false), name)
+        }
+    }
+
+    func testASendFromBeforeTheChatOpenedIsOlderThanAnyPickMadeHere() {
+        XCTAssertFalse(machine(after: .sendRetried(key)).isNewer(than: key, carryingNoPick: true))
+        XCTAssertTrue(machine(after: .picked, .sendRetried(key)).isNewer(than: key, carryingNoPick: false))
+        let restored = machine(after: .restored, .sendRetried(key))
+        XCTAssertTrue(restored.isNewer(than: key, carryingNoPick: true))
+        XCTAssertFalse(restored.isNewer(than: key, carryingNoPick: false), "The send's own pick came back")
+    }
+}

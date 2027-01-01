@@ -627,3 +627,79 @@ struct AidenAttachmentStagingMachine: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - The chat's model
+
+/// Where the chat's model comes from. The person's pick beats anything worked
+/// out for them, and is this phone's to keep until the Mac has it.
+struct AidenModelPickMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        /// From the chat, or from where new chats start.
+        case derived
+        case unsent(restored: Bool)
+        case sent
+    }
+
+    enum Event: Equatable, Sendable {
+        case picked
+        /// An unsent pick came back from disk with the chat.
+        case restored
+        case sendBuilt(UUID)
+        case sendRetried(UUID)
+        /// A message the Mac was too busy for goes out again under a new key.
+        case sendRekeyed(UUID, to: UUID)
+        /// The Mac has the pick this send carried.
+        case delivered(UUID)
+        /// The send couldn't ask the Mac to keep its choice, so the chat does.
+        case heldFromSend
+    }
+
+    private struct Send: Equatable, Sendable {
+        var key: UUID
+        var pickedSince: Bool
+    }
+
+    private(set) var state: State = .derived
+    private var hasPickedSinceOpening = false
+    private var send: Send?
+
+    var isPicked: Bool { state != .derived }
+
+    var isUnsent: Bool {
+        if case .unsent = state { return true }
+        return false
+    }
+
+    /// Whether the pick was made after this send was built. One restored from
+    /// disk counts when the send carried none: a send that carried a pick was
+    /// built after it, and its own pick is the one that came back.
+    func isNewer(than key: UUID, carryingNoPick: Bool) -> Bool {
+        (send?.key == key && send?.pickedSince == true) || (state == .unsent(restored: true) && carryingNoPick)
+    }
+
+    mutating func handle(_ event: Event) {
+        switch (event, state) {
+        case (.picked, _):
+            state = .unsent(restored: false)
+            hasPickedSinceOpening = true
+            send?.pickedSince = true
+        case (.restored, .derived):
+            state = .unsent(restored: true)
+        case (.heldFromSend, .derived), (.heldFromSend, .sent):
+            state = .unsent(restored: false)
+        case (.sendBuilt(let key), _):
+            send = Send(key: key, pickedSince: false)
+        case (.sendRetried(let key), _):
+            // A send from before the chat opened is older than every pick here.
+            if send?.key != key { send = Send(key: key, pickedSince: hasPickedSinceOpening) }
+        case (.sendRekeyed(let old, let new), _):
+            if send?.key == old { send?.key = new }
+        case (.delivered(let key), .unsent):
+            if send?.key == key { state = .sent }
+        case (.delivered, .derived), (.delivered, .sent):
+            break
+        case (.restored, .unsent), (.restored, .sent), (.heldFromSend, .unsent):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+        }
+    }
+}

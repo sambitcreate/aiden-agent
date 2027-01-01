@@ -53,28 +53,8 @@ final class AidenChatViewModel {
     let draftStore: AidenChatDraftStore
     let visualDocumentCache: AidenVisualDocumentCache
     private let modelPreferenceStore: AidenModelPreferenceStore
-    /// Set once the user picks a model in this chat; from then on the
-    /// in-session choice wins over the remembered per-host preference.
-    @ObservationIgnored private var hasExplicitModelSelection = false
-    /// A pick made on this phone that the Mac hasn't accepted yet. Only then
-    /// does a send ask the Mac to keep its level as the chat's own.
-    @ObservationIgnored private var hasUnsentModelPick = false
+    @ObservationIgnored private var modelPick = AidenModelPickMachine()
     @ObservationIgnored private var resolvedWithAgentSlider = false
-    /// Counts the person's model picks in this chat, so a send can tell
-    /// whether one was made while it was out.
-    @ObservationIgnored private var modelPickGeneration = 0
-    /// The pick count when the saved send with this key was first built, so
-    /// its retry still loses to a pick made while it waited. A send loaded
-    /// from disk has none here and counts as older than every pick made since
-    /// the chat opened.
-    @ObservationIgnored private var sendPickGeneration: (key: UUID, generation: Int)?
-    /// Whether this chat's unsent pick came back from disk when the chat
-    /// opened. Such a pick postdates any saved send that started where new
-    /// chats start (a chat pick exists only once the chat has messages, and
-    /// that send was built with none of the person's), so it beats that
-    /// send's hold. A send that carried a pick was built after it, and its
-    /// own pick is what comes back, so the hold still keeps it.
-    @ObservationIgnored private var restoredChatPick = false
     /// The send being built or out right now, from the moment its optimistic
     /// message fills the chat until it returns. A catalog landing meanwhile
     /// resolves the chip from this send's intent, not from that message.
@@ -1757,9 +1737,7 @@ final class AidenChatViewModel {
     /// chat alone until its next send, so reopening the chat still shows it and
     /// the model other chats start with never changes.
     private func rememberExplicitModelSelection() {
-        modelPickGeneration &+= 1
-        hasExplicitModelSelection = true
-        hasUnsentModelPick = true
+        modelPick.handle(.picked)
         guard !isReadOnlyFixture, !isRemoved, !chat.isBotChat,
               let context = liveOwner else { return }
         let selection = AidenChatModelSelection(
@@ -1850,22 +1828,17 @@ final class AidenChatViewModel {
         // the answer its first attempt got, even if a refresh has filled the
         // chat since.
         let keepsSelection = retryAttempt.map { $0.keepsSelection == true }
-            ?? (!chat.isBotChat && (hasUnsentModelPick || chat.messages.isEmpty))
+            ?? (!chat.isBotChat && (modelPick.isUnsent || chat.messages.isEmpty))
         // What the send keeps: the pick it carries, or, with no pick made,
         // where a new chat starts. Captured here, before the optimistic
         // message fills the chat, and resolved against the catalog whenever
         // it lands.
         let startsWhereNewChatsStart = retryAttempt.map { $0.startsWhereNewChatsStart == true }
-            ?? (keepsSelection && !hasUnsentModelPick)
+            ?? (keepsSelection && !modelPick.isUnsent)
         // Where new chats start, frozen now: a pick in another new chat can
         // change the remembered choice while this send waits.
         let newChatStart = retryAttempt.map(\.newChatStart)
             ?? (startsWhereNewChatsStart && !isReadOnlyFixture ? modelPreferenceStore.selection(for: instanceId) : nil)
-        // A retry counts picks from when its send was first built, so a pick
-        // made while it waited still wins.
-        let pickGeneration = retryAttempt.map { retry in
-            sendPickGeneration.flatMap { $0.key == retry.key ? $0.generation : nil } ?? 0
-        } ?? modelPickGeneration
         let savesSelection = agentSlider != nil && keepsSelection
         let request = retryAttempt?.request ?? AidenTurnRequestBuilder.make(
             text: text,
@@ -1928,7 +1901,7 @@ final class AidenChatViewModel {
             startsWhereNewChatsStart: startsWhereNewChatsStart,
             newChatStart: newChatStart
         )
-        sendPickGeneration = (attempt.key, pickGeneration)
+        modelPick.handle(retryAttempt == nil ? .sendBuilt(attempt.key) : .sendRetried(attempt.key))
         sendInFlight = attempt
         defer { if sendInFlight?.key == attempt.key { sendInFlight = nil } }
         let idempotencyKey = attempt.key
@@ -2008,20 +1981,18 @@ final class AidenChatViewModel {
             // A pick made after this send was built may name the very level the
             // send carried. If the send couldn't ask the Mac to keep that
             // level, the pick wasn't delivered: it stays the chat's unsent
-            // pick, so the next send asks. A pick counted in this session is
-            // newer when the count moved. A pick restored from disk is newer
-            // than a send that carried none of the person's: one that kept
-            // where new chats start, or a plain send that kept nothing. A send
-            // that carried a pick restores that same pick, so it isn't newer.
-            // A record from before `keepsSelection` was saved can't tell.
-            let pickPostdatesSend = modelPickGeneration != pickGeneration
-                || (restoredChatPick && (attempt.startsWhereNewChatsStart == true || attempt.keepsSelection == false))
+            // pick, so the next send asks. A record from before
+            // `keepsSelection` was saved can't tell whether it carried one.
+            let pickPostdatesSend = modelPick.isNewer(
+                than: attempt.key,
+                carryingNoPick: attempt.startsWhereNewChatsStart == true || attempt.keepsSelection == false
+            )
             let pickUndelivered = pickPostdatesSend && agentSlider != nil
                 && request.saveSelection != true && request.thinkingLevel != nil
             // Otherwise the Mac now holds this pick as the chat's own model.
             if !pickUndelivered, request.providerId == selectedProviderId, request.modelId == selectedModelId,
                request.thinkingLevel == selectedThinkingLevel {
-                hasUnsentModelPick = false
+                modelPick.handle(.delivered(attempt.key))
             }
             if !chat.isBotChat, !pickUndelivered {
                 modelPreferenceStore.forgetChat(
@@ -2043,14 +2014,12 @@ final class AidenChatViewModel {
             // Custom, and the next send asks the Mac to keep it. A pick the
             // person made while this send was out wins.
             if keepsSelection, agentSlider != nil, request.saveSelection != true, !chat.isBotChat,
-               !hasUnsentModelPick, modelPickGeneration == pickGeneration, !isRemoved,
-               !(restoredChatPick && attempt.startsWhereNewChatsStart == true),
+               !modelPick.isUnsent, !pickPostdatesSend, !isRemoved,
                let sent = keptSelection(for: attempt) {
                 selectedProviderId = sent.providerId
                 selectedModelId = sent.modelId
                 selectedThinkingLevel = sent.thinkingLevel
-                hasExplicitModelSelection = true
-                hasUnsentModelPick = true
+                modelPick.handle(.heldFromSend)
                 // A Mac forgotten or re-paired while the send was out keeps
                 // nothing here.
                 if coordinator.isRetained(context) {
@@ -2178,9 +2147,7 @@ final class AidenChatViewModel {
                    isContextLive: { self.coordinator.isLive(context) },
                    onReplaced: { freshKey in
                        // The resend still loses to a pick made while it waited.
-                       if let carried = self.sendPickGeneration, carried.key == attempt.key {
-                           self.sendPickGeneration = (freshKey, carried.generation)
-                       }
+                       self.modelPick.handle(.sendRekeyed(attempt.key, to: freshKey))
                    },
                    onRetry: { [weak self] in
                        await self?.send(retry: true, automatic: true, authority: context)
@@ -3286,21 +3253,19 @@ final class AidenChatViewModel {
         // The slider came or went since the last resolution, whichever refresh
         // brought it. The level the model menu filled in was derived, not
         // chosen: resolve afresh so the chat lands on the slider's terms.
-        if catalog != nil, (agentSlider != nil) != resolvedWithAgentSlider, !hasExplicitModelSelection {
+        if catalog != nil, (agentSlider != nil) != resolvedWithAgentSlider, !modelPick.isPicked {
             selectedProviderId = nil
             selectedModelId = nil
             selectedThinkingLevel = nil
         }
         // An unsent pick made in this chat before it was last closed wins
         // like a pick made now.
-        if !hasExplicitModelSelection, !isReadOnlyFixture, !chat.isBotChat, !chat.messages.isEmpty,
+        if !modelPick.isPicked, !isReadOnlyFixture, !chat.isBotChat, !chat.messages.isEmpty,
            let pick = modelPreferenceStore.chatSelection(for: instanceId, chatID: chat.id) {
             selectedProviderId = pick.providerId
             selectedModelId = pick.modelId
             selectedThinkingLevel = pick.thinkingLevel
-            hasExplicitModelSelection = true
-            hasUnsentModelPick = true
-            restoredChatPick = true
+            modelPick.handle(.restored)
         }
         var selection = AidenChatModelAuthority.resolvedSelection(
             chat: chat,
@@ -3308,10 +3273,10 @@ final class AidenChatViewModel {
             selectedProviderId: selectedProviderId,
             selectedModelId: selectedModelId,
             selectedThinkingLevel: selectedThinkingLevel,
-            remembered: hasExplicitModelSelection || isReadOnlyFixture || chat.isBotChat
+            remembered: modelPick.isPicked || isReadOnlyFixture || chat.isBotChat
                 ? nil
                 : modelPreferenceStore.selection(for: instanceId),
-            hasExplicitSelection: hasExplicitModelSelection,
+            hasExplicitSelection: modelPick.isPicked,
             exactLevels: agentSlider != nil
         )
         // A new chat's first send that named no level, out or waiting to
@@ -3319,7 +3284,7 @@ final class AidenChatViewModel {
         // is not one the Mac has given a level yet. A pick the person made
         // since wins, and so does a level or model the Mac has given the chat
         // since (`keptSelection` then holds nothing).
-        if !hasExplicitModelSelection, let attempt = sendInFlight ?? pendingSend,
+        if !modelPick.isPicked, let attempt = sendInFlight ?? pendingSend,
            attempt.startsWhereNewChatsStart == true, attempt.request.saveSelection != true,
            attempt.request.thinkingLevel == nil, let kept = keptSelection(for: attempt) {
             selection = kept
