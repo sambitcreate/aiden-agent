@@ -43,19 +43,29 @@ enum AidenApprovalSettingsCopy {
         }
     }
 
-    static func groupEmpty(_ group: AidenApprovalRuleGroup) -> String {
-        switch group {
-        case .allow: "Nothing yet. Choose Always on a card, or add a rule, to stop a question you keep answering."
-        case .ask: "Add a rule to be asked before something that would otherwise run."
-        case .block: "Add a rule to stop something in every mode."
-        case .mac: ""
+    /// The line under a rule: what happens, what it's about, and where it holds.
+    static func line(_ row: AidenApprovalRuleRow) -> String {
+        [
+            row.group == .mac ? nil : groupTitle(row.group),
+            row.kind,
+            scope(row),
+            row.handOff?.on == true ? "Hands the step to you" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// What a new rule will do, said before it's added.
+    static func outcome(_ decision: AidenApprovalRuleDecision, for option: AidenApprovalRulePickerOption) -> String {
+        switch decision {
+        case .allow: "\(option.label) goes ahead without asking, in every Bot and workspace."
+        case .ask: "Aiden asks each time before \(option.label), in every Bot and workspace."
+        case .block: "\(option.label) is stopped in every mode, in every Bot and workspace."
         }
     }
 
     static func decisionTitle(_ decision: AidenApprovalRuleDecision) -> String {
         switch decision {
         case .allow: "Allow"
-        case .ask: "Ask"
+        case .ask: "Ask me"
         case .block: "Block"
         }
     }
@@ -111,6 +121,9 @@ final class AidenApprovalSettingsModel {
 
     /// Auto can be picked only when the Mac has a usable approval model.
     var canPickAuto: Bool { mode?.autoAvailable == true }
+
+    /// The rules in the computer's order, so one that changes stays where it is.
+    var decided: [AidenApprovalRuleRow] { rules?.rows.filter { $0.group != .mac } ?? [] }
 
     func rows(in group: AidenApprovalRuleGroup) -> [AidenApprovalRuleRow] {
         rules?.rows.filter { $0.group == group } ?? []

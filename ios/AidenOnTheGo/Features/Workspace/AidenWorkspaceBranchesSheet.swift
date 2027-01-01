@@ -277,6 +277,13 @@ extension View {
     func aidenCardListRow() -> some View {
         modifier(AidenCardListRowModifier())
     }
+
+    /// A notice among the cards, on the page itself.
+    func aidenBareListRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
 }
 
 private struct AidenCardListModifier: ViewModifier {

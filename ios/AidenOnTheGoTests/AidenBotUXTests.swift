@@ -703,6 +703,37 @@ extension AidenBotUXTests {
         XCTAssertTrue(model.rows(in: .mac).isEmpty)
     }
 
+    /// Only its words change: a row that jumped to another group would leave
+    /// the finger that moved it.
+    func testARuleStaysInItsPlaceAndItsLineSaysWhatHappensNow() async throws {
+        let rules = try decode(AidenApprovalRulesView.self, section("approvalRules"))
+        let transport = ApprovalSettingsTransport(mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
+        let model = AidenApprovalSettingsModel(transport: transport)
+        await model.load()
+        let before = model.decided
+        let gate = UXGate()
+        transport.gate = gate
+        let task = Task { await model.change(rules.rows[1], to: .ask) }
+        await gate.entered()
+        XCTAssertEqual(model.decided.map(\.ref), before.map(\.ref))
+        XCTAssertTrue(AidenApprovalSettingsCopy.line(before[1]).hasPrefix("Blocked · "))
+        XCTAssertTrue(AidenApprovalSettingsCopy.line(model.decided[1]).hasPrefix("Always ask · "))
+        XCTAssertFalse(model.decided.contains { $0.group == .mac }, "What a card allowed is listed on its own")
+        await gate.release()
+        _ = await task.value
+    }
+
+    /// A rule holds in every mode only when it blocks, so the sheet says so before Add.
+    func testTheAddRuleSheetSaysWhatEachChoiceDoes() throws {
+        let option = try XCTUnwrap(decode(AidenApprovalRulePicker.self, section("approvalRulePicker")).options.first)
+        XCTAssertTrue(AidenApprovalSettingsCopy.outcome(.allow, for: option).contains("without asking"))
+        XCTAssertTrue(AidenApprovalSettingsCopy.outcome(.ask, for: option).contains("asks each time"))
+        XCTAssertTrue(AidenApprovalSettingsCopy.outcome(.block, for: option).contains("every mode"))
+        for decision in AidenApprovalRuleDecision.allCases {
+            XCTAssertTrue(AidenApprovalSettingsCopy.outcome(decision, for: option).contains(option.label))
+        }
+    }
+
     func testOverlappingRuleWritesSettleOnWhatTheMacHolds() async throws {
         let rules = try decode(AidenApprovalRulesView.self, section("approvalRules"))
         let transport = ApprovalSettingsTransport(mode: AidenApprovalModeView(mode: .ask, autoAvailable: true), rules: rules)
