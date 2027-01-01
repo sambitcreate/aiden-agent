@@ -316,6 +316,80 @@ enum AidenSimulatorStreamFailure: Error, Equatable, Sendable {
     }
 }
 
+/// One stream's connection, used once and never reopened. The parser and the
+/// decoder are the stream's: a part can be megabytes.
+struct AidenSimulatorFrameStreamMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case ready
+        case connecting
+        case receiving
+        /// The connection is gone, with a frame maybe still decoding.
+        case dropped
+        case finished
+    }
+
+    enum Event: Equatable, Sendable {
+        case start
+        case refused(AidenSimulatorStreamFailure)
+        case bytes
+        case unreadable
+        case frame
+        case completed
+        case cancel
+    }
+
+    enum Effect: Equatable, Sendable {
+        case connect
+        case disconnect
+        case reportReceiving
+        case reportFrame
+        case reportFailure(AidenSimulatorStreamFailure)
+    }
+
+    private(set) var state: State = .ready
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.start, .ready):
+            state = .connecting
+            return [.connect]
+        case (.refused(let failure), .connecting):
+            state = .finished
+            return [.reportFailure(failure), .disconnect]
+        case (.bytes, .connecting):
+            state = .receiving
+            return [.reportReceiving]
+        case (.bytes, .receiving):
+            return []
+        case (.unreadable, .receiving):
+            state = .finished
+            return [.reportFailure(.partTooLarge), .disconnect]
+        case (.frame, .receiving), (.frame, .dropped):
+            return [.reportFrame]
+        case (.completed, .connecting), (.completed, .receiving):
+            state = .dropped
+            return [.reportFailure(.disconnected)]
+        case (.cancel, .ready), (.cancel, .connecting), (.cancel, .receiving), (.cancel, .dropped):
+            state = .finished
+            return [.disconnect]
+
+        // The connection and the decoder are still winding down.
+        case (.refused, .finished), (.bytes, .finished), (.unreadable, .finished), (.frame, .finished),
+             (.completed, .finished), (.cancel, .finished):
+            return []
+
+        case (.start, .connecting), (.start, .receiving), (.start, .dropped), (.start, .finished),
+             (.refused, .ready), (.refused, .receiving), (.refused, .dropped),
+             (.bytes, .ready), (.bytes, .dropped),
+             (.unreadable, .ready), (.unreadable, .connecting), (.unreadable, .dropped),
+             (.frame, .ready), (.frame, .connecting),
+             (.completed, .ready), (.completed, .dropped):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// The MJPEG stream of one device: parses parts on the session's delegate
 /// queue and hands only the newest JPEG to the background decoder.
 final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Sendable {
@@ -334,10 +408,9 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     private let lock = NSLock()
     private var task: URLSessionDataTask?
     private var parser = AidenMJPEGMultipartParser()
-    private var sawBytes = false
-    private var isCancelled = false
+    private var machine = AidenSimulatorFrameStreamMachine()
     private lazy var decoder = AidenSimulatorFrameDecoder { [weak self] image in
-        self?.emit(.frame(image))
+        self?.send(.frame, image: image)
     }
 
     fileprivate init(
@@ -352,34 +425,33 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
         self.onEvent = onEvent
     }
 
-    func start() {
-        let task = session.dataTask(with: request)
-        lock.withLock { self.task = task }
-        router.register(self, for: task)
-        task.resume()
-    }
+    func start() { send(.start) }
 
-    func cancel() {
-        let task = lock.withLock { () -> URLSessionDataTask? in
-            isCancelled = true
-            return self.task
+    func cancel() { send(.cancel) }
+
+    private func send(_ event: AidenSimulatorFrameStreamMachine.Event, image: CGImage? = nil) {
+        for effect in lock.withLock({ machine.handle(event) }) {
+            switch effect {
+            case .connect:
+                let task = session.dataTask(with: request)
+                lock.withLock { self.task = task }
+                router.register(self, for: task)
+                task.resume()
+            case .disconnect: lock.withLock { task }?.cancel()
+            case .reportReceiving: onEvent(.receiving)
+            case .reportFrame: if let image { onEvent(.frame(image)) }
+            case .reportFailure(let failure): onEvent(.failed(failure))
+            }
         }
-        task?.cancel()
-    }
-
-    private func emit(_ event: Event) {
-        guard !lock.withLock({ isCancelled }) else { return }
-        onEvent(event)
     }
 
     func didReceive(response: URLResponse) -> URLSession.ResponseDisposition {
         guard let http = response as? HTTPURLResponse else {
-            emit(.failed(.disconnected))
+            send(.refused(.disconnected))
             return .cancel
         }
         guard http.statusCode == 200 else {
-            emit(.failed(AidenSimulatorStreamFailure(httpStatus: http.statusCode)))
-            cancel()
+            send(.refused(AidenSimulatorStreamFailure(httpStatus: http.statusCode)))
             return .cancel
         }
         let boundary = AidenMJPEGMultipartParser.boundary(
@@ -390,15 +462,9 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     }
 
     func didReceive(data: Data) {
-        let result = lock.withLock { () -> (first: Bool, frames: [Data]?) in
-            let first = !sawBytes
-            sawBytes = true
-            return (first, try? parser.append(data))
-        }
-        if result.first { emit(.receiving) }
-        guard let frames = result.frames else {
-            emit(.failed(.partTooLarge))
-            cancel()
+        send(.bytes)
+        guard let frames = lock.withLock({ try? parser.append(data) }) else {
+            send(.unreadable)
             return
         }
         // Only the newest complete frame of a chunk is worth decoding.
@@ -406,7 +472,7 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     }
 
     func didComplete(task: URLSessionTask, error: Error?) {
-        emit(.failed(.disconnected))
+        send(.completed)
     }
 }
 

@@ -1089,6 +1089,53 @@ final class AidenSimulatorConnectionTests: XCTestCase {
     }
 }
 
+// MARK: - The machines
+
+final class AidenSimulatorMachineTests: XCTestCase {
+    private typealias Stream = AidenSimulatorFrameStreamMachine
+
+    private func name(_ event: Any) -> String { Mirror(reflecting: event).children.first?.label ?? "\(event)" }
+
+    func testEveryStreamStateAnswersTheEventsItAllowsAndRefusesTheRest() {
+        let states: [(Stream.State, [Stream.Event])] = [
+            (.ready, []), (.connecting, [.start]), (.receiving, [.start, .bytes]),
+            (.dropped, [.start, .bytes, .completed]), (.finished, [.start, .cancel]),
+        ]
+        let events: [Stream.Event] = [.start, .refused(.capacity), .bytes, .unreadable, .frame, .completed, .cancel]
+        let lost = Stream.Effect.reportFailure(.disconnected)
+        for (state, path) in states {
+            var start = Stream()
+            for event in path { _ = start.handle(event) }
+            XCTAssertEqual(start.state, state)
+            let allowed: [String: (Stream.State, [Stream.Effect])] = switch state {
+            case .ready: ["start": (.connecting, [.connect]), "cancel": (.finished, [.disconnect])]
+            case .connecting: [
+                "refused": (.finished, [.reportFailure(.capacity), .disconnect]), "bytes": (.receiving, [.reportReceiving]),
+                "completed": (.dropped, [lost]), "cancel": (.finished, [.disconnect]),
+            ]
+            case .receiving: [
+                "bytes": (.receiving, []), "unreadable": (.finished, [.reportFailure(.partTooLarge), .disconnect]),
+                "frame": (.receiving, [.reportFrame]), "completed": (.dropped, [lost]), "cancel": (.finished, [.disconnect]),
+            ]
+            case .dropped: ["frame": (.dropped, [.reportFrame]), "cancel": (.finished, [.disconnect])]
+            case .finished: [
+                "refused": (.finished, []), "bytes": (.finished, []), "unreadable": (.finished, []),
+                "frame": (.finished, []), "completed": (.finished, []), "cancel": (.finished, []),
+            ]
+            }
+            for event in events {
+                _ = AidenMachineTrace.take(from: Stream.self)
+                var machine = start
+                let effects = machine.handle(event)
+                let answer = allowed[name(event)]
+                XCTAssertEqual(machine.state, answer?.0 ?? state, "\(state) + \(event)")
+                XCTAssertEqual(effects, answer?.1 ?? [], "\(state) + \(event)")
+                XCTAssertEqual(AidenMachineTrace.take(from: Stream.self).map(\.event), answer == nil ? [name(event)] : [], "\(state)")
+            }
+        }
+    }
+}
+
 /// A WebSocket server on this machine, standing in for the simulator helper.
 private final class SimulatorHelperServer: @unchecked Sendable {
     private let listener: NWListener
