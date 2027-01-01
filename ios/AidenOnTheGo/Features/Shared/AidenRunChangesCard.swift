@@ -44,6 +44,7 @@ struct AidenRunChangesCard: View {
     let onReview: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         files: [AidenRunChangedFile],
@@ -55,16 +56,30 @@ struct AidenRunChangesCard: View {
 
     var body: some View {
         let summary = AidenRunChangesSummary(files)
+        let title = summary.fileCount == 1 ? "1 file changed" : "\(summary.fileCount) files changed"
         Button(action: onReview) {
             HStack(spacing: AidenSpacing.s) {
-                Text(summary.fileCount == 1 ? "1 file changed" : "\(summary.fileCount) files changed")
-                    .aidenType(.rowTitle)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                Spacer(minLength: AidenSpacing.s)
-                AidenLineCounts(additions: summary.additions, deletions: summary.deletions)
-                    .aidenType(.footnote)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                        Text(title)
+                            .aidenType(.rowTitle)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.foreground)
+                            .fixedSize(horizontal: false, vertical: true)
+                        AidenLineCounts(additions: summary.additions, deletions: summary.deletions)
+                            .aidenType(.footnote)
+                    }
+                    Spacer(minLength: AidenSpacing.s)
+                } else {
+                    Text(title)
+                        .aidenType(.rowTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .lineLimit(1)
+                    Spacer(minLength: AidenSpacing.s)
+                    AidenLineCounts(additions: summary.additions, deletions: summary.deletions)
+                        .aidenType(.footnote)
+                }
                 Image(systemName: "chevron.right")
                     .aidenType(.footnote)
                     .fontWeight(.semibold)

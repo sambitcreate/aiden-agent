@@ -294,7 +294,7 @@ enum AidenProgressSheet: String, Identifiable {
 /// Pure navigation state machine for `AidenChatProgressSheet`'s delegated-agent
 /// roster (`models-agent-roster-navigation`). Centralises path reconciliation,
 /// turn switching, and forced sheet dismissal on connection/grant/epoch changes.
-struct AidenAgentRosterNavigationMachine: Equatable, Sendable {
+struct AidenChatAgentRosterNavigationMachine: Equatable, Sendable {
     struct State: Equatable, Sendable {
         var selectedTurnId: String?
         var path: [String] = []
@@ -349,7 +349,7 @@ struct AidenChatProgressSheet: View {
 
     let kind: AidenProgressSheet
     let model: AidenChatViewModel
-    @State private var navigation = AidenAgentRosterNavigationMachine()
+    @State private var navigation = AidenChatAgentRosterNavigationMachine()
     @State private var isScrolledAwayFromTaskLatest = false
 
     private var selectedTurnId: String? { navigation.state.selectedTurnId }
@@ -361,7 +361,7 @@ struct AidenChatProgressSheet: View {
         )
     }
 
-    private func dispatchNavigation(_ event: AidenAgentRosterNavigationMachine.Event) {
+    private func dispatchNavigation(_ event: AidenChatAgentRosterNavigationMachine.Event) {
         for effect in navigation.handle(event) {
             if case .dismissSheet = effect {
                 dismiss()

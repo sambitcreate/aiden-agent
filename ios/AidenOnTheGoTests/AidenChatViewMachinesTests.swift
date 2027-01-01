@@ -493,7 +493,7 @@ final class AidenChatViewMachinesTests: XCTestCase {
     }
 
     func testAgentRosterNavigationDismissesOnConnectionOrReadabilityLoss() {
-        var machine = AidenAgentRosterNavigationMachine()
+        var machine = AidenChatAgentRosterNavigationMachine()
         XCTAssertEqual(machine.handle(.pathUpdated(["a1", "a2"])), [])
         XCTAssertEqual(machine.state.path, ["a1", "a2"])
 

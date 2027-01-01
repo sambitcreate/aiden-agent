@@ -9,6 +9,7 @@ import SwiftUI
 struct AidenTypedApprovalCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Revision 69: a shell card with plain words opens on them; this flips to the command.
     @State private var showsCommand = false
 
@@ -216,17 +217,32 @@ struct AidenTypedApprovalCard: View {
         let primary = allows.first
         let others = Array(allows.dropFirst())
         return VStack(spacing: AidenSpacing.xs) {
-            HStack(spacing: AidenSpacing.s) {
-                Button(card.denyButton.label) {
-                    onAnswer(card.denyButton)
-                }
-                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
-
-                if let primary {
-                    Button(primary.label) {
-                        onAnswer(primary)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: AidenSpacing.s) {
+                    if let primary {
+                        Button(primary.label) {
+                            onAnswer(primary)
+                        }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                     }
-                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                    Button(card.denyButton.label) {
+                        onAnswer(card.denyButton)
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                }
+            } else {
+                HStack(spacing: AidenSpacing.s) {
+                    Button(card.denyButton.label) {
+                        onAnswer(card.denyButton)
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+
+                    if let primary {
+                        Button(primary.label) {
+                            onAnswer(primary)
+                        }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                    }
                 }
             }
 
@@ -289,7 +305,7 @@ private struct AidenApprovalTagFlow: Layout {
         for row in arrange(subviews, width: bounds.width) {
             var x = bounds.minX
             for index in row.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
+                let size = measured(subviews[index], maxWidth: bounds.width)
                 subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
@@ -299,10 +315,16 @@ private struct AidenApprovalTagFlow: Layout {
 
     private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
 
+    private func measured(_ subview: LayoutSubview, maxWidth: CGFloat) -> CGSize {
+        let ideal = subview.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, ideal.width > maxWidth else { return ideal }
+        return subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+    }
+
     private func arrange(_ subviews: Subviews, width: CGFloat) -> [Row] {
         var rows: [Row] = [Row()]
         for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
+            let size = measured(subviews[index], maxWidth: width)
             let needed = rows[rows.count - 1].indices.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
             if needed > width, !rows[rows.count - 1].indices.isEmpty {
                 rows.append(Row())
