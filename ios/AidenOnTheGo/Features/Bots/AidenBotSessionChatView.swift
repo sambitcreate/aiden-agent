@@ -2297,7 +2297,7 @@ struct AidenBotSessionTools {
             onChanged: onChanged,
             onDeleted: onDeleted,
             showsDismissButton: false,
-            opensMemory: opensMemory,
+            opensFirst: opensMemory ? .memory : nil,
             onChat: onChat,
             onVoice: onVoice
         )

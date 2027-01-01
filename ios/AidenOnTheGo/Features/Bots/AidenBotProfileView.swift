@@ -104,10 +104,9 @@ struct AidenBotProfileView: View {
     /// Called after the Bot is deleted, so the caller can leave its chat.
     var onDeleted: () -> Void = { }
     var showsDismissButton = true
-    /// Opens Profile → Memory once it is ready (the chat's "Saved to memory").
-    var opensMemory = false
-    /// Opens Profile → Advanced once the Bot has loaded (a Bots row's menu).
-    var opensAdvanced = false
+    /// A page to go straight to once it is ready: Memory from the chat's
+    /// "Saved to memory", or whichever a Bots row's menu named.
+    var opensFirst: AidenBotProfilePage?
     /// The Chat tile; without it the tile goes back to where the page came from.
     var onChat: (() -> Void)?
     /// The Voice tile, shown only when the caller can start dictation in the
@@ -118,50 +117,35 @@ struct AidenBotProfileView: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
-    @State private var detail: AidenBotDetail?
+    /// The Mac's Bot, with the edits it hasn't answered on top.
+    @State private var identity = AidenPendingEdits<AidenBotIdentityEdit>()
     @State private var capturedContext: AidenRemoteRequestContext?
-    @State private var isLoading = true
-    @State private var loadError: String?
+    @State private var loading = AidenBotProfileLoadMachine()
     @State private var mutationError: String?
     @State private var saver: AidenBotIdentitySaver?
     @State private var isDeleting = false
-    /// Revision 37: a Pause or Resume is on its way to the Mac.
-    @State private var isChangingPause = false
-    /// The key of a Pause or Resume that may have reached the Mac, so trying
-    /// the same change again is deduplicated there.
-    @State private var pauseAttempt: AidenBotPauseAttempt?
-    @State private var loadGeneration: UInt = 0
+    /// Revision 37.
+    @State private var pausing = AidenBotPauseMachine()
     /// Revision 71: the Bot list's time for this Bot, read again on a pull to
     /// refresh, since the Bot's detail never carries it.
     @State private var refreshedLastActive: Date?
     @State private var nameText = ""
     @State private var subtitleText = ""
-    @State private var character: AidenBotCharacterDraft?
     @State private var avatarModel: AidenBotGeneratedAvatarModel?
     @State private var photoItem: PhotosPickerItem?
     @State private var isShowingImagePlayground = false
     @State private var isConfirmingImagePlaygroundPrivacy = false
     @State private var isConfirmingPhotoRemoval = false
     @State private var isConfirmingDelete = false
-    @State private var isShowingAdvanced = false
+    @State private var route = AidenBotProfileRouteMachine()
     @State private var allowedModel: AidenBotAllowedModel?
-    @State private var isShowingAllowed = false
     @State private var memoryModel: AidenBotMemoryModel?
-    @State private var isShowingMemory = false
-    @State private var hasOpenedMemory = false
-    @State private var hasOpenedAdvanced = false
-    @State private var isShowingEdit = false
     /// What the Mac offers this Bot, for "Can use"; nil until read.
     @State private var catalog: AidenBotCapabilityCatalog?
     @State private var isLoadingCatalog = false
-    /// A Pause or Resume the page already shows, until a read of the Bot
-    /// after the Mac's answer takes over.
-    @State private var pausedOverride: Bool?
+    @State private var catalogRead = 0
     /// The Edit Bot field being typed in; a read of the Bot leaves its text alone.
     @State private var editingField: AidenBotProfileField?
-    /// Name or subtitle text on its way to the Mac, so leaving a field twice
-    /// (a focus change, then the page closing) sends it once.
-    @State private var sendingIdentity: [AidenBotProfileField: String] = [:]
     /// Bumped by a pull to refresh or a connection coming back, so the
     /// routines card reads again too.
     @State private var routinesReloadToken = 0
@@ -172,6 +156,7 @@ struct AidenBotProfileView: View {
     @State private var startedPairing: AidenBotCustomAccessSessionIdentity.Pairing?
 
     private var botID: String { initialSummary.id }
+    private var detail: AidenBotDetail? { identity.shown }
 
     private var sessionIdentity: AidenBotCustomAccessSessionIdentity {
         AidenBotCustomAccessSessionIdentity(coordinator: coordinator, machine: machine)
@@ -192,7 +177,7 @@ struct AidenBotProfileView: View {
 
     /// Revision 37: Pause and Resume, when the Mac serves `bot:handoffs` to
     /// this phone and reports the Bot's session state.
-    private var canPause: Bool { offersPause && !isChangingPause }
+    private var canPause: Bool { offersPause && !pausing.isChanging }
 
     /// The Pause tile stays put while a change is on its way.
     private var offersPause: Bool {
@@ -200,7 +185,7 @@ struct AidenBotProfileView: View {
             && coordinator.botServer(on: machine)?.supportsBotHandoffs == true
     }
 
-    private var shownPaused: Bool { pausedOverride ?? detail?.paused ?? false }
+    private var shownPaused: Bool { pausing.shown ?? detail?.paused ?? false }
 
     var body: some View {
         stacked
@@ -210,6 +195,7 @@ struct AidenBotProfileView: View {
         // chat re-reads the Bot after a save), which must not wipe an edit.
         .task(id: sessionIdentity.pairing) {
             let expectedSession = sessionIdentity
+            if startedPairing == nil { route = AidenBotProfileRouteMachine(opensFirst: opensFirst) }
             if startedPairing != expectedSession.pairing {
                 startedPairing = expectedSession.pairing
                 reset(for: expectedSession)
@@ -217,11 +203,11 @@ struct AidenBotProfileView: View {
             await load(for: expectedSession)
         }
         .onChange(of: coordinator.botInstallation(on: machine)?.deviceCapabilities) { _, _ in
-            allowedModel?.invalidate(); allowedModel = nil; isShowingAllowed = false
+            dropAllowed()
             Task { await load(for: sessionIdentity) }
         }
         .onChange(of: coordinator.botInstallation(on: machine)?.serverCapabilities) { _, _ in
-            allowedModel?.invalidate(); allowedModel = nil; isShowingAllowed = false
+            dropAllowed()
             Task { await load(for: sessionIdentity) }
         }
         .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
@@ -313,42 +299,48 @@ struct AidenBotProfileView: View {
                         }
                     }
                 }
-                .navigationDestination(isPresented: $isShowingAdvanced) {
-                    AidenBotAdvancedView(
-                        coordinator: coordinator,
-                        machine: machine,
-                        botID: botID,
-                        onSaved: { updated in
-                            apply(updated)
-                            onChanged()
-                        },
-                        onSaveFailed: { mutationError = $0 }
-                    )
-                }
-                .navigationDestination(isPresented: $isShowingAllowed) {
-                    if let allowedModel { AidenBotAllowedView(model: allowedModel, botName: detail?.name ?? "Bot", canWrite: canWrite) }
-                }
-                .navigationDestination(isPresented: $isShowingMemory) {
-                    if let memoryModel {
-                        AidenBotMemoryView(model: memoryModel, canWrite: canWrite, avatar: detail?.avatar.semantic)
-                    }
-                }
-                .navigationDestination(isPresented: $isShowingEdit) {
-                    if let detail { editPage(detail) }
-                }
+                .navigationDestination(item: Binding(
+                    get: { route.page },
+                    set: { _ = route.handle($0.map { .opened($0) } ?? .closed) }
+                ), destination: destination)
+    }
+
+    @ViewBuilder
+    private func destination(_ page: AidenBotProfilePage) -> some View {
+        switch page {
+        case .advanced:
+            AidenBotAdvancedView(
+                coordinator: coordinator,
+                machine: machine,
+                botID: botID,
+                onSaved: { updated in
+                    apply(updated)
+                    onChanged()
+                },
+                onSaveFailed: { mutationError = $0 }
+            )
+        case .allowed:
+            if let allowedModel { AidenBotAllowedView(model: allowedModel, botName: detail?.name ?? "Bot", canWrite: canWrite) }
+        case .memory:
+            if let memoryModel {
+                AidenBotMemoryView(model: memoryModel, canWrite: canWrite, avatar: detail?.avatar.semantic)
+            }
+        case .edit:
+            if let detail { editPage(detail) }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         if let detail {
             glance(detail)
-        } else if isLoading {
+        } else if loading.isCold {
             AidenBotProfileSkeletonView(reduceMotion: reduceMotion)
         } else {
             ContentUnavailableView {
                 Label("Couldn’t Load Bot", systemImage: "exclamationmark.bubble")
             } description: {
-                Text(loadError ?? "Connect to your computer, then try again.")
+                Text(loading.failure ?? "Connect to your computer, then try again.")
             } actions: {
                 Button("Try Again") {
                     let expectedSession = sessionIdentity
@@ -361,10 +353,10 @@ struct AidenBotProfileView: View {
     private var moreMenu: some View {
         Menu {
             Button("Edit Bot", systemImage: "pencil") {
-                isShowingEdit = true
+                open(.edit)
             }
             Button("Advanced", systemImage: "slider.horizontal.3") {
-                isShowingAdvanced = true
+                open(.advanced)
             }
             if canPause {
                 Button(
@@ -404,8 +396,8 @@ struct AidenBotProfileView: View {
                         .accessibilityHidden(true)
                     }
                 VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
-                    if let loadError {
-                        Label(loadError, systemImage: "wifi.slash")
+                    if loading.isOffline {
+                        Label("Offline — showing saved details", systemImage: "wifi.slash")
                             .aidenType(.footnote)
                             .foregroundStyle(palette.secondary)
                             .padding(.horizontal, AidenSettingsTokens.captionHPadding)
@@ -421,7 +413,7 @@ struct AidenBotProfileView: View {
                         )
                     }
                     if let memoryModel {
-                        AidenBotMemorySummaryCard(model: memoryModel) { isShowingMemory = true }
+                        AidenBotMemorySummaryCard(model: memoryModel) { open(.memory) }
                     }
                     canUse(detail)
                     AidenBotProfileMoreCard(
@@ -430,7 +422,7 @@ struct AidenBotProfileView: View {
                         detail: detail,
                         allowedSummary: allowedModel?.countSummary,
                         onAllowed: allowedModel != nil && aidenBotAllowedSupported(coordinator.botInstallation(on: machine))
-                            ? { isShowingAllowed = true } : nil
+                            ? { open(.allowed) } : nil
                     )
                 }
                 .padding(.horizontal, AidenSpacing.l)
@@ -516,7 +508,7 @@ struct AidenBotProfileView: View {
         if let catalog {
             AidenBotCanUseCard(
                 items: AidenBotProfileGlance.canUseItems(access: detail.access, catalog: catalog),
-                onManage: { isShowingAdvanced = true }
+                onManage: { open(.advanced) }
             )
         } else if isLoadingCatalog {
             AidenSettingsSection("Can use") {
@@ -530,7 +522,7 @@ struct AidenBotProfileView: View {
                     icon: "slider.horizontal.3",
                     title: "\(detail.access.summary)",
                     accessory: .chevron,
-                    action: { isShowingAdvanced = true }
+                    action: { open(.advanced) }
                 )
             }
         }
@@ -555,10 +547,8 @@ struct AidenBotProfileView: View {
                 .padding(.bottom, 16)
 
                 sectionLabel("Character")
-                if let character {
-                    AidenBotCharacterCard(draft: character, isEnabled: canWrite) { next in
-                        Task { await saveCharacter(next) }
-                    }
+                AidenBotCharacterCard(draft: AidenBotCharacterDraft(avatar: detail.avatar.semantic), isEnabled: canWrite) { next in
+                    Task { await saveCharacter(next) }
                 }
                 Text("How this Bot looks everywhere")
                     .font(.footnote)
@@ -697,37 +687,53 @@ struct AidenBotProfileView: View {
     @MainActor
     private func reset(for expectedSession: AidenBotCustomAccessSessionIdentity) {
         guard sessionIdentity == expectedSession else { return }
-        loadGeneration &+= 1
-        detail = nil
+        run(loading.handle(.startedOver))
+        identity = AidenPendingEdits()
         capturedContext = nil
-        isLoading = true
-        loadError = nil
         mutationError = nil
         saver = nil
-        character = nil
         allowedModel?.invalidate()
         allowedModel = nil
-        isShowingAllowed = false
         memoryModel = nil
-        isShowingMemory = false
-        isShowingEdit = false
+        _ = route.handle(.startedOver)
         editingField = nil
-        sendingIdentity = [:]
         catalog = nil
-        pausedOverride = nil
+        _ = pausing.handle(.startedOver)
         avatarModel?.clearForDismissal()
         avatarModel = nil
     }
 
+    /// The Mac's Bot, newly read or saved. Edits it hasn't answered stay on
+    /// top, and one answered since the read went out is newer than the read.
     @MainActor
-    private func apply(_ loaded: AidenBotDetail) {
-        saver?.adopt(loaded)
-        detail = loaded
-        if !isChangingPause { pausedOverride = nil }
-        if editingField != .name { nameText = loaded.name }
-        if editingField != .subtitle { subtitleText = loaded.purpose }
-        character = AidenBotCharacterDraft(avatar: loaded.avatar.semantic)
-        memoryModel?.rename(loaded.name)
+    private func apply(_ bot: AidenBotDetail, readAt mark: AidenPendingEdits<AidenBotIdentityEdit>.ReadMark? = nil) {
+        guard identity.adopt(bot, readAt: mark ?? identity.readMark) else { return }
+        saver?.adopt(bot)
+        _ = pausing.handle(.botRead)
+        showIdentity()
+    }
+
+    /// Text being typed is left alone.
+    private func showIdentity() {
+        guard let detail else { return }
+        if editingField != .name, nameText != detail.name { nameText = detail.name }
+        if editingField != .subtitle, subtitleText != detail.purpose { subtitleText = detail.purpose }
+        memoryModel?.rename(detail.name)
+    }
+
+    private func dropAllowed() {
+        allowedModel?.invalidate()
+        allowedModel = nil
+        _ = route.handle(.lost(.allowed))
+    }
+
+    private func open(_ page: AidenBotProfilePage) { _ = route.handle(.opened(page)) }
+
+    private func run(_ effects: [AidenBotProfileLoadMachine.Effect]) {
+        for case .read(let token) in effects {
+            let session = sessionIdentity
+            Task { await read(token, for: session) }
+        }
     }
 
     /// Profile → Memory, only on a Mac that serves `bot-memory-v1`.
@@ -744,10 +750,7 @@ struct AidenBotProfileView: View {
             readSnapshotCache: coordinator.readSnapshotCache
         )
         memoryModel = model
-        if opensMemory, !hasOpenedMemory {
-            hasOpenedMemory = true
-            isShowingMemory = true
-        }
+        _ = route.handle(.ready(.memory))
         await model.load()
     }
 
@@ -763,7 +766,7 @@ struct AidenBotProfileView: View {
             refresh: { try await coordinator.remoteClient(for: context).bot(id: botID) },
             waitForConnection: { hold in await coordinator.waitForBotConnection(on: machine, hold: hold) }
         )
-        if let detail { saver?.adopt(detail) }
+        if let confirmed = identity.confirmed { saver?.adopt(confirmed) }
     }
 
     @MainActor
@@ -789,38 +792,44 @@ struct AidenBotProfileView: View {
 
     private func load(for expectedSession: AidenBotCustomAccessSessionIdentity) async {
         // An edit on its way keeps what the page shows until the Mac answers it.
-        guard sessionIdentity.pairing == expectedSession.pairing, saver?.inFlight ?? 0 == 0 else { return }
-        loadGeneration &+= 1
-        let generation = loadGeneration
-        isLoading = true
+        guard sessionIdentity.pairing == expectedSession.pairing else { return }
+        for case .read(let token) in loading.handle(.asked(isSaving: saver?.inFlight ?? 0 > 0)) {
+            await read(token, for: expectedSession)
+        }
+    }
+
+    @MainActor
+    private func read(_ token: AidenBotProfileLoadMachine.Token, for expectedSession: AidenBotCustomAccessSessionIdentity) async {
         var requestContext: AidenRemoteRequestContext?
         do {
             let context = try coordinator.botContext(on: machine)
             requestContext = context
-            guard isCurrentLoad(generation, session: expectedSession, context: context) else { return }
+            guard isCurrentLoad(token, session: expectedSession, context: context) else { return stop(token) }
             if detail == nil,
                let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId),
                let cachedDetail = cached.details.first(where: { $0.id == botID }),
-               isCurrentLoad(generation, session: expectedSession, context: context) {
+               isCurrentLoad(token, session: expectedSession, context: context) {
                 apply(cachedDetail)
                 // What it can use shows from the same save, even if the Mac can't be reached.
                 if catalog == nil { catalog = cached.catalog(forBotID: botID) }
                 // The saved details are editable at once; edits wait for the Mac (R15).
                 capturedContext = context
                 prepareSaver(context: context)
-                isLoading = false
+                run(loading.handle(.savedCopyShown(token)))
             }
+            let mark = identity.readMark
             let loaded = try await coordinator.remoteClient(for: context).bot(id: botID)
-            guard isCurrentLoad(generation, session: expectedSession, context: context),
-                  loaded.id == botID, !Task.isCancelled, saver?.inFlight ?? 0 == 0 else { return }
-            apply(loaded)
+            guard isCurrentLoad(token, session: expectedSession, context: context),
+                  loaded.id == botID, !Task.isCancelled else { return stop(token) }
+            guard saver?.inFlight ?? 0 == 0 else {
+                run(loading.handle(.overtaken(token)))
+                return
+            }
+            apply(loaded, readAt: mark)
             capturedContext = context
             prepareSaver(context: context)
-            loadError = nil
-            if opensAdvanced, !hasOpenedAdvanced {
-                hasOpenedAdvanced = true
-                isShowingAdvanced = true
-            }
+            run(loading.handle(.loaded(token)))
+            _ = route.handle(.ready(.advanced))
             if aidenBotAllowedSupported(coordinator.botInstallation(on: machine)) {
                 if allowedModel == nil, let client = try? coordinator.remoteClient(for: context) {
                     let grants = coordinator.botInstallation(on: machine)?.deviceCapabilities
@@ -830,8 +839,8 @@ struct AidenBotProfileView: View {
                     })
                 }
                 Task { await allowedModel?.load() }
-            } else { allowedModel?.invalidate(); allowedModel = nil; isShowingAllowed = false }
-            Task { await loadCatalog(context: context, generation: generation, session: expectedSession) }
+            } else { dropAllowed() }
+            Task { await loadCatalog(context: context, session: expectedSession) }
             if memoryModel == nil {
                 Task { await prepareMemory(context: context, botName: loaded.name) }
             } else {
@@ -850,48 +859,51 @@ struct AidenBotProfileView: View {
                     deviceId: context.deviceId
                 )
             }
-            isLoading = false
-        } catch is CancellationError {
-            return
         } catch {
+            if error is CancellationError || Task.isCancelled { return stop(token) }
             if let context = requestContext,
-               await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard loadGeneration == generation, sessionIdentity.pairing == expectedSession.pairing else { return }
+               await coordinator.handleCredentialRevocation(error, context: context) { return stop(token) }
+            guard sessionIdentity.pairing == expectedSession.pairing else { return stop(token) }
             // Saved details stay editable offline; with none, there is nothing to edit.
-            if detail == nil { capturedContext = nil }
-            loadError = detail == nil ? error.localizedDescription : "Offline — showing saved details"
-            isLoading = false
+            if loading.isCurrent(token), detail == nil { capturedContext = nil }
+            run(loading.handle(.failed(token, error.localizedDescription)))
         }
     }
+
+    private func stop(_ token: AidenBotProfileLoadMachine.Token) { run(loading.handle(.stopped(token))) }
 
     /// "Can use" reads the Mac's catalog for this Bot: the saved one at once,
     /// then the Mac's. A read that lands after a newer one is dropped.
     @MainActor
     private func loadCatalog(
         context: AidenRemoteRequestContext,
-        generation: UInt,
         session: AidenBotCustomAccessSessionIdentity
     ) async {
+        catalogRead &+= 1
+        let read = catalogRead
+        func isCurrent() -> Bool {
+            catalogRead == read && sessionIdentity.pairing == session.pairing && coordinator.holds(context)
+        }
         if catalog == nil,
            let cached = await AidenBotCache.shared.load(instanceId: context.instanceId, deviceId: context.deviceId)?
                .catalog(forBotID: botID),
-           isCurrentLoad(generation, session: session, context: context) {
+           isCurrent() {
             catalog = cached
         }
         isLoadingCatalog = catalog == nil
-        defer { if loadGeneration == generation { isLoadingCatalog = false } }
+        defer { if catalogRead == read { isLoadingCatalog = false } }
         guard let loaded = try? await coordinator.remoteClient(for: context).botCapabilityCatalog(botId: botID),
-              isCurrentLoad(generation, session: session, context: context) else { return }
+              isCurrent() else { return }
         catalog = loaded
     }
 
     @MainActor
     private func isCurrentLoad(
-        _ generation: UInt,
+        _ token: AidenBotProfileLoadMachine.Token,
         session: AidenBotCustomAccessSessionIdentity,
         context: AidenRemoteRequestContext
     ) -> Bool {
-        loadGeneration == generation && sessionIdentity.pairing == session.pairing && coordinator.holds(context)
+        loading.isCurrent(token) && sessionIdentity.pairing == session.pairing && coordinator.holds(context)
     }
 
     // MARK: Saving
@@ -913,17 +925,13 @@ struct AidenBotProfileView: View {
             next = subtitleText.trimmingCharacters(in: .whitespacesAndNewlines)
             patch = next == detail.purpose ? nil : try? AidenBotIdentityPatch(purpose: next)
         }
-        guard let patch, sendingIdentity[field] != next else { return }
-        sendingIdentity[field] = next
-        defer { if sendingIdentity[field] == next { sendingIdentity[field] = nil } }
+        guard let patch else { return }
         _ = await saveIdentity(patch)
     }
 
     @MainActor
     private func saveCharacter(_ next: AidenBotCharacterDraft) async {
         guard let detail, let patch = try? next.identityPatch(comparedTo: detail) else { return }
-        // Shown at once; a failed save puts back the Mac's character.
-        character = next
         _ = await saveIdentity(patch)
     }
 
@@ -940,16 +948,26 @@ struct AidenBotProfileView: View {
         return nil
     }
 
-    /// Sends one identity change the page already shows. On failure the page
-    /// rolls back to the Mac's Bot, or to what it showed before, with an error.
+    /// Shows one identity change and sends it. One that fails is taken out
+    /// again, with an error, and leaves the edits after it alone.
     @MainActor
     private func saveIdentity(_ patch: AidenBotIdentityPatch) async -> Bool {
-        guard canWrite, let context = capturedContext, coordinator.holds(context),
-              let saver, let before = detail else { return false }
-        switch await saver.save(patch) {
+        guard canWrite, let context = capturedContext, coordinator.holds(context), let saver else { return false }
+        let id = identity.enqueue(AidenBotIdentityEdit(patch: patch))
+        showIdentity()
+        let outcome = await saver.save(patch)
+        defer { if saver.inFlight == 0 { run(loading.handle(.savesEnded)) } }
+        guard coordinator.holds(context) else { return false }
+        switch outcome {
         case let .saved(updated):
-            guard coordinator.holds(context), updated.id == botID else { return false }
-            apply(updated)
+            guard updated.id == botID else {
+                identity.fail(id)
+                showIdentity()
+                return false
+            }
+            identity.succeed(id, with: updated)
+            _ = pausing.handle(.botRead)
+            showIdentity()
             _ = await coordinator.withRetainedInstallationData(for: context) {
                 _ = try? await AidenBotCache.shared.upsertDetailAndStore(
                     updated,
@@ -960,12 +978,9 @@ struct AidenBotProfileView: View {
             onChanged()
             return true
         case let .failed(authoritative):
-            guard coordinator.holds(context) else { return false }
-            let restored = authoritative ?? before
-            detail = restored
-            if editingField != .name { nameText = restored.name }
-            if editingField != .subtitle { subtitleText = restored.purpose }
-            character = AidenBotCharacterDraft(avatar: restored.avatar.semantic)
+            if let authoritative { identity.adopt(authoritative, readAt: identity.readMark) }
+            identity.fail(id)
+            showIdentity()
             mutationError = AidenBotIdentitySaver.failedMessage
             return false
         }
@@ -988,37 +1003,29 @@ struct AidenBotProfileView: View {
     private func setPaused(_ pause: Bool) async {
         guard canPause, let context = capturedContext, let detail else { return }
         // Shown at once; the Mac's answer, or a failure, settles it.
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) { pausedOverride = pause }
-        let key: UUID
-        if let attempt = pauseAttempt, attempt.pause == pause {
-            key = attempt.key
-        } else {
-            key = UUID()
-            pauseAttempt = AidenBotPauseAttempt(pause: pause, key: key)
+        let effects = withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+            pausing.handle(.asked(pause: pause, key: UUID()))
         }
-        isChangingPause = true
-        defer { isChangingPause = false }
-        do {
-            let client = try coordinator.remoteClient(for: context)
-            let botID = botID
-            _ = try await aidenBotWithin(.seconds(12)) { () async throws -> AidenBotSessionStateView in
-                if pause { return try await client.pauseBot(botId: botID, idempotencyKey: key) }
-                return try await client.unpauseBot(botId: botID, idempotencyKey: key)
+        for case .send(let attempt) in effects {
+            do {
+                let client = try coordinator.remoteClient(for: context)
+                let botID = botID
+                _ = try await aidenBotWithin(.seconds(12)) { () async throws -> AidenBotSessionStateView in
+                    if attempt.pause { return try await client.pauseBot(botId: botID, idempotencyKey: attempt.key) }
+                    return try await client.unpauseBot(botId: botID, idempotencyKey: attempt.key)
+                }
+                _ = pausing.handle(.accepted(attempt.key))
+                onChanged()
+                await load(for: sessionIdentity)
+            } catch is CancellationError {
+                _ = pausing.handle(.failed(attempt.key, mayHaveArrived: true))
+            } catch {
+                _ = pausing.handle(.failed(attempt.key, mayHaveArrived: aidenBotSessionFailureIsAmbiguous(error)))
+                if await coordinator.handleCredentialRevocation(error, context: context) { return }
+                mutationError = pause
+                    ? "\(detail.name) wasn’t paused. Please try again."
+                    : "\(detail.name) wasn’t resumed. Please try again."
             }
-            pauseAttempt = nil
-            isChangingPause = false
-            onChanged()
-            await load(for: sessionIdentity)
-        } catch is CancellationError {
-            pausedOverride = nil
-            return
-        } catch {
-            pausedOverride = nil
-            if !aidenBotSessionFailureIsAmbiguous(error) { pauseAttempt = nil }
-            if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            mutationError = pause
-                ? "\(detail.name) wasn’t paused. Please try again."
-                : "\(detail.name) wasn’t resumed. Please try again."
         }
     }
 
@@ -1105,10 +1112,4 @@ struct AidenBotInstructionsEditorView: View {
             }
         }
     }
-}
-
-/// A Pause or Resume whose answer was lost: the same change reuses its key.
-struct AidenBotPauseAttempt: Equatable {
-    let pause: Bool
-    let key: UUID
 }

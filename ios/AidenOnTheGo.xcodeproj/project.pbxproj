@@ -358,7 +358,9 @@
 		B0D00000000000000000A001 /* AidenModelPreferenceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D00000000000000000A011 /* AidenModelPreferenceStore.swift */; };
 		B07500000000000000000003 /* AidenBotCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07500000000000000000013 /* AidenBotCacheTests.swift */; };
 		B07700000000000000000001 /* AidenBotsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07700000000000000000011 /* AidenBotsHomeView.swift */; };
+		C0A7E0E8216993A03F3411AF /* AidenBotsHomeMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A746BC10567DFE7D9FC118 /* AidenBotsHomeMachines.swift */; };
 		B07900000000000000000001 /* AidenBotProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07900000000000000000011 /* AidenBotProfileView.swift */; };
+		C0A7D4FAF570E62C39278D4F /* AidenBotProfileMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7B25BF3AB9EE8631367DD /* AidenBotProfileMachines.swift */; };
 		B08000000000000000000001 /* AidenBotSemanticAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B08000000000000000000011 /* AidenBotSemanticAvatarView.swift */; };
 		B5A7E0000000000000000002 /* AidenBotSpriteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A7E0000000000000000012 /* AidenBotSpriteView.swift */; };
 		B5A7E0000000000000000001 /* AidenBotSprite.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A7E0000000000000000011 /* AidenBotSprite.swift */; };
@@ -879,7 +881,9 @@
 		B0D00000000000000000A011 /* AidenModelPreferenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenModelPreferenceStore.swift; sourceTree = "<group>"; };
 		B07500000000000000000013 /* AidenBotCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotCacheTests.swift; sourceTree = "<group>"; };
 		B07700000000000000000011 /* AidenBotsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotsHomeView.swift; sourceTree = "<group>"; };
+		C0A746BC10567DFE7D9FC118 /* AidenBotsHomeMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotsHomeMachines.swift; sourceTree = "<group>"; };
 		B07900000000000000000011 /* AidenBotProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotProfileView.swift; sourceTree = "<group>"; };
+		C0A7B25BF3AB9EE8631367DD /* AidenBotProfileMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotProfileMachines.swift; sourceTree = "<group>"; };
 		B08000000000000000000011 /* AidenBotSemanticAvatarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotSemanticAvatarView.swift; sourceTree = "<group>"; };
 		B5A7E0000000000000000012 /* AidenBotSpriteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotSpriteView.swift; sourceTree = "<group>"; };
 		B5A7E0000000000000000011 /* AidenBotSprite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotSprite.swift; sourceTree = "<group>"; };
@@ -1331,7 +1335,9 @@
 				B5A7E0000000000000000012 /* AidenBotSpriteView.swift */,
 				B5A7E0000000000000000011 /* AidenBotSprite.swift */,
 				B07900000000000000000011 /* AidenBotProfileView.swift */,
+				C0A7B25BF3AB9EE8631367DD /* AidenBotProfileMachines.swift */,
 				B07700000000000000000011 /* AidenBotsHomeView.swift */,
+				C0A746BC10567DFE7D9FC118 /* AidenBotsHomeMachines.swift */,
 			);
 			path = Bots;
 			sourceTree = "<group>";
@@ -1904,7 +1910,9 @@
 				B5A7E0000000000000000002 /* AidenBotSpriteView.swift in Sources */,
 				B5A7E0000000000000000001 /* AidenBotSprite.swift in Sources */,
 				B07900000000000000000001 /* AidenBotProfileView.swift in Sources */,
+				C0A7D4FAF570E62C39278D4F /* AidenBotProfileMachines.swift in Sources */,
 				B07700000000000000000001 /* AidenBotsHomeView.swift in Sources */,
+				C0A7E0E8216993A03F3411AF /* AidenBotsHomeMachines.swift in Sources */,
 				B07500000000000000000001 /* AidenBotCache.swift in Sources */,
 				B07500000000000000000004 /* AidenReadSnapshotCache.swift in Sources */,
 				B0D400000000000000000001 /* AidenBotCreateView.swift in Sources */,

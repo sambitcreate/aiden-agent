@@ -19,6 +19,12 @@ extension AidenBotAdvancedMachine: BotPageMachine {}
 extension AidenBotChatActivityMachine: BotPageMachine {}
 extension AidenBotMessagingMachine: BotPageMachine {}
 extension AidenBotMessagingSwitchMachine: BotPageMachine {}
+extension AidenBotProfileLoadMachine: BotPageMachine {}
+extension AidenBotPauseMachine: BotPageMachine {}
+extension AidenBotProfileRouteMachine: BotPageMachine {}
+extension AidenBotsHomeListMachine: BotPageMachine {}
+extension AidenBotTemplateStartMachine: BotPageMachine {}
+extension AidenBotsHomeSheetMachine: BotPageMachine {}
 
 private extension XCTestCase {
     /// Nothing changes, and it isn't worth a trace.
@@ -338,5 +344,248 @@ final class AidenBotMessagingSwitchMachineTests: XCTestCase {
         XCTAssertNil(failed.optimistic)
         XCTAssertEqual(failed.message, AidenBotIdentitySaver.failedMessage)
         XCTAssertNil(failed.after(.switched(quiet)).message)
+    }
+}
+
+// MARK: - Profile
+
+final class AidenBotProfileLoadMachineTests: XCTestCase {
+    private typealias Machine = AidenBotProfileLoadMachine
+
+    private var reading: Machine { Machine().after(.asked(isSaving: false)) }
+    private var shown: Machine { reading.after(.loaded(1)) }
+
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectIgnored([.savedCopyShown(99), .loaded(99), .overtaken(99), .failed(99, "Offline"), .stopped(99)], in: [
+            "cold": Machine(), "first read": reading, "shown": shown, "reading again": shown.after(.asked(isSaving: false)),
+            "failed": reading.after(.failed(1, "Offline")),
+        ])
+    }
+
+    func testWhatIsShownStaysThroughEveryWayAReadCanEnd() {
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(.asked(isSaving: false)), [.read(1)])
+        XCTAssertTrue(machine.isCold)
+        XCTAssertEqual(machine.after(.failed(1, "Offline")).failure, "Offline")
+        XCTAssertEqual(machine.after(.stopped(1)).state, .cold(nil))
+        let saved = machine.after(.savedCopyShown(1))
+        XCTAssertFalse(saved.isOffline)
+        XCTAssertTrue(saved.after(.failed(1, "Offline")).isOffline)
+        XCTAssertEqual(saved.after(.loaded(1)).state, .shown(.none))
+        XCTAssertEqual(saved.after(.overtaken(1)).state, .shown(.none))
+    }
+
+    func testOfflineStaysSaidUntilAReadLands() {
+        let offline = shown.after(.asked(isSaving: false), .failed(2, "Offline"))
+        XCTAssertTrue(offline.isOffline)
+        let again = offline.after(.asked(isSaving: false))
+        XCTAssertTrue(again.isOffline)
+        XCTAssertTrue(again.after(.stopped(3)).isOffline)
+        XCTAssertFalse(again.after(.loaded(3)).isOffline)
+    }
+
+    func testAnotherPairingStartsOver() {
+        XCTAssertEqual(shown.after(.startedOver).state, .cold(nil))
+    }
+}
+
+final class AidenBotPauseMachineTests: XCTestCase {
+    private typealias Machine = AidenBotPauseMachine
+    private let first = UUID()
+    private let second = UUID()
+
+    private var pausing: Machine { Machine().after(.asked(pause: true, key: first)) }
+
+    func testAnOldKeyChangesNothingInAnyState() {
+        expectIgnored([.accepted(second), .failed(second, mayHaveArrived: true)], in: [
+            "idle": Machine(), "changing": pausing, "confirmed": pausing.after(.accepted(first)),
+        ])
+    }
+
+    func testOneChangeAtATime() {
+        expectRefused(.asked(pause: false, key: second), "asked", in: ["changing": pausing])
+    }
+
+    func testTheChangeShowsUntilTheBotIsReadAgain() {
+        XCTAssertEqual(pausing.shown, true)
+        XCTAssertEqual(pausing.after(.botRead).shown, true, "a read from before the change doesn't undo it")
+        let confirmed = pausing.after(.accepted(first))
+        XCTAssertEqual(confirmed.shown, true)
+        XCTAssertFalse(confirmed.isChanging)
+        XCTAssertNil(confirmed.after(.botRead).shown)
+        XCTAssertNil(pausing.after(.startedOver).shown)
+    }
+
+    func testOnlyTheSameChangeUsesALostAttemptsKeyAgain() {
+        var lost = pausing.after(.failed(first, mayHaveArrived: true))
+        XCTAssertNil(lost.shown)
+        XCTAssertEqual(lost.handle(.asked(pause: true, key: second)), [.send(.init(pause: true, key: first))])
+        var other = pausing.after(.failed(first, mayHaveArrived: true))
+        XCTAssertEqual(other.handle(.asked(pause: false, key: second)), [.send(.init(pause: false, key: second))])
+        var refused = pausing.after(.failed(first, mayHaveArrived: false))
+        XCTAssertEqual(refused.handle(.asked(pause: true, key: second)), [.send(.init(pause: true, key: second))])
+    }
+}
+
+final class AidenBotProfileRouteMachineTests: XCTestCase {
+    private typealias Machine = AidenBotProfileRouteMachine
+
+    func testThePageItWasOpenedForShowsOnceWhenReady() {
+        let opening = Machine(opensFirst: .memory)
+        XCTAssertNil(opening.page)
+        XCTAssertNil(opening.after(.ready(.advanced)).page)
+        let open = opening.after(.ready(.memory))
+        XCTAssertEqual(open.page, .memory)
+        XCTAssertNil(open.after(.closed, .ready(.memory)).page, "each reload makes it ready again")
+        XCTAssertNil(Machine().after(.ready(.memory)).page)
+    }
+
+    func testItDoesNotTakeThePersonOffThePageTheyWentToInstead() {
+        let machine = Machine(opensFirst: .memory).after(.opened(.edit), .ready(.memory))
+        XCTAssertEqual(machine.page, .edit)
+        XCTAssertNil(machine.after(.closed, .ready(.memory)).page)
+    }
+
+    func testOnlyThePageThatWasLostCloses() {
+        XCTAssertNil(Machine().after(.opened(.allowed), .lost(.allowed)).page)
+        XCTAssertEqual(Machine().after(.opened(.memory), .lost(.allowed)).page, .memory)
+        XCTAssertNil(Machine().after(.opened(.memory), .startedOver).page)
+        XCTAssertEqual(Machine().after(.opened(.advanced), .startedOver).page, .advanced)
+    }
+}
+
+final class AidenBotIdentityEditTests: XCTestCase {
+    func testAnEditShowsOnTopOfWhatWasReadAndKeepsTheRest() throws {
+        let bot = try BotPageFixtures.bot()
+        var edits = AidenPendingEdits<AidenBotIdentityEdit>()
+        XCTAssertTrue(edits.adopt(bot, readAt: edits.readMark))
+        let first = edits.enqueue(AidenBotIdentityEdit(patch: try AidenBotIdentityPatch(name: "Renamed")))
+        _ = edits.enqueue(AidenBotIdentityEdit(patch: try AidenBotIdentityPatch(purpose: "Plans trips")))
+        XCTAssertEqual(edits.shown?.name, "Renamed")
+        XCTAssertEqual(edits.shown?.purpose, "Plans trips")
+        XCTAssertEqual(edits.shown?.avatar.asset, bot.avatar.asset)
+        XCTAssertEqual(edits.shown?.revision, bot.revision)
+        edits.fail(first)
+        XCTAssertEqual(edits.shown?.name, bot.name, "only the one that failed is taken back")
+        XCTAssertEqual(edits.shown?.purpose, "Plans trips")
+    }
+}
+
+// MARK: - Bots home
+
+final class AidenBotsHomeListMachineTests: XCTestCase {
+    private typealias Machine = AidenBotsHomeListMachine
+    private let studio = AidenBotsHomeScope(instanceID: "studio", deviceID: "phone")
+    private let laptop = AidenBotsHomeScope(instanceID: "laptop", deviceID: "phone")
+
+    private func reading(_ reach: Machine.Reach = .connected) -> Machine { Machine().after(.asked(studio, reach)) }
+
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectIgnored([.savedListRead(99, hasList: true), .loaded(99, nil), .failed(99, "No", hasList: false)], in: [
+            "closed": Machine(), "reading": reading(), "waiting": reading(.connecting).after(.savedListRead(1, hasList: false)),
+            "settled": reading().after(.loaded(1, nil)),
+        ])
+    }
+
+    func testTheListIsForgottenOnlyForAnotherComputer() {
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(.asked(studio, .connected)), [.forgetList, .read(1)])
+        XCTAssertEqual(machine.handle(.asked(studio, .connected)), [.read(2)])
+        XCTAssertEqual(machine.handle(.asked(laptop, .connected)), [.forgetList, .read(3)])
+        XCTAssertEqual(machine.handle(.closed), [.forgetList])
+        XCTAssertNil(machine.scope)
+    }
+
+    func testConnectingWithNothingSavedIsNotAnEmptyList() {
+        let machine = reading(.connecting).after(.savedListRead(1, hasList: false))
+        XCTAssertEqual(machine.state, .waiting(studio))
+        XCTAssertTrue(machine.isLoading)
+        XCTAssertEqual(reading(.connecting).after(.savedListRead(1, hasList: true)).note, .offline)
+    }
+
+    func testOfflineSaysSoOnlyOverASavedList() {
+        XCTAssertFalse(reading(.offline).isLoading)
+        XCTAssertEqual(reading(.offline).after(.savedListRead(1, hasList: true)).state, .settled(studio, .offline))
+        XCTAssertEqual(reading(.offline).after(.savedListRead(1, hasList: false)).state, .settled(studio, nil))
+    }
+
+    func testAReadThatFailsKeepsTheSavedListAndSaysWhatIsShown() {
+        let machine = reading().after(.savedListRead(1, hasList: true))
+        XCTAssertTrue(machine.isLoading)
+        XCTAssertEqual(machine.after(.failed(1, "No", hasList: true)).note, .couldNotRefresh)
+        XCTAssertEqual(machine.after(.failed(1, "No", hasList: false)).note, .failed("No"))
+        XCTAssertEqual(machine.after(.loaded(1, .partlyRead)).note, .partlyRead)
+        XCTAssertNil(machine.after(.loaded(1, nil)).note)
+    }
+}
+
+final class AidenBotTemplateStartMachineTests: XCTestCase {
+    private typealias Machine = AidenBotTemplateStartMachine
+    private let first = UUID()
+    private let second = UUID()
+
+    private var starting: Machine { Machine().after(.used(presetID: "meals", version: 1, key: first)) }
+
+    func testAnOldKeyChangesNothingInAnyState() {
+        expectIgnored([.made(second), .failed(second, "No", mayHaveArrived: true), .lapsed(second)], in: [
+            "idle": Machine(), "starting": starting, "failed": starting.after(.failed(first, "No", mayHaveArrived: true)),
+        ])
+    }
+
+    func testOneTemplateAtATime() {
+        expectRefused(.used(presetID: "trips", version: 1, key: second), "used", in: ["starting": starting])
+        expectRefused(.couldNotOpen("No"), "couldNotOpen", in: ["starting": starting])
+    }
+
+    func testOnlyTheSameTemplateInTheSameVersionUsesALostAttemptsKeyAgain() {
+        func next(_ preset: String, _ version: Int?) -> [Machine.Effect] {
+            var machine = starting.after(.failed(first, "No", mayHaveArrived: true))
+            return machine.handle(.used(presetID: preset, version: version, key: second))
+        }
+        XCTAssertEqual(next("meals", 1), [.make(.init(presetID: "meals", version: 1, key: first))])
+        XCTAssertEqual(next("meals", 2), [.make(.init(presetID: "meals", version: 2, key: second))])
+        XCTAssertEqual(next("trips", 1), [.make(.init(presetID: "trips", version: 1, key: second))])
+        var refused = starting.after(.failed(first, "No", mayHaveArrived: false))
+        XCTAssertEqual(
+            refused.handle(.used(presetID: "meals", version: 1, key: second)),
+            [.make(.init(presetID: "meals", version: 1, key: second))]
+        )
+    }
+
+    func testWhatWentWrongIsSaidUntilTheNextTryOrList() {
+        let failed = starting.after(.failed(first, "No", mayHaveArrived: true))
+        XCTAssertEqual(failed.message, "No")
+        XCTAssertNil(failed.after(.used(presetID: "meals", version: 1, key: second)).message)
+        XCTAssertEqual(failed.after(.listRead).state, .idle(retry: .init(presetID: "meals", version: 1, key: first)))
+        XCTAssertEqual(Machine().after(.couldNotOpen("Not listed")).message, "Not listed")
+        XCTAssertNil(starting.after(.made(first)).message)
+        XCTAssertFalse(starting.after(.lapsed(first)).isStarting)
+    }
+}
+
+final class AidenBotsHomeSheetMachineTests: XCTestCase {
+    private typealias Machine = AidenBotsHomeSheetMachine
+
+    private let failure = AidenBotCreateFlow.Failure(
+        message: "No", input: AidenBotCreateInput(name: "Scout", purpose: "Finds things")
+    )
+
+    func testABotOpenedAgainIsLetGoOnlyWhenItWasNotSent() {
+        let retrying = Machine().after(.opened(.create(retrying: failure)))
+        XCTAssertEqual(retrying.retrying, failure)
+        var closed = retrying
+        XCTAssertEqual(closed.handle(.closed), [.letGo(failure)])
+        XCTAssertEqual(closed.state, .closed)
+        var sent = retrying
+        XCTAssertEqual(sent.handle(.sent), [])
+        XCTAssertEqual(sent.sheet?.id, retrying.sheet?.id, "the sheet isn't rebuilt as it sends")
+        XCTAssertEqual(sent.handle(.closed), [])
+        var replaced = retrying
+        XCTAssertEqual(replaced.handle(.opened(.templates)), [.letGo(failure)])
+    }
+
+    func testSendingWithNoNewBotSheetChangesNothing() {
+        expectIgnored([.sent], in: ["closed": Machine(), "templates": Machine().after(.opened(.templates))])
+        expectIgnored([.closed], in: ["closed": Machine()])
     }
 }

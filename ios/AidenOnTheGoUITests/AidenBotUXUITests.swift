@@ -32,6 +32,22 @@ final class AidenBotUXUITests: XCTestCase {
         app.terminate()
     }
 
+    /// The demo Mac can't make a Bot from a template. With several computers
+    /// listed that has to be said too, not only on a list of one.
+    func testATemplateThatFailsSaysSoWithSeveralComputersListed() {
+        let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
+        AidenStateMatrix.openArea("Bots", in: app)
+        XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
+        let template = app.descendants(matching: .any).matching(identifier: "bot-template-meal-planner").firstMatch
+        for _ in 0..<8 where !(template.exists && template.isHittable) { app.swipeUp() }
+        XCTAssertTrue(template.isHittable, "No template to use")
+        template.tap()
+        let said = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Meal Planner couldn’t be created")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15), "Nothing says the Bot wasn’t made")
+        app.terminate()
+    }
+
     private func walk(_ appearance: AidenStateMatrix.Appearance) {
         func shoot(_ name: String) {
             AidenStateMatrix.keepScreenshot("phase6b-\(appearance.rawValue)-\(name)", in: self)
