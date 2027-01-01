@@ -597,6 +597,13 @@ private actor PeerHost: AidenBotPeersTransport {
         await host.releaseEvidence(.failure(try error("not_found", status: 404))); await replaced.value
         XCTAssertNotNil(m.evidence); XCTAssertNil(m.message, "An older read's failure shows over evidence that loaded")
     }
+    func testAnOldExchangeReadsFailureStaysSilentAfterANewerOneLoads() async throws {
+        let host = try PeerHost(); let m = exchangeModel(host); await host.holdNextExchange()
+        let first = Task { await m.load() }; while await host.heldExchange == nil { await Task.yield() }
+        await m.load(); XCTAssertNotNil(m.detail)
+        await host.releaseExchange(.failure(URLError(.timedOut))); await first.value
+        XCTAssertNotNil(m.detail); XCTAssertNil(m.message, "An older read's failure shows over an exchange that loaded")
+    }
 
     func testWrongJournalScopeAndResourceNamespaceFailClosedBeforeMutation() async throws {
         let host = try PeerHost(); let journal = store(); defer { try? FileManager.default.removeItem(at: journal.root) }

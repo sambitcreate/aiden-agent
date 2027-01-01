@@ -452,10 +452,10 @@ final class AidenBotPeerExchangeModel {
 
     func load() async {
         guard current else { return }; track(.readBegan)
-        guard let visit = page.visit, let read = page.read else { return }
+        guard let read = page.read else { return }
         defer { track(.readEnded(read)) }
         do { let value = try await transport.botPeerExchange(botId: botID, exchangeId: exchangeID); guard current, page.read == read else { return }; try apply(value, authoritative: true) }
-        catch { if current, page.visit == visit { message = "The exchange couldn’t be loaded. Any pending Stop is kept." } }
+        catch { if current, page.read == read { message = "The exchange couldn’t be loaded. Any pending Stop is kept." } }
     }
 
     private func apply(_ value: AidenPeerExchangeDetail, authoritative: Bool) throws {
