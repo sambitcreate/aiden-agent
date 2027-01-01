@@ -144,7 +144,7 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [ ] `remote-scheduled-assistant-chat-start` in AidenScheduledTasksListView.swift
 - [x] `shell-home-machine-aim`, `shell-home-send`, `shell-home-draft-restore`, `shell-home-composer-focus` in AidenHomeView.swift, now the `AidenNewChat…Machine` files
 - [x] `remote-new-chat-agent-label` in AidenNewChatSheet.swift, now AidenNewChatAgent.swift
-- [ ] `shell-chat-autostart`, `shell-chat-route-load`, `shell-drawer`, `shell-sheet-handoff` in AidenAppShellView.swift, AidenAppNavigation.swift, AidenDrawerView.swift
+- [x] `shell-chat-autostart`, `shell-chat-route-load`, `shell-drawer`, `shell-sheet-handoff` in AidenAppShellView.swift, AidenAppNavigation.swift, AidenDrawerView.swift, now in their own machine files
 
 ### Wave 4: last and optional
 

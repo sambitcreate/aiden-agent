@@ -250,7 +250,8 @@ Remote Access diagnostics keep only closed route categories, outcome/status clas
 ## Connection recovery
 
 On iPhone and iPad, the disconnected recovery panel offers **Switch connection**
-alongside **Retry connection**. It opens the Machines page, which shows each paired
+alongside **Retry connection**. On an iPhone, Home, All chats and the Inbox show one
+quiet line with **Try again** instead. Switch connection opens the Machines page, which shows each paired
 machine's own state, where you can make another machine the default or choose
 **Pair a machine** without reconnecting first. Switching remains available when a
 secure-identity failure prevents retrying.

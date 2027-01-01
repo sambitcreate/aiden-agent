@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **2027-01-01 — A calmer Home.** Client-only; no Remote wire or revision change.
+  - On iPhone, Home is a greeting, one row of Bots, **Needs you** (up to three), **Running** (up to two) and **Recent** (up to twelve), then **All chats**, a page of every chat by day. A section with nothing in it isn't shown, a chat changing section moves there, and rows never reorder under a finger or during a scroll.
+  - The All / Inbox filter and the red dots are gone at that width. **Needs you**, on Home and now at the top of the drawer with its count, opens the Inbox, which has a Back button and still holds Done and Snoozed. Beside a list the filter stays.
+  - Offline, partial and failed reads are one line with **Try again**, in place of a panel, and an alert no longer comes up over it. A computer that can't be trusted still raises one.
+  - Search slides in over Home with its keyboard and leaves with it.
+  - Fixed: the screen could stay blank after going from Home to the Inbox or to another tab.
+  - Fixed: the drawer vanished from under a finger that caught it closing, and a drawer pulled back open over a chat couldn't be closed.
+  - Fixed: the Run on sheet could come up after the drawer was closed for another reason.
+  - Fixed: a chat opened by voice or camera from a Shortcut opened them again when you came back to it later.
+  - Fixed: a chat whose computer was unpaired while it loaded gave the wrong reason.
+
 - **2027-01-01 — One composer wherever a chat starts.** Client-only; no Remote wire or revision change.
   - Home's field is one line until it's tapped, then opens with the keyboard into a card: the words, and under them **+**, the model and its thinking level, the microphone and Send. Compose opens the same card in its sheet, which keeps **Start chat** for a chat with no words yet.
   - Two glass pills over the card say which computer and which folder, with the branch. Each opens a short menu with the current choice checked; **All computers…** and **All folders…** open a searchable list that also holds New workspace (with its name and permission) and Scratch. The computer pill shows only when more than one is paired.

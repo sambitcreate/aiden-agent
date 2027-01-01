@@ -488,9 +488,8 @@ final class AidenBotRoutineFeedReader {
         var cursor: String?
     }
 
-    /// Hydrates a previously saved routine digest window from disk so Home's
-    /// "From your Bots" card renders immediately on cold launch instead of
-    /// flashing `home.digest.loading`. The hydrated window starts stale so
+    /// Hydrates a previously saved routine digest window from disk so its
+    /// news is there at once on a cold launch. The hydrated window starts stale so
     /// revalidation still runs quietly once the machine connects.
     func hydrateFromDisk(
         instanceId: String,
