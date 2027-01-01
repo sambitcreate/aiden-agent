@@ -1559,5 +1559,57 @@ extension AidenInboxTests {
         await model.loadMoreChats(host: studio)
         XCTAssertEqual(model.chats.map(\.id), ["first", "second"])
     }
+
+    func testAChatListReadMovesEachStateOneWay() {
+        typealias Machine = AidenChatListLoadMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { machine.handle(event) }
+            return machine
+        }
+        let unread = machine(), loaded = machine(after: .hasNoList)
+        let failed = machine(after: .loadBegan(1, readsChats: true), .failed(1, "Down"))
+        let loading = machine(after: .loadBegan(1, readsChats: true))
+        let loadingElse = machine(after: .hasNoList, .loadBegan(1, readsChats: false))
+        let polling = machine(after: .pollBegan(1)), pollingOverRows = machine(after: .hasNoList, .pollBegan(1))
+        let every = [unread, loaded, failed, loading, loadingElse, polling, pollingOverRows]
+        XCTAssertEqual(every.map(\.showsLoading), [false, false, false, true, false, false, false])
+        XCTAssertEqual(every.map(\.isLoading), [false, false, false, true, true, false, false])
+        XCTAssertEqual(every.map(\.isReading), [false, false, false, true, true, true, true])
+        XCTAssertEqual(every.map { $0.isCurrent(1) }, every.map(\.isReading))
+
+        var moves: [(Machine, Machine.Event, Machine.State)] = [
+            (loading, .listed(1), .settled(.loaded)),
+            (loading, .failed(1, "Gone"), .settled(.failed("Gone"))),
+            (loading, .ended(1), .settled(.unresolved)),
+            (loadingElse, .ended(1), .settled(.loaded)),
+            (polling, .listed(1), .settled(.loaded)),
+            (polling, .failed(1, "Gone"), .settled(.failed("Gone"))),
+            (polling, .ended(1), .settled(.unresolved)),
+            (pollingOverRows, .failed(1, "Gone"), .settled(.loaded)),
+            (pollingOverRows, .ended(1), .settled(.loaded)),
+        ]
+        for from in every {
+            moves += [
+                (from, .loadBegan(2, readsChats: true), .loading(2, over: from.settled, readsChats: true)),
+                (from, .pollBegan(2), .polling(2, over: from.settled)),
+                (from, .movedMachine, .settled(.unresolved)),
+                (from, .hasNoList, .settled(.loaded)),
+            ]
+        }
+        for (from, event, state) in moves {
+            var machine = from
+            machine.handle(event)
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        for from in every {
+            for event in [Machine.Event.listed(9), .failed(9, "Late"), .ended(9)] {
+                var machine = from
+                machine.handle(event)
+                XCTAssertEqual(machine, from, "A late \(event) changed \(from.state)")
+            }
+        }
+    }
 }
 #endif

@@ -1,13 +1,103 @@
 import SwiftUI
 
+/// Whether the chat list has been read, and the newest read of it. A poll is
+/// quiet: only a load shows as loading. A read that ends without an answer
+/// leaves the list as it stood.
+struct AidenChatListLoadMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    enum Settled: Equatable, Sendable {
+        case unresolved
+        case loaded
+        case failed(String)
+    }
+
+    enum State: Equatable, Sendable {
+        case settled(Settled)
+        /// `readsChats` is false for a load that leaves the list out.
+        case loading(Token, over: Settled, readsChats: Bool)
+        case polling(Token, over: Settled)
+    }
+
+    enum Event: Equatable, Sendable {
+        case loadBegan(Token, readsChats: Bool)
+        case pollBegan(Token)
+        /// A page was taken, or turned away by a newer one in the cache.
+        case listed(Token)
+        case failed(Token, String)
+        case ended(Token)
+        /// The model moved to another machine.
+        case movedMachine
+        /// This device can't read the machine's chats, so there are none to load.
+        case hasNoList
+    }
+
+    private(set) var state: State = .settled(.unresolved)
+
+    var settled: Settled {
+        switch state {
+        case .settled(let settled), .loading(_, let settled, _), .polling(_, let settled): settled
+        }
+    }
+
+    var isReading: Bool {
+        switch state {
+        case .settled: false
+        case .loading, .polling: true
+        }
+    }
+
+    var isLoading: Bool {
+        if case .loading = state { return true }
+        return false
+    }
+
+    var showsLoading: Bool {
+        if case .loading(_, _, readsChats: true) = state { return true }
+        return false
+    }
+
+    func isCurrent(_ token: Token) -> Bool {
+        switch state {
+        case .settled: false
+        case .loading(let current, _, _), .polling(let current, _): current == token
+        }
+    }
+
+    mutating func handle(_ event: Event) {
+        switch (state, event) {
+        case (.settled, .loadBegan(let token, let readsChats)), (.loading, .loadBegan(let token, let readsChats)),
+             (.polling, .loadBegan(let token, let readsChats)):
+            state = .loading(token, over: settled, readsChats: readsChats)
+        case (.settled, .pollBegan(let token)), (.loading, .pollBegan(let token)), (.polling, .pollBegan(let token)):
+            state = .polling(token, over: settled)
+        case (.loading(let current, _, _), .listed(let token)), (.polling(let current, _), .listed(let token)):
+            guard token == current else { return }
+            state = .settled(.loaded)
+        case (.loading(let current, _, _), .failed(let token, let message)):
+            guard token == current else { return }
+            state = .settled(.failed(message))
+        case (.polling(let current, let before), .failed(let token, let message)):
+            guard token == current else { return }
+            // The rows on screen stay, and nobody was waiting on the poll.
+            state = .settled(before == .loaded ? .loaded : .failed(message))
+        case (.loading(let current, let before, _), .ended(let token)), (.polling(let current, let before), .ended(let token)):
+            guard token == current else { return }
+            state = .settled(before)
+        case (.settled, .movedMachine), (.loading, .movedMachine), (.polling, .movedMachine):
+            state = .settled(.unresolved)
+        case (.settled, .hasNoList), (.loading, .hasNoList), (.polling, .hasNoList):
+            state = .settled(.loaded)
+        // From a read that already ended, or that another took over from.
+        case (.settled, .listed), (.settled, .failed), (.settled, .ended):
+            return
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AidenHomeModel {
-    private struct LoadAttempt: Equatable {
-        let id = UUID()
-        let context: AidenRemoteRequestContext
-    }
-
     enum ChatListLoadState: Equatable {
         case unresolved
         case loading
@@ -30,12 +120,11 @@ final class AidenHomeModel {
     var isLoading = false
     var errorMessage: String?
     var chatListLoadState: ChatListLoadState = .unresolved
-    /// What the list was before `.loading`, for a load that ends without an answer.
-    private var chatListStateBeforeLoading: ChatListLoadState = .unresolved
+    @ObservationIgnored private var listLoad = AidenChatListLoadMachine()
+    @ObservationIgnored private var lastReadToken: UInt64 = 0
     var paginationState: PaginationState = .idle
     private(set) var nextChatCursor: String?
     private var contentContext: AidenRemoteRequestContext?
-    private var loadingAttempt: LoadAttempt?
     private let chatCache: AidenChatCache
     private let readSnapshotCache: AidenReadSnapshotCache
     private var summaryCacheGeneration: UInt64 = 0
@@ -157,7 +246,7 @@ final class AidenHomeModel {
             chats[index].inbox.invalidateHostPlacement()
         }
         let boundary = readThrough.inbox
-        if loadingAttempt == nil {
+        if !listLoad.isReading {
             persistCurrentSummaries(changedID: chatID, readThrough: boundary)
         } else {
             // A list page is on its way. Saving now would take the cache's
@@ -488,29 +577,17 @@ final class AidenHomeModel {
             ? chatCache.reserveSummaryWrite(instanceId: context.instanceId)
             : 0
         if isConnected && plan.loadsChats { latestSummaryRequestToken = writeToken }
-        let attempt = LoadAttempt(context: context)
+        let attempt = nextReadToken()
         await enter(context, loadsChats: plan.loadsChats, host: host)
         if !plan.loadsChats { clearChatList() }
         if !plan.loadsScheduledTasks { scheduledTasks = [] }
         if !plan.loadsUsage { usage = nil; usageLoadFailed = false }
         guard isConnected else { return }
         guard !plan.loadsChats || latestSummaryRequestToken == writeToken else { return }
-        loadingAttempt = attempt
-        isLoading = true
+        tellListLoad(.loadBegan(attempt, readsChats: plan.loadsChats))
         errorMessage = nil
         usageLoadFailed = false
-        if plan.loadsChats {
-            stopShowingLoading()
-            chatListStateBeforeLoading = chatListLoadState
-            chatListLoadState = .loading
-        }
-        defer {
-            if loadingAttempt == attempt {
-                loadingAttempt = nil
-                isLoading = false
-                stopShowingLoading()
-            }
-        }
+        defer { tellListLoad(.ended(attempt)) }
         do {
             let client = try host.homeClient(for: context)
             let advertisesChatSummaries = host.server?.supportsChatSummaries == true
@@ -535,7 +612,7 @@ final class AidenHomeModel {
                 catalogRequest,
                 usageRequest
             )
-            guard loadingAttempt == attempt, host.holdsHomeContext(context) else { return }
+            guard listLoad.isCurrent(attempt), host.holdsHomeContext(context) else { return }
             var failures: [Error] = []
             switch chatsResult {
             case .success(let loadedPage):
@@ -546,19 +623,19 @@ final class AidenHomeModel {
                             context: context,
                             writeToken: writeToken,
                             requestEditGeneration: requestEditGeneration,
-                            isWanted: { self.loadingAttempt == attempt && host.holdsHomeContext(context) }
+                            isWanted: { self.listLoad.isCurrent(attempt) && host.holdsHomeContext(context) }
                         ) != .stale else { return }
                         summariesETag = nil
-                        chatListLoadState = .loaded
+                        tellListLoad(.listed(attempt))
                         prefetchRecentTranscripts(client: client, context: context, host: host)
                     } catch {
                         failures.append(error)
-                        chatListLoadState = .failed(error.localizedDescription)
+                        tellListLoad(.failed(attempt, error.localizedDescription))
                     }
                 }
             case .failure(let error):
                 failures.append(error)
-                chatListLoadState = .failed(error.localizedDescription)
+                tellListLoad(.failed(attempt, error.localizedDescription))
             }
             switch tasksResult {
             case .success(let loadedTasks):
@@ -600,9 +677,9 @@ final class AidenHomeModel {
         } catch let error where aidenIsCancellation(error) {
             return
         } catch {
-            if loadingAttempt == attempt, host.holdsHomeContext(context) {
+            if listLoad.isCurrent(attempt), host.holdsHomeContext(context) {
                 errorMessage = error.localizedDescription
-                if plan.loadsChats { chatListLoadState = .failed(error.localizedDescription) }
+                if plan.loadsChats { tellListLoad(.failed(attempt, error.localizedDescription)) }
             }
         }
     }
@@ -631,19 +708,13 @@ final class AidenHomeModel {
         let requestEditGeneration = summaryCacheGeneration
         let writeToken = chatCache.reserveSummaryWrite(instanceId: context.instanceId)
         latestSummaryRequestToken = writeToken
-        let attempt = LoadAttempt(context: context)
+        let attempt = nextReadToken()
         await enter(context, loadsChats: true, host: host)
         guard latestSummaryRequestToken == writeToken else { return .abandoned }
-        loadingAttempt = attempt
-        stopShowingLoading()
-        defer {
-            if loadingAttempt == attempt {
-                loadingAttempt = nil
-                isLoading = false
-            }
-        }
+        tellListLoad(.pollBegan(attempt))
+        defer { tellListLoad(.ended(attempt)) }
         func isWanted() -> Bool {
-            !Task.isCancelled && loadingAttempt == attempt && host.holdsHomeContext(context)
+            !Task.isCancelled && listLoad.isCurrent(attempt) && host.holdsHomeContext(context)
         }
         do {
             let client = try host.probeClient()
@@ -684,19 +755,19 @@ final class AidenHomeModel {
                 )
             } catch {
                 // The machine answered. Failing to save that says nothing about it.
-                if chatListLoadState != .loaded { chatListLoadState = .failed(error.localizedDescription) }
+                tellListLoad(.failed(attempt, error.localizedDescription))
                 return walkFailure.map { .failed($0) } ?? .abandoned
             }
             guard admission != .stale else { return .abandoned }
             summariesETag = firstETag
-            chatListLoadState = .loaded
+            tellListLoad(.listed(attempt))
             if let walkFailure { return .failed(walkFailure) }
             return walkingPages && admission == .turnedAway ? .abandoned : .loaded
         } catch let error where aidenIsCancellation(error) {
             return .abandoned
         } catch {
             guard isWanted() else { return .abandoned }
-            if chatListLoadState != .loaded { chatListLoadState = .failed(error.localizedDescription) }
+            tellListLoad(.failed(attempt, error.localizedDescription))
             return .failed(error)
         }
     }
@@ -736,10 +807,24 @@ final class AidenHomeModel {
         return (walked, nil)
     }
 
-    /// A load that was cancelled, or that a poll took over from, says nothing
-    /// of the list.
-    private func stopShowingLoading() {
-        if chatListLoadState == .loading { chatListLoadState = chatListStateBeforeLoading }
+    private func nextReadToken() -> UInt64 {
+        lastReadToken += 1
+        return lastReadToken
+    }
+
+    private func tellListLoad(_ event: AidenChatListLoadMachine.Event) {
+        listLoad.handle(event)
+        let shown: ChatListLoadState = if listLoad.showsLoading {
+            .loading
+        } else {
+            switch listLoad.settled {
+            case .unresolved: .unresolved
+            case .loaded: .loaded
+            case .failed(let message): .failed(message)
+            }
+        }
+        if shown != chatListLoadState { chatListLoadState = shown }
+        if listLoad.isLoading != isLoading { isLoading = listLoad.isLoading }
     }
 
     /// What a machine this device can't read the chats of shows.
@@ -750,7 +835,7 @@ final class AidenHomeModel {
         modelCatalog = nil
         summariesETag = nil
         modelCatalogETag = nil
-        chatListLoadState = .loaded
+        tellListLoad(.hasNoList)
     }
 
     /// Moves the model to `context`'s machine and shows what it last saved.
@@ -771,7 +856,7 @@ final class AidenHomeModel {
         chats = []
         nextChatCursor = nil
         paginationState = .idle
-        chatListLoadState = .unresolved
+        tellListLoad(.movedMachine)
         errorMessage = nil
         scheduledTasks = []
         usage = nil
