@@ -112,11 +112,13 @@ struct AidenBotFeedMachine: Equatable, Sendable {
             guard token == current, !hasFrame, !hasSession, !hasReadSession else { return [] }
             hasReadSession = true
             return [.readSession]
-        case (.frame(let token), .open(let current, _)):
+        case (.frame(let token), .open(let current, let isEnding)):
             guard token == current else { return [] }
             if let resumesAfter, token >= resumesAfter { self.resumesAfter = nil }
             hasReadSession = false
             failures = 0
+            // One left over from a connection that is ending says nothing of the next.
+            if isEnding { return [] }
             let isFirst = !hasFrame
             hasFrame = true
             isDown = false

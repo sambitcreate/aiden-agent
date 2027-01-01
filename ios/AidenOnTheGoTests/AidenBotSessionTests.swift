@@ -972,6 +972,30 @@ final class AidenBotSessionTests: XCTestCase {
         await listener.value
     }
 
+    func testAFrameLeftFromBeforeAWakeDoesNotEndItsGrace() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([
+            event(seq: 1, .snapshot(try session(seq: 1, entries: []))),
+            // A gap: the session is read again while the frame after it waits its turn.
+            event(seq: 5, .partial("Hel")),
+            event(seq: 6, .partial("Hello")),
+        ], staysOpen: true)
+        transport.queueStream([], staysOpen: true)
+        transport.queueSession(.success(try session(seq: 5, entries: [])))
+        transport.sessionGate.hold()
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the gap") { transport.sessionGate.isHolding }
+
+        model.wakeForForeground(graceDuration: .milliseconds(400))
+        transport.sessionGate.releaseAll()
+        try await eventually("the frame that waited") { model.seq == 6 }
+        try await eventually("the connection with no network") { transport.streamRequests == 2 }
+        try await eventually("Reconnecting") { model.isStreamDown }
+        listener.cancel()
+        await listener.value
+    }
+
     func testDiskHydrationReconcilesWithLiveSSESnapshotWithoutDuplicateFetch() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-bot-hydrate-\(UUID().uuidString)", directoryHint: .isDirectory)

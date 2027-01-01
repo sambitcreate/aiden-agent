@@ -770,6 +770,16 @@ final class AidenBotFeedMachineTests: XCTestCase {
         XCTAssertEqual(machine.handle(.frame(machine.token)), [.reached])
     }
 
+    func testAFrameLeftFromAnEndingConnectionLeavesTheNextOneItsGrace() throws {
+        var machine = open
+        guard case let .endGrace(token, _)? = machine.handle(woken()).last else { return XCTFail("no grace") }
+        XCTAssertEqual(machine.handle(.frame(machine.token)), [])
+        XCTAssertEqual(machine.after(woken(499)), machine, "the same wake, with nothing new heard")
+        XCTAssertTrue(machine.after(.ended(machine.token, at: now), due(), .graceEnded(token)).isDown)
+        let late = machine.after(.graceEnded(token))
+        XCTAssertTrue(late.after(.frame(late.token)).isDown)
+    }
+
     func testAReopenedFeedStartsFreshOnItsNextConnectionWheneverThatIs() {
         for (name, machine) in states {
             var machine = machine
