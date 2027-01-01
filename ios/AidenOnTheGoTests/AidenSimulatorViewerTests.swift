@@ -1249,7 +1249,7 @@ final class AidenSimulatorMachineTests: XCTestCase {
         let answers: [String: [String: [Viewer.Effect]]] = [
             "booting": ["booted": [openStream], "bootRefused": []],
             "failed": [
-                "bytesArrived": [], "frameArrived": [.showFrame], "streamEnded": [], "inputOpened": [],
+                "bytesArrived": [], "frameArrived": [], "streamEnded": [], "inputOpened": [],
                 "screenReported": [], "inputEnded": [],
             ],
             "waiting for bytes": live.merging(["bytesArrived": [openInput]]) { $1 },
@@ -1262,7 +1262,7 @@ final class AidenSimulatorMachineTests: XCTestCase {
             ]) { $1 },
             "reopening input": live.merging(["inputDue": [openInput]]) { $1 },
             "without input": live,
-            "reopening the stream": live.merging(["streamDue": [openStream], "bytesArrived": [openInput]]) { $1 }
+            "reopening the stream": live.merging(["streamDue": [openStream], "frameArrived": [], "bytesArrived": [openInput]]) { $1 }
                 .filter { $0.key != "streamEnded" },
         ]
         for (label, start) in everyViewer where start.run != nil {
@@ -1324,6 +1324,13 @@ final class AidenSimulatorMachineTests: XCTestCase {
             XCTAssertEqual(machine.phase, .shutDown("iPhone"), label)
             XCTAssertNil(machine.run, label)
         }
+    }
+
+    func testALateFrameDoesntEarnTheStreamAnotherRetry() {
+        var machine = everyViewer["reopening the stream"]!
+        XCTAssertEqual(machine.handle(.frameArrived(1, at: 2)), [])
+        _ = machine.handle(.streamDue(1))
+        XCTAssertEqual(machine.handle(.streamEnded(1, .disconnected, at: 9)), [.dropStream])
     }
 
     func testAStreamThatHeldForAWhileMayDropAgain() {
@@ -1844,11 +1851,12 @@ final class AidenSimulatorViewerModelTests: XCTestCase {
         XCTAssertFalse(transport.streams[0].isCancelled)
     }
 
-    func testPinsThatAFrameAfterTheFailureReadsAsStreaming() async throws {
+    func testAFrameThatArrivesAfterTheStreamEndedIsDropped() async throws {
         let model = try await streamingViewer()
         transport.streams[0].say(.failed(.refused))
         transport.streams[0].say(.frame(try picture(8)))
-        await aidenEventually("the late frame") { model.frame?.width == 8 }
-        XCTAssertEqual(model.phase, .streaming)
+        await settle()
+        XCTAssertEqual(model.phase, .failed(AidenSimulatorViewerCopy.refused))
+        XCTAssertEqual(model.frame?.width, 4)
     }
 }

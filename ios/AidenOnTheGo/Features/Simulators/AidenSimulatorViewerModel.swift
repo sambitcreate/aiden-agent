@@ -341,14 +341,14 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
             live.input = .connecting
             state = .live(id, live)
             return [.openInput(id, deviceId: live.deviceId)]
-        case (.frameArrived(let id, let now), .live(_, var live)):
+        case (.frameArrived(let id, let now), .live(_, var live)) where live.stream == .open:
             live.streamRetries.succeeded(at: now)
             state = .live(id, live)
             phase = .streaming
             return [.showFrame]
-        case (.frameArrived, .still):
-            phase = .streaming
-            return [.showFrame]
+        // One from the connection that dropped. It would count as the next one working.
+        case (.frameArrived, .live):
+            return []
         case (.streamEnded(let id, let failure, let now), .live(_, var live)) where live.stream == .open:
             guard failure == .disconnected, live.streamRetries.ended(at: now) < 1 else {
                 return [.dropStream] + fail(id, AidenSimulatorViewerCopy.message(for: failure))
@@ -410,8 +410,8 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
             return [.release, .clearFrame, .markShutDown(device)]
 
         // The connection that failed is still winding down.
-        case (.bytesArrived, .still), (.streamEnded, .still), (.inputOpened, .still), (.screenReported, .still),
-             (.inputEnded, .still):
+        case (.bytesArrived, .still), (.frameArrived, .still), (.streamEnded, .still), (.inputOpened, .still),
+             (.screenReported, .still), (.inputEnded, .still):
             return []
 
         case (.booted, .away), (.booted, .still), (.booted, .live),
