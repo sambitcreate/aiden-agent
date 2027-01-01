@@ -136,7 +136,7 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [ ] `remote-visual-viewer-page` in AidenVisualViewer.swift
 - [ ] `remote-workspace-access-switch` in AidenWorkspaceAccessModel.swift
 - [ ] `remote-mac-speech-models`, `remote-settings-per-computer-readings` in AidenMacTranscriptionSettingsView.swift, AidenAppSettingsView.swift
-- [ ] `chat-agent-slider-settings-load` in AidenAgentSliderSettingsView.swift
+- [x] `chat-agent-slider-settings-load` in AidenAgentSliderSettingsModel.swift
 - [ ] `remote-approval-mode-load`, `remote-approval-rules-writes`, `remote-approval-picker-load` in AidenApprovalSettingsModel.swift, AidenApprovalSettingsView.swift
 - [ ] `remote-providers-load`, `remote-provider-creation-save` in AidenProvidersView.swift
 - [ ] `shell-machine-forget` in AidenMachinesView.swift
