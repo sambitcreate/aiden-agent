@@ -2160,7 +2160,7 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            guard !isRemoved, coordinator.isLive(context) else { return }
+            guard !isRemoved else { return }
             pendingSendCoordinator.markAccepted(resetTurnAttempts: true)
             continueInNewChatRefusal = nil
             if chat.messages.contains(where: { $0.id == optimisticID }) {
@@ -2169,6 +2169,12 @@ final class AidenChatViewModel {
             chat = acceptedChat
             if retryAttempt == nil { selectedSkill = nil }
             if retryAttempt != nil, draft == text || draft.hasPrefix(text + "\n\n") { consumeRunInputDraft(text) }
+            guard coordinator.isLive(context) else {
+                // The Mac has the message, but this phone can't follow the reply:
+                // another request found it revoked, or it was paired again.
+                streamState = nil
+                return
+            }
             replaceLiveText("")
             reasoning = ""
             tools = []

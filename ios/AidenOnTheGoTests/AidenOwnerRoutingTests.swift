@@ -2520,6 +2520,26 @@ final class AidenOwnerRoutingTests: XCTestCase {
         model.setViewPresent(false)
     }
 
+    /// The machine took the message, then another request found this phone
+    /// revoked before the chat could follow the reply.
+    func testAMessageAcceptedAsThePhoneIsRevokedReadsAsSentNotSending() async throws {
+        let (model, send, release, before) = try await heldSend()
+        responder.reply(instanceId: "laptop", method: "POST", path: "/chats/c1/turns", status: 202, json: Self.acceptedTurn())
+
+        await coordinator.hostConnectionWasRevokedInBackground(try connection("laptop"))
+        release()
+        await send.value
+
+        XCTAssertNil(model.streamState, "The chat still reads as sending")
+        XCTAssertNil(model.activeStreamID)
+        XCTAssertNil(model.pendingSend, "The machine has it, so there's nothing to retry")
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.chat.messages.count, before + 1)
+        XCTAssertEqual(model.chat.messages.last?.id, "accepted-1")
+        XCTAssertNotNil(model.revokedMachineNotice)
+        model.setViewPresent(false)
+    }
+
     // MARK: A chat reads its own machine
 
     /// `workspace_app` on both machines, under different names.
