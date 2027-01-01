@@ -43,8 +43,7 @@ struct AidenBotVisitMachine: Equatable, Sendable {
 
     /// A page starts in front.
     private(set) var state: State = .visiting(1, reading: nil)
-    /// The newest visit or read.
-    private(set) var newest: Token = 1
+    private var newest: Token = 1
 
     var visit: Token? {
         if case .visiting(let visit, _) = state { return visit }
@@ -240,7 +239,8 @@ final class AidenBotPeersModel {
     }
 
     private var current: Bool { active && isCurrent() && mutation.storageIsCurrent }
-    var visitToken: Int { page.newest }
+    /// The visit a confirmation was opened in. No visit is 0.
+    var visitToken: Int { page.visit ?? 0 }
     var canReadExchanges: Bool { mayReadExchanges() }
     var canWrite: Bool { current && mayWrite() && mutation.canWrite }
     var canEdit: Bool { canWrite && settings != nil && pending == nil && !busy }

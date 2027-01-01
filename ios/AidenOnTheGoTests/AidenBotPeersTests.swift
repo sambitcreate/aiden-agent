@@ -615,6 +615,25 @@ private actor PeerHost: AidenBotPeersTransport {
         XCTAssertEqual(m.settings, saved); XCTAssertFalse(m.needsReview, "The person's own save was called someone else's change")
         XCTAssertFalse(m.loading); let after = await host.catalogReads; XCTAssertEqual(after, catalogReads + 1, "The rest of the page is still read")
     }
+    func testARefreshDuringAChangeKeepsItsAcceptedReply() async throws {
+        let host = try PeerHost(); let m = model(host); await m.load(); let old = try XCTUnwrap(m.settings)
+        m.draft = "Saved during a refresh"; await host.holdNextMutation(); let write = Task { await m.describe() }
+        while await host.heldMutation == nil { await Task.yield() }; let nonce = try XCTUnwrap(m.pending?.nonce)
+        await m.load(); XCTAssertEqual(m.settings, old, "The computer hadn't applied it yet"); XCTAssertNotNil(m.pending)
+        let saved = try settings { $0["lastMutationId"] = nonce.uuidString; $0["revision"] = "saved"; $0["routingDescription"] = "Saved during a refresh" }
+        await host.releaseMutation(.accepted(snapshot: saved, mutationId: nonce, replayed: false)); await write.value
+        XCTAssertNil(m.pending, "A refresh threw away the computer's answer to the change"); XCTAssertEqual(m.settings, saved); XCTAssertFalse(m.needsReview)
+    }
+    func testARefreshBehindAnOpenConfirmationDoesNotVoidTheTap() async throws {
+        for approve in [true, false] {
+            let host = try PeerHost(); if approve { await host.setSettings(try settings { $0["pairs"] = [] }) }
+            let m = model(host); await m.load(); let visit = m.visitToken; let revision = try XCTUnwrap(m.catalog?.revision)
+            let bot = try XCTUnwrap(m.catalog?.bots.first); let pair = m.settings?.pairs.first
+            await m.load()
+            if approve { await m.approve(bot, catalogRevision: revision, visit: visit) } else { await m.revoke(try XCTUnwrap(pair), visit: visit) }
+            let sent = await host.mutations; XCTAssertEqual(sent.map(\.action), [approve ? .approve : .revoke])
+        }
+    }
 
     func testWrongJournalScopeAndResourceNamespaceFailClosedBeforeMutation() async throws {
         let host = try PeerHost(); let journal = store(); defer { try? FileManager.default.removeItem(at: journal.root) }
@@ -663,7 +682,7 @@ final class AidenBotVisitMachineTests: XCTestCase {
                 XCTAssertEqual(machine, start)
                 XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [.init(machine: "AidenBotVisitMachine", state: "away", event: "readBegan")])
             } else {
-                XCTAssertEqual(machine.visit, start.visit, name); XCTAssertEqual(machine.read, machine.newest, name)
+                XCTAssertEqual(machine.visit, start.visit, name); XCTAssertNotNil(machine.read, name); XCTAssertNotEqual(machine.read, start.read, name)
                 XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
             }
         }
