@@ -170,6 +170,21 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         return model
     }
 
+    /// Call again is still on screen for the second tap of a double tap.
+    func testASecondTapWhileACallConnectsStartsNothing() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        XCTAssertTrue(model.start())
+        XCTAssertFalse(model.start())
+        await eventually("the call to connect") { microphone.isOpen && computer.state.withLock { $0.starts } == 1 }
+        XCTAssertFalse(model.start())
+        XCTAssertEqual(computer.state.withLock { $0.starts }, 1)
+        model.end()
+        XCTAssertTrue(model.start(), "a call that ended can be made again")
+        model.end()
+    }
+
     // MARK: - Sending audio
 
     func testAudioWaitsForReadyKeepingItsLastMomentThenGoesInWholeChunksOnePostAtATimeAndInOrder() async {

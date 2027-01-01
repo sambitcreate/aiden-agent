@@ -328,7 +328,13 @@ final class AidenLiveVoiceCallModel {
     }
 
     /// Starts a call. Only a tap reaches here; nothing starts one in the background.
-    func start() { send(.start) }
+    /// False when a call is already under way.
+    @discardableResult
+    func start() -> Bool {
+        let before = machine.state
+        send(.start)
+        return machine.state != before
+    }
 
     /// The person hung up.
     func end() { send(.hungUp) }

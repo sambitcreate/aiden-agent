@@ -298,9 +298,10 @@ private struct AidenLiveVoiceControls: View {
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                         .accessibilityIdentifier("live.ended.close")
                     Button("Call again") {
-                        // Felt before the microphone opens, which quiets haptics.
-                        haptics?.play(.actionStarted)
-                        model.start()
+                        // The button is still there for the second tap of a
+                        // double tap. Felt at once, since the microphone opens
+                        // a moment later and quiets haptics.
+                        if model.start() { haptics?.play(.actionStarted) }
                     }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                     .accessibilityIdentifier("live.again")
