@@ -195,6 +195,8 @@
 		5E77A9000000000000002003 /* AidenAppearancePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77A9000000000000001003 /* AidenAppearancePage.swift */; };
 		B6B000000000000000000007 /* AidenApprovalSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B100000000000000000007 /* AidenApprovalSettingsView.swift */; };
 		B6B000000000000000000006 /* AidenApprovalSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B100000000000000000006 /* AidenApprovalSettingsModel.swift */; };
+		C0A736DDC53BEDF626B46D7D /* AidenApprovalModeMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A778AEE32F8E4F39ABC223 /* AidenApprovalModeMachine.swift */; };
+		C0A72CC9D3F7A92A215607D0 /* AidenApprovalRulesMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A772C53D14876291453249 /* AidenApprovalRulesMachine.swift */; };
 		A8C200000000000000000007 /* AidenMacTranscriptionSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000007 /* AidenMacTranscriptionSettingsView.swift */; };
 		A8C200000000000000000009 /* AidenFolderBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000009 /* AidenFolderBrowserView.swift */; };
 		A8C200000000000000000010 /* AidenWorkspaceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */; };
@@ -706,6 +708,8 @@
 		5E77A9000000000000001003 /* AidenAppearancePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAppearancePage.swift; sourceTree = "<group>"; };
 		B6B100000000000000000007 /* AidenApprovalSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalSettingsView.swift; sourceTree = "<group>"; };
 		B6B100000000000000000006 /* AidenApprovalSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalSettingsModel.swift; sourceTree = "<group>"; };
+		C0A778AEE32F8E4F39ABC223 /* AidenApprovalModeMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalModeMachine.swift; sourceTree = "<group>"; };
+		C0A772C53D14876291453249 /* AidenApprovalRulesMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalRulesMachine.swift; sourceTree = "<group>"; };
 		A8C100000000000000000007 /* AidenMacTranscriptionSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMacTranscriptionSettingsView.swift; sourceTree = "<group>"; };
 		A8C100000000000000000009 /* AidenFolderBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenFolderBrowserView.swift; sourceTree = "<group>"; };
 		A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceSettingsView.swift; sourceTree = "<group>"; };
@@ -1603,6 +1607,8 @@
 				A1A100000000000000000014 /* AidenNotificationSettingsView.swift */,
 				B6B100000000000000000007 /* AidenApprovalSettingsView.swift */,
 				B6B100000000000000000006 /* AidenApprovalSettingsModel.swift */,
+				C0A778AEE32F8E4F39ABC223 /* AidenApprovalModeMachine.swift */,
+				C0A772C53D14876291453249 /* AidenApprovalRulesMachine.swift */,
 				A8C100000000000000000007 /* AidenMacTranscriptionSettingsView.swift */,
 				A8C100000000000000000009 /* AidenFolderBrowserView.swift */,
 				A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */,
@@ -2133,6 +2139,8 @@
 				5E77A9000000000000002003 /* AidenAppearancePage.swift in Sources */,
 				B6B000000000000000000007 /* AidenApprovalSettingsView.swift in Sources */,
 				B6B000000000000000000006 /* AidenApprovalSettingsModel.swift in Sources */,
+				C0A736DDC53BEDF626B46D7D /* AidenApprovalModeMachine.swift in Sources */,
+				C0A72CC9D3F7A92A215607D0 /* AidenApprovalRulesMachine.swift in Sources */,
 				A8C200000000000000000007 /* AidenMacTranscriptionSettingsView.swift in Sources */,
 				A8C200000000000000000009 /* AidenFolderBrowserView.swift in Sources */,
 				A8C200000000000000000010 /* AidenWorkspaceSettingsView.swift in Sources */,

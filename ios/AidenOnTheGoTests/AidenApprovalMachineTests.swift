@@ -90,6 +90,24 @@ final class AidenApprovalMachineTests: XCTestCase {
 
     // MARK: Mode
 
+    func testAModeChosenDuringARefreshIsNotUndoneByTheOlderRead() async throws {
+        let (model, computer) = await loaded(page())
+        let refresh = Task { await model.load() }
+        await computer.modeReads.arrived(2)
+        await computer.ruleReads.arrived(2)
+
+        let choice = Task { await model.setMode(.never) }
+        await computer.modeWrites.arrived(1)
+        computer.modeWrites.answer(0, view(.never))
+        let changed = await choice.value
+        XCTAssertTrue(changed)
+
+        computer.modeReads.answer(1, view(.ask))
+        computer.ruleReads.answer(1, page())
+        await refresh.value
+        XCTAssertEqual(model.mode?.mode, .never)
+    }
+
     func testARefusedModeGoesBackAndSaysSo() async throws {
         let (model, computer) = await loaded(page())
         let choice = Task { await model.setMode(.never) }
@@ -104,7 +122,64 @@ final class AidenApprovalMachineTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "Couldn’t change approvals.")
     }
 
+    func testAReadThatWorksClearsTheLastReadsFailure() async throws {
+        let (model, computer) = await loaded(page())
+        let failing = Task { await model.load() }
+        await computer.modeReads.arrived(2)
+        await computer.ruleReads.arrived(2)
+        computer.modeReads.refuse(1)
+        computer.ruleReads.answer(1, page())
+        await failing.value
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.mode?.mode, .ask, "What was read before stays")
+
+        let working = Task { await model.load() }
+        await computer.modeReads.arrived(3)
+        await computer.ruleReads.arrived(3)
+        computer.modeReads.answer(2, view(.ask))
+        computer.ruleReads.answer(2, page())
+        await working.value
+        XCTAssertNil(model.errorMessage)
+    }
+
     // MARK: Rules
+
+    func testTwoRefusedChangesAreBothUndoneWhenThePageCantBeReadAgain() async throws {
+        let first = try row("first"), second = try row("second")
+        let (model, computer) = await loaded(page(first, second))
+        let one = Task { await model.change(first, to: .block) }
+        await computer.writes.arrived(1)
+        let two = Task { await model.change(second, to: .block) }
+        await computer.writes.arrived(2)
+        XCTAssertEqual(model.rows(in: .block).count, 2, "Both move at once")
+
+        computer.writes.refuse(0)
+        _ = await one.value
+        computer.writes.refuse(1)
+        await computer.ruleReads.arrived(2)
+        computer.ruleReads.refuse(1)
+        _ = await two.value
+
+        XCTAssertEqual(model.rows(in: .allow).map(\.title), ["first", "second"])
+        XCTAssertTrue(model.rows(in: .block).isEmpty)
+        XCTAssertTrue(model.busyRefs.isEmpty)
+    }
+
+    func testTwoChangesGivenUpTogetherLeaveThePageAsItWas() async throws {
+        let first = try row("first"), second = try row("second")
+        let (model, computer) = await loaded(page(first, second))
+        let one = Task { await model.change(first, to: .block) }
+        await computer.writes.arrived(1)
+        let two = Task { await model.remove(second) }
+        await computer.writes.arrived(2)
+        computer.writes.refuse(0, CancellationError())
+        _ = await one.value
+        computer.writes.refuse(1, CancellationError())
+        _ = await two.value
+
+        XCTAssertEqual(model.rules, page(first, second))
+        XCTAssertNil(model.errorMessage, "Giving up isn't a failure")
+    }
 
     func testAnAnswerKeepsALaterChangeThatIsStillOut() async throws {
         let first = try row("first"), second = try row("second")
@@ -153,5 +228,169 @@ final class AidenApprovalMachineTests: XCTestCase {
         XCTAssertTrue(worked)
         XCTAssertFalse(model.isAdding)
         XCTAssertEqual(model.rules, page(added))
+    }
+
+    // MARK: The mode machine
+
+    private func modeMachine(_ events: AidenApprovalModeMachine.Event...) -> AidenApprovalModeMachine {
+        var machine = AidenApprovalModeMachine()
+        for event in events { _ = machine.handle(event) }
+        return machine
+    }
+
+    func testTheModeMovesEachStateOneWay() {
+        typealias Machine = AidenApprovalModeMachine
+        let ask = view(.ask), never = view(.never)
+        let unread = modeMachine()
+        let first = modeMachine(.load)
+        let ready = modeMachine(.load, .loaded(1, ask))
+        let again = modeMachine(.load, .loaded(1, ask), .load)
+        let unreadable = modeMachine(.load, .loadFailed(1))
+        let saving = modeMachine(.load, .loaded(1, ask), .choose(.never))
+
+        XCTAssertEqual(first.state, .reading(1, over: nil))
+        XCTAssertNil(first.shown)
+        XCTAssertEqual(again.state, .reading(2, over: ask))
+        XCTAssertEqual(again.shown, ask)
+        XCTAssertEqual(unreadable.state, .unreadable)
+        XCTAssertEqual(saving.state, .saving(2, .never, from: ask))
+        XCTAssertEqual(saving.shown, never)
+        XCTAssertTrue(saving.isSaving)
+
+        // Every state but a save starts a new read and keeps what shows.
+        for var machine in [unread, first, ready, again, unreadable] {
+            let shown = machine.shown
+            let effects = machine.handle(.load)
+            guard case .reading(let token, let over) = machine.state else { return XCTFail("Not reading") }
+            XCTAssertEqual(effects, [.read(token)])
+            XCTAssertEqual(over, shown)
+        }
+        var busy = saving
+        XCTAssertEqual(busy.handle(.load), [])
+        XCTAssertEqual(busy, saving)
+
+        // An answer under another token changes nothing, and isn't a mistake.
+        for start in [unread, first, ready, again, unreadable, saving] {
+            for event in [Machine.Event.loaded(99, never), .loadFailed(99), .loadCancelled(99), .saved(99, never), .refused(99)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [])
+                XCTAssertEqual(machine, start, "\(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        func state(_ start: Machine, _ event: Machine.Event) -> Machine.State {
+            var machine = start
+            _ = machine.handle(event)
+            return machine.state
+        }
+        XCTAssertEqual(state(first, .loadCancelled(1)), .unread)
+        XCTAssertEqual(state(again, .loaded(2, never)), .ready(never))
+        XCTAssertEqual(state(again, .loadFailed(2)), .ready(ask))
+        XCTAssertEqual(state(again, .loadCancelled(2)), .ready(ask))
+        XCTAssertEqual(state(saving, .saved(2, never)), .ready(never))
+        XCTAssertEqual(state(saving, .refused(2)), .ready(ask))
+
+        // A choice during a read drops the read.
+        var chosen = again
+        XCTAssertEqual(chosen.handle(.choose(.never)), [.save(3, .never)])
+        XCTAssertEqual(chosen.handle(.loaded(2, ask)), [])
+        XCTAssertEqual(chosen.shown, never)
+    }
+
+    func testTheModeRefusesAChoiceItCantSave() {
+        typealias Machine = AidenApprovalModeMachine
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let noAuto = AidenApprovalModeView(mode: .ask, autoAvailable: false)
+        let starts: [(Machine, AidenApprovalMode, String)] = [
+            (modeMachine(), .never, "unread"),
+            (modeMachine(.load), .never, "reading"),
+            (modeMachine(.load, .loadFailed(1)), .never, "unreadable"),
+            (modeMachine(.load, .loaded(1, view(.ask))), .ask, "ready"),
+            (modeMachine(.load, .loaded(1, noAuto)), .auto, "ready"),
+            (modeMachine(.load, .loaded(1, view(.ask)), .choose(.never)), .auto, "saving"),
+        ]
+        for (start, mode, _) in starts {
+            var machine = start
+            XCTAssertEqual(machine.handle(.choose(mode)), [])
+            XCTAssertEqual(machine, start)
+        }
+        let refusals = AidenMachineTrace.take(from: Machine.self)
+        XCTAssertEqual(refusals.map(\.state), starts.map(\.2))
+        XCTAssertEqual(Set(refusals.map(\.event)), ["choose"])
+    }
+
+    // MARK: The rules machine
+
+    func testTheRulesMachineReadsAgainOnlyOnceEveryChangeIsAnswered() throws {
+        let a = try row("a"), b = try row("b")
+        var machine = AidenApprovalRulesMachine()
+        XCTAssertEqual(machine.handle(.load), [.read(1)])
+        XCTAssertEqual(machine.handle(.loaded(9, page(b))), [], "Another read's answer")
+        XCTAssertNil(machine.shown)
+        XCTAssertEqual(machine.handle(.loaded(1, page(a, b))), [])
+        XCTAssertEqual(machine.shown, page(a, b))
+
+        XCTAssertEqual(machine.handle(.change(.move(a.ref, .block))), [.send(1, .move(a.ref, .block))])
+        XCTAssertEqual(machine.handle(.change(.remove(b.ref))), [.send(2, .remove(b.ref))])
+        XCTAssertEqual(machine.shown?.rows.map(\.group), [.block])
+        XCTAssertEqual(machine.handle(.refused(1)), [], "Not while another change is out")
+        XCTAssertEqual(machine.state.read, .owed)
+        XCTAssertEqual(machine.handle(.gone(2)), [.read(2)])
+        XCTAssertEqual(machine.shown, page(a))
+        XCTAssertEqual(machine.handle(.loadFailed(2)), [])
+        XCTAssertEqual(machine.shown, page(a))
+        for late in [AidenApprovalRulesMachine.Event.answered(1, page()), .gone(2), .refused(1), .cancelled(2), .loadFailed(2)] {
+            let before = machine
+            XCTAssertEqual(machine.handle(late), [])
+            XCTAssertEqual(machine, before)
+        }
+    }
+
+    func testAnOlderAnswerAfterANewerOneHasThePageReadAgain() throws {
+        let a = try row("a"), b = try row("b")
+        var machine = AidenApprovalRulesMachine()
+        _ = machine.handle(.load)
+        _ = machine.handle(.loaded(1, page(a, b)))
+        _ = machine.handle(.change(.move(a.ref, .ask)))
+        _ = machine.handle(.change(.move(b.ref, .ask)))
+        var newest = page(a, b)
+        newest.rows[1].group = .ask
+        XCTAssertEqual(machine.handle(.answered(2, newest)), [])
+        XCTAssertEqual(machine.handle(.answered(1, page(a, b))), [.read(2)])
+        XCTAssertEqual(machine.shown, newest)
+    }
+
+    func testAReadFromBeforeAnAnsweredChangeIsNotUsed() throws {
+        let a = try row("a")
+        var machine = AidenApprovalRulesMachine()
+        _ = machine.handle(.load)
+        _ = machine.handle(.loaded(1, page(a)))
+        _ = machine.handle(.load)
+        _ = machine.handle(.change(.remove(a.ref)))
+        _ = machine.handle(.answered(1, page()))
+        XCTAssertEqual(machine.handle(.loaded(2, page(a))), [])
+        XCTAssertEqual(machine.shown, page())
+    }
+
+    func testTheRulesMachineRefusesAChangeItCantMake() throws {
+        _ = AidenMachineTrace.take(from: AidenApprovalRulesMachine.self)
+        let a = try row("a"), b = try row("b")
+        var machine = AidenApprovalRulesMachine()
+        XCTAssertEqual(machine.handle(.change(.remove(a.ref))), [], "Nothing has been read")
+        _ = machine.handle(.load)
+        _ = machine.handle(.loaded(1, page(a)))
+        XCTAssertEqual(machine.handle(.change(.remove(b.ref))), [], "Not on the page")
+        _ = machine.handle(.change(.move(a.ref, .ask)))
+        XCTAssertEqual(machine.handle(.change(.move(a.ref, .block))), [], "One change at a time for a rule")
+        _ = machine.handle(.change(.add))
+        XCTAssertEqual(machine.handle(.change(.add)), [], "One new rule at a time")
+        XCTAssertEqual(machine.state.page.pending.count, 2)
+
+        var broken = AidenApprovalRulesMachine()
+        _ = broken.handle(.load)
+        _ = broken.handle(.loaded(1, AidenApprovalRulesView(rows: [], unreadable: true)))
+        XCTAssertEqual(broken.handle(.change(.add)), [], "The computer can't read its rules")
+        XCTAssertEqual(AidenMachineTrace.take(from: AidenApprovalRulesMachine.self).map(\.event), Array(repeating: "change", count: 5))
     }
 }

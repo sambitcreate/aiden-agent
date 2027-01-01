@@ -85,17 +85,20 @@ final class AidenApprovalSettingsModel {
     private(set) var isLoading = false
     private(set) var isSavingMode = false
     private(set) var isAdding = false
-    /// Rows with a change on its way, by `ref`.
+    /// Rows with a change on its way, by `ref`, until the page is settled again.
     private(set) var busyRefs: Set<AidenOpaqueJSON> = []
-    var errorMessage: String?
+    /// Why each thing didn't work. One that works later clears only its own.
+    private(set) var loadFailure: String?
+    private(set) var modeFailure: String?
+    private(set) var ruleFailure: String?
+
+    /// The one line the page shows when something didn't work.
+    var errorMessage: String? { modeFailure ?? ruleFailure ?? loadFailure }
 
     @ObservationIgnored private let transport: any AidenApprovalSettingsTransport
-    /// Bumped by every rules write: a reply or re-read applies only when no
-    /// later write has started, so overlapping writes never leave a refused
-    /// change (or an older page) on screen.
-    @ObservationIgnored private var rulesGeneration = 0
-    @ObservationIgnored private var rulesWritesInFlight = 0
-    @ObservationIgnored private var rulesNeedRefresh = false
+    @ObservationIgnored private var modeMachine = AidenApprovalModeMachine()
+    @ObservationIgnored private var rulesMachine = AidenApprovalRulesMachine()
+    @ObservationIgnored private var loads = 0
 
     init(transport: any AidenApprovalSettingsTransport) {
         self.transport = transport
@@ -108,62 +111,119 @@ final class AidenApprovalSettingsModel {
         rules?.rows.filter { $0.group == group } ?? []
     }
 
+    // MARK: Reading
+
     func load() async {
+        loads += 1
+        let latest = loads
         isLoading = true
-        defer { isLoading = false }
-        let generation = rulesGeneration
-        async let loadedMode = try? transport.approvalMode()
-        async let loadedRules = try? transport.approvalRules()
-        let (nextMode, nextRules) = await (loadedMode, loadedRules)
-        if let nextMode { mode = nextMode }
-        if let nextRules, generation == rulesGeneration { rules = nextRules }
-        if nextMode == nil || nextRules == nil { errorMessage = "Aiden couldn’t read your approvals. Please try again." }
+        async let modeRead = readMode()
+        async let rulesRead = readRules()
+        let results = await [modeRead, rulesRead]
+        guard latest == loads else { return }
+        isLoading = false
+        if results.contains(.failed) {
+            loadFailure = "Aiden couldn’t read your approvals. Please try again."
+        } else if !results.contains(.cancelled) {
+            loadFailure = nil
+        }
+    }
+
+    private enum ReadResult { case read, failed, cancelled }
+
+    private func readMode() async -> ReadResult {
+        for case .read(let token) in send(mode: .load) {
+            do {
+                send(mode: .loaded(token, try await transport.approvalMode()))
+            } catch {
+                // A choice made meanwhile took over, so this read no longer matters.
+                let isOver = aidenIsCancellation(error) || !modeMachine.isReading(token)
+                send(mode: isOver ? .loadCancelled(token) : .loadFailed(token))
+                return isOver ? .cancelled : .failed
+            }
+        }
+        return .read
+    }
+
+    private func readRules() async -> ReadResult {
+        await run(send(rules: .load))
+    }
+
+    /// Runs what the rules machine asks for. A change answers through `write`.
+    @discardableResult
+    private func run(_ effects: [AidenApprovalRulesMachine.Effect]) async -> ReadResult {
+        for case .read(let token) in effects {
+            do {
+                send(rules: .loaded(token, try await transport.approvalRules()))
+            } catch {
+                let isOver = aidenIsCancellation(error) || !rulesMachine.isReading(token)
+                send(rules: .loadFailed(token))
+                return isOver ? .cancelled : .failed
+            }
+        }
+        return .read
     }
 
     @discardableResult
+    private func send(mode event: AidenApprovalModeMachine.Event) -> [AidenApprovalModeMachine.Effect] {
+        let effects = modeMachine.handle(event)
+        if mode != modeMachine.shown { mode = modeMachine.shown }
+        if isSavingMode != modeMachine.isSaving { isSavingMode = modeMachine.isSaving }
+        return effects
+    }
+
+    @discardableResult
+    private func send(rules event: AidenApprovalRulesMachine.Event) -> [AidenApprovalRulesMachine.Effect] {
+        let effects = rulesMachine.handle(event)
+        if rules != rulesMachine.shown { rules = rulesMachine.shown }
+        return effects
+    }
+
+    // MARK: Changing
+
+    @discardableResult
     func setMode(_ next: AidenApprovalMode) async -> Bool {
-        guard let current = mode, current.mode != next, !isSavingMode else { return false }
-        guard next != .auto || current.autoAvailable else { return false }
-        mode = AidenApprovalModeView(mode: next, autoAvailable: current.autoAvailable)
-        isSavingMode = true
-        defer { isSavingMode = false }
-        do {
-            mode = try await transport.setApprovalMode(next)
-            return true
-        } catch {
-            mode = current
-            errorMessage = error is CancellationError ? nil : "Couldn’t change approvals."
-            return false
+        guard let current = mode, current.mode != next, !isSavingMode, next != .auto || current.autoAvailable else { return false }
+        for case .save(let token, let wanted) in send(mode: .choose(next)) {
+            modeFailure = nil
+            do {
+                send(mode: .saved(token, try await transport.setApprovalMode(wanted)))
+                return true
+            } catch {
+                send(mode: .refused(token))
+                if !aidenIsCancellation(error) { modeFailure = "Couldn’t change approvals." }
+            }
         }
+        return false
     }
 
     /// Moves a row to Allow, Ask or Block, as far as the row offers.
     @discardableResult
     func change(_ row: AidenApprovalRuleRow, to decision: AidenApprovalRuleDecision) async -> Bool {
-        guard let page = rules, !page.unreadable, row.decisions.contains(decision),
-              !busyRefs.contains(row.ref), let index = page.rows.firstIndex(where: { $0.ref == row.ref }) else { return false }
-        var optimistic = page
-        optimistic.rows[index].group = Self.group(for: decision)
-        return await write(row.ref, optimistic: optimistic, original: page, failure: "Couldn’t change that rule.") { [transport] in
+        guard row.decisions.contains(decision), canChange(row) else { return false }
+        return await write(.move(row.ref, Self.group(for: decision)), failure: "Couldn’t change that rule.") { [transport] in
             try await transport.changeApprovalRule(AidenApprovalRuleChangeRequest(ref: row.ref, decision: decision))
         }
     }
 
     @discardableResult
     func remove(_ row: AidenApprovalRuleRow) async -> Bool {
-        guard let page = rules, !page.unreadable, !busyRefs.contains(row.ref) else { return false }
-        var optimistic = page
-        optimistic.rows.removeAll { $0.ref == row.ref }
-        return await write(row.ref, optimistic: optimistic, original: page, failure: "Couldn’t remove that rule.", goneIsDone: true) { [transport] in
+        guard canChange(row) else { return false }
+        return await write(.remove(row.ref), failure: "Couldn’t remove that rule.") { [transport] in
             try await transport.removeApprovalRule(AidenApprovalRuleRemoveRequest(ref: row.ref))
         }
+    }
+
+    private func canChange(_ row: AidenApprovalRuleRow) -> Bool {
+        guard let rules, !rules.unreadable, !busyRefs.contains(row.ref) else { return false }
+        return rules.rows.contains { $0.ref == row.ref }
     }
 
     func loadPicker() async {
         do {
             picker = try await transport.approvalRulePicker()
         } catch {
-            if !(error is CancellationError) { errorMessage = "Couldn’t load what a rule can be about." }
+            if !(error is CancellationError) { ruleFailure = "Couldn’t load what a rule can be about." }
         }
     }
 
@@ -174,75 +234,34 @@ final class AidenApprovalSettingsModel {
         guard !isAdding, rules?.unreadable != true else { return false }
         isAdding = true
         defer { isAdding = false }
-        let generation = beginRulesWrite()
-        do {
-            let page = try await transport.addApprovalRule(AidenApprovalRuleAddRequest(target: option.target, decision: decision))
-            if generation == rulesGeneration { rules = page }
-            await endRulesWrite(failed: false)
-            return true
-        } catch {
-            if !(error is CancellationError) { errorMessage = message(for: error, fallback: "Couldn’t add that rule.") }
-            await endRulesWrite(failed: !(error is CancellationError))
-            return false
+        return await write(.add, failure: "Couldn’t add that rule.") { [transport] in
+            try await transport.addApprovalRule(AidenApprovalRuleAddRequest(target: option.target, decision: decision))
         }
-    }
-
-    private func beginRulesWrite() -> Int {
-        rulesGeneration += 1
-        rulesWritesInFlight += 1
-        return rulesGeneration
-    }
-
-    /// After a refused write, once no other write is on its way, the page is
-    /// read again from the Mac, so what shows is what the Mac holds.
-    private func endRulesWrite(failed: Bool) async {
-        rulesWritesInFlight -= 1
-        if failed { rulesNeedRefresh = true }
-        guard rulesWritesInFlight == 0, rulesNeedRefresh else { return }
-        rulesNeedRefresh = false
-        let generation = rulesGeneration
-        if let fresh = try? await transport.approvalRules(), generation == rulesGeneration { rules = fresh }
     }
 
     private func write(
-        _ ref: AidenOpaqueJSON,
-        optimistic: AidenApprovalRulesView,
-        original: AidenApprovalRulesView,
+        _ edit: AidenApprovalRulesMachine.Edit,
         failure: String,
-        goneIsDone: Bool = false,
-        send: @escaping @Sendable () async throws -> AidenApprovalRulesView
+        send request: @escaping @Sendable () async throws -> AidenApprovalRulesView
     ) async -> Bool {
-        rules = optimistic
-        busyRefs.insert(ref)
-        defer { busyRefs.remove(ref) }
-        let generation = beginRulesWrite()
-        do {
-            let page = try await send()
-            if generation == rulesGeneration { rules = page }
-            await endRulesWrite(failed: false)
-            return true
-        } catch {
-            let isLatest = generation == rulesGeneration
-            if case AidenRemoteClientError.server(404, _) = error {
+        if let ref = edit.ref { busyRefs.insert(ref) }
+        defer { if let ref = edit.ref { busyRefs.remove(ref) } }
+        for case .send(let id, _) in send(rules: .change(edit)) {
+            ruleFailure = nil
+            do {
+                await run(send(rules: .answered(id, try await request())))
+                return true
+            } catch AidenRemoteClientError.server(404, _) where edit.ref != nil {
                 // The rule is gone on the Mac: it stays gone here.
-                if goneIsDone {
-                    await endRulesWrite(failed: false)
-                    return true
-                }
-                if isLatest {
-                    rules = original
-                    rules?.rows.removeAll { $0.ref == ref }
-                }
-                await endRulesWrite(failed: true)
-                return false
+                await run(send(rules: .gone(id)))
+                if case .remove = edit { return true }
+            } catch {
+                let isOver = aidenIsCancellation(error)
+                if !isOver { ruleFailure = message(for: error, fallback: failure) }
+                await run(send(rules: isOver ? .cancelled(id) : .refused(id)))
             }
-            // Only the latest write can put the page back as it was; an older
-            // one leaves a newer change alone, and the re-read settles both.
-            if isLatest { rules = original }
-            if !(error is CancellationError) { errorMessage = message(for: error, fallback: failure) }
-            await endRulesWrite(failed: !(error is CancellationError))
-            return false
         }
+        return false
     }
 
     private func message(for error: Error, fallback: String) -> String {
