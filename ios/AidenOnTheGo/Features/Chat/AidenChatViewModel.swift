@@ -131,7 +131,7 @@ final class AidenChatViewModel {
         }
     }
     @ObservationIgnored var transcriptGeneration: UInt64 = 0
-    @ObservationIgnored private var recoveryWarning: String?
+    @ObservationIgnored private var alert = AidenChatAlertMachine()
     @ObservationIgnored private let networkPath: AidenNetworkPathSource?
     let pendingSendCoordinator: AidenPendingSendCoordinator
     var pendingSend: AidenChatDraftStore.PendingSend? { pendingSendCoordinator.pendingSend }
@@ -376,7 +376,12 @@ final class AidenChatViewModel {
     /// The stop the person last put this chat on, by id. Two stops can name
     /// the same model and level; this keeps the chat on the one they chose.
     var agentSliderChosenStopId: String?
-    var presentedError: String?
+    private var alertMessage: String?
+    /// What the chat's alert says. Setting nil is the person dismissing it.
+    var presentedError: String? {
+        get { alertMessage }
+        set { handleAlert(newValue.map(AidenChatAlertMachine.Event.reported) ?? .dismissed) }
+    }
 
     var isReadOnlyFixture: Bool {
 #if DEBUG
@@ -3288,13 +3293,16 @@ final class AidenChatViewModel {
     }
 
     private func showRecoveryWarning(_ message: String) {
-        presentedError = message
-        recoveryWarning = message
+        handleAlert(.recoveryFailed(message))
     }
 
     private func clearRecoveryWarning() {
-        if let recoveryWarning, presentedError == recoveryWarning { presentedError = nil }
-        recoveryWarning = nil
+        handleAlert(.recovered)
+    }
+
+    private func handleAlert(_ event: AidenChatAlertMachine.Event) {
+        alert.handle(event)
+        if alertMessage != alert.message { alertMessage = alert.message }
     }
 
     private func restoreStreamIfNeeded(needed: Bool) async {

@@ -839,3 +839,37 @@ final class AidenSuggestionLoadMachineTests: XCTestCase {
         }
     }
 }
+
+final class AidenChatAlertMachineTests: XCTestCase {
+    private typealias Machine = AidenChatAlertMachine
+
+    private func machine(_ path: [Machine.Event]) -> Machine {
+        var machine = Machine()
+        path.forEach { machine.handle($0) }
+        return machine
+    }
+
+    func testEveryStateAnswersEveryEvent() {
+        let table: [(path: [Machine.Event], recovered: Machine.State)] = [
+            ([], .none),
+            ([.reported("e")], .error("e")),
+            ([.recoveryFailed("r")], .none),
+        ]
+        for (path, recovered) in table {
+            XCTAssertEqual(machine(path + [.reported("new")]).state, .error("new"), "\(path)")
+            XCTAssertEqual(machine(path + [.dismissed]).state, .none, "\(path)")
+            XCTAssertEqual(machine(path + [.recoveryFailed("new")]).state, .recovering("new"), "\(path)")
+            XCTAssertEqual(machine(path + [.recovered]).state, recovered, "\(path)")
+        }
+    }
+
+    func testTheMessageIsTheOneOnScreen() {
+        XCTAssertNil(machine([]).message)
+        XCTAssertEqual(machine([.reported("e")]).message, "e")
+        XCTAssertEqual(machine([.reported("e"), .recoveryFailed("r")]).message, "r")
+    }
+
+    func testAnErrorWithOtherWordsOutlivesTheOutage() {
+        XCTAssertEqual(machine([.recoveryFailed("r"), .reported("e"), .recovered]).state, .error("e"))
+    }
+}

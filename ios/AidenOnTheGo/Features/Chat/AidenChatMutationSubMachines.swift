@@ -860,3 +860,53 @@ struct AidenSuggestionLoadMachine: Equatable, Sendable {
         return []
     }
 }
+
+// MARK: - The chat's alert
+
+/// The one alert a chat shows, and whether it goes away by itself.
+struct AidenChatAlertMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case none
+        /// Something the person should read. It stays until they dismiss it.
+        case error(String)
+        /// The chat can't reach its run and keeps trying.
+        case recovering(String)
+    }
+
+    enum Event: Equatable, Sendable {
+        case reported(String)
+        case dismissed
+        case recoveryFailed(String)
+        /// The chat reached the Mac again, or no longer waits for it.
+        case recovered
+    }
+
+    private(set) var state: State = .none
+    private var lastWarning: String?
+
+    var message: String? {
+        switch state {
+        case .none: nil
+        case .error(let message), .recovering(let message): message
+        }
+    }
+
+    mutating func handle(_ event: Event) {
+        switch event {
+        case .reported(let message):
+            state = .error(message)
+        case .dismissed:
+            state = .none
+        case .recoveryFailed(let message):
+            state = .recovering(message)
+            lastWarning = message
+        case .recovered:
+            switch state {
+            case .none: break
+            case .error(let message): if message == lastWarning { state = .none }
+            case .recovering: state = .none
+            }
+            lastWarning = nil
+        }
+    }
+}
