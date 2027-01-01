@@ -17,18 +17,83 @@ final class AidenBotAllowedModel {
     private(set) var isLoading = false
     private(set) var removing: String?
     private(set) var error: String?
-    @ObservationIgnored private var generation = 0
+    /// The values above are this machine's, written only when they change.
+    @ObservationIgnored private var machine = AidenBotAllowedMachine()
+
     init(botID: String, transport: any AidenBotAllowedTransport, isCurrent: @escaping @MainActor () -> Bool = { true }) {
-        self.botID = botID; self.transport = transport; self.isCurrent = isCurrent
+        self.botID = botID
+        self.transport = transport
+        self.isCurrent = isCurrent
     }
+
     var countSummary: String? { hasLoaded ? (entries.isEmpty ? "Nothing yet" : "\(entries.count)") : nil }
-    func invalidate() { generation += 1; entries = []; hasLoaded = false; isLoading = false; removing = nil; error = nil }
-    private func current(_ mark: Int) -> Bool { mark == generation && isCurrent() && !Task.isCancelled }
+    /// Nothing is listed, and the first list is still on its way.
+    var isWaitingForFirstList: Bool { !hasLoaded && error == nil }
+
+    func invalidate() { send(.cleared) }
+
+    func load() async {
+        guard isCurrent() else { return invalidate() }
+        await run(send(.asked))
+    }
+
+    func remove(_ id: String) async {
+        guard isCurrent() else { return }
+        await run(send(.removeAsked(id)))
+    }
+
+    @discardableResult
+    private func send(_ event: AidenBotAllowedMachine.Event) -> [AidenBotAllowedMachine.Effect] {
+        let effects = machine.handle(event)
+        let listed = machine.entries ?? []
+        if entries != listed { entries = listed }
+        if hasLoaded != (machine.entries != nil) { hasLoaded = machine.entries != nil }
+        if isLoading != machine.isLoading { isLoading = machine.isLoading }
+        if removing != machine.removing { removing = machine.removing }
+        let message: String? = switch machine.failure {
+        case nil: nil
+        case .load: "Allowed without asking couldn’t be loaded. Please try again."
+        case .remove: "That entry wasn’t removed. Please try again."
+        }
+        if error != message { error = message }
+        return effects
+    }
+
+    private func run(_ effects: [AidenBotAllowedMachine.Effect]) async {
+        for effect in effects {
+            switch effect {
+            case .load(let token):
+                await answer(token) { [transport, botID] in try await transport.botAllowed(botId: botID, cursor: nil) }
+            case .remove(let id, let token):
+                await answer(token) { [transport, botID] in try await transport.removeBotAllowed(botId: botID, entryId: id) }
+            }
+        }
+    }
+
+    private func answer(_ token: AidenBotAllowedMachine.Token, _ ask: () async throws -> AidenBotAllowedList) async {
+        do {
+            let first = try await ask()
+            let rows: [AidenBotAllowedEntry]
+            do { rows = try await collect(first, token: token) }
+            catch let AidenRemoteClientError.server(status, _) where status == 400 && mayGoOn(token) {
+                // A stale/foreign snapshot is retried once from a fresh first page.
+                rows = try await collect(try await transport.botAllowed(botId: botID, cursor: nil), token: token)
+            }
+            send(mayGoOn(token) ? .answered(token, rows) : .stopped(token))
+        } catch {
+            send(mayGoOn(token) ? .failed(token) : .stopped(token))
+        }
+    }
+
+    private func mayGoOn(_ token: AidenBotAllowedMachine.Token) -> Bool {
+        machine.isCurrent(token) && isCurrent() && !Task.isCancelled
+    }
+
     /// Publish only a complete immutable cursor view, never a partial count.
-    private func collect(_ first: AidenBotAllowedList, mark: Int) async throws -> [AidenBotAllowedEntry] {
+    private func collect(_ first: AidenBotAllowedList, token: AidenBotAllowedMachine.Token) async throws -> [AidenBotAllowedEntry] {
         var page = first; var rows: [AidenBotAllowedEntry] = []; var ids = Set<String>(); var cursors = Set<String>()
         while true {
-            guard current(mark), page.botId == botID else { throw CancellationError() }
+            guard mayGoOn(token), page.botId == botID else { throw CancellationError() }
             for row in page.entries {
                 guard ids.insert(row.id).inserted else { throw AidenRemoteClientError.invalidResponse }
                 rows.append(row)
@@ -37,35 +102,6 @@ final class AidenBotAllowedModel {
             guard cursors.insert(cursor).inserted, cursors.count <= 128 else { throw AidenRemoteClientError.invalidResponse }
             page = try await transport.botAllowed(botId: botID, cursor: cursor)
         }
-    }
-    func load() async {
-        guard isCurrent() else { invalidate(); return }
-        generation += 1; let mark = generation; isLoading = true; removing = nil; error = nil
-        defer { if current(mark) { isLoading = false } }
-        do {
-            let first = try await transport.botAllowed(botId: botID, cursor: nil)
-            let rows: [AidenBotAllowedEntry]
-            do { rows = try await collect(first, mark: mark) }
-            catch let AidenRemoteClientError.server(status, _) where status == 400 && current(mark) {
-                // A stale/foreign snapshot is retried once from a fresh first page.
-                rows = try await collect(try await transport.botAllowed(botId: botID, cursor: nil), mark: mark)
-            }
-            guard current(mark) else { return }; entries = rows; hasLoaded = true
-        } catch { if current(mark) { self.error = "Allowed without asking couldn’t be loaded. Please try again." } }
-    }
-    func remove(_ id: String) async {
-        guard isCurrent(), removing == nil, !isLoading, entries.contains(where: { $0.id == id }) else { return }
-        generation += 1; let mark = generation; removing = id; error = nil
-        defer { if current(mark) { removing = nil } }
-        do {
-            let first = try await transport.removeBotAllowed(botId: botID, entryId: id)
-            let rows: [AidenBotAllowedEntry]
-            do { rows = try await collect(first, mark: mark) }
-            catch let AidenRemoteClientError.server(status, _) where status == 400 && current(mark) {
-                rows = try await collect(try await transport.botAllowed(botId: botID, cursor: nil), mark: mark)
-            }
-            guard current(mark) else { return }; entries = rows; hasLoaded = true
-        } catch { if current(mark) { self.error = "That entry wasn’t removed. Please try again." } }
     }
 }
 
@@ -79,7 +115,7 @@ struct AidenBotAllowedView: View {
             if let error = model.error {
                 Section { Text(error).foregroundStyle(palette.danger); Button("Try Again") { Task { await model.load() } } }
             }
-            if !model.hasLoaded {
+            if model.isWaitingForFirstList {
                 Text("Loading allowed actions…").foregroundStyle(palette.secondary)
             } else if model.entries.isEmpty {
                 Text("\(botName) asks before changes in your apps and on websites. Choose Always allow for \(botName) on a card to stop a question you keep answering.")
