@@ -382,18 +382,24 @@ final class AidenNetworkPathTests: XCTestCase {
         try await eventually { routes.switches.value == 1 }
     }
 
-    /// Pins the lost report: the phone did change route, and nobody is told.
-    func testPinsThatReturningOnTheNewRouteAfterASwitchWasCutShortReportsNothing() async throws {
+    func testReturningOnTheNewRouteAfterASwitchWasCutShortStillReportsIt() async throws {
         let routes = RouteMonitorHarness()
         routes.satisfied(wifi)
         routes.satisfied(cellular)
         try await eventually { routes.isDebouncing }
         routes.unsatisfied()
+        routes.unsatisfied()
         try await eventually { !routes.isDebouncing }
+        routes.satisfied(nil)
+        try await eventually { routes.isDebouncing }
+        routes.satisfied(cellular)
+        routes.elapse()
+        try await eventually { routes.switches.value == 1 }
+
+        routes.unsatisfied()
         routes.satisfied(cellular)
         try await settle()
-        XCTAssertEqual(routes.debounces, 1)
-        XCTAssertEqual(routes.switches.value, 0)
+        XCTAssertEqual(routes.debounces, 2, "once told, nothing is owed")
     }
 
     func testEverySatisfiedPathIsAPathChangeAndALostOneIsNot() async throws {
@@ -421,6 +427,7 @@ final class AidenNetworkPathTests: XCTestCase {
             ("switching", machine(.satisfied(wifi), .satisfied(cellular))),
             ("offline, no route", machine(.unsatisfied)),
             ("offline", machine(.satisfied(wifi), .unsatisfied)),
+            ("offline, owing", machine(.satisfied(wifi), .satisfied(cellular), .unsatisfied)),
         ]
         let debounce = [Machine.Effect.notifyPathChanged, .startDebounce(1)]
         let expected: [String: [(Machine.Event, Machine.State, [Machine.Effect])]] = [
@@ -440,7 +447,7 @@ final class AidenNetworkPathTests: XCTestCase {
                 (.satisfied(cellular), .switching(to: cellular, 1), [.notifyPathChanged]),
                 (.satisfied(wifi), .switching(to: wifi, 2), [.notifyPathChanged, .startDebounce(2)]),
                 (.debounceElapsed(1), .settled(cellular), [.notifySwitched]),
-                (.unsatisfied, .offline(cellular), [.cancelDebounce]),
+                (.unsatisfied, .offlineOwingSwitch(cellular), [.cancelDebounce]),
             ],
             "offline, no route": [
                 (.satisfied(nil), .unknown, [.notifyPathChanged]),
@@ -452,6 +459,12 @@ final class AidenNetworkPathTests: XCTestCase {
                 (.satisfied(wifi), .settled(wifi), [.notifyPathChanged]),
                 (.satisfied(cellular), .switching(to: cellular, 1), debounce),
                 (.unsatisfied, .offline(wifi), []),
+            ],
+            "offline, owing": [
+                (.satisfied(nil), .switching(to: cellular, 2), [.notifyPathChanged, .startDebounce(2)]),
+                (.satisfied(cellular), .switching(to: cellular, 2), [.notifyPathChanged, .startDebounce(2)]),
+                (.satisfied(wifi), .switching(to: wifi, 2), [.notifyPathChanged, .startDebounce(2)]),
+                (.unsatisfied, .offlineOwingSwitch(cellular), []),
             ],
         ]
         for (name, start) in starts {

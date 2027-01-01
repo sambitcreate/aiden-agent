@@ -183,6 +183,9 @@ struct AidenNetworkRouteMachine: Equatable, Sendable {
         case switching(to: Route, DebounceID)
         /// The last route seen, and nothing reaches it now.
         case offline(Route?)
+        /// Went offline on a new route before listeners heard of it. They are
+        /// told once a path is back, whichever route it takes.
+        case offlineOwingSwitch(Route)
     }
 
     enum Event: Equatable, Sendable {
@@ -213,6 +216,8 @@ struct AidenNetworkRouteMachine: Equatable, Sendable {
                 return [.notifyPathChanged]
             }
             return [.notifyPathChanged] + startSwitch(to: route)
+        case (.satisfied(let route), .offlineOwingSwitch(let last)):
+            return [.notifyPathChanged] + startSwitch(to: route ?? last)
         case (.satisfied(let route), .switching(let next, _)):
             guard let route, route != next else { return [.notifyPathChanged] }
             return [.notifyPathChanged] + startSwitch(to: route)
@@ -224,9 +229,9 @@ struct AidenNetworkRouteMachine: Equatable, Sendable {
             state = .offline(route)
             return []
         case (.unsatisfied, .switching(let route, _)):
-            state = .offline(route)
+            state = .offlineOwingSwitch(route)
             return [.cancelDebounce]
-        case (.unsatisfied, .offline):
+        case (.unsatisfied, .offline), (.unsatisfied, .offlineOwingSwitch):
             return []
 
         case (.debounceElapsed(let id), .switching(let route, let current)) where id == current:
