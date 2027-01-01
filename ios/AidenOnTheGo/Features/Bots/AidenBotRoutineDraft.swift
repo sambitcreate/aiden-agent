@@ -22,7 +22,8 @@ enum AidenBotRoutineFrequency: String, CaseIterable, Identifiable {
 struct AidenBotRoutineDraft: Equatable {
     var name = ""
     var message = ""
-    var frequency: AidenBotRoutineFrequency = .daily
+    /// Nil keeps a stored schedule this app can't read, until another is picked.
+    var frequency: AidenBotRoutineFrequency? = .daily
     var hour = 8
     var minute = 0
     var weekdays: Set<Int> = [1]
@@ -36,7 +37,10 @@ struct AidenBotRoutineDraft: Equatable {
         name = routine.name
         message = routine.message
         enabled = routine.enabled
-        guard let schedule = routine.schedule else { return }
+        guard let schedule = routine.schedule else {
+            frequency = nil
+            return
+        }
         apply(schedule)
     }
 
@@ -69,6 +73,7 @@ struct AidenBotRoutineDraft: Equatable {
     var time: String { String(format: "%02d:%02d", hour, minute) }
 
     func schedule() throws -> AidenBotRoutineSchedule {
+        guard let frequency else { throw AidenBotContractError.invalidField("schedule") }
         let schedule: AidenBotRoutineSchedule = switch frequency {
         case .once: .once(date: Self.dateFormatter.string(from: onceDate), time: time)
         case .daily: .daily(time: time)
@@ -92,7 +97,7 @@ struct AidenBotRoutineDraft: Equatable {
     func updateRequest(comparedTo routine: AidenBotRoutine) throws -> AidenBotRoutineUpdateRequest? {
         let nextName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextSchedule = try schedule()
+        let nextSchedule = frequency == nil ? nil : try schedule()
         let changedName = nextName == routine.name ? nil : nextName
         let changedMessage = nextMessage == routine.message ? nil : nextMessage
         let changedSchedule = nextSchedule == routine.schedule ? nil : nextSchedule
@@ -105,7 +110,12 @@ struct AidenBotRoutineDraft: Equatable {
         )
     }
 
-    var isSaveable: Bool { (try? createRequest()) != nil }
+    var isSaveable: Bool {
+        var checked = self
+        // A schedule that is only kept can't be wrong; the words still can.
+        if frequency == nil { checked.frequency = .daily }
+        return (try? checked.createRequest()) != nil
+    }
 
     static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()

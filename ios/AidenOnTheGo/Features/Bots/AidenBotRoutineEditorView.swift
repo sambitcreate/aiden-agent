@@ -35,7 +35,10 @@ struct AidenBotRoutineEditorView: View {
                 }
                 Section("How often") {
                     Picker("Frequency", selection: $draft.frequency) {
-                        ForEach(AidenBotRoutineFrequency.allCases) { Text($0.title).tag($0) }
+                        if draft.frequency == nil, let routine {
+                            Text(routine.label).tag(AidenBotRoutineFrequency?.none)
+                        }
+                        ForEach(AidenBotRoutineFrequency.allCases) { Text($0.title).tag(Optional($0)) }
                     }
                     switch draft.frequency {
                     case .once:
@@ -46,10 +49,12 @@ struct AidenBotRoutineEditorView: View {
                         Picker("Day of the month", selection: $draft.dayOfMonth) {
                             ForEach(1...28, id: \.self) { Text("\($0)").tag($0) }
                         }
-                    case .daily, .weekdays:
+                    case .daily, .weekdays, nil:
                         EmptyView()
                     }
-                    DatePicker("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
+                    if draft.frequency != nil {
+                        DatePicker("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
+                    }
                 }
                 Section("What should it do?") {
                     TextField("For example, give me a short brief for today.", text: $draft.message, axis: .vertical)

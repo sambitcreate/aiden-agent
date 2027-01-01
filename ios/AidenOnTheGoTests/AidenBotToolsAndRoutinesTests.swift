@@ -270,6 +270,20 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertFalse(model.isDone)
     }
 
+    func testRenamingARoutineWithAScheduleThisAppCannotReadLeavesItsScheduleAlone() throws {
+        var object = routine("brief")
+        object["schedule"] = NSNull()
+        object["label"] = "Every 20 minutes"
+        let stored = try AidenRemoteJSONDecoder.decode(AidenBotRoutine.self, from: json(object))
+        var draft = AidenBotRoutineDraft(routine: stored)
+        draft.name = "Short brief"
+
+        let request = try XCTUnwrap(draft.updateRequest(comparedTo: stored))
+        XCTAssertEqual(request.name, "Short brief")
+        XCTAssertNil(request.schedule, "it would run every day at 8 from now on")
+        XCTAssertNil(request.timezone)
+    }
+
     func testARoutineThatMayHaveBeenMadeIsLookedFor() async throws {
         responder.reply(instanceId: "studio", method: "POST", path: routines) { _, _ in (status: 503, json: Data("{}".utf8)) }
         answerRoutines([])
