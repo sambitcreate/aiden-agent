@@ -719,7 +719,9 @@ struct AidenBotsHomeView: View {
         }
         let sections = AidenMachineSection.searched(machines.sections, filter: machines.filter.wrappedValue, matching: matchesQuery)
         if sections.allSatisfy(\.rows.isEmpty) {
-            if normalizedQuery.isEmpty {
+            if machines.isLoading {
+                AidenBotHomeSkeletonView(reduceMotion: reduceMotion)
+            } else if normalizedQuery.isEmpty {
                 AidenPlainNotice("No Bots", message: String(localized: "A Bot is a helper you can chat with anytime.")) {
                     if canOpenNewBot {
                         Button("New Bot") { show(.create(retrying: nil)) }

@@ -6,6 +6,8 @@ struct AidenBotsHomeMachines {
     let roster: AidenMachineRoster
     let filter: Binding<AidenMachineFilter>
     let sections: [AidenMachineSection<AidenMachineBotRow>]
+    /// One of them has yet to say which Bots it has.
+    let isLoading: Bool
     let onOpen: (AidenMachineBotRow) -> Void
 }
 
@@ -42,6 +44,7 @@ struct AidenBotsTabView: View {
             roster: store.roster,
             filter: Binding(get: { store.filter }, set: { store.filter = $0 }),
             sections: store.botSections(),
+            isLoading: store.isWaitingForBots,
             onOpen: { row in
                 onOpenBot(row.id, row.bot)
                 open(row.id)

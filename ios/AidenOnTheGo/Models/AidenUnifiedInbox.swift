@@ -19,6 +19,8 @@ struct AidenHostInboxSnapshot: Equatable, Sendable {
     /// The machine's Bots as `GET /bots` last listed them. Empty for a machine
     /// that hasn't granted this phone `bot:read`, which is never asked.
     var bots: [AidenBotSummary] = []
+    /// It can be reached, and hasn't said yet which Bots it has.
+    var isWaitingForBots = false
 }
 
 /// When a Bot is the Inbox's business (spec, decision 2). Bot triage doesn't
