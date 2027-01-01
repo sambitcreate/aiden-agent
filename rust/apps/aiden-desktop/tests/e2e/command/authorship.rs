@@ -598,7 +598,19 @@ fn a_carried_draft_keeps_who_wrote_it() {
                 app.with_app(|s| s.composer.put_back(text, false));
                 app.pump();
             }
-            let workspace = app.state().workspaces.first().expect("a workspace").id.clone();
+            let mut workspace = app.state().workspaces.first().expect("a workspace").id.clone();
+            if !main_checkout {
+                // A chat goes on elsewhere only when its own folder is gone (`main/services/chat-fork-service.ts:240`).
+                let elsewhere = app.root().join("another-workspace");
+                std::fs::create_dir_all(&elsewhere).expect("another folder");
+                workspace = app.with_app(|s| {
+                    let made = aiden_desktop::workspaces::create(s, "Another workspace", Some(&elsewhere));
+                    s.reload_workspaces();
+                    made.expect("another workspace")
+                });
+                let folder = app.workspace_dir().to_path_buf();
+                std::fs::rename(&folder, folder.with_extension("moved")).expect("the folder goes");
+            }
             app.h.update(move |s, tx| {
                 if main_checkout {
                     new_chat_in_main_checkout(s, &workspace, tx);
