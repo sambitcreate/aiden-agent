@@ -2698,7 +2698,7 @@ final class AidenChatViewModel {
         // qualifying first.
         if launch.inNewWorktree { startsInNewWorktree = true }
         if let model = launch.model {
-            hasExplicitModelSelection = true
+            modelPick.handle(.picked)
             selectedProviderId = model.providerId
             selectedModelId = model.modelId
             selectedThinkingLevel = model.thinkingLevel
@@ -2717,6 +2717,9 @@ final class AidenChatViewModel {
     func sendForLaunch() {
         guard let launch = launchSend, isReadyForLaunchSend else { return }
         launchSend = nil
+        guard pendingAttachments.isEmpty,
+              draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                  == launch.prompt.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         // Not the composer's task: the send outlives the view that started it.
         launchSendTask = Task { await self.deliver(launch) }
     }
