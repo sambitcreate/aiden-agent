@@ -409,9 +409,11 @@ fn commit_workspace_name(s: &mut dyn WorkspaceSettingsHost) {
 
 /// Renders the full body of the Workspace settings dialog (`WorkspaceSettingsBody`):
 /// vertical tablist (General, Skills, Connectors) on the left and the selected tabpanel on the right.
+/// `save_banner` says which change of any tab was not saved.
 pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
     host: &H,
     approval_fields: Option<El>,
+    save_banner: Option<El>,
     viewport_h: f32,
     look: &Look,
 ) -> El {
@@ -496,6 +498,7 @@ pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
         .min_h(0.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .pr(4.0)
+        .children(save_banner.map(|banner| banner.fill(look.p.popover)))
         .child(panel_content);
 
     row()
@@ -569,14 +572,27 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
             .icon(&lucide::FOLDER)
             .on_press(|s: &mut H, _| s.ws_open_folder())
             .build(p, t);
-        workspace_rows.push(dialog_field(
-            "workspace-settings-folder-row",
-            ("Folder", None),
-            Some(&folder),
-            open_btn,
-            FieldLayout::Trailing,
-            look,
-        ));
+        // A long path is cut, and shown whole on hover (`truncate`, `title`).
+        let path = text(folder.clone()).key("workspace-settings-folder-path").font(t.small).color(p.text2);
+        let copy = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text("Folder").font(t.strong_plain).color(p.text))
+            .child(path.mt(2.0).truncate().help(folder.clone()));
+        workspace_rows.push(
+            row()
+                .key("workspace-settings-folder-row")
+                .role("group")
+                .label("Folder")
+                .description(folder)
+                .w_full()
+                .items_center()
+                .padding(16.0)
+                .gap(20.0)
+                .min_h(48.0)
+                .child(copy)
+                .child(open_btn),
+        );
     }
 
     let perm = host.ws_permission();
@@ -1015,15 +1031,19 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
                     .items_center()
                     .gap(4.0)
                     .child(text(format!("{} ·", view.note)).font(t.small).color(p.text3))
-                    .child(settings_link::<H>(
-                        &format!("workspace-connector-change-{}", server.id),
-                        "Change in Settings",
-                        look,
-                    ))
+                    .child(
+                        settings_link::<H>(
+                            &format!("workspace-connector-change-{}", server.id),
+                            "Change in Settings",
+                            look,
+                        )
+                        .label(format!("Change {name} in Settings")),
+                    )
             } else if failing {
                 let err = server.live_error.clone().unwrap_or_else(|| "Couldn't connect".to_owned());
                 row().items_center().gap(4.0).child(text(format!("{err} ·")).font(t.small).color(p.text3)).child(
-                    settings_link::<H>(&format!("workspace-connector-fix-{}", server.id), "Fix in Settings", look),
+                    settings_link::<H>(&format!("workspace-connector-fix-{}", server.id), "Fix in Settings", look)
+                        .label(format!("Fix {name} in Settings")),
                 )
             } else if view.on {
                 let label = server.live_label.clone().unwrap_or_else(|| "On".to_owned());

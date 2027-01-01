@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
+mod agent_command_environment;
 mod app_tool_summaries;
 mod automation_runtime_contract;
 mod bounded_shell_command;

@@ -38,7 +38,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A Bot has to sign in to its websites again: its browser sign-ins from Electron are not taken over (your own can be imported). `crates/aiden-browser/src/import/electron.rs`
 - On loudspeakers Live can hear itself when a microphone or speaker other than the system's is chosen. `D/live/audio_devices.rs`
 - macOS may lower music and videos while Live's echo-cancelled microphone runs. `D/live/voice_unit.rs`
-- A paired computer's approval has only Allow once and Deny: no wider scopes, previews or keyboard answers. `features/peers/src/remote_chat_view/prompts.rs`
 - The command palette has tabs (All, Chats, Bots, Models) that Electron does not have, and lists all models instead of 50. `D/command_palette/tabs.rs`, `D/command_palette.rs`
 - The feature gallery hides a tile's description until the pointer or the focus is on it. `features/onboarding/src/gallery.rs`
 - Settings, Providers has no "Connect Tailscale server" button; "Add custom endpoint" does the same with a typed address. `features/providers/src/page.rs`
@@ -87,7 +86,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The context estimate before sending leaves out the skill list and the branch line, so it is a little low. `D/hosts/transcript.rs`
 - It counts tools for a model whose Tool calling is off. `D/hosts/transcript.rs`
 - While a reply runs, the meter counts what tools gave back only once the reply is saved. `D/prompt_cache.rs`
-- Every update of the window prices the open chat's whole history; a chat with megabytes of tool output may make typing heavier (not measured). `D/hosts/transcript.rs`
 - A Stop pressed while Git records a finished turn saves the complete answer as stopped, and the time shown includes the recording. `crates/aiden-chat-orchestration/src/service.rs`
 - A custom model that reads PDFs and allows one image counts a PDF as an image and refuses both together. `D/turns/generation.rs`
 - When the limit of images is full, some older tool pictures are left out of the request that Electron would send. `crates/aiden-agent-runtime/src/media/mod.rs`
@@ -198,8 +196,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 - Review: the second Shift-click after an upward one extends from the upper line. `D/git_review_diff/comments.rs`
 - Review's added and removed lines are a little stronger in colour, and it has Push and Commit buttons and a Unified/Split row that Electron keeps in menus. `D/git_review_panel`
-- Opening one file's changes runs the whole review twice, which is slow in a large repository. `crates/aiden-git/src/review.rs`
-- Every finished tool, reading ones too, reads the Git panels again; one file write does it twice. `D/turns/mod.rs`, `crates/aiden-worktrees/src/git_query_sync.rs`
 - A branch changed in a terminal while its workspace was closed for less than 5 s shows late. `D/git_queries.rs`
 - Without an event from the system, a Git change shows only at the next look or window focus. `D/git_queries.rs`
 - A branch change that ends after you moved to another workspace closes that one's branch picker and its typed name. `D/environment_ui/branches.rs`
@@ -229,38 +225,22 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A page that needs more than 2 s after loading to report is taken for missing until the next save. `features/design-mode/src/nodes/file_node.rs`
 - A new route can show the app's own "Not found" until a reload. `crates/aiden-design-canvas`
 - A save noticed late, or in the moment a card starts, gives no "updated" toast or dot. `crates/aiden-design-canvas/src/app_frames/app_save_watch.rs`
-- When the canvas page is changed while the question for the app's home frame waits, the frame lands on the page shown before. `D/design/runtime.rs`
-- After quitting in design mode, the sidebar stays closed at the next start on an ordinary chat. `D/design/layout.rs`
-- An unreadable chat is taken for a deleted one when an undo brings back its page. `D/design/runtime.rs`
-- A frame that reloads itself all the time can put off the canvas's save until quitting. `features/design-mode/src/canvas_shell/design_canvas_sync.rs`
 - When the browser engine does not answer, other frames wait behind up to three time limits. `D/design/page_host.rs`
 - Exports of tall pages can miss a row that was drawn late. `D/design/export_render.rs`
 - Dictate is missing in the box for design comments. `features/design-mode/src`
 - Look: dialogs stand in the middle of the canvas, only the title row of a chosen node is tinted, frame titles keep their size when zooming, the page menu has no greatest height, the line beside the side panel is missing, and paths in the component picker are not in the code font. `features/design-mode/src`
 - The wheel over the canvas's overview map moves instead of zooming; a press on Images' map jumps. `features/design-mode/src/canvas_shell/design_canvas_view.rs`, `features/images/src/views/canvas.rs`
-- A phone's turn in a design chat gets the design instructions though it has no canvas tools. `D/app.rs`
 - Images: a node without a saved size is only 48 points high, so its fields hang below it; the page shows the chat's top bar above its own. `features/images/src/views/nodes.rs`, `D/view.rs`
-- After "Discard" with Aiden left running, a later edit still waiting for its save is skipped when the system ends Aiden. `D/create_images.rs`
-- Devices: leaving the 3D view during a touch leaves the finger down; one refused connection ends the device log; a time limit over SSH reads "Could not connect". `D/devices_3d.rs`, `D/devices.rs`, `crates/aiden-devices`
 
 ## Settings and first start
 
-- "Other Custom Provider" in the first start needs Continue after Save. `features/onboarding/src/machine.rs`
-- The first start puts the keyboard in the name field, not on the heading. `D/hosts/onboarding.rs`
-- The form-fill model that Electron downloaded is not found, so it can't be removed here. `D/computer_use.rs`
 - Storage counts copies of some chat stores as "Other". `crates/aiden-storage-usage/src/inventory.rs`
 - The export of diagnostics does not warn that memory dumps can hold prompts, and there is no export with dumps. `features/settings/src`
-- With a damaged `settings.json`, Notifications shows previews as on while banners show only phrases. `features/settings/src/notifications.rs`
-- An empty `diagnostic-health.json` turns health counts off until it is removed. `crates/aiden-analytics/src/diagnostic_health.rs`
 - Skills: a description that Electron refuses is accepted here, and one odd way to close a list is refused. `crates/aiden-skills/src/discovery.rs`
-- The remove button of the last web search destination gives no reason. `features/settings/src`
 - The setup page of a Mac app connector names neither the version needed nor the Homebrew command. `features/settings/src/mcp/mac_app_setup.rs`
-- Sign-ins of retired connectors and the old voice models folder are never removed. `crates/aiden-settings-service/src/config_store.rs`, `crates/aiden-voice/src/local_speech/downloads.rs`
 - A shared fact can leave Settings, Memory until a chat recalls it when two workspaces are joined. `crates/aiden-memory/src/writer.rs`
 - Many lists treat a click on the chosen option as a change; the memory label of Workspace settings has no icon. `features/providers`, `features/models`, `features/onboarding`
 - An info hint opens by itself when a dialog gives the focus back. `crates/aiden-ui/src/components/overlay.rs`
-- The hook's digest hint can lie under the text below it. `features/settings/src/hooks/detail.rs`
-- The folder path in Workspace settings wraps instead of being cut. `features/settings/src/workspace_settings.rs`
 - Time fields of routines show 22:00, not 10:00 PM. `features/bots-pages/src/routines/editor.rs`
 
 ## Look
@@ -270,7 +250,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Some numbers have no equal digit width: context meter, model details, Review's line numbers. `features/composer`, `features/models`
 - Longer texts break greedily; Electron evens out the lines. `crates/aiden-ui`
 - Some small labels are slightly bolder; "Done" and "Out of date" badges are stretched; the return arrow of a shortcut is smaller. `features`
-- The side panel button keeps its "open" icon while the panel is open. `crates/aiden-shell/src/top_bar.rs`
 - A menu option for a provider without a logo shows no letter. `crates/aiden-ui/src/components/overlay.rs`
 - A refused undo has the small shared buttons; the shared Bot card has round instead of squircle corners. `features/transcript/src/turn_checkpoint.rs`, `features/bots/src/shared_cards.rs`
 - The dictation pill shows all words in one colour, does not rise in, and draws its wave from one level. `features/voice/src/pill.rs`
@@ -282,57 +261,33 @@ moment; they say so. Most were found by reading the two programs side by side an
 Each is short, and Electron does the same work beside its window.
 
 - Sending in or opening a chat with many pictures, saving a finished reply, forking, moving a chat into a project, "Continue in a new chat", deleting a chat. `D/turns/mod.rs`, `D/turns/fork.rs`, `D/attach_workspace.rs`, `D/chat_application.rs`
-- Exporting a chat, copying a picture, attaching files, reading skills for the message box (every 5 s). `D/chat_copy_export.rs`, `D/attachment_intake.rs`, `D/turns/skills.rs`
-- A steer whose UserPromptSubmit hook is slow. `D/turns/mod.rs`
-- Browser screenshots, recording, Element Grab and Annotate; opening a workspace page in the browser. `D/browser.rs`, `D/browser_screenshot.rs`
+- Browser screenshots, recording, Element Grab and Annotate; opening a workspace page in the browser. `D/browser.rs`
 - Rendering a design capture; the Library's text file with one very long line. `D/design/export_render.rs`, `features/bots/src/bot_panel/library.rs`
-- Closing a terminal tab, Git's remote for the sidebar, Bot computer settings (up to 2 s). `D/terminal.rs`, `D/github_pr.rs`, `D/bot_computers.rs`
 - The start: interrupted pictures, unfinished worktree deletions and left temporary chats are cleared before the first frame. `D/startup_artifacts.rs`, `D/app.rs`
-- "Create Bot" from a chat or the first start with a connector that does not answer (up to 10 s). `D/app_proposals/commit/bots.rs`
-- The list of saved pages; agent settings read recent helper runs in every frame. `D/artifacts_ui.rs`, `features/settings/src/subagents.rs`
+- The list of saved pages. `D/artifacts_ui.rs`
+- Attaching files to a Bot's message. `D/bots/message_files.rs`
+- What Live or another chat adds to a running reply, while a UserPromptSubmit hook is slow. `D/live/chat.rs`, `D/child_chats.rs`
 
 ## Phones, paired computers and Remote Access
 
-- A prompt that is only a PDF is an empty bubble on phones. `crates/aiden-remote-server`
-- With Skills off, a message from a phone makes the model read "[Document unavailable]" for the chat's PDFs. `D/remote_api.rs`
 - A project behind a linked folder answers 409 for a linked file, and the phone does not list the folder instead (as in Electron). `crates/aiden-remote-host/src/files/by_path.rs`
 - A routine's report after a failed turn takes away Retry on the phone; sending the words again works. `crates/aiden-remote-server/src/bots/session.rs`
-- A run that needs more than 20 s to start refuses a phone's message, and the same words get that answer again. `crates/aiden-chat-orchestration/src/service/run_input.rs`
-- A phone's message in the first moments of a run can be saved out of order. `crates/aiden-chat-orchestration/src/service/run_input.rs`
-- Removing a phone while its message waits for a run holds Settings for up to 20 s, and that message still arrives. `D/remote_access.rs`
 - Phones may show a Bot as idle a moment before its last answer. `crates/aiden-remote-server/src/bots/session.rs`
 - Each Bot's state is read one after another for the first list. `S/serve_startup/bot/signals.rs`
-- A sleeping phone's connection is given up later, and a phone over its limit after up to 30 s. `crates/aiden-remote-server/src/server.rs`, `src/sse.rs`
-- A long upload right after a refused one can be cut after 30 s. `crates/aiden-remote-server/src/server/connection.rs`
-- A progress frame published right before the server stops can be lost; the next read brings it. `crates/aiden-remote-server/src/sse.rs`
 - Phones don't hear that a computer had frozen; they show a plain connection error. `crates/aiden-remote-server`
-- A pairing answer that is cut or stalls ends the pairing instead of trying again. `crates/aiden-peer/src`
 - A paired computer whose clock runs ahead shows its pause as recent for too long (as in Electron). `crates/aiden-peer/src/hosts/freeze_notice.rs`
-- While Remote Access still starts, this computer can list itself for pairing. `crates/aiden-peer/src/discovery.rs`
-- A folder chosen while Remote Access became busy is dropped without a word. `D/hosts/settings.rs`
-- A link in the place of `aiden-remote-v1.json` is followed when a Bot's folders are listed. `D/bots`
 - The read-aloud service wakes every 30 s while Remote Access is on. `D/remote_access.rs`
 - A quit cuts an answer of the Bot computer viewer or the device proxy at once. `crates/aiden-bot-computers/src/viewer_hub.rs`
 
 ## `aiden serve` and the `aiden` commands
 
-- `models.json`: comments make the whole file fail, a model without limits gets 32,000/4,096 instead of 128,000/16,384, only some fields of `modelOverrides` count, and `!command` as a key is sent as text. `S/daemon_turns/configured_models.rs`, `S/daemon_turns/config_value.rs`
-- A provider with an id of its own gets no AWS, Azure or Google settings from the environment. `crates/aiden-pi-ai/src/provider_env.rs`
-- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops cache and input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
-- There is no `SYSTEM.md` of the agent folder. `S/daemon_turns/system_prompt.rs`
-- A Bot's chat reads the person's global AGENTS.md; Electron leaves it out. `S/daemon_turns.rs`
-- Importing a chat file with a PDF fails as a whole; an exported PDF is named `document.pdf` (the latter as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
-- `~` in `AIDEN_CODING_AGENT_DIR` is not expanded when no shell does it. `S/cli.rs`
-- A Bot's spending month is counted in UTC, and an answer that passes a limit lowered meanwhile is not counted. `S/serve_parity.rs`
+- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
+- An exported PDF is named `document.pdf` (as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
 - A Bot's summary is written while you wait. `S/serve_startup/bot`
-- A header that joins text and a variable without a space is masked only as a whole. `S/daemon_turns/stored_keys.rs`
-- If access is taken away while the sign-in is renewed, one more request goes out. `S/daemon_turns.rs`
 - A reply that starts in the moment a workspace's access changes is not refused. `S/host.rs`
 - A stopped run's attempt to reach a connector goes on in the background to its own limit. `S/daemon_turns.rs`
 - A stuck read in a chat holds up no other chat's limit, but nothing fences it either. `S/daemon_turns.rs`
 - A phone's Resume while a connector is away reads "access changed" instead of the connector's name. `S/serve_startup/bot/sessions.rs`
-- A helper's 33rd progress note is an error to it. `S/serve_hosts.rs`
-- Usage events are tried again after 10 ms, not 3 s, so a short loss of the network can cost one. `S/serve_analytics.rs`
 - Two Aidens on one profile: a phone's message to a Bot the other one holds gets a plain error. `S/serve_startup/bot/turns.rs`
 - A connector sign-in shared with the npm version was never tested in both directions. `S/serve_parity.rs`
 - There is no command that packages the server: its catalog and viewer files have to lie beside it (`README.md`). `crates/aiden-providers/src/bundled_catalog.rs`
@@ -343,7 +298,6 @@ Each is short, and Electron does the same work beside its window.
 - Command output loses the `;` or `,` behind a masked type at the end of a line. `crates/aiden-shared/src/command_output/redaction.rs`
 - One line of 1 MB made of key headers takes seconds. `crates/aiden-shared/src/credential/extra.rs`
 - In damaged text (a key block without an end followed by another one) one later line can stay readable. `crates/aiden-shared/src/stderr_diagnostics.rs`
-- Device tools write error lines with device and package names to the log. `crates/aiden-devices`
 
 ## Kept in the background: nobody sees it
 
@@ -352,10 +306,7 @@ Each is short, and Electron does the same work beside its window.
 - Moving tool outputs of an interim build into a full store drops the oldest. `crates/aiden-chat-orchestration`
 - If Electron ended by force left text in its search queue, search finds it after the next change. `crates/aiden-memory/src/document_index.rs`
 - A Computer Use permission does not renew the chat's summary token. `crates/aiden-chats/src/store.rs`
-- Each banner leaves an ended process until Aiden quits. `D/notifications.rs`
 - The program holds the folder it was built in, in a few unused fallbacks, and its 42 MB symbol table. `Cargo.toml`, `tools/rustc-release-wrapper.sh`
-- Memory of the measured chat grew by 60 MB between 2026-12-22 and 2026-12-30; nobody looked why. `PERFORMANCE.md`
-- `package macos` without a browser engine, or with a wrong path to it, makes an app without a browser and says nothing unless `--require-browser-engine` is given. `xtask/src/packaging/helpers.rs`
 - `cargo xtask catalog update` drops curated limits and does not try again. `xtask/src/update_model_capabilities.rs`
 
 ## Tests

@@ -50,6 +50,28 @@ fn gestures(backend: &FakeDeviceBackend) -> Vec<String> {
         .collect()
 }
 
+/// rust-only (`device-viewer-3d.tsx`, `interactionRef.current?.end()` on unmount): the 3D view goes
+/// away under a finger, so the finger is lifted on the device.
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "the TypeScript spec is macOS-only: the H.264 decoder is the Mac's own")]
+fn leaving_the_3d_view_during_a_touch_lifts_the_finger() {
+    let (mut app, _guard, backend) = setup(android_backend());
+    app.click_role("button", "Open Pixel_Fold_API_34");
+    app.wait_until("the 3D view", |a| a.h.state().devices.ui.frame_3d_ready && a.h.state().devices.ui.input_connected);
+    let placed = std::cell::Cell::new(None);
+    app.wait_until("the 3D view to settle", |a| {
+        let now = a.h.by_key("devices-viewer-screen").map(|node| node.info.rect);
+        now.is_some() && now == placed.replace(now)
+    });
+    let (x, y) = app.h.by_key("devices-viewer-screen").expect("the 3D view").center();
+    app.h.rt.pointer_move(x, y);
+    app.h.rt.pointer_down(x, y);
+    app.wait_until("the touch", |_| gestures(&backend) == ["touch:down"]);
+    app.h.update(|s, _| s.devices.ui.viewer_mode = aiden_feature_devices::ViewerMode::Flat2D);
+    app.wait_until("the flat view", |a| !a.h.state().devices.ui.frame_3d_ready);
+    app.wait_until("the finger to lift", |_| gestures(&backend) == ["touch:down", "touch:up"]);
+}
+
 /// ts: lists, streams, drives, folds, and configures an emulator on a Mac without Xcode
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "the TypeScript spec is macOS-only: the H.264 decoder is the Mac's own")]
@@ -236,8 +258,11 @@ fn saves_a_screenshot_overlays_element_frames_follows_logcat_pastes_and_erases_a
         all.map(|r| r.query).collect::<Vec<_>>()
     };
     assert_eq!(opens(), Vec::<String>::new());
+    // A hub that refuses the first connection is asked again.
+    backend.refuse_logs(1);
     click_in_view(&mut app, "feat-log");
     app.wait_until("the logcat lines", |a| a.has_text_containing("Cart failed to load"));
+    assert_eq!(opens().len(), 2);
     assert!(app.has_text_containing("START u0"));
     assert!(app.role("log", "Emulator logcat").is_some());
     fill_in_view(&mut app, "log-filter", "error");
@@ -247,9 +272,9 @@ fn saves_a_screenshot_overlays_element_frames_follows_logcat_pastes_and_erases_a
     app.wait_until("the app filter", |a| a.role("switch", "Only the frontmost app").is_some());
     let follow = app.role("switch", "Only the frontmost app").expect("the app filter").key().to_string();
     click_in_view(&mut app, &follow);
-    app.wait_until("the app's own log", |_| opens().len() == 2);
+    app.wait_until("the app's own log", |_| opens().len() == 3);
     assert!(opens()[0].contains("device=emulator-5554") && !opens()[0].contains("package="), "{:?}", opens());
-    assert!(opens()[1].contains("device=emulator-5554&package=com.example.shop"), "{:?}", opens());
+    assert!(opens()[2].contains("device=emulator-5554&package=com.example.shop"), "{:?}", opens());
     click_in_view(&mut app, "feat-log");
     app.wait_until("the log feed to close", |a| a.h.state().devices.ui.log.feed.is_none());
 

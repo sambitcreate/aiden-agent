@@ -36,7 +36,9 @@ fn setup_with(revalidate: Option<Arc<dyn Fn() -> Result<(), String> + Send + Syn
             .with_on_ended(Arc::new(move |job, _tail| sink.lock().unwrap().push(job.id.clone()))),
     );
     let mut options = BackgroundJobToolOptions::new("chat-1", "ws-1", dir.path(), Arc::clone(&jobs));
-    options.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    options.env = [("PATH", "/usr/bin:/bin"), ("TERM", "xterm-256color"), ("PAGER", "less")]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .to_vec();
     options.start_wait = Duration::from_millis(300);
     if let Some(revalidate) = revalidate {
         options.revalidate = revalidate;
@@ -191,4 +193,16 @@ fn unknown_or_missing_job_ids_and_missing_commands_get_a_plain_way_forward() {
     );
     assert!(s.run(json!({ "action": "start", "command": "   " })).unwrap_err().message.contains("Give the command"));
     assert_eq!(text(&s.run(json!({ "action": "list" })).unwrap()), "This chat has no background jobs.");
+}
+
+/// rust: a job has no terminal either (`agentShellCommandEnvironment`): the host's settings for one
+/// do not reach it.
+#[test]
+fn a_job_gets_the_non_interactive_defaults() {
+    let setup = setup();
+    let command = r#"printf "%s|%s|%s" "$TERM" "$PAGER" "$GIT_TERMINAL_PROMPT"; sleep 30"#;
+    let started = setup.run(json!({ "action": "start", "command": command, "description": "Shows them" })).unwrap();
+    assert!(text(&started).contains("dumb|cat|0"), "{}", text(&started));
+    let stop = json!({ "action": "stop", "job_id": job_id_in(&text(&started)) });
+    setup.run(stop).unwrap();
 }

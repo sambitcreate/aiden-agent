@@ -69,7 +69,7 @@ pub(super) fn signed(
     if options.api_key.is_none() || options.api_key == runtime.api_key {
         options.api_key = key;
     }
-    options.env = runtime.auth.request_env(&runtime.model.provider)?;
+    options.env = runtime.auth.request_env(&runtime.model.provider, &runtime.model.api)?;
     let model = apply(runtime.auth.as_ref(), &runtime.model, &mut options);
     let key = options.api_key.clone();
     runtime.headers.add_to(&mut options.headers, &model.provider, key.as_deref(), runtime.auth.as_ref())?;

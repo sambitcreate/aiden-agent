@@ -107,12 +107,55 @@ fn opens_agent_detail_sheet_adds_clears_memory_and_suggests_applies_rolls_back_r
     let mut h = mount_detail(host);
 
     // Open detail sheet from agent row.
-    let open_btn = h.by_role("button", "Memory & refinements").expect("Memory & refinements button");
+    let open_btn = h.by_role("button", "Memory & refinements for reviewer").expect("Memory & refinements button");
     h.click_node(&open_btn);
 
-    // Verify memory entry & progressbar load.
-    assert!(has_text(&h, "Always check IPC sender validation."));
+    // The limits and the privacy words are one press away, not in the sheet.
+    for (name, says) in [("About agent memory", "16 KiB"), ("About refinement overlay", "Aiden profile")] {
+        let hint = h.by_role("button", name).expect("hint").key().to_owned();
+        h.click(&hint);
+        h.settle();
+        assert!(has_text(&h, says), "{name}");
+        h.click(&hint);
+        h.settle();
+    }
+
+    // The notes are folded away behind their number.
     assert!(h.by_role("progressbar", "Agent memory byte usage").is_some());
+    let fold = |h: &Harness<FakeSettingsHost>, name: &str| {
+        let node = h.by_role("button", name).unwrap_or_else(|| panic!("no {name}"));
+        (node.key().to_owned(), super::states(h, node.key()).iter().any(|state| state == "expanded"))
+    };
+    let (notes, open) = fold(&h, "Saved notes 1 note saved");
+    assert!(!open, "saved notes start collapsed");
+    assert!(super::a11y_node(&h, "agent-memory-edit-btn-1111111111111111").is_none());
+    h.click(&notes);
+    assert!(fold(&h, "Saved notes 1 note saved").1);
+    assert!(has_text(&h, "Always check IPC sender validation."));
+
+    // Escape leaves the note, not the sheet.
+    let edit = h.by_role("button", "Edit memory note 1").expect("Edit").key().to_owned();
+    h.click(&edit);
+    h.settle();
+    assert_eq!(h.focused_node().and_then(|n| n.name().map(str::to_owned)).as_deref(), Some("Edit memory note"));
+    h.type_text("Unsaved draft text");
+    h.press("Escape");
+    h.settle();
+    assert!(h.by_name("Edit memory note").is_none(), "Escape exits inline edit mode");
+    assert!(h.by_role("dialog", "reviewer — Memory & Refinements").is_some());
+    assert!(has_text(&h, "Always check IPC sender validation."));
+
+    // Enter saves it.
+    h.click(&edit);
+    h.settle();
+    h.press("Cmd+a");
+    h.type_text("Always check IPC sender validation strictly.");
+    h.press("Enter");
+    h.settle();
+    assert!(has_text(&h, "Always check IPC sender validation strictly."));
+    assert!(
+        h.state().subagent_memory_edits.iter().any(|(_, _, a)| matches!(a, SubagentMemoryEditAction::Update { .. }))
+    );
 
     // Add a new memory note.
     let input = h.by_name("New memory note").expect("New memory note input");
@@ -121,6 +164,8 @@ fn opens_agent_detail_sheet_adds_clears_memory_and_suggests_applies_rolls_back_r
     let add_btn = h.by_role("button", "Add note").expect("Add note button");
     h.click_node(&add_btn);
     assert!(has_text(&h, "Verify exact key guards on IPC."));
+    assert!(has_text(&h, "2 notes saved"));
+    assert!(h.by_role("button", "Delete memory note 2").is_some());
 
     // Clear memory opens destructive AlertDialog before invoking clear IPC.
     let clear_trigger = h.by_role("button", "Clear memory…").expect("Clear memory… button");
@@ -128,6 +173,7 @@ fn opens_agent_detail_sheet_adds_clears_memory_and_suggests_applies_rolls_back_r
     let confirm_clear = h.by_role("button", "Clear memory").expect("Confirm Clear memory button");
     h.click_node(&confirm_clear);
     assert!(has_text(&h, "No saved notes yet"));
+    assert!(!has_text(&h, "agent_memory"), "the empty state names no tool");
     assert!(h.state().subagent_memory_edits.iter().any(|(_, _, a)| matches!(a, SubagentMemoryEditAction::Clear)));
 
     // Suggest refinement from recent runs -> review before/after diff -> Apply -> Rollback.
@@ -142,8 +188,16 @@ fn opens_agent_detail_sheet_adds_clears_memory_and_suggests_applies_rolls_back_r
     h.click_node(&apply_btn);
     assert_eq!(h.state().subagent_refinement_applies.len(), 1);
 
+    let (snapshots, open) = fold(&h, "Saved snapshots 2 snapshots saved");
+    assert!(!open, "saved snapshots start collapsed");
+    h.update(move |_, tx| tx.scroll_into_view(snapshots.clone()));
+    h.settle();
+    let (snapshots, _) = fold(&h, "Saved snapshots 2 snapshots saved");
+    h.click(&snapshots);
+    h.settle();
+    assert!(fold(&h, "Saved snapshots 2 snapshots saved").1);
     h.update(|_, tx| tx.scroll_into_view("agent-rev-rollback-rev-0001"));
-    let rollback_btn = h.by_role("button", "Rollback").expect("Rollback button");
+    let rollback_btn = h.by_role("button", "Rollback to Initial overlay").expect("Rollback button");
     h.click_node(&rollback_btn);
     assert_eq!(h.state().subagent_refinement_rollbacks.len(), 1);
 }
@@ -168,7 +222,7 @@ fn exposes_clear_overlay_recovery_button_when_stored_refinement_metadata_is_unre
     };
 
     let mut h = mount_detail(host);
-    let open_btn = h.by_role("button", "Memory & refinements").expect("Memory & refinements button");
+    let open_btn = h.by_role("button", "Memory & refinements for reviewer").expect("Memory & refinements button");
     h.click_node(&open_btn);
 
     assert!(has_text(&h, "Refinement metadata file is corrupted."));
@@ -176,4 +230,69 @@ fn exposes_clear_overlay_recovery_button_when_stored_refinement_metadata_is_unre
     let clear_overlay_btn = h.by_role("button", "Clear overlay").expect("Clear overlay button");
     h.click_node(&clear_overlay_btn);
     assert_eq!(h.state().subagent_refinement_clears.len(), 1);
+}
+
+fn off(readable: bool) -> SubagentRefinementView {
+    SubagentRefinementView {
+        enabled: false,
+        agent_name: "reviewer".to_owned(),
+        scope_key: "user".to_owned(),
+        readable,
+        unreadable_reason: None,
+        active_text: None,
+        active_revision_id: None,
+        revisions: Vec::new(),
+        recent_run_count: 0,
+        max_chars: 2_000,
+    }
+}
+
+/// ts: uses plain-language copy when memory and refinement overlays are turned off
+#[test]
+fn uses_plain_language_copy_when_memory_and_refinement_overlays_are_turned_off() {
+    let mut host = FakeSettingsHost::new(SettingsSection::Subagents);
+    host.subagent_agents = reviewer_list();
+    host.subagent_memory = SubagentMemoryView { enabled: false, ..make_memory_view(Vec::new()) };
+    host.subagent_refinement = off(true);
+    let mut h = mount_detail(host);
+    let open = h.by_role("button", "Memory & refinements for reviewer").expect("open").key().to_owned();
+    h.click(&open);
+    assert!(has_text(&h, "Per-agent memory is turned off for this launch."));
+    assert!(has_text(&h, "Refinement overlays are turned off for this launch."));
+    for internal in ["AIDEN_SUBAGENT_", "`", "agent_memory"] {
+        assert!(!has_text(&h, internal), "{internal}");
+    }
+}
+
+/// ts: Clear memory AlertDialog stays open while clearing and shows an inline alert on failure
+#[test]
+fn clear_memory_stays_open_and_says_why_it_failed() {
+    let mut host = FakeSettingsHost::new(SettingsSection::Subagents);
+    host.subagent_agents = reviewer_list();
+    host.subagent_memory =
+        make_memory_view(vec![SubagentMemoryEntry { id: "m1".to_owned(), text: "Keep PRs focused".to_owned() }]);
+    host.subagent_refinement = SubagentRefinementView { enabled: true, ..off(true) };
+    host.fail_memory_edit = Some("Memory file read-only".to_owned());
+    let mut h = mount_detail(host);
+    let open = h.by_role("button", "Memory & refinements for reviewer").expect("open").key().to_owned();
+    h.click(&open);
+    h.click("agent-memory-clear-open");
+    // While the notes are being cleared the question can't be pressed again or left.
+    h.update(|s, _| {
+        s.settings_ui_mut().subagents.clear_memory.begin_confirm();
+    });
+    let states = super::states(&h, "agent-memory-clear-alert");
+    assert!(states.iter().any(|state| state == "busy"), "{states:?}");
+    assert!(h.by_role("button", "Clearing…").is_some());
+    h.press("Escape");
+    assert!(h.by_role("alertdialog", "Clear memory for \"reviewer\"?").is_some());
+    h.update(|s, _| s.settings_ui_mut().subagents.clear_memory.busy = false);
+
+    h.click("agent-memory-clear-alert-confirm");
+    assert_eq!(super::alerts(&h), ["Memory file read-only"]);
+    assert!(h.by_role("alertdialog", "Clear memory for \"reviewer\"?").is_some());
+    let again = h.by_role("button", "Try again").expect("Try again").key().to_owned();
+    h.click(&again);
+    assert!(h.by_role("alertdialog", "Clear memory for \"reviewer\"?").is_none());
+    assert!(has_text(&h, "No saved notes yet"));
 }

@@ -1242,7 +1242,7 @@ async fn read_bounded_body_inner<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
             let mut line = String::new();
             let n = reader.read_line(&mut line).await.map_err(|_| BodyReadError::Io)?;
             if n == 0 {
-                return Err(BodyReadError::Malformed);
+                return Err(BodyReadError::Io);
             }
             let hex = line.trim().split(';').next().unwrap_or("");
             let size = usize::from_str_radix(hex, 16).map_err(|_| BodyReadError::Malformed)?;

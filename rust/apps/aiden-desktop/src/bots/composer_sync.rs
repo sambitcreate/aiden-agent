@@ -339,6 +339,7 @@ pub(super) fn extras(
         heard: super::chat_sync::heard(s).to_owned(),
         active_option: highlighted.map(|entry| (HISTORY_LIST_KEY.to_owned(), history_option_key(&entry.id))),
         thumbnails: thumbnails(s),
+        keys: s.composer_keys_now(),
     }
 }
 

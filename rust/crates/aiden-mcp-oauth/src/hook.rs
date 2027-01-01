@@ -13,10 +13,11 @@ use aiden_mcp::http_transport::{AuthChallenge, HttpAuthProvider, McpHttpTranspor
 use aiden_mcp::rpc::{McpClient, McpError, Transport};
 use aiden_mcp::server::McpServer;
 
+use crate::metadata::ProtectedResourceMetadata;
 use crate::provider::{
     BackgroundAuthError, McpOAuthConnectionPorts, McpOAuthProvider, McpOAuthSignInRequiredError, ProbeOutcome,
 };
-use crate::session::OAuthTokens;
+use crate::session::{OAuthTokens, mcp_scope_tokens};
 use crate::urls::parse_mcp_oauth_endpoint_url;
 
 /// `VERIFY_TIMEOUT_MS`.
@@ -90,7 +91,7 @@ impl McpOAuthAuthProvider {
 
     /// `refresh(staleToken)`: requests on this transport share one refresh; other clients of the
     /// same grant wait on its refresh lock, then find the tokens its holder saved and use them.
-    fn refresh(&self, stale: Option<&str>, status: u16) -> Result<(), McpError> {
+    fn refresh(&self, challenge: &AuthChallenge, resource_metadata_url: Option<&str>) -> Result<(), McpError> {
         let (flight, owner) = {
             let mut slot = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match slot.as_ref() {
@@ -105,7 +106,10 @@ impl McpOAuthAuthProvider {
         if !owner {
             return flight.wait();
         }
-        let result = self.provider.refresh_stale(stale).map_err(|error| background_failure(error, Some(status)));
+        let result = self
+            .provider
+            .refresh_stale(challenge.token.as_deref(), resource_metadata_url)
+            .map_err(|error| background_failure(error, Some(challenge.status)));
         *self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         flight.settle(result.clone());
         result
@@ -151,17 +155,14 @@ impl HttpAuthProvider for McpOAuthAuthProvider {
     }
 
     fn on_unauthorized(&self, challenge: &AuthChallenge) -> Result<(), McpError> {
-        let header = challenge.www_authenticate.as_deref();
-        if let Some(header) = header {
-            validate_challenge_resource_metadata(header, &challenge.service_url)?;
-        }
+        let named = SignInChallenge::from_header(challenge.www_authenticate.as_deref(), &challenge.service_url)?;
         if challenge.status == 403 {
             // A step-up keeps the stored tokens; the next interactive authorization asks for the
             // recorded scope (`recordMcpStepUpScope` did that in the fetch policy).
             return Err(sign_in_required(Some(403)));
         }
         *self.early_refresh_failed_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.refresh(challenge.token.as_deref(), challenge.status)
+        self.refresh(challenge, named.resource_metadata_url.as_deref())
     }
 }
 
@@ -171,12 +172,48 @@ pub fn challenge_resource_metadata_url(header: &str) -> Option<String> {
     challenge_parameter(header, "resource_metadata").filter(|url| url::Url::parse(url).is_ok())
 }
 
+/// What a server's refusal says about how to sign in (`parseWwwAuthenticate`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignInChallenge {
+    /// Where the protected-resource metadata is.
+    pub resource_metadata_url: Option<String>,
+    /// The scope the server asks for. It goes before the scopes its metadata lists.
+    pub scope: Option<String>,
+}
+
+impl SignInChallenge {
+    /// The challenge in a `www-authenticate` header of `service_url`.
+    ///
+    /// # Errors
+    /// Returns an error when it names a metadata address that is not safe to ask.
+    pub fn from_header(header: Option<&str>, service_url: &str) -> Result<Self, McpError> {
+        let Some(header) = header else { return Ok(Self::default()) };
+        validate_challenge_resource_metadata(header, service_url)?;
+        Ok(Self {
+            resource_metadata_url: challenge_resource_metadata_url(header),
+            scope: challenge_parameter(header, "scope"),
+        })
+    }
+
+    /// The scope a sign-in asks for before the granted ones: the refusal's own, or, without one, all
+    /// that the server's metadata lists (`options.scope || scopes_supported` in Pi's `runFlow`).
+    pub fn wanted_scope(&self, metadata: Option<&ProtectedResourceMetadata>) -> Option<String> {
+        let listed = metadata.and_then(|metadata| metadata.scopes_supported.as_ref()).map(|scopes| scopes.join(" "));
+        [&self.scope, &listed]
+            .into_iter()
+            .map(|scope| mcp_scope_tokens(&[scope.as_deref()]).join(" "))
+            .find(|scope| !scope.is_empty())
+    }
+}
+
 /// `validateChallengeResourceMetadata`: an untrusted `resource_metadata` URL fails closed before
 /// any discovery, with the sanitized URL in the message (`OAuthInsecureEndpointError`).
 fn validate_challenge_resource_metadata(header: &str, service_url: &str) -> Result<(), McpError> {
     let Some(raw) = challenge_parameter(header, "resource_metadata") else { return Ok(()) };
     parse_mcp_oauth_endpoint_url(&raw, Some(service_url)).map(|_| ()).map_err(|cause| {
-        McpError::io(sanitized_endpoint_text(&raw))
+        // The words of Pi's `OAuthInsecureEndpointError`.
+        let endpoint = sanitized_endpoint_text(&raw);
+        McpError::io(format!("Refusing to send OAuth credentials to non-HTTPS endpoint {endpoint}"))
             .with_class("OAuthInsecureEndpointError")
             .with_cause(McpError::io(cause))
     })
@@ -213,7 +250,7 @@ fn challenge_parameter(header: &str, name: &str) -> Option<String> {
         if boundary && lowercase.as_bytes().get(after) == Some(&b'=') {
             let rest = &header[after + 1..];
             if let Some(quoted) = rest.strip_prefix('"') {
-                return quoted.find('"').map(|end| quoted[..end].to_owned());
+                return quoted.find('"').map(|end| quoted[..end].to_owned()).filter(|value| !value.is_empty());
             }
             let value: String = rest.chars().take_while(|ch| !ch.is_whitespace() && *ch != ',').collect();
             return (!value.is_empty()).then_some(value);
@@ -221,6 +258,21 @@ fn challenge_parameter(header: &str, name: &str) -> Option<String> {
         search_from = after;
     }
     None
+}
+
+/// No token: the probe of a sign-in, which keeps what the server's refusal says.
+#[derive(Default)]
+struct ProbeAuth(std::sync::Mutex<Option<AuthChallenge>>);
+
+impl HttpAuthProvider for ProbeAuth {
+    fn token(&self) -> Result<Option<String>, McpError> {
+        Ok(None)
+    }
+
+    fn on_unauthorized(&self, challenge: &AuthChallenge) -> Result<(), McpError> {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(challenge.clone());
+        Err(sign_in_required(Some(challenge.status)))
+    }
 }
 
 /// A provider that always hands out one bearer token (the sign-in's verification connection).
@@ -331,7 +383,9 @@ impl McpHttpConnectionPorts {
         };
         match connect(server, &service_url, auth, timeout) {
             Ok(()) => ProbeOutcome::Authorized,
-            Err(error) if error.class_name() == "McpAuthRequiredError" => ProbeOutcome::SignInRequired,
+            Err(error) if error.class_name() == "McpAuthRequiredError" => {
+                ProbeOutcome::SignInRequired(SignInChallenge::default())
+            }
             Err(error) if is_rejection(&error) => ProbeOutcome::Rejected(error.message().to_owned()),
             Err(error) => ProbeOutcome::Unavailable(error.message().to_owned()),
         }
@@ -341,11 +395,20 @@ impl McpHttpConnectionPorts {
 impl McpOAuthConnectionPorts for McpHttpConnectionPorts {
     fn probe(&self, server: &McpServer) -> ProbeOutcome {
         // The TS probe connects with the interactive provider, whose 401 starts the sign-in. The
-        // Rust sign-in does discovery itself, so only "the server did not refuse us outright"
-        // matters here.
-        match self.connect_with(server, None, Duration::from_secs(30)) {
-            ProbeOutcome::Authorized | ProbeOutcome::SignInRequired => ProbeOutcome::SignInRequired,
-            other => other,
+        // Rust sign-in does discovery itself, with what that 401 names.
+        let auth = Arc::new(ProbeAuth::default());
+        let outcome = self.connect_with(server, Some(Arc::clone(&auth) as _), Duration::from_secs(30));
+        if !matches!(outcome, ProbeOutcome::Authorized | ProbeOutcome::SignInRequired(_)) {
+            return outcome;
+        }
+        let refusal = auth.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let challenge = refusal.map_or_else(
+            || Ok(SignInChallenge::default()),
+            |refusal| SignInChallenge::from_header(refusal.www_authenticate.as_deref(), &refusal.service_url),
+        );
+        match challenge {
+            Ok(challenge) => ProbeOutcome::SignInRequired(challenge),
+            Err(error) => ProbeOutcome::Rejected(error.message().to_owned()),
         }
     }
 

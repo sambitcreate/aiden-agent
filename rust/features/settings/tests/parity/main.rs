@@ -12,11 +12,13 @@ mod bot_bubbles_settings;
 mod bot_computers_settings;
 mod chat_sidebar_settings;
 mod compaction_budget_settings;
+mod composer_shortcuts;
 mod computer_use_settings;
 mod gemini_live_settings;
 mod hooks_settings;
 mod image_generation_settings;
 mod limits_settings;
+mod links_settings;
 mod mcp_preset_icons;
 mod mcp_settings;
 mod memory_settings;
@@ -28,11 +30,13 @@ mod remote_connection_status;
 mod remote_pairing_lifecycle;
 mod remote_pairing_request_sheet;
 mod remote_settings_polling;
+mod save_queue;
 mod settings_design;
 mod settings_page;
 mod settings_unification;
 mod shortcut_settings;
 mod shortcut_settings_contract;
+mod sidebar_view;
 mod subagent_agent_detail_sheet;
 mod subagent_agents_settings;
 mod subagent_models_settings;
@@ -131,6 +135,21 @@ pub fn is_checked<S>(h: &Harness<S>, key: &str) -> bool {
 /// A node's string field (`description`, `controls`, …).
 pub fn field<S>(h: &Harness<S>, key: &str, name: &str) -> Option<String> {
     a11y_node(h, key).and_then(|n| n.get(name).and_then(serde_json::Value::as_str).map(str::to_owned))
+}
+
+/// What is read with the element `key` (`aria-describedby`); empty without one.
+pub fn described<S>(h: &Harness<S>, key: &str) -> String {
+    field(h, key, "description").unwrap_or_default()
+}
+
+/// Whether the field `key` is `aria-invalid`.
+pub fn invalid<S>(h: &Harness<S>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "invalid")
+}
+
+/// What each `role="alert"` on screen says.
+pub fn alerts<S>(h: &Harness<S>) -> Vec<String> {
+    h.all_by_role("alert").iter().map(|alert| text_under(h, alert)).collect()
 }
 
 /// Every text run on screen.

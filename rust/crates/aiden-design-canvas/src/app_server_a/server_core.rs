@@ -1416,46 +1416,9 @@ pub fn parse_yarnrc_yarn_path(text: &str) -> Option<String> {
 
 // ── Agent command environment & Node command environment ──
 
-/// GUI launches on macOS often inherit launchd's short PATH rather than the user's shell PATH.
-pub fn agent_command_environment(parent: &BTreeMap<String, String>, platform: &str) -> BTreeMap<String, String> {
-    let mut env = parent.clone();
-    if platform != "darwin" {
-        return env;
-    }
-    let mut candidates = Vec::new();
-    if let Some(home) = parent.get("HOME")
-        && Path::new(home).is_absolute()
-    {
-        candidates.push(Path::new(home).join(".local").join("bin").to_string_lossy().into_owned());
-    }
-    candidates.push("/opt/homebrew/bin".to_owned());
-    candidates.push("/usr/local/bin".to_owned());
-    candidates.push("/opt/local/bin".to_owned());
-    let path_str = parent.get("PATH").map(String::as_str).unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin");
-    let mut inherited: Vec<String> = path_str.split(':').map(str::to_owned).collect();
-    for candidate in candidates {
-        if !inherited.contains(&candidate) {
-            inherited.push(candidate);
-        }
-    }
-    env.insert("PATH".to_owned(), inherited.join(":"));
-    env
-}
-
-fn is_secret_env_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.contains("KEY")
-        || upper.contains("SECRET")
-        || upper.contains("TOKEN")
-        || upper.contains("PASSWORD")
-        || upper.contains("CREDENTIAL")
-}
-
 /// Environment for shell commands the agent runs (`agentShellCommandEnvironment`).
 pub fn agent_shell_command_environment(parent: &BTreeMap<String, String>, platform: &str) -> BTreeMap<String, String> {
-    let mut env = agent_command_environment(parent, platform);
-    env.retain(|name, _| !(name.to_ascii_uppercase().starts_with("AIDEN_") && is_secret_env_name(name)));
-    env
+    aiden_shared::agent_command_environment::agent_shell_command_environment(parent.clone(), platform == "darwin")
 }
 
 /// `dirs` first, then inherited PATH, dropping every empty entry (`prependPathEntries`).

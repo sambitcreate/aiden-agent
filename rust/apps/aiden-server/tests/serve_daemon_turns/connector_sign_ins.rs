@@ -26,7 +26,8 @@ struct Known {
     method: &'static str,
     /// It describes the connector as a protected resource, and renews only for that resource.
     resource: bool,
-    /// The path of its issuer, and where it describes itself. Its other places refuse the request.
+    /// The path of its issuer (`<path> as <path in its document>` when they differ), and where it
+    /// describes itself. Its other places refuse the request.
     described: (&'static str, &'static str),
 }
 
@@ -70,10 +71,12 @@ impl Authority {
         let origin = service.trim_end_matches("/mcp");
         let known = self.known.lock().unwrap().clone();
         let (issuer_path, described_at) = known.described;
-        let issuer = format!("{origin}{issuer_path}");
+        // A server with an issuer for each tenant names them all at once in its document.
+        let (selected_path, named_path) = issuer_path.split_once(" as ").unwrap_or((issuer_path, issuer_path));
+        let (selected, issuer) = (format!("{origin}{selected_path}"), format!("{origin}{named_path}"));
         match path {
             "/.well-known/oauth-protected-resource/mcp" if known.resource => {
-                Some((200, json!({ "resource": service.as_str(), "authorization_servers": [issuer.as_str()] })))
+                Some((200, json!({ "resource": service.as_str(), "authorization_servers": [selected.as_str()] })))
             }
             _ if path == described_at => {
                 let at = |path: &str| format!("{origin}{path}");
@@ -274,6 +277,14 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         described: ("/realms/acme", "/realms/acme/.well-known/openid-configuration"),
         ..PUBLIC
     };
+    let entra = Known {
+        resource: true,
+        described: (
+            "/organizations/v2.0 as /{tenantid}/v2.0",
+            "/.well-known/oauth-authorization-server/organizations/v2.0",
+        ),
+        ..PUBLIC
+    };
     let undescribed = Known { described: NOWHERE, ..known("registered", Some("s"), "client_secret_basic") };
     let second_place = Known { described: ("", "/.well-known/openid-configuration"), ..PUBLIC };
     let cases = [
@@ -283,6 +294,7 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         ("registered, in the form", registered(Some("s"), Some(post)), known("registered", Some("s"), post)),
         ("registered, for one resource", registered(None, None), Known { resource: true, ..PUBLIC }),
         ("registered, described below the issuer's path", registered(None, None), realm),
+        ("registered, with the template of every tenant", registered(None, None), entra),
         ("registered, refused at the first place", registered(None, None), second_place),
         ("registered, not described", registered(None, None), Known { described: NOWHERE, ..PUBLIC }),
         ("registered, with a secret, not described", registered(Some("s"), None), undescribed),

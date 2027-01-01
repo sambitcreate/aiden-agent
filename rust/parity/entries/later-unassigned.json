@@ -585,14 +585,7 @@
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "c6cb311702e1accaeeb35e6ff9a9d4f0a624be62de7151ca12a22220db6300b0"
-    },
-    "excludedCases": [
-      {
-        "title": "0-byte or corrupt regular health file recovers without locking out future writes or deletion",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/diagnostic-support.test.ts",
@@ -1663,8 +1656,8 @@
       "rust/features/live/tests/parity/live_ribbon.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "873bfed19e99d1164fed647725aa5f2513ea98b91f08f527c1fbfe1234a01652"
+      "commit": "652f186cf9",
+      "sha256": "8cbfce34e0583efd66578e807d4cc0dcae519078488fbf6cc62b16d045e79ff6"
     },
     "reason": "Review-H2B 2026-12-15: the ribbon, its animated wave, captions, saved offset and preferences, the outline while Live acts and the corner pill are mounted from apps/aiden-desktop/src/{live.rs,view.rs}, placed from the composer's measured box. Ribbon preferences, offset, Take over, Confirm and the outline are covered by desktop e2e in live_voice.rs.",
     "excludedCases": [
@@ -2904,43 +2897,11 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/terminal_close_request.rs"
     ],
-    "reason": "3 of 8 cases run against the Rust code; 5 excluded, each with its reason.",
+    "reason": "All 8 cases run against the Rust code: the check runs beside the window, and only the newest click's answer counts.",
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "23f0f8a09c4015055748ff93f4a036c75fcb9d22b619277076b2530616cd68b6"
-    },
-    "excludedCases": [
-      {
-        "title": "a slow check for one terminal never takes over the question about another",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
-      },
-      {
-        "title": "a superseded check that finds nothing running does not close its terminal",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
-      },
-      {
-        "title": "a check that finishes after its terminal ended is ignored",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
-      },
-      {
-        "title": "a check still running when the drawer goes away closes nothing and asks nothing",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
-      },
-      {
-        "title": "clicking a tab again after a newer click superseded its check starts a fresh check",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/text-match.test.ts",
@@ -3238,8 +3199,8 @@
       "rust/apps/aiden-desktop/tests/e2e/assistant_scheduled_profile.rs"
     ],
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "66f7fd2ed5b1f2c6e079c1429f1b67575bc89f240278389178f8f1783501f669"
+      "commit": "652f186cf9",
+      "sha256": "a015b1c948988dc3c0a490cd1d5e202cf3805255a43ccef05e04af9871beeace"
     }
   },
   {

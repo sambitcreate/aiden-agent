@@ -10,7 +10,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards};
-use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_with};
 use aiden_ui::components::text::{BadgeColor, Ink, Step, badge, styled};
 use aiden_web::search::key_pool::{RendererEntry, RendererState, move_entry};
@@ -19,6 +19,7 @@ use rune::{El, Key, TextEdit, Tx, col, icon, row, text};
 use crate::web_search::model::{WebSearchKeyPoolUi, parse_strategy, strategy_str, web_search_key_pool_entry_status};
 use crate::widgets::info_hint;
 use crate::{Look, SettingsHost};
+use aiden_web::extract_keys::WEB_EXTRACT_POOL_ID;
 
 /// Which pool slot owns an editor instance (`dialog_key_pool` vs `web_page.key_pool`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,46 @@ fn pool_ui_mut(host: &mut dyn SettingsHost, slot: KeyPoolSlot) -> &mut WebSearch
     match slot {
         KeyPoolSlot::SearchDialog => &mut host.settings_ui_mut().web_search.dialog_key_pool,
         KeyPoolSlot::WebPageExtract => &mut host.settings_ui_mut().web_search.web_page.key_pool,
+    }
+}
+
+/// `addKey`: Enter in either of its fields, or Add key.
+fn add_key<H: SettingsHost + 'static>(s: &mut H, slot: KeyPoolSlot) {
+    let provider_id = match slot {
+        KeyPoolSlot::SearchDialog => pool_ui(s, slot).provider_id.clone(),
+        KeyPoolSlot::WebPageExtract => WEB_EXTRACT_POOL_ID.to_owned(),
+    };
+    if pool_ui(s, slot).state.as_ref().is_none_or(|state| state.entries.len() >= state.max_entries) {
+        return;
+    }
+    let (value, label) = {
+        let u = pool_ui(s, slot);
+        let val = u.key_draft.text.trim().to_owned();
+        let lbl = u.label_draft.text.trim().to_owned();
+        (val, if lbl.is_empty() { None } else { Some(lbl) })
+    };
+    if value.is_empty() {
+        return;
+    }
+    match s.web_search_key_pool_add(&provider_id, &value, label.as_deref()) {
+        Ok(next) => {
+            let u = pool_ui_mut(s, slot);
+            u.state = Some(next);
+            u.key_draft.clear();
+            u.label_draft.clear();
+            u.error = None;
+            u.message = Some(if slot == KeyPoolSlot::SearchDialog {
+                "Key added to the pool. Saving does not select the provider or send a test request.".to_owned()
+            } else {
+                "Key added to the pool. Saving does not send a test request.".to_owned()
+            });
+            refresh_after_pool_change(s, slot);
+        }
+        Err(e) => {
+            let u = pool_ui_mut(s, slot);
+            u.message = None;
+            u.error = Some(if e.is_empty() { "Couldn’t add the API key.".to_owned() } else { e });
+        }
     }
 }
 
@@ -347,7 +388,7 @@ pub fn web_search_key_pool_editor<H: SettingsHost + 'static>(
         api_keys_body = api_keys_body.child(styled("Loading saved keys…", Step::Small, Ink::Tertiary, p, t));
     }
 
-    let label_input = input(
+    let label_input = input_submitting(
         &format!("{prefix}-label"),
         &format!("{provider_label} key label"),
         &ui.label_draft,
@@ -368,11 +409,15 @@ pub fn web_search_key_pool_editor<H: SettingsHost + 'static>(
                 },
             },
         },
+        Some(match slot {
+            KeyPoolSlot::SearchDialog => |s: &mut H, _: &mut Tx| add_key(s, KeyPoolSlot::SearchDialog),
+            KeyPoolSlot::WebPageExtract => |s: &mut H, _: &mut Tx| add_key(s, KeyPoolSlot::WebPageExtract),
+        }),
         p,
         t,
     );
 
-    let key_input = input(
+    let key_input = input_submitting(
         &format!("{prefix}-key"),
         &format!("{provider_label} API key to add"),
         &ui.key_draft,
@@ -393,48 +438,21 @@ pub fn web_search_key_pool_editor<H: SettingsHost + 'static>(
                 },
             },
         },
+        Some(match slot {
+            KeyPoolSlot::SearchDialog => |s: &mut H, _: &mut Tx| add_key(s, KeyPoolSlot::SearchDialog),
+            KeyPoolSlot::WebPageExtract => |s: &mut H, _: &mut Tx| add_key(s, KeyPoolSlot::WebPageExtract),
+        }),
         p,
         t,
     );
 
-    let pid_add = provider_id.to_owned();
     let add_btn = Button::<H>::new(format!("{prefix}-add"), "Add key")
         .variant(Variant::Accent)
         .size(Size::Small)
         .icon(&lucide::PLUS)
         .disabled(key_trimmed_empty || full || loaded_state.is_none())
         .reduced(look.m.reduced)
-        .on_press(move |s: &mut H, _tx: &mut Tx| {
-            let (value, label) = {
-                let u = pool_ui(s, slot);
-                let val = u.key_draft.text.trim().to_owned();
-                let lbl = u.label_draft.text.trim().to_owned();
-                (val, if lbl.is_empty() { None } else { Some(lbl) })
-            };
-            if value.is_empty() {
-                return;
-            }
-            match s.web_search_key_pool_add(&pid_add, &value, label.as_deref()) {
-                Ok(next) => {
-                    let u = pool_ui_mut(s, slot);
-                    u.state = Some(next);
-                    u.key_draft.clear();
-                    u.label_draft.clear();
-                    u.error = None;
-                    u.message = Some(if slot == KeyPoolSlot::SearchDialog {
-                        "Key added to the pool. Saving does not select the provider or send a test request.".to_owned()
-                    } else {
-                        "Key added to the pool. Saving does not send a test request.".to_owned()
-                    });
-                    refresh_after_pool_change(s, slot);
-                }
-                Err(e) => {
-                    let u = pool_ui_mut(s, slot);
-                    u.message = None;
-                    u.error = Some(if e.is_empty() { "Couldn’t add the API key.".to_owned() } else { e });
-                }
-            }
-        })
+        .on_press(move |s: &mut H, _tx: &mut Tx| add_key(s, slot))
         .build(p, t);
 
     let add_row = row()

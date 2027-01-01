@@ -38,7 +38,7 @@
               "states": [],
               "children": [
                 {
-                  "role": "searchbox",
+                  "role": "combobox",
                   "name": "Search settings",
                   "states": [],
                   "children": [
@@ -253,19 +253,6 @@
                     {
                       "role": "StaticText",
                       "name": "Notifications",
-                      "states": [],
-                      "children": []
-                    }
-                  ]
-                },
-                {
-                  "role": "button",
-                  "name": "Experiments",
-                  "states": [],
-                  "children": [
-                    {
-                      "role": "StaticText",
-                      "name": "Experiments",
                       "states": [],
                       "children": []
                     }
@@ -675,13 +662,13 @@
                       ]
                     },
                     {
-                      "role": "group",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "DisclosureTriangle",
-                          "name": "Rules No standing rules yet · Add allow, ask, or block rules Add rule",
+                          "role": "button",
+                          "name": "Rules No standing rules yet · Add allow, ask, or block rules",
                           "states": [],
                           "children": [
                             {
@@ -695,7 +682,14 @@
                               "name": "No standing rules yet · Add allow, ask, or block rules",
                               "states": [],
                               "children": []
-                            },
+                            }
+                          ]
+                        },
+                        {
+                          "role": "generic",
+                          "name": "",
+                          "states": [],
+                          "children": [
                             {
                               "role": "button",
                               "name": "Add rule",
@@ -714,12 +708,12 @@
                       ]
                     },
                     {
-                      "role": "group",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "DisclosureTriangle",
+                          "role": "button",
                           "name": "Also decides what runs Hooks, Approved folders, and Paired devices",
                           "states": [],
                           "children": [
@@ -740,12 +734,12 @@
                       ]
                     },
                     {
-                      "role": "group",
+                      "role": "generic",
                       "name": "",
                       "states": [],
                       "children": [
                         {
-                          "role": "DisclosureTriangle",
+                          "role": "button",
                           "name": "Advanced The chat's model · Chats can start other chats on",
                           "states": [],
                           "children": [

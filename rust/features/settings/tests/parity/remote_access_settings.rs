@@ -1284,6 +1284,20 @@ mod while_it_waits {
         assert_eq!(h.state().set_enabled_calls, [false, true], "the next press turns it on again");
     }
 
+    /// rust-only: the picker is the system's and can be answered after something else began.
+    #[test]
+    fn a_folder_chosen_while_the_page_was_busy_is_approved_next() {
+        let mut h = held(default_snapshot());
+        h.click(view::ENABLE_SWITCH_KEY);
+        h.update(|s, tx| s.remote_choose_approved_root(tx));
+        assert_eq!(h.state().add_root_calls, 0, "one thing at a time");
+        h.update(|s, _| s.let_go());
+        assert_eq!(h.state().add_root_calls, 1);
+        h.update(|s, _| s.let_go());
+        assert_eq!(h.state().add_root_calls, 1, "once");
+        assert!(!is_disabled(&h, view::ENABLE_SWITCH_KEY));
+    }
+
     #[test]
     fn a_code_that_comes_after_its_page_was_left_stops_working_and_is_shown_to_nobody() {
         let mut h = held(default_snapshot());

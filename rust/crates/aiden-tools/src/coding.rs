@@ -30,8 +30,8 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::bounded_shell::{
-    BoundedShellHooks, BoundedShellOptions, LeftoverOutput, ShellOutputStream, process_group_still_runs,
-    run_bounded_shell_command_with,
+    BoundedShellHooks, BoundedShellOptions, LeftoverOutput, ShellOutputStream, non_interactive_env,
+    process_group_still_runs, run_bounded_shell_command_with,
 };
 use crate::foreground::{
     ForegroundRun, ReadScope, SEARCH_ABANDONED, SEARCH_BUDGET_MS, SEARCH_STOPPED, SearchFailure, SearchSlots,
@@ -1861,7 +1861,7 @@ fn run_with_leftovers(
     signal: Option<&AbortSignal>,
     mut session: Option<&mut (dyn LeftoverSession + 'static)>,
 ) -> Result<ToolResult, ToolError> {
-    let mut env = run_command_env(&options.env, (options.path_prefix)().as_deref());
+    let mut env = run_command_env(&non_interactive_env(&options.env), (options.path_prefix)().as_deref());
     if let Some(session) = session.as_deref() {
         for (name, value) in session.env() {
             match env.iter_mut().find(|(k, _)| *k == name) {

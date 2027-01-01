@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
+pub mod composer_keys;
 mod error;
 pub mod feature;
 pub mod host;

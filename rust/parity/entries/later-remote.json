@@ -1803,8 +1803,8 @@
     ],
     "reason": "aiden_feature_scheduled::mcp_apps_page implements Settings -> Connections -> Apps using Aiden, wired to apps/aiden-desktop/src/hosts/apps_mcp.rs.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "ecf0e44babad6b690841ce6d718b7ce480bb1d8ffe519f3ae8f5abe36deb08b5"
+      "commit": "652f186cf9",
+      "sha256": "a87c5d22621181688b7d964110650520ed94b0e800280fc01721e58022b88750"
     }
   },
   {
@@ -1819,8 +1819,8 @@
     ],
     "reason": "All 23 cases ported 1:1 in aiden-feature-settings::remote_access::view and wired to aiden-desktop Settings -> Connections -> Remote Access backed by RemoteAccessService.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "fd0173e878fd3b4c07fd90cad7c3dfc28a334c0f629009d1da5bfee31ab2eadd"
+      "commit": "652f186cf9",
+      "sha256": "3deec02c74fb8bd2cc78140932de6ad7d867a3a784bd0053827de1a59e0eb8b0"
     }
   },
   {

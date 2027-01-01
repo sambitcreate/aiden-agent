@@ -4,6 +4,7 @@
 use aiden_core::{Clock as _, SystemClock, utf16_len, utf16_prefix};
 use aiden_design_core::design_app::{DesignAppPhase, DesignAppProblem, FrameworkId, PackageManagerName};
 use aiden_fs::{open_no_follow, read_regular_file};
+use aiden_shared::agent_command_environment::agent_shell_command_environment;
 use aiden_tools::model_file_policy::{ProtectedPathFinalKind, is_protected_credential_path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -349,13 +350,8 @@ pub fn launch_environment(
     provider_keys: &[String],
 ) -> BTreeMap<String, String> {
     let provider_set: HashSet<&str> = provider_keys.iter().map(String::as_str).collect();
-    let mut result = BTreeMap::new();
-    for (name, value) in base_env {
-        if is_scrubbed_env(name) || provider_set.contains(name.as_str()) {
-            continue;
-        }
-        result.insert(name.clone(), value.clone());
-    }
+    let mut result = agent_shell_command_environment(base_env.clone(), cfg!(target_os = "macos"));
+    result.retain(|name, _| !is_scrubbed_env(name) && !provider_set.contains(name.as_str()));
     if !bin_dirs.is_empty() {
         let mut parts: Vec<String> = bin_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
         if let Some(existing_path) = result.get("PATH")

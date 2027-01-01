@@ -210,13 +210,19 @@ impl HookTrustStore {
         self.state.read().map(|g| g.paused).unwrap_or(false)
     }
 
+    /// A pause that can't be stored does not count, so the switch and the hooks agree with the file.
     pub async fn set_paused(&self, paused: bool) -> Result<(), String> {
-        let snap = {
+        let (before, snap) = {
             let mut guard = self.state.write().map_err(|_| "trust lock poisoned")?;
-            guard.paused = paused;
-            guard.clone()
+            (std::mem::replace(&mut guard.paused, paused), guard.clone())
         };
-        self.save_snapshot(snap).await
+        let saved = self.save_snapshot(snap).await;
+        if saved.is_err()
+            && let Ok(mut guard) = self.state.write()
+        {
+            guard.paused = before;
+        }
+        saved
     }
 
     pub fn approvals_for(&self, scope: &HookScope) -> Vec<HookApprovalRecord> {
@@ -325,18 +331,29 @@ impl HookTrustStore {
         self.state.read().ok().and_then(|g| g.failures.get(&key).and_then(|f| f.auto_disabled)) == Some(true)
     }
 
+    /// As [`Self::set_paused`]: a switch that can't be stored stays as it was.
     pub async fn set_enabled(&self, scope: &HookScope, digest: &str, enabled: bool) -> Result<(), String> {
-        let snap = {
+        let key = hook_state_key(scope, digest);
+        let (disabled, failure, snap) = {
             let mut guard = self.state.write().map_err(|_| "trust lock poisoned")?;
-            let key = hook_state_key(scope, digest);
+            let before = (guard.disabled.clone(), guard.failures.get(&key).cloned());
             if enabled {
                 Self::clear_flags_locked(&mut guard, scope, digest);
             } else if !guard.disabled.contains(&key) {
-                guard.disabled.push(key);
+                guard.disabled.push(key.clone());
             }
-            guard.clone()
+            (before.0, before.1, guard.clone())
         };
-        self.save_snapshot(snap).await
+        let saved = self.save_snapshot(snap).await;
+        if saved.is_err()
+            && let Ok(mut guard) = self.state.write()
+        {
+            guard.disabled = disabled;
+            if let Some(failure) = failure {
+                guard.failures.insert(key, failure);
+            }
+        }
+        saved
     }
 
     pub async fn record_failure(

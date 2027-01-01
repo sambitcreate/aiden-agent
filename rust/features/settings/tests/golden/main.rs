@@ -97,7 +97,6 @@ fn reference_app(host: &mut FakeSettingsHost) {
             SettingsSection::Links,
             SettingsSection::Shortcut,
             SettingsSection::Notifications,
-            SettingsSection::Experiments,
             SettingsSection::About,
             SettingsSection::Memory,
             SettingsSection::Voice,

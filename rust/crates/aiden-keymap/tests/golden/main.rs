@@ -1,4 +1,4 @@
-//! Keymap goldens against the TS catalog: all 69 ids, their catalog data and effective default
+//! Keymap goldens against the TS catalog: all 73 ids, their catalog data and effective default
 //! chords, how macOS and Linux spell each chord, and the native menu on both platforms.
 //!
 //! The fixture is `rust/parity/fixtures/shell-core/keybindings.json`, written by
@@ -44,6 +44,7 @@ fn scope(s: CommandScope) -> &'static str {
         CommandScope::App => "app",
         CommandScope::Chat => "chat",
         CommandScope::FileEditor => "fileEditor",
+        CommandScope::Composer => "composer",
     }
 }
 
@@ -134,7 +135,7 @@ fn keymap_matches_the_ts_catalog_on_macos_and_linux() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(ids, ts_ids);
-    assert_eq!(ids.len(), 70);
+    assert_eq!(ids.len(), 73);
 
     let ts_commands = fixture.get("commands").and_then(Value::as_array).expect("commands");
     let Value::Array(rust) = rust_commands() else { unreachable!() };

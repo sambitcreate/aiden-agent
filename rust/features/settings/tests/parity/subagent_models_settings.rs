@@ -453,3 +453,34 @@ fn surfaces_inline_pattern_and_alias_errors_in_their_disclosure_summaries_when_c
     assert!(!is_open(&h, "subagent-models-advanced"));
     assert!(row_name(&h, "subagent-models-advanced").contains("Use provider/model for the requested model key"));
 }
+
+/// rust-only: a change that does not save stays in the page's banner until Retry, and Undo takes back only the field
+/// it belongs to
+#[test]
+fn a_failed_change_waits_for_retry_and_undo_leaves_other_fields_alone() {
+    let mut h = mount_models(json!({ "subagentModels": { "autoResumeOnReopen": false } }));
+    let auto_resume = "Auto-resume interrupted workflows on reopen";
+    let press = |h: &mut Harness<FakeSettingsHost>, name: &str| {
+        let switch = h.by_role("switch", name).expect(name);
+        h.click_node(&switch);
+        h.settle();
+    };
+    h.update(|s, _| s.fail_subagent_save = Some("disk full".to_owned()));
+    press(&mut h, auto_resume);
+    assert!(crate::has_text(&h, "disk full"));
+    h.update(|s, _| s.fail_subagent_save = None);
+    assert!(h.click("settings-save-banner-subagent-models-retry"));
+    h.settle();
+    assert!(!crate::has_text(&h, "disk full"));
+    assert_eq!(h.state().subagent_models_saves.len(), 1);
+
+    h.update(|s, _| {
+        let models = serde_json::json!({ "subagentModels": { "allowCostlierModels": true } });
+        s.set_stored(Value::from(models).as_object().cloned().expect("an object"));
+        aiden_feature_settings::subagents::undo_from_toast(s);
+    });
+    assert_eq!(
+        h.state().subagent_models_saves.last(),
+        Some(&Some(json!({ "allowCostlierModels": true, "autoResumeOnReopen": false }))),
+    );
+}

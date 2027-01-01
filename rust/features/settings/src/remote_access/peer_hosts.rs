@@ -10,10 +10,10 @@ use aiden_peer::types::{PeerHostStatus, PeerHostView, PeerPairingProgress, PeerP
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{Density, Focus, input, input_submitting, textarea};
+use aiden_ui::components::field::{Density, Focus, field_error, input, textarea};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, menu, menu_trigger,
+    SubmitOnEnter, alert_dialog, dialog, dialog_footer, dialog_footer_explained, dialog_submitting, menu, menu_trigger,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::skeleton::pulsing;
@@ -339,6 +339,7 @@ fn peer_host_row<H: SettingsHost + 'static>(
         let name = host_name.clone();
         actions = actions.child(
             Button::<H>::new(format!("peer-repair-{id}"), "Re-pair")
+                .aria_label(format!("Re-pair {name}"))
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .disabled(busy)
@@ -351,6 +352,7 @@ fn peer_host_row<H: SettingsHost + 'static>(
         let id = host_id.clone();
         actions = actions.child(
             Button::<H>::new(format!("peer-reconnect-{id}"), "Reconnect")
+                .aria_label(format!("Reconnect {host_name}"))
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::ROTATE_CW)
@@ -1185,40 +1187,45 @@ fn rename_dialog<H: SettingsHost + 'static>(host: &H, target: &PeerHostView, loo
     let invalid = peer_local_name_error(draft);
     // Editing the name clears the failure of the last attempt.
     let failure = ui.rename_error.as_ref().filter(|(tried, _)| tried == draft).map(|(_, message)| message.as_str());
-    let mut body = col().w_full().gap(8.0).child(input_submitting::<H>(
+    let error = failure.or_else(|| invalid.filter(|_| !draft.trim().is_empty()));
+    let mut body = col().w_full().gap(8.0).child(input::<H>(
         PEER_RENAME_INPUT_KEY,
         "Local name",
         &ui.rename_draft,
         |h: &mut H| &mut h.settings_ui_mut().remote.peers.rename_draft,
         "",
-        (failure.is_some(), false),
+        (error.is_some(), false),
         Focus {
             focused: ui.rename_focused,
             set: |h: &mut H, f: bool| h.settings_ui_mut().remote.peers.rename_focused = f,
         },
-        Some(|h: &mut H, _| save_rename(h)),
         p,
         t,
     ));
-    if let Some(message) = failure.or_else(|| invalid.filter(|_| !draft.trim().is_empty())) {
-        body = body.child(text(message).role("alert").font(t.small).color(p.status(Tone::Red).ink).wrap());
+    if let Some(message) = error {
+        body = body.child(field_error(PEER_RENAME_INPUT_KEY, message, p, t));
     }
-    let footer = dialog_footer(
+    let blocked = invalid.or_else(|| (draft.trim() == target.name).then_some("Change the name to save."));
+    let footer = dialog_footer_explained(
         DialogActions {
             key: "peer-rename-actions",
             cancel_label: Some("Cancel"),
             confirm_label: Some("Save"),
             confirm_hidden: false,
-            confirm_disabled: invalid.is_some() || draft.trim() == target.name,
+            confirm_disabled: blocked.is_some(),
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, _| close_rename(h)),
             on_confirm: Box::new(|h: &mut H, _| save_rename(h)),
         },
+        blocked,
         &ui.rename_dialog,
         p,
         t,
     );
-    dialog(
+    let submit = SubmitOnEnter::new(|h: &mut H, _: &mut Tx| save_rename(h));
+    dialog_submitting(
+        blocked.is_none().then_some(submit),
+        None,
         DialogFrame {
             key: "peer-rename-dialog",
             title: "Rename locally",

@@ -38,7 +38,7 @@ fn terminal_inherits_the_macos_user_cli_directories_from_a_gui_launch() {
         ("SHELL", "/bin/sh"),
     ]);
     // What the app gives every terminal it starts (`AppEnv::child_env`).
-    let child = aiden_tools::bounded_shell::agent_run_command_env(&gui);
+    let child = aiden_tools::bounded_shell::agent_program_env(&gui);
     let path = child.iter().find(|(key, _)| key == "PATH").map(|(_, value)| value.clone()).expect("PATH");
     let dirs: Vec<&str> = path.split(':').collect();
     assert!(dirs.contains(&"/Users/person/.local/bin"), "{path}");

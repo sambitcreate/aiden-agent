@@ -1,6 +1,8 @@
 //! Chord parsing and formatting (TS `normalizeAccelerator`, `prettyAccelerator*`,
 //! `acceleratorFromKeyboardEvent`, `electronAcceleratorForPlatform`).
 
+use crate::command::CommandScope;
+
 /// TS `KeyboardPlatform`. Injected (D21): nothing here reads the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum KeyboardPlatform {
@@ -118,13 +120,17 @@ pub(crate) fn normalize_base_key(raw: &str) -> Option<String> {
 /// TS `normalizeAccelerator` for a string value (non-strings normalize to `None`).
 #[must_use]
 pub fn normalize_accelerator(value: &str) -> Option<String> {
-    if js_trim(value).is_empty() {
-        return None;
-    }
+    normalize(value, false)
+}
+
+/// [`normalize_accelerator`] for a command of `scope`: a message box may use a bare Return.
+#[must_use]
+pub fn normalize_accelerator_in(scope: CommandScope, value: &str) -> Option<String> {
+    normalize(value, scope.allows_bare_return())
+}
+
+fn normalize(value: &str, allow_bare_return: bool) -> Option<String> {
     let tokens: Vec<&str> = value.split('+').map(js_trim).filter(|token| !token.is_empty()).collect();
-    if tokens.len() < 2 {
-        return None;
-    }
     let mut modifiers: Vec<&'static str> = Vec::new();
     let mut key: Option<String> = None;
     for token in tokens {
@@ -141,7 +147,7 @@ pub fn normalize_accelerator(value: &str) -> Option<String> {
     }
     let key = key?;
     if modifiers.is_empty() {
-        return None;
+        return (allow_bare_return && key == "Return").then_some(key);
     }
     let mut parts: Vec<String> =
         MODIFIER_ORDER.iter().filter(|modifier| modifiers.contains(modifier)).map(|m| (*m).to_owned()).collect();
@@ -187,7 +193,7 @@ pub fn accelerator_to_xdg_portal_trigger(accelerator: &str) -> Option<String> {
 #[must_use]
 pub fn pretty_accelerator_for_platform(value: Option<&str>, platform: KeyboardPlatform) -> String {
     let Some(value) = value.filter(|value| !value.is_empty()) else { return "Unassigned".to_owned() };
-    let normalized = normalize_accelerator(value).unwrap_or_else(|| value.to_owned());
+    let normalized = normalize(value, true).unwrap_or_else(|| value.to_owned());
     if platform != KeyboardPlatform::Darwin {
         return normalized
             .split('+')
@@ -227,7 +233,7 @@ pub fn pretty_accelerator_for_platform(value: Option<&str>, platform: KeyboardPl
 /// TS `ariaKeyShortcutForPlatform`.
 #[must_use]
 pub fn aria_key_shortcut_for_platform(value: Option<&str>, platform: KeyboardPlatform) -> Option<String> {
-    let normalized = normalize_accelerator(value?)?;
+    let normalized = normalize(value?, true)?;
     let darwin = platform == KeyboardPlatform::Darwin;
     Some(
         normalized
@@ -304,6 +310,21 @@ fn punctuation_by_code(code: &str) -> Option<&'static str> {
 /// TS `acceleratorFromKeyboardEvent`.
 #[must_use]
 pub fn accelerator_from_keyboard_event(event: &KeyboardEventLike, platform: KeyboardPlatform) -> Option<String> {
+    pressed(event, platform, false)
+}
+
+/// [`accelerator_from_keyboard_event`] for a command of `scope`: a message box may use a bare
+/// Return.
+#[must_use]
+pub fn accelerator_from_keyboard_event_in(
+    scope: CommandScope,
+    event: &KeyboardEventLike,
+    platform: KeyboardPlatform,
+) -> Option<String> {
+    pressed(event, platform, scope.allows_bare_return())
+}
+
+fn pressed(event: &KeyboardEventLike, platform: KeyboardPlatform, allow_bare_return: bool) -> Option<String> {
     let code = event.code.as_deref();
     let mut key: Option<String> = None;
     if code == Some("Space") || event.key == " " {
@@ -334,7 +355,7 @@ pub fn accelerator_from_keyboard_event(event: &KeyboardEventLike, platform: Keyb
         parts.push("Shift".to_owned());
     }
     if parts.is_empty() {
-        return None;
+        return (allow_bare_return && key == "Return").then_some(key);
     }
     parts.push(key);
     Some(parts.join("+"))
@@ -343,7 +364,19 @@ pub fn accelerator_from_keyboard_event(event: &KeyboardEventLike, platform: Keyb
 /// TS `matchesAccelerator`.
 #[must_use]
 pub fn matches_accelerator(event: &KeyboardEventLike, accelerator: &str, platform: KeyboardPlatform) -> bool {
-    accelerator_from_keyboard_event(event, platform) == normalize_accelerator(accelerator)
+    matches_accelerator_in(CommandScope::App, event, accelerator, platform)
+}
+
+/// [`matches_accelerator`] for a command of `scope`: a message box may use a bare Return.
+#[must_use]
+pub fn matches_accelerator_in(
+    scope: CommandScope,
+    event: &KeyboardEventLike,
+    accelerator: &str,
+    platform: KeyboardPlatform,
+) -> bool {
+    normalize_accelerator_in(scope, accelerator)
+        .is_some_and(|expected| accelerator_from_keyboard_event_in(scope, event, platform) == Some(expected))
 }
 
 /// TS `electronAcceleratorForPlatform` (`darwin` keeps the chord; elsewhere `Command` becomes

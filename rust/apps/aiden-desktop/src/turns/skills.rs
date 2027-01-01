@@ -171,15 +171,24 @@ pub fn workspace_files_notifier(
     )
 }
 
-/// Projects the workspace's skill catalog into `aiden_slash`'s composer entry shape.
+/// Projects the workspace's skill catalog into `aiden_slash`'s composer entry shape. The views ask at
+/// every frame, so they get what was last read, and the folders are read beside the window.
 pub fn catalog_for_workspace(app: &crate::app::App, workspace_id: &str) -> Vec<SlashSkillCatalogEntry> {
     let Some(skills) = &app.services.skills else {
         return Vec::new();
     };
-    let Ok(entries) = skills.catalog(workspace_id) else {
-        return Vec::new();
-    };
-    entries
+    let known = skills.known_catalog(workspace_id);
+    if known.stale {
+        let (reader, workspace_id) = (Arc::clone(skills), workspace_id.to_owned());
+        // A window that was told nothing new draws again all the same: the answer is there now.
+        let read = move || {
+            reader.read_again(&workspace_id);
+            Ok(())
+        };
+        drop(app.run_apart(read, |_, _| {}));
+    }
+    known
+        .entries
         .into_iter()
         .map(|entry| SlashSkillCatalogEntry {
             invocation_id: entry.invocation_id,

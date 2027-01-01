@@ -97,7 +97,6 @@ pub(super) fn message_box<S: 'static>(
     let (cb_escape, cb_shortcut) = (on_action.clone(), on_action.clone());
     // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
     let on_keys = state.approval_on_keys().filter(|_| composer.heard.is_empty());
-    let queues = running && !blocked && !has_handoff;
     let escape_stops = state.escape_stops();
     let hearing = composer.hearing(&edits.composer);
     let (readiness, previewing) = (blocked, hearing.is_some());
@@ -109,34 +108,29 @@ pub(super) fn message_box<S: 'static>(
         .label(placeholder.clone())
         .placeholder(placeholder, p.text2)
         .color(p.text)
-        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer))
-        .on_input_change(move |s: &mut S, tx| {
-            let edits = edits_access(s);
-            edits.typed.changed(&edits.composer, tx.input_cause(), true);
-            let value = edits.composer.text.clone();
-            cb_text(s, BotPaneText::Composer(value));
-        })
-        .on_submit(move |s: &mut S, _tx: &mut Tx| {
-            if blocked {
-                return;
-            }
+        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer));
+    let changed = move |s: &mut S, cause| {
+        let edits = edits_access(s);
+        edits.typed.changed(&edits.composer, cause, true);
+        let value = edits.composer.text.clone();
+        cb_text(s, BotPaneText::Composer(value));
+    };
+    let send = move |s: &mut S| {
+        if !blocked {
             cb_enter(s, if running && !has_handoff { BotChatPaneAction::Queue } else { BotChatPaneAction::Send });
-        });
+        }
+    };
+    let input = composer.send_on_keys(input, move |s: &mut S| &mut edits_access(s).composer, changed, send);
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
         if ev.key == Key::Escape && escape_stops && !previewing && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, BotChatPaneAction::Stop);
             return true;
         }
-        let Some(allow) = approval_key(ev) else { return false };
-        let action = match &on_keys {
-            Some(wait_id) => BotChatPaneAction::ApprovalShortcut { wait_id: wait_id.clone(), allow },
-            None if allow && queues => BotChatPaneAction::Queue,
-            None => return false,
-        };
+        let (Some(wait_id), Some(allow)) = (&on_keys, approval_key(ev)) else { return false };
         // A key still held down was pressed for something else than this card.
         if !tx.key_repeat() {
-            cb_shortcut(s, action);
+            cb_shortcut(s, BotChatPaneAction::ApprovalShortcut { wait_id: wait_id.clone(), allow });
         }
         true
     });

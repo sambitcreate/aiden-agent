@@ -11,6 +11,7 @@ mod dialog_motion_contract;
 mod focus_return;
 mod input_modality;
 mod layer_stack;
+mod overlays;
 mod reduced_motion;
 mod scroll_into_view;
 mod scrollbar_gutter_contract;

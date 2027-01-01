@@ -68,7 +68,8 @@ impl RemoteBotChatViewState {
         if photo_count > MAX_REMOTE_BOT_PHOTOS {
             return Err(format!("You can send up to {MAX_REMOTE_BOT_PHOTOS} photos at a time."));
         }
-        let draft = std::mem::take(&mut self.draft);
+        // Without the space around it (composer.tsx:3343).
+        let draft = std::mem::take(&mut self.draft).trim().to_owned();
         let attachments = std::mem::take(&mut self.attachments);
         self.send(draft, attachments, queue);
         Ok(())

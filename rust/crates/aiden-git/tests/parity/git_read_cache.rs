@@ -1020,3 +1020,34 @@ fn never_rereads_replaced_symlink_targets_against_an_obsolete_byte_reservation()
         );
     }
 }
+
+/// Rust-only (main: `diff`, `reviewSnapshotOnly`): one file's changes ask Git for the state of the
+/// tree before and after, and count no lines of the other files.
+#[test]
+fn one_files_changes_do_not_run_the_whole_review_twice() {
+    let repo = create_repository();
+    std::fs::write(repo.path().join("README.md"), "changed\n").unwrap();
+    std::fs::write(repo.path().join("other.txt"), "new\n").unwrap();
+    // A Git that writes down what it is asked.
+    let (git, log) = (repo.root().path().join("git-that-logs"), repo.root().path().join("asked.log"));
+    std::fs::write(&git, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", log.display())).unwrap();
+    std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let service = fixture_service(repo.root(), git.to_str(), None);
+    let review = service.review(repo.path(), None).unwrap();
+    let expected_snapshot = review.commit.snapshot.expect("a snapshot");
+    std::fs::write(&log, "").unwrap();
+
+    let input = aiden_git::DiffInput { expected_snapshot: expected_snapshot.clone(), path: "README.md".to_owned() };
+    assert!(service.diff(repo.path(), &input, None).unwrap().patch.contains("+changed"));
+    let asked = std::fs::read_to_string(&log).unwrap();
+    let mut asked: Vec<&str> = asked.lines().collect();
+    asked.retain(|args| !args.starts_with("rev-parse"));
+    assert!(!asked.iter().any(|args| args.contains("--numstat") || args.starts_with("var ")), "{asked:#?}");
+    assert_eq!(asked.iter().filter(|args| args.contains(" status ")).count(), 2, "{asked:#?}");
+    assert_eq!(asked.len(), 5, "{asked:#?}");
+
+    // The check behind it still holds.
+    std::fs::write(repo.path().join("other.txt"), "newer and longer\n").unwrap();
+    let stale = service.diff(repo.path(), &input, None).unwrap_err();
+    assert_eq!(stale.code, aiden_git::GitErrorCode::StaleSnapshot);
+}

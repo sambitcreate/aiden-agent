@@ -125,6 +125,8 @@ pub struct FakeHubShared {
     pub folded: AtomicBool,
     /// Streams a plain gray picture of this size in place of the tiny fixture.
     pub jpeg_size: Mutex<Option<(u16, u16)>>,
+    /// How many of the next log connections get a 503.
+    pub refuse_logs: AtomicUsize,
 }
 
 pub struct FakeHub {
@@ -267,6 +269,10 @@ impl FakeDeviceBackend {
     }
     pub fn hub_requests(&self) -> Vec<FakeHubRequest> {
         self.state.hub.shared.requests.lock().unwrap().clone()
+    }
+    /// Answers the next `count` log connections with a 503, as a hub that is still starting does.
+    pub fn refuse_logs(&self, count: usize) {
+        self.state.hub.shared.refuse_logs.store(count, Ordering::SeqCst);
     }
     pub fn hub_input_opens(&self) -> usize {
         self.state.hub.shared.input_opens.load(Ordering::SeqCst)
@@ -1281,6 +1287,13 @@ fn handle_fake_hub_connection(mut stream: TcpStream, shared: &Arc<FakeHubShared>
             || raw_path == "/vendor/serve-sim/appstate"
             || raw_path == "/vendor/serve-emu/api/logcat")
     {
+        let refuse = &shared.refuse_logs;
+        if refuse.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
+            drop(
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            );
+            return;
+        }
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
         if stream.write_all(head.as_bytes()).is_err() {
             return;

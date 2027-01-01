@@ -1790,6 +1790,7 @@ impl App {
         crate::hosts::approval_rules::refresh_cache(&mut app);
         crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
+        app.clear_retired_mcp_sign_ins();
         app.workspace_changes.runtime.chat_application.set(app.chat_application());
         app.services
             .artifacts
@@ -1866,6 +1867,22 @@ impl App {
         }
     }
 
+    /// `cleanupRetiredMcpServerCredentials`, apart from the window: only a config that still lists an
+    /// SSE server has any.
+    fn clear_retired_mcp_sign_ins(&self) {
+        let config = Arc::clone(&self.services.config);
+        let retired = match config.retired_mcp_server_ids() {
+            Ok(retired) if retired.is_empty() => return,
+            Ok(retired) => retired,
+            Err(error) => return eprintln!("Could not look for retired MCP servers: {error}"),
+        };
+        let (mcp, store) = (Arc::clone(&self.services.mcp), crate::hosts::mcp_controls::mcp_secret_store(self));
+        std::thread::spawn(move || match mcp.clear_retired_servers(store.as_ref(), &retired) {
+            Ok(()) => config.forget_retired_mcp_server_ids(&retired),
+            Err(error) => eprintln!("Could not remove credentials of retired SSE MCP servers: {error}"),
+        });
+    }
+
     /// `AppSpec::setup`: the tokio runtime and the generation service, woken through `waker`.
     pub fn start(&mut self, waker: rune::Waker) {
         self.markdown_math.set_waker(waker.clone());
@@ -1875,6 +1892,7 @@ impl App {
         crate::menu::apply_shortcuts(self);
         // NOTE G-voice3: schedule on-device voice model preload when enabled & installed.
         crate::dictation::schedule_preload(self);
+        crate::dictation::prepare_storage(self);
         if self.services.background.is_some() {
             return;
         }
@@ -1914,6 +1932,7 @@ impl App {
         // NOTE I3C-M1: roll forward any crash-interrupted chat deletions across design canvases.
         self.reconcile_pending_design_chat_deletions();
         self.sweep_left_temporary_chats();
+        self.sweep_left_clipboard_images();
         // NOTE O-subcore6: background subagent runtime host bound onto the V2 control plane.
         self.services
             .subagents
@@ -4365,7 +4384,10 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     crate::window_state::tick(s, tx, now);
     // The Appearance page saves its edits after the TS 220 ms debounce (settings.md 5.1).
     if s.settings.is_some() {
-        aiden_feature_settings::appearance::tick(s);
+        changed |= aiden_feature_settings::appearance::tick(s);
+        if let Some(due) = s.settings_ui.appearance.save_due_ms {
+            tx.wake_after(std::time::Duration::from_millis(u64::try_from(due - now).unwrap_or(1)));
+        }
     }
     let before = s.toasts.clone();
     s.toasts.tick(now as f64);
@@ -4733,8 +4755,12 @@ struct DesignPromptSource {
 }
 
 impl DesignPromptSource {
-    fn design_section(&self, chat_id: &str) -> Option<String> {
-        // A scheduled run has no canvas tools, so it is not told about them either.
+    /// `tools`: the turn's own. The canvas is explained only where it can be used
+    /// (`canvasTools.length > 0`): a scheduled run and a phone's turn have no canvas tools.
+    fn design_section(&self, chat_id: &str, tools: Option<&[Arc<dyn aiden_agent_core::AgentTool>]>) -> Option<String> {
+        if tools.is_some_and(|tools| !tools.iter().any(|tool| tool.name() == "canvas_read")) {
+            return None;
+        }
         if !self.design.design_mode_enabled() || self.inner.turn_audiences.task_policy(chat_id).is_some() {
             return None;
         }
@@ -4755,9 +4781,10 @@ impl DesignPromptSource {
     fn with_design_extension(
         &self,
         chat_id: &str,
+        tools: Option<&[Arc<dyn aiden_agent_core::AgentTool>]>,
         mut extensions: Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>>,
     ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
-        if let Some(section) = self.design_section(chat_id)
+        if let Some(section) = self.design_section(chat_id, tools)
             && !extensions.iter().any(|e| e.id() == "design-mode")
         {
             extensions.push(Arc::new(DesignModePromptExtension { prompt: section }));
@@ -4838,7 +4865,7 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
     }
 
     fn turn_extensions(&self, chat_id: &str) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
-        self.with_design_extension(chat_id, self.inner.turn_extensions(chat_id))
+        self.with_design_extension(chat_id, None, self.inner.turn_extensions(chat_id))
     }
 
     fn turn_extensions_for(
@@ -4848,7 +4875,11 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
     ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
         let extensions = self.inner.turn_extensions_for(chat_id, turn);
         // A model with Tool calling off has no canvas tool, so it hears nothing of the canvas.
-        if turn.tools.is_empty() { extensions } else { self.with_design_extension(chat_id, extensions) }
+        if turn.tools.is_empty() {
+            extensions
+        } else {
+            self.with_design_extension(chat_id, Some(turn.tools), extensions)
+        }
     }
 
     fn turn_tool_refusal(&self, chat_id: &str) -> Option<aiden_chat_orchestration::service::TurnToolRefusalFn> {

@@ -54,9 +54,11 @@ fn header_entry(provider_id: &str, whose: &str, name: &str) -> String {
 
 /// What to mask of a header sent as `value`: a value under a name that says it is a secret, the
 /// credential behind its scheme, and whatever came from an environment variable.
-fn header_secrets(name: &str, written: &str, value: &str) -> Vec<String> {
+fn header_secrets(name: &str, written: &str, value: &str, env: &EnvSnapshot) -> Vec<String> {
     let mut secrets = extract_header_secrets(&BTreeMap::from([(name.to_owned(), value.to_owned())]));
-    if !variables(written).is_empty() {
+    let variables = variables(written);
+    if !variables.is_empty() {
+        secrets.extend(variables.iter().filter_map(|name| env.get(name)).map(str::to_owned));
         secrets.push(value.to_owned());
         secrets.extend(value.split_whitespace().skip(1).map(str::to_owned));
     }
@@ -69,10 +71,11 @@ pub(super) fn remember_filled_in_headers(
     provider_id: &str,
     configured: &ConfiguredHeaders,
     sent: &[(String, String)],
+    env: &EnvSnapshot,
 ) {
     for ((name, written), (_, value)) in configured.values().iter().zip(sent) {
         let entry = format!("{}{FILLED_IN}", header_entry(provider_id, configured.whose(), name));
-        remember_stored_secrets(file, &entry, written, header_secrets(name, written, value));
+        remember_stored_secrets(file, &entry, written, header_secrets(name, written, value, env));
     }
 }
 
@@ -113,5 +116,20 @@ pub(crate) fn remember_environment_keys(env: &EnvSnapshot) {
     let aws = ProviderEnv::of("amazon-bedrock", None, &|name| env.get(name).map(str::to_owned));
     for (name, value) in aws.environment_secrets() {
         remember_stored_secrets(environment, name, value, [value]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `X-Auth: team-$TOKEN`: the variable's value is a secret without the words beside it, too.
+    #[test]
+    fn a_variable_in_a_header_is_masked_without_the_text_it_is_joined_to() {
+        let env = EnvSnapshot::from_pairs([("TOKEN", "tk-4f9d2c")]);
+        let secrets = header_secrets("X-Note", "team-${TOKEN}/v1", "team-tk-4f9d2c/v1", &env);
+        assert!(secrets.contains(&"tk-4f9d2c".to_owned()), "{secrets:?}");
+        assert!(secrets.contains(&"team-tk-4f9d2c/v1".to_owned()));
+        assert!(header_secrets("X-Note", "plain", "plain", &env).is_empty());
     }
 }

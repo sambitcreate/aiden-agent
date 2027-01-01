@@ -11,6 +11,7 @@ mod devices_3d;
 #[path = "devices_h264.rs"]
 mod devices_h264;
 mod shutdown;
+pub(crate) mod ssh_dialogs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,7 +23,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, EnvSnapshot, Platform, SystemClock};
 use aiden_devices::client::ax::AxNode;
@@ -81,7 +81,6 @@ use aiden_feature_devices::{
     ToolUpdateNotice, Viewer3dInput, ViewerMode, ViewerStreamStatus, acquire_viewer_grant, apply_event_feed_updates,
     device_mini_player, device_mini_player_source, devices_panel, finish_device_action, floating_device_kind,
     ingest_foreground_chunk, read_device_settings, simulator_settings_around, simulator_ssh_hosts_section_with_host,
-    ssh_host_editor_form,
 };
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
@@ -127,6 +126,8 @@ const RECORDER_STOP_GRACE: Duration = Duration::from_secs(1);
 
 /// `DEVICE_STREAM_RETRY_DELAY_MS`: the pause before a dropped or refused stream is opened again.
 const STREAM_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// How often in a row a device's log or its foreground app may fail to connect before it ends.
+const FEED_ATTEMPTS: u32 = 3;
 
 /// `(host_id, device_id)`.
 type SessionKey = (String, String);
@@ -1629,6 +1630,8 @@ impl DesktopDevicesState {
     }
 
     fn unmount_3d_viewer(&mut self) {
+        // A finger that is still down is lifted on the device (`interactionRef.current?.end()`).
+        self.cancel_3d_input();
         let Some((key, viewer)) = self.viewer_3d.take() else { return };
         self.panel_frames.clear();
         if viewer.is_duo() {
@@ -2658,6 +2661,8 @@ fn spawn_feed_worker(
 ) {
     std::thread::spawn(move || {
         let stopped = || stop.load(Ordering::SeqCst) || mailbox.closing.load(Ordering::SeqCst);
+        // One refused or broken connection is tried again; the feed ends when that keeps happening.
+        let mut failures = 0;
         while !stopped() {
             let now = SystemClock::new().now_ms();
             let mint_service = Arc::clone(&service);
@@ -2685,6 +2690,11 @@ fn spawn_feed_worker(
             if conn.status != 200 {
                 let failed = conn.status != 204;
                 conn.close();
+                failures += 1;
+                if failed && failures < FEED_ATTEMPTS {
+                    std::thread::park_timeout(STREAM_RETRY_DELAY);
+                    continue;
+                }
                 mailbox.post(|updates| updates.feed_ended.push((key.clone(), event_log, failed)));
                 return;
             }
@@ -2694,6 +2704,7 @@ fn spawn_feed_worker(
                     Ok(Some(0)) => std::thread::park_timeout(Duration::from_millis(20)),
                     Ok(Some(read)) => {
                         if read > 0 {
+                            failures = 0;
                             let chunk = buf[..read].to_vec();
                             let chunk_key = key.clone();
                             mailbox.post(move |updates| {
@@ -2709,8 +2720,13 @@ fn spawn_feed_worker(
                     }
                     Ok(None) => break,
                     Err(_) => {
+                        failures += 1;
+                        if failures < FEED_ATTEMPTS {
+                            break;
+                        }
+                        conn.close();
                         mailbox.post(|updates| updates.feed_ended.push((key.clone(), event_log, true)));
-                        break;
+                        return;
                     }
                 }
             }
@@ -3658,32 +3674,18 @@ impl DevicesHost for App {
             }
             DevicesCommand::AttachScreenshot { host_id, device_id } => {
                 let chat_id = self.device_chat_id();
-                let target_chat = chat_id.clone();
-                let name =
-                    format!("{} screenshot.png", self.devices.device_name(&host_id, &device_id).replace('/', "-"));
+                let name = format!("{} screenshot.png", self.devices.device_name(&host_id, &device_id));
                 self.devices.run(
                     move |s| {
-                        let png = match dispatch_device_channel(
-                            s,
-                            "devices:screenshot",
-                            &[serde_json::json!({ "hostId": host_id, "deviceId": device_id })],
-                        )? {
-                            DeviceIpcReply::Bytes(bytes) => bytes,
-                            _ => return Err("The simulator screenshot failed.".to_owned()),
-                        };
-                        // Attachments are read from a file; this one exists only for that.
-                        let folder = s.screenshot_dir(&chat_id)?.join(new_ssh_device_host_id());
-                        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-                        let file = folder.join(name);
-                        let attachment = std::fs::write(&file, &png)
-                            .map_err(|e| e.to_string())
-                            .and_then(|()| crate::attachment_intake::read_attachment(&file, PdfIntake::Unsupported));
-                        let _ignored = std::fs::remove_dir_all(&folder);
-                        attachment
+                        let arg = serde_json::json!({ "hostId": host_id, "deviceId": device_id });
+                        match dispatch_device_channel(s, "devices:screenshot", &[arg])? {
+                            DeviceIpcReply::Bytes(png) => Ok(png),
+                            _ => Err("The simulator screenshot failed.".to_owned()),
+                        }
                     },
-                    move |app, attachment, _tx| match attachment {
-                        Ok(attachment) => {
-                            if !crate::turns::queue::deliver_images(app, &target_chat, &[attachment]) {
+                    move |app, png, _tx| match png {
+                        Ok(png) => {
+                            if !crate::turns::queue::deliver_image(app, &chat_id, &name, &png) {
                                 app.toast_now(aiden_ui::toast::ToastKind::Normal, COMPOSER_IMAGE_UNAVAILABLE, None);
                             }
                         }
@@ -3846,6 +3848,8 @@ impl DevicesHost for App {
                     self.devices.ui.ssh_editor.error = Some("The host could not be saved.".to_owned());
                     return;
                 };
+                let editor = &mut self.devices.ui.ssh_editor;
+                (editor.saving, editor.error) = (true, None);
                 self.devices.run(
                     move |service| ipc_state(service, "devices:ssh-save", &args),
                     |app, saved, _tx| match saved {
@@ -3854,20 +3858,23 @@ impl DevicesHost for App {
                             app.devices.ui.notice = None;
                             app.devices.apply_snapshot(state);
                         }
-                        Err(error) => app.devices.ui.ssh_editor.error = Some(error),
+                        Err(error) => app.devices.ui.ssh_editor.failed(error),
                     },
                 );
             }
             DevicesCommand::RemoveSshHost { host_id } => {
+                let editor = &mut self.devices.ui.ssh_editor;
+                (editor.saving, editor.error) = (true, None);
                 self.devices.run(
                     move |service| ipc_state(service, "devices:ssh-remove", &[serde_json::json!(host_id)]),
                     |app, removed, _tx| match removed {
                         Ok(state) => {
+                            app.devices.ui.ssh_editor.saving = false;
                             app.devices.ui.ssh_editor.remove_confirm = None;
                             app.devices.ui.ssh_editor.menu_for = None;
                             app.devices.apply_snapshot(state);
                         }
-                        Err(error) => app.devices.ui.ssh_editor.error = Some(error),
+                        Err(error) => app.devices.ui.ssh_editor.failed(error),
                     },
                 );
             }
@@ -4359,6 +4366,8 @@ struct Confirmation<'a> {
     description: &'a str,
     confirm_label: &'a str,
     busy: bool,
+    /// Why the action failed; the question stays open with it.
+    error: Option<&'a str>,
     /// What opened it, for focus return.
     opener: &'a str,
 }
@@ -4373,6 +4382,7 @@ fn confirmation(
     let mut state = DialogState::new();
     state.open = true;
     state.busy = copy.busy;
+    state.error = copy.error.map(str::to_owned);
     state.opener = Some(copy.opener.to_owned());
     let footer = dialog_footer(
         DialogActions::<App> {
@@ -4423,6 +4433,7 @@ pub fn viewer_dialogs(s: &App) -> Vec<El> {
             ),
             confirm_label: "Shut down",
             busy: false,
+            error: None,
             opener: "viewer-shutdown",
         };
         out.push(confirmation(
@@ -4449,6 +4460,7 @@ pub fn viewer_dialogs(s: &App) -> Vec<El> {
             ),
             confirm_label: if busy { "Erasing…" } else { "Erase" },
             busy,
+            error: None,
             opener: "feat-erase",
         };
         // Erasing wipes the device for good: the person's to do, never Aiden Live's.
@@ -4518,83 +4530,6 @@ fn erase_offer_dialog(s: &App, host_id: String, device_id: String) -> El {
         el(),
         Some(footer),
         move |s, _tx| dismiss(s),
-        &m,
-        &p,
-        &t,
-    )
-}
-
-/// Settings → Simulator's SSH host editor and Remove confirmation, for the window's top layer.
-pub fn ssh_host_dialogs(s: &App) -> Vec<El> {
-    let editor = &s.devices.ui.ssh_editor;
-    let mut out = Vec::new();
-    if editor.open {
-        out.push(ssh_host_editor_dialog(s));
-    }
-    if let Some(host_id) = editor.remove_confirm.clone() {
-        let label = s
-            .devices
-            .ssh_hosts
-            .iter()
-            .find(|h| h.config.id == host_id)
-            .map_or_else(|| host_id.clone(), |h| h.config.label.clone());
-        let copy = Confirmation {
-            key: "ssh-remove",
-            title: &format!("Remove {label}?"),
-            description: "Aiden disconnects, stops the helpers it started on the host, and forgets it. Helpers installed on the host stay there.",
-            confirm_label: "Remove host",
-            busy: false,
-            opener: &format!("ssh-more-{host_id}"),
-        };
-        out.push(confirmation(
-            s,
-            &copy,
-            |s| s.devices.ui.ssh_editor.remove_confirm = None,
-            move |s, tx| s.on_device_command(DevicesCommand::RemoveSshHost { host_id: host_id.clone() }, tx),
-        ));
-    }
-    out
-}
-
-fn ssh_host_editor_dialog(s: &App) -> El {
-    let (p, t, m) = kit(s);
-    let title = if s.devices.ui.ssh_editor.editing_id.is_none() { "Add SSH host" } else { "Edit SSH host" };
-    let mut state = DialogState::new();
-    state.open = true;
-    let footer = dialog_footer(
-        DialogActions::<App> {
-            key: "ssh-editor",
-            cancel_label: None,
-            confirm_label: Some("Save host"),
-            confirm_hidden: false,
-            confirm_disabled: false,
-            confirm_destructive: false,
-            on_cancel: Box::new(|s, _tx| s.devices.ui.ssh_editor = Default::default()),
-            on_confirm: Box::new(|s, tx| {
-                s.devices.ui.ssh_editor.save_attempted = true;
-                let draft = s.devices.ui.ssh_editor.draft();
-                if validate_ssh_device_host_draft(&draft).is_ok() {
-                    s.on_device_command(DevicesCommand::SaveSshHost { draft }, tx);
-                }
-            }),
-        },
-        &state,
-        &p,
-        &t,
-    );
-    dialog::<App>(
-        DialogFrame {
-            key: "ssh-host-dialog",
-            title,
-            description: Some(aiden_feature_devices::settings::SSH_HOST_DIALOG_DESCRIPTION),
-            size: DialogSize::Default,
-            layer: DialogLayer::Modal,
-            viewport: s.viewport(),
-        },
-        &state,
-        col().key("ssh-host-dialog-body").w_full().gap(12.0).child(ssh_host_editor_form::<App>(s)),
-        Some(footer),
-        |s: &mut App, _tx| s.devices.ui.ssh_editor = Default::default(),
         &m,
         &p,
         &t,

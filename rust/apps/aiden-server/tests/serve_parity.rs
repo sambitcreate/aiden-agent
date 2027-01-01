@@ -43,6 +43,7 @@ mod serve_parity {
     pub mod cli_data_safety;
     mod connector_app_tools;
     pub mod daemon_hooks_and_remote;
+    mod entra_sign_in;
     pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
     pub mod mcp_secret_masking;

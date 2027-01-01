@@ -1184,6 +1184,7 @@ dependencies = [
  "aiden-core",
  "aiden-icons",
  "aiden-json",
+ "aiden-kernel",
  "aiden-rune-test",
  "aiden-schedule",
  "aiden-shared",
@@ -1207,6 +1208,7 @@ dependencies = [
  "aiden-ui",
  "pretty_assertions",
  "rune",
+ "serde_json",
 ]
 
 [[package]]
@@ -1334,6 +1336,7 @@ dependencies = [
  "aiden-keymap",
  "aiden-provider-prefs",
  "aiden-rune-test",
+ "aiden-settings-core",
  "aiden-shared",
  "aiden-testkit",
  "aiden-theme",
@@ -1378,6 +1381,7 @@ dependencies = [
  "aiden-composer-core",
  "aiden-config",
  "aiden-core",
+ "aiden-feature-approvals",
  "aiden-generation-core",
  "aiden-icons",
  "aiden-json",
@@ -2313,6 +2317,7 @@ dependencies = [
  "jsonschema",
  "mdns-sd",
  "pretty_assertions",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

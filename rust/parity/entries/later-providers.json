@@ -684,8 +684,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "885ed42cd5471dc0e993fbce572475a686894a4afbf9f796e1db3acdb2feeae5"
+      "commit": "652f186cf9",
+      "sha256": "55026e2e318af214ebe300ca47fbc19af9228be9e70c11f809a48e19eac413d9"
     }
   },
   {
@@ -700,8 +700,8 @@
     ],
     "reason": "Desktop Settings -> Context & Limits renders aiden_feature_settings::limits::page (hosts/settings.rs limits_page; the old desktop limits_settings.rs page is gone, its keys re-exported) over real providers, settings:set and ConfigStore::set_compaction_model_budget; all 21 TS cases ported 1:1.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "5992716f6cb1e1181fd8d63f07ea844ad6078501072e9206769cdea6f898ec8b"
+      "commit": "652f186cf9",
+      "sha256": "934e5dbb96ec96151e3de62bf248f7f151ad7d814f3f725a68f5418a201bff34"
     }
   },
   {
@@ -732,8 +732,8 @@
     ],
     "reason": "V7-4: every case ported.",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "c21110fdc91ea71a87ec77ec098464658663950e030055b95f642b50a672d7c4"
+      "commit": "652f186cf9",
+      "sha256": "c13fdcaaa111ea5f8439c4e70c7dd3636517909ebb91b6d3b75090044a37143e"
     }
   },
   {
@@ -1114,8 +1114,8 @@
     ],
     "reason": "All 3 cases ported on AppHarness. The Configure dialog's Model options (features/providers/src/model_options.rs, desktop providers/mod.rs save/load) and the composer thinking radiogroup (App::active_thinking_levels) are reached from Settings -> Providers -> Manage and New Agent. Tool calling off is read by ModelCatalog::tool_calling_off for every turn of a chat (desktop providers/book.rs, aiden-server runtime.rs).",
     "portedAgainst": {
-      "commit": "c99113fb02",
-      "sha256": "1ddd688a402b1b50155220a5a8dd75900b43a4d450ae607ea6abe0a461ab9812"
+      "commit": "652f186cf9",
+      "sha256": "db81e54a3e0c40b1cfffc86b6ea2550cad1e71b9118e4ac317144ecc370bc38b"
     }
   },
   {

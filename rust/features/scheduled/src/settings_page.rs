@@ -12,7 +12,7 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, alert_dialog, dialog_footer, info_hint,
     menu,
 };
-use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
+use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::{
     Chrome, FieldLayout, field, field_rows, field_set, field_with, opened_by_itself, settings_disclosure,
 };
@@ -248,6 +248,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 can_retry: true,
                 retrying: st.saving,
                 mb: 28.0,
+                dismiss_label: DISMISS_LABEL,
             },
             move |h: &mut H, _tx| change.clone().save(h),
             |h: &mut H, _tx| h.scheduled_settings_state_mut().save_error = None,
@@ -649,6 +650,12 @@ pub fn removing_task(state: &ScheduledSettingsPageState) -> Option<&ScheduledTas
     state.tasks.iter().find(|task| &task.id == id)
 }
 
+fn close_removal<H: ScheduledSettingsHost>(h: &mut H) {
+    let st = h.scheduled_settings_state_mut();
+    st.removing_task_id = None;
+    st.remove_dialog.error = None;
+}
+
 /// The Current tasks delete confirmation, mounted above the window by the desktop.
 pub fn overlays<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> Vec<El> {
     let (p, t) = (&look.p, &look.t);
@@ -662,14 +669,21 @@ pub fn overlays<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> Vec
         DialogActions {
             key: "sched-settings-delete",
             cancel_label: None,
-            confirm_label: Some("Delete"),
+            confirm_label: Some(st.remove_dialog.confirm_label("Delete", "Deleting…")),
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: true,
-            on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| h.scheduled_settings_state_mut().removing_task_id = None),
+            on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| close_removal(h)),
             on_confirm: Box::new(move |h: &mut H, _tx: &mut Tx| {
-                h.scheduled_settings_delete_task(id.clone());
-                h.scheduled_settings_state_mut().removing_task_id = None;
+                h.scheduled_settings_state_mut().remove_dialog.error = None;
+                match h.scheduled_settings_delete_task(id.clone()) {
+                    Ok(()) => close_removal(h),
+                    Err(error) => {
+                        let why = if error.is_empty() { "Please try again." } else { &error };
+                        let failure = format!("Couldn’t delete this scheduled task: {why}");
+                        h.scheduled_settings_state_mut().remove_dialog.confirm_failed(&failure);
+                    }
+                }
             }),
         },
         &st.remove_dialog,
@@ -687,7 +701,7 @@ pub fn overlays<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> Vec
         &st.remove_dialog,
         None,
         footer,
-        |h: &mut H, _tx: &mut Tx| h.scheduled_settings_state_mut().removing_task_id = None,
+        |h: &mut H, _tx: &mut Tx| close_removal(h),
         &look.m,
         p,
         t,

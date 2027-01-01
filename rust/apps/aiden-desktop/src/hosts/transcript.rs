@@ -24,7 +24,7 @@ mod open;
 pub(crate) use open::OpenedTranscripts;
 pub(crate) use open::transcript_messages;
 mod pressure;
-pub(crate) use pressure::PricedContext;
+pub(crate) use pressure::{PricedContext, weight};
 
 impl TranscriptSource for App {
     fn transcript(&self) -> &TranscriptSnapshot {
@@ -68,7 +68,7 @@ impl TranscriptActions for App {
                 }
             }
             TranscriptEffect::Image { chat_id, attachment_id, action } => {
-                crate::image_actions::run(self, &chat_id, &attachment_id, action, tx);
+                crate::image_actions::run(self, &chat_id, &attachment_id, action);
             }
             // `forkFromTranscript` (`chat-pane.tsx`): a toast either way.
             TranscriptEffect::Fork { chat_id, message_id, position } => {
@@ -170,7 +170,7 @@ impl TranscriptActions for App {
                 }
             }
             LinkOpenerEffect::SavePreference { preference } => {
-                self.set_link_opening_preference(preference);
+                self.choose_link_opening(preference);
             }
             LinkOpenerEffect::CopyText { text, success_toast } => {
                 tx.copy(text);
@@ -783,6 +783,9 @@ fn permission_key(permission: Option<aiden_chat_orchestration::prompt::ChatSyste
     }
 }
 
+/// The journal's messages, how much there is to walk in them, and the visible ones after them.
+type HistoryToCount<'a> = (Arc<Vec<aiden_agent_core::AgentMessage>>, usize, &'a [ChatMessage]);
+
 impl App {
     /// Projects the composer's context-usage meter snapshot for `chat_id` (`None` on a draft
     /// chat, with no usable selected model, or while hidden in Appearance).
@@ -817,21 +820,17 @@ impl App {
 
     /// The messages the next request starts from, and the visible ones that came after they were read.
     /// `None` while there is no journal to count: the visible messages stand in for it.
-    fn journal_history(
-        &self,
-        chat_id: &str,
-        supports_pdf: bool,
-    ) -> Option<(Arc<Vec<aiden_agent_core::AgentMessage>>, &[ChatMessage])> {
+    fn journal_history(&self, chat_id: &str, supports_pdf: bool) -> Option<HistoryToCount<'_>> {
         let context = self.chat_journal_context(chat_id)?;
         let messages = Arc::clone(context.priced(supports_pdf));
         let visible = self.transcript.messages.as_slice();
         let read = context.through.as_deref().and_then(|id| visible.iter().rposition(|message| message.id == id));
         match read {
-            Some(at) => Some((messages, &visible[at + 1..])),
+            Some(at) => Some((messages, context.weight, &visible[at + 1..])),
             // A go-back took the last message away: a running reply starts from what is shown, and
             // otherwise the journal is about to be read again.
             None if self.turns.live.contains_key(chat_id) => None,
-            None => Some((messages, &[])),
+            None => Some((messages, context.weight, &[])),
         }
     }
 
@@ -987,53 +986,42 @@ impl App {
         let draft_text = if with_draft { self.composer.edit.text.as_str() } else { "" };
         let draft = pressure::draft_key(draft_text, draft_files);
         let saved_source = self.active_opened_source(chat_id);
-        let journal = self.journal_history(chat_id, options.supports_pdf);
-        let pressure = if let Some(saved) = saved_source.as_ref()
+        let (journal, unread) = match self.journal_history(chat_id, options.supports_pdf) {
+            Some((context, weight, unread)) => (Some((context, weight)), unread),
+            None => (None, self.transcript.messages.as_slice()),
+        };
+        let request = pressure::NextRequest {
+            chat_id,
+            with_draft,
+            journal,
+            unread,
+            streaming,
+            draft_text,
+            draft_files,
+            draft: draft.as_deref(),
+        };
+        let long = self.long_history_pressure(&request, &options, now_ms as f64);
+        let journal = request.journal.as_ref().map(|(context, _)| context);
+        let pressure = if let Some(long) = long {
+            long?
+        } else if let Some(saved) = saved_source.as_ref()
             && let Some(hit) = self.priced_context_fast(
                 saved,
                 streaming,
                 draft.as_deref(),
-                journal.as_ref().map(|(context, _)| Arc::downgrade(context)).as_ref(),
+                journal.map(Arc::downgrade).as_ref(),
                 &options,
                 now_ms as f64,
-            ) {
+            )
+        {
             hit
         } else {
-            let (mut messages, unread) = match &journal {
-                Some((context, unread)) => (context.as_ref().clone(), *unread),
-                None => (Vec::with_capacity(self.transcript.messages.len() + 2), self.transcript.messages.as_slice()),
-            };
-            for m in unread {
-                if m.hook_blocked.is_some() {
-                    continue;
-                }
-                let role = match m.role {
-                    aiden_protocol::ChatRole::User => "user",
-                    aiden_protocol::ChatRole::Assistant => "assistant",
-                    aiden_protocol::ChatRole::System => continue,
-                };
-                messages.extend(match m.attachments.as_deref() {
-                    Some(files) if role == "user" && !files.is_empty() => {
-                        pressure::person_message(&m.content, files, &options, m.created_at)
-                    }
-                    _ => aiden_chat_orchestration::history::seed_message(role, m.content.as_str(), m.created_at),
-                });
-            }
-            if let Some(streaming) = streaming
-                && let Some(msg) =
-                    aiden_chat_orchestration::history::seed_message("assistant", streaming, now_ms as f64)
-            {
-                messages.push(msg);
-            }
-            if draft.is_some() {
-                let text = aiden_json::JsString::from(draft_text);
-                messages.extend(pressure::person_message(&text, draft_files, &options, now_ms as f64));
-            }
+            let messages = request.parts(&options).messages(&options, now_ms as f64);
             let fast_key = saved_source.map(|saved| pressure::FastPricedKey {
                 saved,
                 streaming: streaming.map(str::to_owned),
                 draft,
-                journal: journal.as_ref().map(|(context, _)| Arc::downgrade(context)),
+                journal: journal.map(Arc::downgrade),
             });
             self.priced_context_with_key(messages, options, now_ms as f64, fast_key)
         };
@@ -1157,6 +1145,74 @@ mod tests {
         app.services.providers.set(vec![provider]);
         app.providers.selection.provider_id = "lm-studio".to_owned();
         app.providers.selection.model = model_id.to_owned();
+    }
+
+    /// Runs what the window was told to do until `done`.
+    fn run_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        while !done(app) {
+            let event = app.services.events.recv_timeout(std::time::Duration::from_secs(10)).expect("an answer");
+            if let crate::app::UiEvent::App(crate::app::AppEvent::WindowTask(task)) = event {
+                task.run(app);
+            }
+        }
+    }
+
+    /// main counts in its main process; here a key press in a chat with megabytes in it waited for the count.
+    #[test]
+    fn a_long_chat_is_counted_beside_the_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        seed_provider(&mut app, "test-model", 32_768.0);
+        let new = NewChat {
+            title: Some("Long".to_owned()),
+            workspace_id: Some("default".to_owned()),
+            provider_id: Some("lm-studio".to_owned()),
+            model: Some("test-model".to_owned()),
+            ..NewChat::default()
+        };
+        let created = app.services.chats.create(new).expect("create chat");
+        let chat_id = created.get("id").and_then(Value::as_str).expect("chat id").to_owned();
+        let said = "A line of a very long log. ".repeat(80_000);
+        let message = json!({ "id": "u_1", "role": "user", "content": said.as_str(), "createdAt": 1_000 });
+        app.services.chats.append_message(&chat_id, &message, Default::default()).expect("save");
+        app.navigate(Route::Chat { chat_id: chat_id.clone() });
+        app.sync();
+        assert!(
+            app.composer_snap.context.is_none(),
+            "the window waited for the count: {:?}",
+            app.composer_snap.context
+        );
+
+        run_until(&mut app, |app| app.composer_snap.context.is_some());
+        let first = app.composer_snap.context.clone().expect("a reading");
+        assert!((first.message_tokens - said.len() as f64 / 4.0).abs() < 10.0, "{}", first.message_tokens);
+        assert!(!app.context_reading_is_behind(&chat_id));
+
+        // A key press draws the last reading; the next one counts the words too.
+        app.composer.edit.text = "Forty more letters for the next request.".to_owned();
+        app.sync();
+        assert_eq!(app.composer_snap.context.as_ref().map(|now| now.message_tokens), Some(first.message_tokens));
+        assert!(app.context_reading_is_behind(&chat_id), "nothing is compacted by the older reading");
+        run_until(&mut app, |app| {
+            app.composer_snap.context.as_ref().is_some_and(|now| now.message_tokens == first.message_tokens + 10.0)
+        });
+        assert!(!app.context_reading_is_behind(&chat_id));
+
+        // Without the draft there is no answer until there is a right one.
+        let history = |app: &App| app.project_chat_history_context(&chat_id).map(|now| now.message_tokens);
+        assert_eq!(history(&app), None);
+        run_until(&mut app, |app| history(app) == Some(first.message_tokens));
+        app.services
+            .chats
+            .append_message(
+                &chat_id,
+                &json!({ "id": "a_1", "role": "assistant", "content": "Read it.", "createdAt": 2_000 }),
+                Default::default(),
+            )
+            .expect("save");
+        app.reload_transcript();
+        assert_eq!(history(&app), None);
+        run_until(&mut app, |app| history(app) == Some(first.message_tokens + 2.0));
     }
 
     #[test]

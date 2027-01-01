@@ -43,6 +43,7 @@ fn a_bots_message_box_shows_the_words_as_they_are_heard() {
         h.type_text("x");
         h.press("Enter");
         h.press("mod+Enter");
+        h.press("Shift+Enter");
         h.settle();
         assert_eq!(drafts(&h, paired), same("Buy milk"), "nothing was typed or sent");
         assert_eq!(shown(&h, field), "Buy milk and oat mil");

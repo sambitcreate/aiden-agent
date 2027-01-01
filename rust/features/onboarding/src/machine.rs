@@ -1060,8 +1060,8 @@ pub fn repair_connection<H: OnboardingHost>(host: &mut H, provider: &Provider, t
 }
 
 /// A provider's key or sign-in was saved from onboarding (`BuiltinProviderEditor`'s `onSaved`):
-/// Google without chat access asks for it first, custom providers populate `saved_custom_provider`,
-/// inline built-in cards stay selected and ready, and other connections confirm via `use_connection`.
+/// Google without chat access asks for it first, inline built-in cards stay selected and ready, and
+/// other connections go on to the last step via `use_connection`; a custom one stays the card's.
 pub fn provider_connected<H: OnboardingHost>(host: &mut H, provider: &Provider, tx: &mut Tx) {
     if provider.id == "google" && host.onboarding_gemini_usage_scope().as_deref() == Some(TRANSCRIPTION_ONLY) {
         host.onboarding_ui_mut().google_scope_dialog = Some(TRANSCRIPTION_ONLY.to_owned());
@@ -1070,10 +1070,8 @@ pub fn provider_connected<H: OnboardingHost>(host: &mut H, provider: &Provider, 
     if host.onboarding_ui().provider_choice == Some(OnboardingProviderChoice::Custom)
         && provider.is_builtin != Some(true)
     {
-        let ui = host.onboarding_ui_mut();
-        ui.saved_custom_provider = Some(provider.clone());
-        ui.provider_skipped = false;
-        ui.provider_error = None;
+        host.onboarding_ui_mut().saved_custom_provider = Some(provider.clone());
+        use_connection(host, provider, tx);
         return;
     }
     if host.onboarding_ui().builtin_choice_id.as_deref() == Some(provider.id.as_str()) {

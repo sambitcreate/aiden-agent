@@ -1,13 +1,15 @@
 //! The Chat group and the Chat details card under it (`appearance-settings.tsx:657-751`).
 
-use aiden_theme::AppearanceConfig;
+use aiden_keymap::CommandId;
+use aiden_theme::{AppearanceConfig, ChatViewStyle};
 use aiden_ui::components::controls;
 use aiden_ui::components::settings::FieldLayout;
-use rune::El;
+use aiden_ui::components::text::{BadgeColor, badge};
+use rune::{El, Tx, el, row, text};
 
 use super::{
-    BROWSER_LINK_OPENING_KEY, BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, INLINE_VISUALS_KEY, TOOL_ACTIVITY_KEY,
-    WORK_DETAILS_KEY, browser_link_opening_label, copy, inline_visuals_label, select_field, update,
+    BROWSER_LINK_OPENING_KEY, BUSY_SEND_KEY, CHAT_BUBBLES_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, INLINE_VISUALS_KEY,
+    TOOL_ACTIVITY_KEY, WORK_DETAILS_KEY, browser_link_opening_label, copy, inline_visuals_label, select_field, update,
 };
 use crate::Look;
 use crate::folds::PageFold;
@@ -43,11 +45,16 @@ pub(super) fn chat_group<H: SettingsHost + 'static>(host: &H, config: &Appearanc
             look,
         ));
     }
+    let busy_send = super::named_by_key(
+        host,
+        CommandId::ComposerSubmit,
+        (copy::BUSY_SEND_DESCRIPTION, copy::BUSY_SEND_DESCRIPTION_NO_KEY),
+    );
     rows.extend([
         select_field(
             host,
             OpenSelect::BusySend,
-            (BUSY_SEND_KEY, copy::BUSY_SEND, copy::BUSY_SEND_DESCRIPTION),
+            (BUSY_SEND_KEY, copy::BUSY_SEND, &busy_send),
             config.busy_send_behavior.label(),
             open,
             look,
@@ -60,8 +67,60 @@ pub(super) fn chat_group<H: SettingsHost + 'static>(host: &H, config: &Appearanc
             open,
             look,
         ),
+        chat_bubbles_field(host, config, look),
     ]);
     crate::widgets::settings_group("appearance-chat", copy::CHAT, None, rows, look)
+}
+
+/// Chat bubbles, an experiment: old links to Experiments scroll here.
+fn chat_bubbles_field<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let on = config.chat_view_style == ChatViewStyle::Cards;
+    let mut toggle = controls::switch(
+        CHAT_BUBBLES_KEY,
+        copy::CHAT_BUBBLES,
+        on,
+        // `update` does nothing before the saved appearance is loaded.
+        move |s: &mut H| {
+            update(s, |c| c.chat_view_style = if on { ChatViewStyle::Classic } else { ChatViewStyle::Cards });
+        },
+        p,
+    );
+    if host.appearance_config().is_none() {
+        toggle = toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+    }
+    let reduced = look.m.reduced;
+    let anchor = super::experiments_anchor_key(host).map(|key| {
+        el().key(key).size(0.0, 0.0).a11y_hidden().on_mount(move |_: &mut H, tx: &mut Tx| {
+            aiden_ui::scroll_into_view::glide_into_view(tx, CHAT_BUBBLES_KEY, reduced);
+        })
+    });
+    let hint = crate::widgets::info_hint(
+        host,
+        "appearance-chat-bubbles-hint",
+        copy::CHAT_BUBBLES,
+        copy::CHAT_BUBBLES_HINT,
+        look,
+    );
+    let title = row()
+        .items_center()
+        .gap(6.0)
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(text(copy::CHAT_BUBBLES).font(t.strong_plain).color(p.text).min_w(0.0))
+                .child(badge(copy::EXPERIMENTAL, BadgeColor::Gray, true, p, t)),
+        )
+        .child(hint);
+    crate::widgets::field_titled(
+        ("appearance-chat-bubbles-row", &format!("{} {}", copy::CHAT_BUBBLES, copy::EXPERIMENTAL)),
+        title,
+        Some(copy::CHAT_BUBBLES_DESCRIPTION),
+        row().justify_end().child(toggle).children(anchor),
+        (FieldLayout::Trailing, false),
+        look,
+    )
 }
 
 pub(super) fn chat_details<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {

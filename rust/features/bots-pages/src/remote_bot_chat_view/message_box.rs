@@ -10,7 +10,7 @@ use super::view::{Cb, press, running};
 use super::{RemoteBotChatAction, RemoteBotChatViewState, RemoteBotOperation};
 use crate::chat_pane::{BotChatPaneEdits, BotPaneText};
 use crate::composer_busy::{box_is_empty, queue_button};
-use crate::composer_extras::{BotComposerExtras, approval_key};
+use crate::composer_extras::BotComposerExtras;
 use crate::look::question::{QuestionCard, QuestionStep, custom_answer, question_card};
 use crate::look::{
     ComposerShell, attach_button, attachment_chip, attachment_strip, composer_shell, send_button, stop_button,
@@ -110,8 +110,6 @@ pub(super) fn message_box<S: 'static>(
     let (cb_enter, cb_escape, cb_command) = (on_action.clone(), on_action.clone(), on_action.clone());
     let (escape_stops, approval_keys) =
         (state.escape_stops(), state.approval_keys().filter(|_| composer.heard.is_empty()));
-    // ⌘↩ answers an approval first when one can be allowed here.
-    let queues = running && offers_queue && !blocked && !has_handoff && !state.approval_shortcut_offered(true);
     let hearing = composer.hearing(&edits.composer);
     let (readiness, previewing) = (blocked, hearing.is_some());
     let blocked = blocked || previewing;
@@ -122,38 +120,35 @@ pub(super) fn message_box<S: 'static>(
         .label(placeholder.clone())
         .placeholder(placeholder, p.text2)
         .color(p.text)
-        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer))
-        .on_input_change(move |s: &mut S, _tx| {
-            let value = edits_access(s).composer.text.clone();
-            cb_text(s, BotPaneText::Composer(value));
-        })
-        .on_submit(move |s: &mut S, _tx: &mut Tx| {
-            if blocked {
-                return;
-            }
-            let action = if has_handoff || !running {
-                RemoteBotChatAction::Send
-            } else if offers_queue {
-                RemoteBotChatAction::Queue
-            } else {
-                return;
-            };
-            cb_enter(s, action);
-        });
+        .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer));
+    let changed = move |s: &mut S, _cause| {
+        let value = edits_access(s).composer.text.clone();
+        cb_text(s, BotPaneText::Composer(value));
+    };
+    let send = move |s: &mut S| {
+        if blocked {
+            return;
+        }
+        let action = if has_handoff || !running {
+            RemoteBotChatAction::Send
+        } else if offers_queue {
+            RemoteBotChatAction::Queue
+        } else {
+            return;
+        };
+        cb_enter(s, action);
+    };
+    let input = composer.send_on_keys(input, move |s: &mut S| &mut edits_access(s).composer, changed, send);
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
         if ev.key == Key::Escape && escape_stops && !previewing && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, RemoteBotChatAction::Stop);
             return true;
         }
-        let action = match approval_keys.as_ref().and_then(|keys| keys.answer(ev)) {
-            Some((wait_id, allow)) => RemoteBotChatAction::ApprovalShortcut { wait_id, allow },
-            None if queues && approval_key(ev) == Some(true) => RemoteBotChatAction::Queue,
-            None => return false,
-        };
+        let Some((wait_id, allow)) = approval_keys.as_ref().and_then(|keys| keys.answer(ev)) else { return false };
         // A key still held down was pressed for something else than this card.
         if !tx.key_repeat() {
-            cb_command(s, action);
+            cb_command(s, RemoteBotChatAction::ApprovalShortcut { wait_id, allow });
         }
         true
     });

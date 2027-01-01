@@ -94,7 +94,6 @@ pub const LIVE_USER_ONLY_SECTIONS: &[SettingsSection] = &[
     S::SubagentWatchdog,
     S::Hooks,
     S::Notifications,
-    S::Experiments,
     S::Storage,
 ];
 
@@ -105,7 +104,7 @@ pub fn user_only(section: SettingsSection) -> Option<&'static str> {
 
 /// The sections where Live may flip switches, because they only change how Aiden looks
 /// (`LIVE_SAFE_TOGGLE_SECTIONS`).
-const LIVE_SAFE_TOGGLE_SECTIONS: &[SettingsSection] = &[S::Appearance, S::Links];
+const LIVE_SAFE_TOGGLE_SECTIONS: &[SettingsSection] = &[S::Appearance, S::Links, S::Experiments];
 
 enum Command {
     Look {
@@ -1014,7 +1013,7 @@ mod tests {
     }
 
     /// `LIVE_USER_ONLY_SECTIONS`: Live can never change its own settings, keys, approvals,
-    /// BotBubbles, or Experiments (matches `origin/main` `settings-view.tsx`).
+    /// or BotBubbles (matches `origin/main` `settings-view.tsx`).
     #[test]
     fn live_never_gets_its_own_settings_or_the_users_secrets() {
         for section in [
@@ -1044,12 +1043,11 @@ mod tests {
             S::SubagentWatchdog,
             S::Hooks,
             S::Notifications,
-            S::Experiments,
             S::Storage,
         ] {
             assert_eq!(user_only(section), Some("you"), "{section:?}");
         }
-        for section in [S::Appearance, S::Links, S::Memory, S::Skills, S::Shortcut] {
+        for section in [S::Appearance, S::Links, S::Experiments, S::Memory, S::Skills, S::Shortcut] {
             assert_eq!(user_only(section), None, "{section:?}");
         }
     }

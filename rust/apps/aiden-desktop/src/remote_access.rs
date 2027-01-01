@@ -692,6 +692,17 @@ impl DesktopRemoteHost {
         self.apply_local_settings(read.unwrap_or_else(|| default_disabled_snapshot(self.config.profile)))
     }
 
+    /// This installation's id on the network, by which it leaves itself out of the computers to pair with.
+    /// While Remote Access still starts it is the saved one. Reads a file: not on the window's thread.
+    pub fn instance_id(&self) -> String {
+        let known = self.snapshot().instance_id;
+        if known != PENDING_INSTANCE_ID {
+            return known;
+        }
+        let saved = persisted(&self.config.user_data, "instanceId");
+        saved.as_ref().and_then(aiden_json::Value::as_str).map_or(known, str::to_owned)
+    }
+
     /// Fields the desktop owns outside the strict Remote state document.
     fn apply_local_settings(&self, mut snapshot: RemoteSettingsSnapshot) -> RemoteSettingsSnapshot {
         snapshot.status.accept_pairing_requests = Some(self.accepting_pairing_requests());
@@ -828,7 +839,7 @@ impl DesktopRemoteHost {
         // If the UI reviewed against the pre-init placeholder snapshot (before aiden-remote-v1.json
         // existed), align the review's instance_id with the freshly created state document.
         let doc = runtime.block_on(init.registry.snapshot()).map_err(|e| e.to_string())?;
-        let instance_id = if review.instance_id.is_empty() || review.instance_id == "pending" {
+        let instance_id = if review.instance_id.is_empty() || review.instance_id == PENDING_INSTANCE_ID {
             doc.instance_id
         } else {
             review.instance_id.clone()
@@ -1287,20 +1298,21 @@ pub(crate) fn persisted_display_name(user_data: &std::path::Path) -> String {
         .unwrap_or_else(|| FALLBACK_DISPLAY_NAME.to_owned())
 }
 
+/// The id before the state is read.
+const PENDING_INSTANCE_ID: &str = "pending";
+
+fn persisted(user_data: &std::path::Path, field: &str) -> Option<aiden_json::Value> {
+    let raw = std::fs::read_to_string(user_data.join(STATE_FILE)).ok()?;
+    aiden_json::parse(&raw).ok()?.get(field).cloned()
+}
+
 fn persisted_enabled(user_data: &std::path::Path) -> bool {
-    let path = user_data.join(STATE_FILE);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(val) = aiden_json::parse(&raw) else {
-        return false;
-    };
-    val.get("enabled").and_then(aiden_json::Value::as_bool) == Some(true)
+    persisted(user_data, "enabled").and_then(|enabled| enabled.as_bool()) == Some(true)
 }
 
 fn default_disabled_snapshot(profile: RuntimeProfileId) -> RemoteSettingsSnapshot {
     RemoteSettingsSnapshot {
-        instance_id: "pending".to_owned(),
+        instance_id: PENDING_INSTANCE_ID.to_owned(),
         display_name: "Aiden Agent".to_owned(),
         status: RemoteStatusView {
             enabled: false,

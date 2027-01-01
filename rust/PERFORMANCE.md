@@ -358,7 +358,12 @@ RUNS=7 LIVE_FRAMES=0 tools/perf-baseline.sh "…/Aiden Agent Trial.app/Contents/
 
 - Without the wrapper the same `release` build has `13.6 MB` of `__eh_frame`, a `256.0 MB` program, and
   `package macos` refuses it.
-- The two columns are nine days of features apart, so the 60 MB more memory is not the profile's doing.
+- The two columns are nine days of features apart, so the 60 MB more memory is not the profile's doing. It was
+  the shipped model list (`resources/model-capabilities.json`, 9 MB), which is read since 2026-12-29: `heap` and
+  `malloc_history` on this package show 58 MB of it in memory, more than half of that empty room in its maps.
+  `crates/aiden-providers/src/bundled_catalog.rs` now drops what nobody reads while it reads, and gives the
+  empty room back: a test program that only reads the list grew by 47 MB with it, and by another 66 MB when it
+  then read the list the old way (2026-12-31, debug build). The package was not measured again.
 - The whole app is `567 MB` (`257 MB` as a ZIP): browser engine `265 MB`, program `221 MB`, resources `59 MB`,
   helpers `24 MB`, of which lume is `21 MB`. CuaDriver and the Bot computers' Linux driver are not in it.
 - Not measured: a real window, and start-up from the Dock.

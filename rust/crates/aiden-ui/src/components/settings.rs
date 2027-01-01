@@ -1,6 +1,8 @@
 //! Settings chrome (design.md 2.10): `FieldSet`, `Field`, `FieldRowButton`, `SettingsDisclosure`,
 //! each with the `settings()` variant (`styles.css:1237-1365`).
 
+use std::rc::Rc;
+
 use aiden_theme::generated::{RADII, SETTINGS};
 use rune::{El, Tx, col, el, icon, row, text};
 
@@ -180,6 +182,38 @@ pub fn field_with(
         (Chrome::Default, FieldLayout::Vertical) => base.padding(16.0).gap(12.0),
         (Chrome::Default, _) => base.padding(16.0).gap(20.0).min_h(48.0),
     }
+}
+
+/// What is wrong with the value of a [`field_with_error`] (`Field`'s `error`).
+#[derive(Clone, Copy, Debug)]
+pub struct FieldError<'a> {
+    /// The text field it belongs to, or the row's own key when the row has several controls.
+    pub control: &'a str,
+    pub message: &'a str,
+}
+
+/// [`field_with`] with `error` under the control (`Field`'s `error`): it is read out when it
+/// appears, and the row reads it before its description.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn field_with_error(
+    key: &str,
+    label: &str,
+    hint: Option<El>,
+    description: Option<&str>,
+    error: Option<FieldError<'_>>,
+    control: El,
+    layout: FieldLayout,
+    chrome: Chrome,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let Some(FieldError { control: owner, message }) = error else {
+        return field_with(key, label, hint, description, control, layout, chrome, p, t);
+    };
+    let shown = super::field::field_error(owner, message, p, t);
+    let control = col().min_w(0.0).gap(6.0).child(control).child(shown);
+    let read = description.map_or_else(|| message.to_owned(), |d| format!("{message} {d}"));
+    field_with(key, label, hint, description, control, layout, chrome, p, t).description(read)
 }
 
 /// How a `Field` lays out its control (`orientation` plus the `has-[[role=switch]]` grid).
@@ -402,6 +436,9 @@ pub fn settings_disclosure<S: 'static>(
     )
 }
 
+/// The header is a button that names the panel it opens (`controls`); a closed
+/// panel keeps its content, out of the layout and hidden from assistive technology (`hidden`).
+///
 /// Extended [`settings_disclosure`] supporting `description`, `trailing`, `action`, and
 /// [`DisclosureVariant::Inset`] (`#1139`, `#1134`).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React SettingsDisclosure props")]
@@ -447,76 +484,55 @@ pub fn settings_disclosure_with<S: 'static>(
         .icon_rotation(if open { std::f32::consts::PI } else { 0.0 })
         .a11y_hidden();
 
-    let head = if let Some(action) = extras.action {
-        let mut trigger = row()
-            .key(key.to_owned())
-            .role("button")
-            .label(name)
-            .expanded(open)
-            .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .items_center()
-            .min_h(min_h)
-            .pl(16.0)
-            .py(py)
-            .gap(12.0)
-            .corners(if inset {
-                [0.0; 4]
-            } else if open {
-                [r, 0.0, 0.0, 0.0]
-            } else {
-                [r, 0.0, 0.0, r]
-            })
-            .hover_fill(p.list_hover)
-            .focus_inset(p)
-            .child(copy);
-        if let Some(trailing) = extras.trailing {
-            trigger = trigger.child(row().items_center().child(trailing));
+    let corners = |right: bool| {
+        if inset {
+            return [0.0; 4];
         }
-        // A `<summary>` toggles on Return as well as Space.
-        let trigger = trigger.on_press(toggle).press_on_return();
+        let end = if right { r } else { 0.0 };
+        if open { [r, end, 0.0, 0.0] } else { [r, end, end, r] }
+    };
+    // Open and closed are two keys, so opening shows the content at once instead of easing it in.
+    let panel_key = format!("{key}-panel-{}", if open { "open" } else { "closed" });
+    let mut trigger = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(name)
+        .expanded(open)
+        .controls(panel_key.clone())
+        .focusable(true)
+        .items_center()
+        .min_h(min_h)
+        .pl(16.0)
+        .py(py)
+        .gap(12.0)
+        .focus_inset(p)
+        .child(copy);
+    if let Some(trailing) = extras.trailing {
+        trigger = trigger.child(row().items_center().child(trailing));
+    }
+    let toggle = Rc::new(toggle);
+    let on_trigger = toggle.clone();
+    // The button toggles on Return as well as Space.
+    let trigger = trigger.on_press(move |s: &mut S| on_trigger(s)).press_on_return();
+    let head = if let Some(action) = extras.action {
+        // The action is a control of its own beside the button, never inside it. The rest of the
+        // header still toggles (`after:absolute after:inset-0` on the button).
         row()
+            .key(format!("{key}-header"))
             .w_full()
             .items_center()
             .gap(12.0)
             .pr(16.0)
-            .corners(if inset {
-                [0.0; 4]
-            } else if open {
-                [r, r, 0.0, 0.0]
-            } else {
-                [r; 4]
-            })
-            .child(trigger)
+            .corners(corners(true))
+            .hover_fill(p.list_hover)
+            .on_press(move |s: &mut S| toggle(s))
+            .role("presentation")
+            .focusable(false)
+            .child(trigger.grow(1.0).min_w(0.0).corners(corners(false)))
             .child(row().items_center().child(action))
             .child(chevron)
     } else {
-        let mut trigger = row()
-            .key(key.to_owned())
-            .role("button")
-            .label(name)
-            .expanded(open)
-            .focusable(true)
-            .items_center()
-            .min_h(min_h)
-            .px(16.0)
-            .py(py)
-            .gap(12.0)
-            .corners(if inset {
-                [0.0; 4]
-            } else if open {
-                [r, r, 0.0, 0.0]
-            } else {
-                [r; 4]
-            })
-            .hover_fill(p.list_hover)
-            .focus_inset(p)
-            .child(copy);
-        if let Some(trailing) = extras.trailing {
-            trigger = trigger.child(row().items_center().child(trailing));
-        }
-        trigger.child(chevron).on_press(toggle).press_on_return()
+        trigger.pr(16.0).corners(corners(true)).hover_fill(p.list_hover).child(chevron)
     };
 
     let mut content = col().w_full();
@@ -529,22 +545,14 @@ pub fn settings_disclosure_with<S: 'static>(
     // (`El::border_sides` does not), so reserve it as padding while open; closed panels keep 0
     // padding so Taffy border-box layout resolves `.h(0.0)` to exact 0 pt instead of 1 pt.
     let panel = if open {
-        let panel = col().key(format!("{key}-body-open")).w_full().pt(1.0);
+        let panel = col().key(panel_key).w_full().pt(1.0);
         if inset {
             panel.child(el().pin(Some(16.0), Some(0.0), Some(16.0), None).h(1.0).fill(p.separator)).child(content)
         } else {
             panel.border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(content)
         }
     } else {
-        col()
-            .key(format!("{key}-body-closed"))
-            .w_full()
-            .h(0.0)
-            .clip_rounded(0.0)
-            .opacity(0.0)
-            .inert()
-            .a11y_hidden()
-            .child(content)
+        col().key(panel_key).w_full().h(0.0).clip_rounded(0.0).opacity(0.0).inert().a11y_hidden().child(content)
     };
 
     if inset {
@@ -666,6 +674,51 @@ mod tests {
         assert_eq!(h.by_key("rules-fold").expect("trigger").info.expanded, Some(true));
     }
 
+    /// The header names the panel it opens, the rest of the header toggles too, and a closed fold
+    /// keeps its content where neither the pointer, the keys nor assistive technology reach it.
+    #[test]
+    fn a_fold_names_its_panel_and_hides_what_it_keeps_mounted_while_closed() {
+        let mut h = aiden_rune_test::Harness::mount(
+            false,
+            |open: &bool, _| {
+                let p = Pal::fallback(Scheme::Dark);
+                let t = Type::at(14.0, 12.0);
+                let action = Button::new("add-rule", "Add rule").on_press(|_: &mut bool, _| {}).build(&p, &t);
+                settings_disclosure_with(
+                    "fold",
+                    "Rules",
+                    None,
+                    None,
+                    SettingsDisclosureExtras { action: Some(action), ..Default::default() },
+                    *open,
+                    Button::new("inside", "Inside").on_press(|_: &mut bool, _| {}).build(&p, &t),
+                    |s: &mut bool| *s = !*s,
+                    Chrome::Settings,
+                    &p,
+                    &t,
+                )
+            },
+            (500.0, 240.0),
+            true,
+        );
+        let spoken = |h: &aiden_rune_test::Harness<bool>, name: &str| h.a11y().to_string().contains(name);
+        let mounted = h.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.ends_with("inside")));
+        assert!(mounted, "the content stays mounted");
+        assert!(!spoken(&h, "Inside"), "but is not read while closed");
+        h.press("Tab");
+        h.press("Tab");
+        h.press("Tab");
+        assert_ne!(h.focused().as_deref(), Some("inside"));
+
+        // Beside the action, on the chevron.
+        let header = h.by_key("fold-header").expect("header").info.rect;
+        h.click_at(header[0] + header[2] - 20.0, header[1] + header[3] / 2.0);
+        h.settle();
+        assert!(*h.state());
+        assert!(spoken(&h, "Inside"));
+        assert!(h.a11y().to_string().contains(r#""controls":["fold-panel-open"]"#), "{}", h.a11y());
+    }
+
     #[test]
     fn opening_settings_disclosure_pushes_following_sibling_down_without_overlap() {
         let mut h = aiden_rune_test::Harness::mount(
@@ -708,7 +761,7 @@ mod tests {
         h.settle();
         assert!(*h.state());
         let first_card = h.by_key("first-card").expect("first card").info.rect;
-        let first_body = h.by_key("first-body-open").expect("first body panel").info.rect;
+        let first_body = h.by_key("first-panel-open").expect("first body panel").info.rect;
         let second_open_y = h.by_key("second-card").expect("second card").info.rect[1];
         assert!(
             second_open_y > second_closed_y + 50.0,

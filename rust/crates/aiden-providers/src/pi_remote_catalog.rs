@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use aiden_core::Clock;
 use aiden_json::{Object, Value};
+use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::types::{Model, ModelCost, ModelCostTier};
 use aiden_provider_prefs::custom_model_options::parse_sampling_params_by_thinking_level;
 use aiden_shared::google_provider::{GOOGLE_PROVIDER_ID, is_selectable_google_catalog_model};
@@ -690,8 +691,16 @@ fn normalize_model(provider_id: &str, value: &Value, policy: &CatalogPolicy) -> 
         compat: model.get("compat").and_then(Value::as_object).cloned(),
         sampling_params: None,
         sampling_params_by_thinking_level,
-        prompt_cache: None,
+        prompt_cache: cache_lifetimes(model.get("promptCache")),
     })
+}
+
+/// How long the provider keeps a cached prompt, as pi.dev says it: what warms a cache in time asks for it.
+/// Lifetimes that make no sense are left out; the model stays.
+fn cache_lifetimes(value: Option<&Value>) -> Option<PromptCacheConfig> {
+    let seconds = |name: &str| value?.get(name)?.as_f64().filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+    let lifetimes = PromptCacheConfig { short: seconds("short"), long: seconds("long") };
+    (lifetimes != PromptCacheConfig::default()).then_some(lifetimes)
 }
 
 /// `parsePiRemoteCatalog`: validates a pi.dev catalog payload and pins every model to
@@ -1150,5 +1159,28 @@ impl CatalogProvider for PiRemoteCatalog {
     }
     fn has_refresh(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pi keeps what pi.dev says of a model's cache, and warming a cache in time needs it.
+    #[test]
+    fn a_models_cache_lifetimes_are_kept_and_senseless_ones_left_out() {
+        let read = |lifetimes: Value| {
+            let model = aiden_json::json!([{
+                "id": "m", "name": "M", "api": "openai-completions", "baseUrl": "https://example.com/v1",
+                "reasoning": false, "input": ["text"], "contextWindow": 1000, "maxTokens": 100,
+                "cost": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0 }, "promptCache": lifetimes,
+            }]);
+            let models = parse_pi_remote_catalog("p", &model, &CatalogPolicy::default()).unwrap();
+            models[0].prompt_cache.map(|lifetimes| (lifetimes.short, lifetimes.long))
+        };
+        let json = |text: &str| aiden_json::parse(text).unwrap();
+        assert_eq!(read(json(r#"{"short":300,"long":3600}"#)), Some((Some(300.0), Some(3_600.0))));
+        assert_eq!(read(json(r#"{"short":-1,"long":3600}"#)), Some((None, Some(3_600.0))));
+        assert_eq!((read(json("{}")), read(json("\"soon\""))), (None, None));
     }
 }

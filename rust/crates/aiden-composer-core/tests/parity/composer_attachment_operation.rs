@@ -131,3 +131,10 @@ fn a_newer_read_invalidates_focus_scheduled_by_a_completed_read() {
     assert!(!operation.is_current(first));
     assert!(operation.is_current(second));
 }
+
+/// ts: non-vision commit accepts staged image path text attachments while still dropping inline images
+#[test]
+fn a_text_only_model_takes_a_pictures_path_and_not_the_picture() {
+    let staged = text("staged-1", "Image file path: /tmp/aiden-clipboard-images/pasted.png");
+    assert_eq!(accept_composer_attachments(&[], &[image("inline-1", 4), staged.clone()], false), [staged]);
+}

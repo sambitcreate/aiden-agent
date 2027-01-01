@@ -12,7 +12,7 @@ rust/apps/aiden-desktop/src/bots/tools.rs 6153
 rust/apps/aiden-desktop/src/bots/ui.rs 7399
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
-rust/apps/aiden-desktop/src/devices.rs 4930
+rust/apps/aiden-desktop/src/devices.rs 4847
 rust/apps/aiden-desktop/src/dictation.rs 3944
 rust/apps/aiden-desktop/src/environment_ui.rs 2976
 rust/apps/aiden-desktop/src/git_review_ui.rs 1536
@@ -171,7 +171,7 @@ rust/crates/aiden-git/tests/parity/git_mutations.rs 1973
 rust/crates/aiden-github/tests/parity/chat_pull_request_service.rs 1561
 rust/crates/aiden-github/tests/parity/pull_request_follows.rs 1682
 rust/crates/aiden-goals/tests/parity/goal_loop.rs 1831
-rust/crates/aiden-hooks/tests/parity/hook_service.rs 1800
+rust/crates/aiden-hooks/tests/parity/hook_service.rs 1762
 rust/crates/aiden-keymap/src/commands.rs 1688
 rust/crates/aiden-live/src/assistant_live_controller.rs 3421
 rust/crates/aiden-live/src/gemini_live/protocol.rs 2445
@@ -281,10 +281,8 @@ rust/features/design-mode/tests/canvas_shell/use_design_canvas.rs 2708
 rust/features/design-mode/tests/inspect/design_inspect.rs 2509
 rust/features/design-mode/tests/nodes/app_node.rs 2838
 rust/features/live/src/live_ribbon.rs 1890
-rust/features/models/src/slider_settings.rs 1529
-rust/features/settings/src/image_generation.rs 1596
 rust/features/settings/src/mcp/view.rs 2766
-rust/features/settings/src/subagents.rs 2728
+rust/features/settings/src/subagents.rs 2022
 rust/features/settings/src/web_search/view.rs 2370
 rust/features/settings/tests/parity/mcp_settings.rs 2043
 rust/features/subagents/src/helper_chat.rs 1762

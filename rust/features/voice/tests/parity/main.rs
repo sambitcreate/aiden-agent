@@ -30,10 +30,16 @@ pub fn motion() -> Motion {
 
 /// The save banner the host draws over a section whose save failed.
 pub fn save_banner(failure: Option<&'static str>) -> Option<rune::El> {
-    use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
+    use aiden_ui::components::save_banner::{DISMISS_LABEL, SaveBanner, settings_save_banner};
     let (p, t) = test_look();
-    let banner =
-        SaveBanner { title: "Changes could not be saved", error: failure?, can_retry: true, retrying: false, mb: 0.0 };
+    let banner = SaveBanner {
+        title: "Changes could not be saved",
+        error: failure?,
+        can_retry: true,
+        retrying: false,
+        mb: 0.0,
+        dismiss_label: DISMISS_LABEL,
+    };
     Some(settings_save_banner("save-banner", &banner, |_: &mut (), _| {}, |_: &mut (), _| {}, &p, &t))
 }
 

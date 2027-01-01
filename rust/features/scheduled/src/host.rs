@@ -269,10 +269,12 @@ pub trait ScheduledSettingsHost: 'static {
     /// "Manage <task>": opens the Scheduled view (`navigate({ to: "/scheduled" })`).
     fn scheduled_settings_open_tasks_view(&mut self);
     fn scheduled_settings_retry(&mut self);
-    /// The Current tasks delete confirmation's Delete (`scheduleApi.remove`).
-    fn scheduled_settings_delete_task(&mut self, task_id: String) {
+    /// The Current tasks delete confirmation's Delete (`scheduleApi.remove`); a failure stays in
+    /// the confirmation.
+    fn scheduled_settings_delete_task(&mut self, task_id: String) -> Result<(), String> {
         let st = self.scheduled_settings_state_mut();
         st.tasks.retain(|task| task.id != task_id);
+        Ok(())
     }
 }
 

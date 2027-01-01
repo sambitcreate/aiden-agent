@@ -42,3 +42,35 @@ fn a_file_edit_discarded_with_the_window_does_not_hold_up_a_later_quit() {
     let saved = std::fs::read_to_string(app.workspace_dir().join("notes.txt")).expect("notes.txt");
     assert_eq!(saved, "original\n");
 }
+
+/// "Discard" is for the edits that were there. When the quit then does not happen, what the person
+/// does next is saved again, also when the system ends Aiden before the canvas's own save.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_edit_after_a_quit_that_did_not_happen_is_saved() {
+    use super::mid_turn::{NOT_SAVED, lock_settings, switch_off_that_is_not_saved};
+
+    let mut app = with_an_unsaved_file();
+    switch_off_that_is_not_saved(&mut app);
+    app.state().services.ui.send(UiEvent::App(AppEvent::QuitRequested));
+    app.wait_until("the question", |a| a.h.by_key(QUESTION).is_some());
+    app.click_key(&format!("{QUESTION}-confirm"));
+    app.wait_until("the reason Aiden stays", |a| a.has_text(NOT_SAVED));
+    lock_settings(&app, "nouchg");
+    assert!(!app.state().services.quit.is_committed());
+
+    crate::design_app_server::helpers::slash(&mut app, "/design");
+    app.wait_until("the canvas", |a| a.button("Note").is_some_and(|note| a.hittable(&note)));
+    app.click_button("Note");
+    app.wait_until("the note's focus", |a| {
+        let field = a.role("textbox", "Note text");
+        field.is_some_and(|node| a.h.focused().as_deref() == Some(node.key()))
+    });
+    app.type_text("Written after the quit");
+    assert!(app.state().design_pane.shell.sync.design_dirty(), "the canvas still waits with its save");
+    drop(app.relaunch_with(|profile| {
+        let canvases = std::fs::read_dir(profile.paths.user_data.join("design-canvases")).expect("the canvases");
+        let saved: String = canvases.flatten().filter_map(|file| std::fs::read_to_string(file.path()).ok()).collect();
+        assert!(saved.contains("Written after the quit"), "{saved}");
+    }));
+}

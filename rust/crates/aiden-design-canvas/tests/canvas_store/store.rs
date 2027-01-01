@@ -1132,7 +1132,7 @@ async fn undoing_delete_of_moved_chat_page_does_not_restore_named_for() {
             let asked_c = Arc::clone(&asked_c);
             Box::pin(async move {
                 asked_c.lock().unwrap().push((chat_id.clone(), ws_id));
-                chat_id != "A"
+                Ok(chat_id != "A")
             })
         })),
     });
@@ -1184,7 +1184,7 @@ async fn save_restoring_no_named_page_asks_no_liveness() {
         workspace_exists: None,
         chat_is_live: Some(Arc::new(move |_, _| {
             asked_c.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { true })
+            Box::pin(async { Ok(true) })
         })),
     });
     let named = store
@@ -1217,7 +1217,7 @@ async fn chat_moving_while_undo_waits_does_not_get_named_for_back() {
         workspace_exists: None,
         chat_is_live: Some(Arc::new(move |cid, _| {
             let live_c = Arc::clone(&live_c);
-            Box::pin(async move { live_c.lock().unwrap().contains(&cid) })
+            Box::pin(async move { Ok(live_c.lock().unwrap().contains(&cid)) })
         })),
     }));
     let before = store

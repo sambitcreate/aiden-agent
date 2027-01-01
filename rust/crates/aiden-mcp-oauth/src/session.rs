@@ -9,6 +9,7 @@ use aiden_fs::sha256::sha256_hex;
 use aiden_json::{Object, Value};
 use url::Url;
 
+use crate::issuer::{accepts_discovered_mcp_oauth_issuer, accepts_mcp_oauth_callback_issuers};
 use crate::metadata::DiscoveryState;
 use crate::urls::{parse_mcp_oauth_endpoint_url, parse_mcp_oauth_metadata_override_url};
 
@@ -982,7 +983,7 @@ impl McpOAuthAuthorizationFlow {
             for endpoint in metadata.addresses() {
                 parse_mcp_oauth_endpoint_url(endpoint, self.service())?;
             }
-            if !same_mcp_oauth_issuer(Some(&metadata.issuer), Some(&state.authorization_server_url)) {
+            if !accepts_discovered_mcp_oauth_issuer(&metadata.issuer, &state.authorization_server_url) {
                 return Err("OAuth metadata issuer does not match the selected authorization server.".to_owned());
             }
         }
@@ -1057,10 +1058,7 @@ impl McpOAuthAuthorizationFlow {
         }
         let issuers: Vec<String> =
             url.query_pairs().filter(|(name, _)| name == "iss").map(|(_, value)| value.into_owned()).collect();
-        if issuers.len() > 1
-            || (self.issuer_required && issuers.len() != 1)
-            || (issuers.len() == 1 && !same_mcp_oauth_issuer(Some(&issuers[0]), self.expected_issuer.as_deref()))
-        {
+        if !accepts_mcp_oauth_callback_issuers(&issuers, self.expected_issuer.as_deref(), self.issuer_required) {
             return Err("Invalid OAuth callback issuer.".to_owned());
         }
         let codes: Vec<String> =

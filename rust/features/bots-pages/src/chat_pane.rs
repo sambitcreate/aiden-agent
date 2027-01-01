@@ -2203,7 +2203,8 @@ impl BotChatPaneState {
             let draft = self.draft.clone();
             return self.answer_handoff_with_note(&handoff, &draft);
         }
-        let text = self.draft.clone();
+        // Without the space around it (composer.tsx:3343).
+        let text = self.draft.trim().to_owned();
         let identity = self.attachments_identity();
         let request_id = self.send_request_id(&text, &identity);
         self.sending_identity

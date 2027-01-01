@@ -180,7 +180,7 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let destinations: Vec<String> =
         keyed(&app, "button", "settings-nav-").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    // Canonical 4-group / 13-page Settings map (`UI-08`, #1140).
+    // Canonical 4-group / 12-page Settings map (`UI-08`, #1140).
     let expected: Vec<&str> = vec![
         "Models & Providers",
         "Subagents",
@@ -193,7 +193,6 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
         "Connections",
         "Preferences",
         "Notifications",
-        "Experiments",
         "Storage & About",
     ];
     assert_eq!(destinations, expected);
@@ -1126,14 +1125,14 @@ fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bo
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let search_key =
-        app.role("searchbox", "Search settings").and_then(|n| n.info.key).expect("Search settings searchbox");
+        app.role("combobox", "Search settings").and_then(|n| n.info.key).expect("Search settings combobox");
 
     app.fill(&search_key, "read aloud");
-    app.click_button("Voice & Speech");
+    app.click_role("option", "Voice & Speech: Text to Speech, Tab");
     app.wait_until("Text to Speech tab selected", |a| a.has_state("tab", "Text to Speech", "selected"));
 
     app.fill(&search_key, "open links");
-    app.click_button("Preferences");
+    app.click_role("option", "Preferences: Links, Section");
     app.wait_until("Links combobox in viewport", |a| in_viewport(a, "combobox", "Open chat links in"));
     let pref_headings = app.all("heading").into_iter().filter(|n| n.name() == Some("Preferences")).count();
     assert_eq!(pref_headings, 1, "one Preferences heading");
@@ -1142,12 +1141,14 @@ fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bo
     app.h.wheel(CONTENT_KEY, 2000.0);
     app.pump();
     assert!(!in_viewport(&app, "combobox", "Open chat links in"), "Links row scrolled out of viewport");
-    app.click_button("Preferences");
+    app.click_role("option", "Preferences: Links, Section");
     app.wait_until("Links combobox back in viewport", |a| in_viewport(a, "combobox", "Open chat links in"));
 
     // Bot messaging lives on Devices & Bots → Bots (#1140).
     app.fill(&search_key, "message each other");
-    app.click_button("Devices & Bots");
+    // A page with tabs lists the tab (`settings-sidebar.tsx:69`, `:373`); only the lone Bots page of Linux reads
+    // "Bots: Bot messaging, Section".
+    app.click_role("option", "Devices & Bots: Bots, Tab");
     app.wait_until("Bots tab selected", |a| a.has_state("tab", "Bots", "selected"));
     app.wait_until("Bot messaging in viewport", |a| in_viewport(a, "switch", "Bot messaging"));
 }

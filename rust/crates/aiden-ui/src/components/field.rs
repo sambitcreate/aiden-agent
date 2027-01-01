@@ -4,7 +4,7 @@
 //! `SelectTrigger`.
 
 use aiden_theme::generated::RADII;
-use rune::{Align, El, HasPopup, KeyEvent, TextEdit, Tx, el, icon, row, text, text_input};
+use rune::{Align, El, HasPopup, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use super::DISABLED_OPACITY;
 use crate::focus::FocusExt;
@@ -37,6 +37,23 @@ impl<S: 'static> Focus<S> {
         let set = self.set;
         field.no_focus_ring().on_focus_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| set(s, on))
     }
+}
+
+/// The key of the text that says what is wrong with the text field `key`, or how its last save went.
+/// [`input`] and [`textarea`] name it, so whatever text has this key is read with the field.
+pub fn field_error_key(key: &str) -> String {
+    format!("{key}-error")
+}
+
+/// What is wrong with the text field `key`: small red text that is read out when it appears
+/// (`role="alert"`) and again with the field.
+pub fn field_error(key: &str, message: impl Into<String>, p: &Pal, t: &Type) -> El {
+    text(message.into())
+        .key(field_error_key(key))
+        .role("alert")
+        .font(t.small)
+        .color(p.status(crate::pal::Tone::Red).ink)
+        .wrap()
 }
 
 /// `px-3` inside a 1 px border: a CSS border takes its own room, Rune's `border` does not.
@@ -77,7 +94,39 @@ pub fn input_submitting<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Start, p, t)
+    input_aligned(
+        &field_error_key(key),
+        key,
+        label,
+        edit,
+        access,
+        placeholder,
+        (invalid, disabled),
+        focus,
+        submit,
+        Align::Start,
+        p,
+        t,
+    )
+}
+
+/// [`input_submitting`] read with the element `described_by` instead of an error of its own: a hint,
+/// or an error it shares with the field beside it.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input_described<S: 'static>(
+    described_by: &str,
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    flags: (bool, bool),
+    focus: Focus<S>,
+    submit: Option<fn(&mut S, &mut rune::Tx)>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    input_aligned(described_by, key, label, edit, access, placeholder, flags, focus, submit, Align::Start, p, t)
 }
 
 /// [`input_submitting`] with its words in the middle (`<Input className="text-center">`).
@@ -94,11 +143,25 @@ pub fn input_centred<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    input_aligned(key, label, edit, access, placeholder, (invalid, disabled), focus, submit, Align::Center, p, t)
+    input_aligned(
+        &field_error_key(key),
+        key,
+        label,
+        edit,
+        access,
+        placeholder,
+        (invalid, disabled),
+        focus,
+        submit,
+        Align::Center,
+        p,
+        t,
+    )
 }
 
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 fn input_aligned<S: 'static>(
+    described_by: &str,
     key: &str,
     label: &str,
     edit: &TextEdit,
@@ -129,6 +192,7 @@ fn input_aligned<S: 'static>(
         .color(p.text)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
+        .described_by(described_by.to_owned())
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let field = match submit {
@@ -210,7 +274,7 @@ pub enum Density {
 }
 
 /// `Textarea`: as `Input` (placeholder secondary, focus → `control` fill, `aria-invalid` → red
-/// surface, disabled .45), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
+/// surface, disabled .45; Enter starts a line), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn textarea<S: 'static>(
     key: &str,
@@ -239,8 +303,11 @@ pub fn textarea<S: 'static>(
         .caret(p.text, p.list_selection)
         .color(p.text)
         .spellcheck(true)
+        // Without this Rune gives a plain Return to the window's default button.
+        .return_inserts_newline(true)
         .grow(1.0)
         .min_w(MIN_FIELD_W)
+        .described_by(field_error_key(key))
         .on_edit(access);
     let field = if invalid { field.invalid(true) } else { field };
     let mut shell = row()
@@ -258,6 +325,13 @@ pub fn textarea<S: 'static>(
         shell = shell.opacity(DISABLED_OPACITY).disabled(true);
     }
     shell
+}
+
+/// The box of a multi-line `field`, to give a `max_h`: it grows with its text up to there and then
+/// scrolls with the caret in view, as a `<textarea>` with `max-height` does. A field with a bare
+/// `max_h` draws its later lines below its own box.
+pub fn scrolling_field(key: &str, field: El) -> El {
+    col().key(key.to_owned()).w_full().scroll(ScrollSpec::default()).child(field.w_full())
 }
 
 /// `TextEntryShell`: a wrapper whose focus-within fill is `control-active`, with no border and no
@@ -302,12 +376,16 @@ impl<S: 'static> ListSearch<'_, S> {
     /// Builds: `min-h 32 radius control fill input px 10 py 4 gap 8`, Search 16 tertiary, width 192
     /// or full; focus-within → control fill; clear button returns focus to the input.
     pub fn build(self, p: &Pal, t: &Type) -> El {
-        self.build_with_listbox(None, p, t)
+        self.shell(false, None, p, t)
     }
 
-    /// Like [`Self::build`], attaching `aria-controls` and `aria-activedescendant` to the search
-    /// input when an associated listbox is active (`UI-09`, #1138).
-    pub fn build_with_listbox(self, listbox: Option<(&str, Option<&str>)>, p: &Pal, t: &Type) -> El {
+    /// Like [`Self::build`], as the combobox of a list of results (`inputRole="combobox"`): it is
+    /// expanded and names its listbox only while `listbox` (its key and active option) shows.
+    pub fn build_combobox(self, listbox: Option<(&str, Option<&str>)>, p: &Pal, t: &Type) -> El {
+        self.shell(true, listbox, p, t)
+    }
+
+    fn shell(self, combobox: bool, listbox: Option<(&str, Option<&str>)>, p: &Pal, t: &Type) -> El {
         let input_key = self.input_key();
         let clear_key = self.clear_key();
         let fill = if self.focus.focused { p.control } else { p.input };
@@ -318,7 +396,7 @@ impl<S: 'static> ListSearch<'_, S> {
             .focus
             .attach(text_input(self.edit, font))
             .key(input_key.clone())
-            .role("searchbox")
+            .role(if combobox { "combobox" } else { "searchbox" })
             .label(self.aria_label.map_or_else(|| format!("Search {}", self.noun), str::to_owned))
             .single_line()
             .placeholder(self.placeholder.unwrap_or("Search").to_owned(), p.text2)
@@ -327,8 +405,11 @@ impl<S: 'static> ListSearch<'_, S> {
             .grow(1.0)
             .min_w(MIN_FIELD_W)
             .on_edit(self.access);
+        if combobox {
+            field = field.auto_complete(rune::AutoComplete::List).expanded(listbox.is_some());
+        }
         if let Some((listbox_key, active_option)) = listbox {
-            field = field.auto_complete(rune::AutoComplete::List).controls(listbox_key.to_owned());
+            field = field.controls(listbox_key.to_owned());
             if let Some(active) = active_option {
                 field = field.active_descendant(active.to_owned());
             }

@@ -6,13 +6,14 @@
 use aiden_core::Platform;
 use aiden_json::{Value, json};
 use aiden_keymap::{
-    BindingRules, CommandCapability, CommandId as C, KeybindingErrorCode, KeybindingMutation, KeyboardEventLike,
-    KeyboardPlatform, LegacyAssistantHotkey, LegacyGlobalKeybindings, NavigatorLike, Undefined,
-    accelerator_from_keyboard_event, accelerator_to_xdg_portal_trigger, apply_keybinding_mutation, command,
-    detected_keyboard_platform, effective_binding, effective_bindings, electron_accelerator_for_platform,
-    has_future_keybindings, migrate_legacy_keybindings, normalize_accelerator, normalize_keybinding_overrides,
-    pretty_accelerator_for_platform, repair_keybinding_overrides, should_persist_canonical_keybindings,
-    validate_effective_bindings,
+    BindingRules, CommandCapability, CommandId as C, CommandScope, ComposerKeyAction, ComposerShortcutBindings,
+    KeybindingErrorCode, KeybindingMutation, KeyboardEventLike, KeyboardPlatform, LegacyAssistantHotkey,
+    LegacyGlobalKeybindings, NavigatorLike, Undefined, accelerator_from_keyboard_event,
+    accelerator_from_keyboard_event_in, accelerator_to_xdg_portal_trigger, apply_keybinding_mutation, command,
+    command_scopes_overlap, detected_keyboard_platform, effective_binding, effective_bindings,
+    electron_accelerator_for_platform, has_future_keybindings, migrate_legacy_keybindings, normalize_accelerator,
+    normalize_accelerator_in, normalize_keybinding_overrides, pretty_accelerator_for_platform,
+    repair_keybinding_overrides, should_persist_canonical_keybindings, validate_effective_bindings,
 };
 
 fn bind(id: C, binding: &str) -> KeybindingMutation {
@@ -681,4 +682,126 @@ fn t4c_rebinding_find_a_frame_onto_cmd_period_is_refused_as_stop_replys() {
     };
     assert_eq!(error.code, KeybindingErrorCode::Conflict);
     assert!(error.message.contains("already used by Stop reply"), "{}", error.message);
+}
+
+fn enter(meta: bool, shift: bool) -> KeyboardEventLike {
+    event("Enter", "Enter", meta, false, shift)
+}
+
+/// ts: composer commands register default bindings and allow bare Return only in composer scope
+#[test]
+fn composer_commands_register_default_bindings_and_allow_bare_return_only_in_composer_scope() {
+    let defaults = effective_bindings(Undefined, None);
+    assert_eq!(defaults.get(C::ComposerSubmit), Some("Return"));
+    assert_eq!(defaults.get(C::ComposerNewline), Some("Shift+Return"));
+    assert_eq!(defaults.get(C::ComposerSubmitAlternate), Some("Command+Return"));
+
+    assert_eq!(normalize_accelerator("Return"), None);
+    assert_eq!(normalize_accelerator("Enter"), None);
+    assert_eq!(normalize_accelerator_in(CommandScope::Composer, "Return"), s("Return"));
+    assert_eq!(normalize_accelerator_in(CommandScope::Composer, "Enter"), s("Return"));
+    assert_eq!(normalize_accelerator_in(CommandScope::Composer, "K"), None);
+
+    let darwin = KeyboardPlatform::Darwin;
+    let bare = enter(false, false);
+    assert_eq!(accelerator_from_keyboard_event(&bare, darwin), None);
+    assert_eq!(accelerator_from_keyboard_event_in(CommandScope::Composer, &bare, darwin), s("Return"));
+
+    // Every other command still needs a modifier.
+    for id in [C::ChatFind, C::ChatNew, C::ComposerFocus, C::FileSave] {
+        assert_eq!(
+            code_of(apply_keybinding_mutation(Undefined, &bind(id, "Return"), None)),
+            KeybindingErrorCode::Invalid,
+            "{id}"
+        );
+    }
+}
+
+fn swapped_composer_keys() -> Result<aiden_keymap::KeybindingOverrides, aiden_keymap::KeybindingValidationError> {
+    let alternate = bind(C::ComposerSubmitAlternate, "Command+Shift+Return");
+    let overrides = apply_keybinding_mutation(Undefined, &alternate, None)?;
+    let overrides = apply_keybinding_mutation(&overrides, &bind(C::ComposerSubmit, "Command+Return"), None)?;
+    apply_keybinding_mutation(&overrides, &bind(C::ComposerNewline, "Return"), None)
+}
+
+/// ts: composer commands can be swapped to Cmd/Ctrl+Enter submit and Enter newline and persist cleanly
+#[test]
+fn composer_commands_can_be_swapped_and_persist_cleanly() {
+    let saved = aiden_json::to_string(swapped_composer_keys().unwrap().as_value());
+    let read: Value = aiden_json::parse(&saved).unwrap();
+    let bindings = effective_bindings(normalize_keybinding_overrides(&read), None);
+    assert_eq!(bindings.get(C::ComposerSubmit), Some("Command+Return"));
+    assert_eq!(bindings.get(C::ComposerNewline), Some("Return"));
+    assert_eq!(bindings.get(C::ComposerSubmitAlternate), Some("Command+Shift+Return"));
+}
+
+/// ts: composer scope conflicts with composer, global, and native-menu shortcuts but not Find, terminal, or canvas
+#[test]
+fn composer_scope_conflicts_with_composer_global_and_native_menu_but_not_find_terminal_or_canvas() {
+    let submit = command(C::ComposerSubmit);
+    for id in [C::ComposerNewline, C::ComposerSubmitAlternate, C::ComposerFocus, C::ChatNew, C::CommandPaletteToggle] {
+        assert!(command_scopes_overlap(submit, command(id)), "{id}");
+    }
+    for id in [C::ChatFind, C::TerminalToggle, C::DesignCanvasFind, C::FileSave] {
+        assert!(!command_scopes_overlap(submit, command(id)), "{id}");
+    }
+
+    // One key cannot be both, and Replace moves it in one step.
+    let Err(error) = apply_keybinding_mutation(Undefined, &bind(C::ComposerNewline, "Return"), None) else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(error.code, KeybindingErrorCode::Conflict);
+    assert!(error.message.contains("already used by Send message"), "{}", error.message);
+    let replace =
+        KeybindingMutation::Bind { command_id: C::ComposerNewline, binding: "Return".to_owned(), replace: true };
+    let replaced = apply_keybinding_mutation(Undefined, &replace, None).unwrap();
+    assert_eq!(eff(C::ComposerNewline, &replaced), s("Return"));
+    assert_eq!(eff(C::ComposerSubmit, &replaced), None);
+
+    // The message box may share Find's key.
+    let shared = apply_keybinding_mutation(Undefined, &bind(C::ComposerSubmitAlternate, "Command+F"), None).unwrap();
+    assert_eq!(eff(C::ComposerSubmitAlternate, &shared), s("Command+F"));
+    assert_eq!(eff(C::ChatFind, &shared), s("Command+F"));
+}
+
+/// rust-only: `matchComposerKeyAction` has no unit test of its own in v0.75.0; its rules are read in
+/// renderer/lib/composer-shortcuts.ts:60.
+#[test]
+fn a_message_box_key_is_matched_against_the_persons_own_keys() {
+    let darwin = KeyboardPlatform::Darwin;
+    let ctrl_enter = event("Enter", "Enter", false, true, false);
+    let defaults = ComposerShortcutBindings::default();
+    assert_eq!(defaults, ComposerShortcutBindings::from_effective(&effective_bindings(Undefined, None)));
+    assert_eq!(defaults.action(&enter(false, false), darwin), Some(ComposerKeyAction::Submit));
+    assert_eq!(defaults.action(&enter(false, true), darwin), Some(ComposerKeyAction::Newline));
+    assert_eq!(defaults.action(&enter(true, false), darwin), Some(ComposerKeyAction::SubmitAlternate));
+    assert_eq!(defaults.action(&ctrl_enter, darwin), Some(ComposerKeyAction::SubmitAlternate), "either modifier");
+    assert_eq!(defaults.action(&enter(true, true), darwin), None);
+    assert_eq!(defaults.action(&event("a", "KeyA", false, false, false), darwin), None);
+
+    let swapped = ComposerShortcutBindings::from_effective(&effective_bindings(swapped_composer_keys().unwrap(), None));
+    assert_eq!(swapped.action(&enter(false, false), darwin), Some(ComposerKeyAction::Newline));
+    assert_eq!(swapped.action(&enter(true, false), darwin), Some(ComposerKeyAction::Submit));
+    assert_eq!(swapped.action(&enter(true, true), darwin), Some(ComposerKeyAction::SubmitAlternate));
+    assert_eq!(swapped.action(&enter(false, true), darwin), None);
+    assert_eq!(swapped.action(&ctrl_enter, darwin), None, "only the default other action takes both modifiers");
+    assert_eq!(swapped.action(&ctrl_enter, KeyboardPlatform::Linux), Some(ComposerKeyAction::Submit));
+
+    let off = ComposerShortcutBindings { submit: None, newline: None, submit_alternate: None };
+    assert_eq!(off.action(&enter(false, false), darwin), None);
+}
+
+/// rust-only: main's dispatcher skips the composer scope (renderer/lib/command-system-core.ts); here a
+/// bare Return must also never be read as "no key".
+#[test]
+fn the_window_never_runs_a_message_box_key() {
+    let window = aiden_keymap::dispatch::DispatchFlags { editable: true, ..Default::default() };
+    let shared = apply_keybinding_mutation(Undefined, &bind(C::ComposerSubmitAlternate, "Command+Shift+F9"), None);
+    let bindings = effective_bindings(shared.unwrap(), None);
+    let resolve = |key: &KeyboardEventLike| {
+        aiden_keymap::dispatch::resolve_command_for_key_event(key, &bindings, &window, KeyboardPlatform::Darwin)
+    };
+    assert_eq!(resolve(&event("a", "KeyA", false, false, false)), None);
+    assert_eq!(resolve(&enter(false, false)), None);
+    assert_eq!(resolve(&event("F9", "F9", true, false, true)), None);
 }

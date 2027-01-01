@@ -22,7 +22,6 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
@@ -1268,7 +1267,9 @@ pub mod providers_and_config {
     pub fn migrate_cli_azure_config(agent_dir: &Path, project_dir: Option<&Path>) -> Result<(), String> {
         let models_path = agent_dir.join("models.json");
         let auth_path = agent_dir.join("auth.json");
-        if models_path.exists() {
+        // Only a file that names it is parsed (`hasLegacyAzureConfig`): one with comments, which the
+        // models are read from all the same, must not keep every command from starting.
+        if fs::read(&models_path).is_ok_and(|text| text.windows(22).any(|part| part == b"azure-openai-responses")) {
             let mut models = read_json_value(&models_path, json!({}))?;
             let has_legacy = models
                 .get("providers")
@@ -1738,18 +1739,19 @@ pub mod mcp_and_oauth {
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
-    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url};
+    use aiden_mcp::server::is_mcp_loopback_service_url;
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
-    use aiden_mcp_oauth::session::ClientInformation;
     use std::sync::PoisonError;
 
     mod command;
+    mod login;
     mod migration;
     mod presets;
     mod replies;
     mod sign_in;
     mod turn_sign_ins;
     pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
+    pub use login::{McpLoginOptions, mcp_login};
     pub(crate) use migration::{mcp_files_ready, report_mcp_unavailable};
     pub use migration::{
         migrate_aiden_mcp_config, migrate_aiden_mcp_config_once, migrate_aiden_mcp_config_with_hooks,
@@ -1853,207 +1855,6 @@ pub mod mcp_and_oauth {
         let cancel = CancellationToken::new();
         let resp = http_request("GET", raw_url, &headers, Vec::new(), Duration::from_secs(30), false, &cancel).await?;
         Ok((resp.status, resp.text()))
-    }
-
-    /// Options for [`mcp_login`].
-    #[derive(Clone, Default)]
-    pub struct McpLoginOptions {
-        /// Optional callback invoked with the authorization URL (defaults to printing instructions).
-        pub open_browser: Option<Arc<dyn Fn(String) + Send + Sync>>,
-        /// Optional custom loopback callback binding & timeout.
-        pub loopback: Option<McpOAuthLoopback>,
-    }
-
-    fn pkce_challenge(verifier: &str) -> String {
-        let digest = Sha256::digest(verifier.as_bytes());
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
-    }
-
-    /// Performs MCP OAuth PKCE sign-in (with RFC 8414 / OIDC discovery, issuer verification,
-    /// HTTPS enforcement, DCR or pre-registered confidential client, and encrypted credential storage).
-    ///
-    /// # Errors
-    /// Returns an error if discovery, registration, callback validation, or token exchange fails.
-    pub async fn mcp_login(agent_dir: &Path, server: &Value, options: McpLoginOptions) -> Result<Value, String> {
-        let client_secret = resolve_client_secret(agent_dir, server).await?;
-        let pre_registered_id = server
-            .get("oauthClientId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-
-        let cancel = CancellationToken::new();
-        let meta = sign_in::authorization_server(server).await?;
-        let require_iss = meta.requires_authorization_response_iss();
-        let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
-
-        let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
-        let listener = aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", loopback.port))
-            .and_then(tokio::net::TcpListener::from_std)
-            .map_err(|e| format!("Cannot bind OAuth loopback listener: {e}"))?;
-        let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let redirect_uri = if loopback.port == 0 {
-            format!("http://127.0.0.1:{bound_port}/callback")
-        } else {
-            loopback.redirect_uri.clone()
-        };
-
-        // Determine client_id & client_secret (pre-registered or Dynamic Client Registration).
-        // A configured client's secret stays in its own entry, where `mcp add` can replace it.
-        let (client, effective_secret) = if let Some(cid) = pre_registered_id {
-            (ClientInformation::new(cid), client_secret)
-        } else {
-            let reg_ep = meta
-                .registration_endpoint
-                .ok_or_else(|| "OAuth server does not support dynamic client registration.".to_owned())?;
-            let client_name =
-                aiden_mcp::presets::mcp_oauth_client_name_for_server(&McpServer::from_value(&sj_to_aj(server)));
-            let reg_body = json!({
-                "client_name": client_name,
-                "redirect_uris": [redirect_uri],
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-            });
-            let reg_resp = http_request(
-                "POST",
-                &reg_ep,
-                &[("content-type".to_owned(), "application/json".to_owned())],
-                serde_json::to_vec(&reg_body).map_err(|e| e.to_string())?,
-                Duration::from_secs(15),
-                false,
-                &cancel,
-            )
-            .await?;
-            if !(200..300).contains(&reg_resp.status) {
-                return Err(format!("OAuth client registration failed (HTTP {}).", reg_resp.status));
-            }
-            let reg_json: Value = serde_json::from_slice(&reg_resp.body).map_err(|e| e.to_string())?;
-            // Kept whole: a refresh needs to know how this client proves itself, and until when.
-            let client = ClientInformation::from_value(&sj_to_aj(&reg_json))
-                .ok_or_else(|| "DCR response missing client_id.".to_owned())?;
-            let secret = client.client_secret.clone();
-            (client, secret)
-        };
-        let client_id = client.client_id.clone();
-
-        let state_token = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
-        let code_verifier = hex_encode(&OsRandom.bytes(32).map_err(|e| e.to_string())?);
-        let code_challenge = pkce_challenge(&code_verifier);
-
-        let mut auth_url = url::Url::parse(&auth_endpoint).map_err(|e| e.to_string())?;
-        auth_url
-            .query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &client_id)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("state", &state_token)
-            .append_pair("code_challenge", &code_challenge)
-            .append_pair("code_challenge_method", "S256");
-
-        if let Some(open) = options.open_browser {
-            open(auth_url.to_string());
-        } else {
-            eprintln!("Open this URL to sign in:\n{auth_url}");
-        }
-
-        // Wait up to overall `loopback.timeout_ms` for a valid callback (rejecting bad state/iss with 400).
-        let overall_deadline = tokio::time::Instant::now() + Duration::from_millis(loopback.timeout_ms.max(1_000));
-        // A browser may open a connection it never uses, so each is read on its own.
-        let mut readers = tokio::task::JoinSet::new();
-        let auth_code = loop {
-            let next = async {
-                loop {
-                    tokio::select! {
-                        accepted = listener.accept() => {
-                            let (mut sock, _) = accepted.map_err(|e| format!("Callback accept failed: {e}"))?;
-                            readers.spawn(async move {
-                                let mut buf = vec![0u8; 8192];
-                                let n = sock.read(&mut buf).await.unwrap_or(0);
-                                buf.truncate(n);
-                                (sock, buf)
-                            });
-                        }
-                        Some(Ok(request)) = readers.join_next() => return Ok::<_, String>(request),
-                    }
-                }
-            };
-            let (mut sock, buf) = tokio::time::timeout_at(overall_deadline, next)
-                .await
-                .map_err(|_| "Timed out waiting for OAuth sign-in callback.".to_owned())??;
-            let req_text = String::from_utf8_lossy(&buf);
-            let req_line = req_text.lines().next().unwrap_or("");
-            let path = req_line.split_whitespace().nth(1).unwrap_or("/");
-            let cb_url = url::Url::parse(&format!("http://127.0.0.1:{bound_port}{path}")).ok();
-            let mut got_code = None;
-            let mut got_state = None;
-            let mut got_iss = None;
-            if let Some(u) = cb_url {
-                for (k, v) in u.query_pairs() {
-                    match k.as_ref() {
-                        "code" => got_code = Some(v.into_owned()),
-                        "state" => got_state = Some(v.into_owned()),
-                        "iss" => got_iss = Some(v.into_owned()),
-                        _ => {}
-                    }
-                }
-            }
-            let valid_state = got_state.as_deref() == Some(state_token.as_str());
-            let valid_iss = if require_iss {
-                got_iss.as_deref().map(|s| s.trim_end_matches('/')) == Some(issuer.trim_end_matches('/'))
-            } else {
-                got_iss.is_none()
-                    || got_iss.as_deref().map(|s| s.trim_end_matches('/')) == Some(issuer.trim_end_matches('/'))
-            };
-            if let Some(code) = got_code.filter(|c| !c.is_empty())
-                && valid_state
-                && valid_iss
-            {
-                let body = "<html><body><h1>Connected</h1><p>You may close this window.</p></body></html>";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ignored = sock.write_all(resp.as_bytes()).await;
-                let _ignored = sock.shutdown().await;
-                break code;
-            }
-            let err_body = "Invalid OAuth callback parameters (state or iss mismatch).";
-            let resp = format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                err_body.len(),
-                err_body
-            );
-            let _ignored = sock.write_all(resp.as_bytes()).await;
-            let _ignored = sock.shutdown().await;
-        };
-
-        // Exchange authorization code for tokens over real `ureq` TLS.
-        let mut form = url::form_urlencoded::Serializer::new(String::new());
-        form.append_pair("grant_type", "authorization_code")
-            .append_pair("code", &auth_code)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("client_id", &client_id)
-            .append_pair("code_verifier", &code_verifier);
-        if let Some(ref sec) = effective_secret {
-            form.append_pair("client_secret", sec);
-        }
-        let token_resp = http_request(
-            "POST",
-            &token_endpoint,
-            &[("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
-            form.finish().into_bytes(),
-            Duration::from_secs(15),
-            false,
-            &cancel,
-        )
-        .await?;
-        if !(200..300).contains(&token_resp.status) {
-            return Err(format!("OAuth token exchange failed (HTTP {}).", token_resp.status));
-        }
-        sign_in::save_sign_in(agent_dir, server, client, &token_resp.body).await?;
-        Ok(json!({ "authorized": true }))
     }
 
     type McpToolExecFn = Arc<
@@ -3104,6 +2905,9 @@ pub mod daemon_hooks_remote {
 /// chat fencing & durable migration, durable Bot runtime, Bot-to-Bot messaging, and isolated
 /// subagents.
 pub mod bots_and_subagents {
+    mod spending;
+    pub use spending::CliBotSpending;
+
     use super::state::atomic_json;
     use super::*;
     use aiden_bots::avatar_store::{
@@ -3113,12 +2917,6 @@ pub mod bots_and_subagents {
         create_file_bot_avatar_store,
     };
     use aiden_bots::types::BotAvatarAppearance;
-    use aiden_limits::dispatch_ledger::parse_durable_spending_document;
-    use aiden_limits::spending::{SpendingLimitsSettings, parse_spending_limits_settings};
-    use aiden_limits::spending_core::{SpendingLedger, SpendingOwner, spending_block_message, spending_month};
-    use aiden_limits::spending_service::{response_cost_usd, spend_counts};
-    use aiden_limits::zone::FixedOffset;
-    use std::sync::PoisonError;
 
     // --- Real Pure-Rust PNG Decoder, 512x512 Resampler & Canonical PNG Encoder --------------------
 
@@ -3726,113 +3524,5 @@ pub mod bots_and_subagents {
         pub fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
             self.store.delete_bot(bot_id).map_err(|e| e.to_string())
         }
-    }
-
-    // --- Bot Spending (`createCliBotSpending`, packages/cli/src/bot-spending.ts) -------------------
-
-    /// What the Bots of this server spent, in the `spending.json` that Electron's `aiden serve` uses too. That
-    /// one reads version 1 only, so no journal of requests is kept here. A file that can't be read refuses
-    /// every request and is never replaced.
-    #[derive(Clone)]
-    pub struct CliBotSpending {
-        agent_dir: PathBuf,
-        /// Held from reading the file to writing it.
-        writing: Arc<Mutex<()>>,
-    }
-
-    impl CliBotSpending {
-        /// Opens Bot spending backed by `<agentDir>/spending.json` and `<agentDir>/aiden.json`.
-        pub fn new(agent_dir: &Path) -> Self {
-            Self { agent_dir: agent_dir.to_path_buf(), writing: Arc::default() }
-        }
-
-        fn limits(&self) -> Result<SpendingLimitsSettings, String> {
-            let file = self.agent_dir.join("aiden.json");
-            if !file.exists() {
-                return Ok(SpendingLimitsSettings::default());
-            }
-            let raw = fs::read_to_string(&file).map_err(|error| format!("Cannot read {}: {error}", file.display()))?;
-            let settings = aiden_json::parse(&raw).map_err(|error| error.to_string())?;
-            let Some(limits) = settings.get("spendingLimits") else { return Ok(SpendingLimitsSettings::default()) };
-            parse_spending_limits_settings(limits).ok_or_else(|| "Bot spending settings are unreadable.".to_owned())
-        }
-
-        /// The saved spending. Earlier versions of this server wrote version 2; that is read as version 1.
-        fn ledger(&self, limits: &SpendingLimitsSettings, now: f64) -> Result<SpendingLedger, String> {
-            let file = self.spending_file();
-            let saved = if file.exists() {
-                let raw =
-                    fs::read_to_string(&file).map_err(|error| format!("Cannot read {}: {error}", file.display()))?;
-                Some(aiden_json::parse(&raw).map_err(|error| format!("Cannot read {}: {error}", file.display()))?)
-            } else {
-                None
-            };
-            let document = parse_durable_spending_document(saved.as_ref()).map_err(|error| error.message)?;
-            let zone = Arc::new(FixedOffset(0));
-            let period = spending_month(zone.as_ref(), now, limits.month_start_day).key;
-            Ok(SpendingLedger::new(document.into_version_1(&period), zone))
-        }
-
-        fn save(&self, ledger: &SpendingLedger) -> Result<(), String> {
-            atomic_json(&self.spending_file(), &aj_to_sj(&ledger.document().to_value()))
-        }
-
-        /// Whether `bot_id` or its routine run has reached a limit, and what to say then.
-        ///
-        /// # Errors
-        /// Returns an error if what was spent, or the limits, can't be read.
-        pub fn refusal(
-            &self,
-            bot_id: &str,
-            bot_name: Option<&str>,
-            run_id: Option<&str>,
-        ) -> Result<Option<String>, String> {
-            let (limits, now) = (self.limits()?, now_ms() as f64);
-            let block = self.ledger(&limits, now)?.block(&spender(bot_id, run_id), &limits, now);
-            Ok(block.map(|block| spending_block_message(&block, bot_name)))
-        }
-
-        /// Counts what one answer cost, unless it came from a model on this computer or through an account's
-        /// sign-in. It counts too when the limit was reached while it was on its way.
-        ///
-        /// # Errors
-        /// Returns an error if `spending.json` can't be read or written.
-        pub fn record_request(
-            &self,
-            bot_id: &str,
-            run_id: Option<&str>,
-            cost_usd: f64,
-            local: bool,
-            auth_type: Option<&str>,
-        ) -> Result<(), String> {
-            let cost = response_cost_usd(Some(cost_usd));
-            if cost <= 0.0 || !spend_counts(local, || Ok(auth_type.map(ToOwned::to_owned))) {
-                return Ok(());
-            }
-            let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            let (limits, now) = (self.limits()?, now_ms() as f64);
-            let mut ledger = self.ledger(&limits, now)?;
-            ledger.record(&spender(bot_id, run_id), cost, &limits, now, None);
-            self.save(&ledger)
-        }
-
-        /// Forgets what a deleted Bot spent.
-        ///
-        /// # Errors
-        /// Returns an error if `spending.json` can't be read or written.
-        pub fn forget_bot(&self, bot_id: &str) -> Result<(), String> {
-            let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut ledger = self.ledger(&self.limits().unwrap_or_default(), now_ms() as f64)?;
-            if ledger.forget_bot(bot_id) { self.save(&ledger) } else { Ok(()) }
-        }
-
-        /// Returns the `spending.json` path.
-        pub fn spending_file(&self) -> PathBuf {
-            self.agent_dir.join("spending.json")
-        }
-    }
-
-    fn spender(bot_id: &str, run_id: Option<&str>) -> SpendingOwner {
-        run_id.map_or_else(|| SpendingOwner::bot(bot_id), |run| SpendingOwner::bot_run(bot_id, run))
     }
 }

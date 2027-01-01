@@ -51,6 +51,16 @@ pub enum CommandScope {
     Chat,
     /// `fileEditor`.
     FileEditor,
+    /// `composer`: a message box that has focus. The only scope whose key may be a bare Return.
+    Composer,
+}
+
+impl CommandScope {
+    /// Whether a key of this scope may be Return without a modifier (TS `allowBareReturn`).
+    #[must_use]
+    pub const fn allows_bare_return(self) -> bool {
+        matches!(self, Self::Composer)
+    }
 }
 
 /// TS `focusArea`.
