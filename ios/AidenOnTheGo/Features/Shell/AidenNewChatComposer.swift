@@ -110,7 +110,7 @@ struct AidenNewChatComposer: View {
             }
             AidenNewChatCardLayout(isOpen: isOpen, givesModelItsOwnLine: dynamicTypeSize.isAccessibilitySize) {
                 field
-                addMenu
+                add
                     .modifier(AidenOpenOnly(isOpen: isOpen))
                 modelPill
                     .modifier(AidenOpenOnly(isOpen: isOpen))
@@ -158,6 +158,21 @@ struct AidenNewChatComposer: View {
         .padding(.vertical, AidenSpacing.s)
     }
 
+    /// VoiceOver finds a menu even when it's hidden, so at rest only its glyph
+    /// is there to slide into place.
+    private var add: some View {
+        ZStack {
+            if isOpen { addMenu } else { addGlyph }
+        }
+        .geometryGroup()
+    }
+
+    private var addGlyph: some View {
+        Image(systemName: "plus")
+            .aidenComposerRoundGlyph(size: actionSize, fill: palette.softFill, reach: AidenNewChatCardLayout.reach)
+            .foregroundStyle(palette.foreground)
+    }
+
     private var addMenu: some View {
         let seesPhotos = model.agent?.chat?.acceptsImageAttachments ?? true
         return Menu {
@@ -170,9 +185,7 @@ struct AidenNewChatComposer: View {
             .disabled(!seesPhotos)
             Button("Files", systemImage: "folder") { present(.files) }
         } label: {
-            Image(systemName: "plus")
-                .aidenComposerRoundGlyph(size: actionSize, fill: palette.softFill, reach: AidenNewChatCardLayout.reach)
-                .foregroundStyle(palette.foreground)
+            addGlyph
         }
         .buttonStyle(.plain)
         .disabled(!model.files.canAdd)

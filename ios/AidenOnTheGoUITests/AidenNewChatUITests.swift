@@ -42,6 +42,7 @@ final class AidenNewChatUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 15), "No Home field")
         let computer = app.buttons["home.composer.computer"].firstMatch
         XCTAssertFalse(computer.exists, "The pills show before the composer is open")
+        XCTAssertFalse(app.buttons["home.composer.add"].exists, "VoiceOver finds a + nobody can see")
         shoot("home-rest")
 
         field.tap()
