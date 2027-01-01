@@ -20897,3 +20897,69 @@ extension AidenChatTests {
         model.stopProgressObservation()
     }
 }
+
+// MARK: - Home's Send
+
+extension AidenChatTests {
+    @MainActor
+    private func launchModel() async throws -> (AidenChatViewModel, SliderMac) {
+        let mac = SliderMac(busyOnce: false)
+        let preferences = AidenModelPreferenceStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "AidenLaunchSend.\(UUID())")))
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, modelPreferenceStore: preferences, initialChat: SliderMac.chat,
+            responseOverride: { mac.response($0) }, extraCapabilities: [.chatAgentSlider]
+        )
+        return (model, mac)
+    }
+
+    @MainActor
+    func testHomesWordsGoOutOnceTheChatCanSendThem() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac) = try await launchModel()
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        model.sendForLaunch()
+        await model.load(observeProgress: false)
+        XCTAssertEqual(mac.turns.count, 0)
+        XCTAssertTrue(model.isReadyForLaunchSend, "Asking too early used the words up")
+        model.sendForLaunch()
+        model.sendForLaunch()
+        try await waitUntil { mac.turns.count == 1 && !model.isStarting }
+        try await waitForStreamWorkToEnd(model)
+        model.draft = "Hello"
+        try await waitUntil { model.canSend }
+        model.sendForLaunch()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 1, "Home's words went out twice")
+
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        model.sendForLaunch()
+        try await waitUntil { mac.turns.count == 2 && !model.isStarting }
+        model.stopProgressObservation()
+    }
+
+    @MainActor
+    func testWordsThePersonChangedAreNotSentForHome() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac) = try await launchModel()
+        // Home seeds the stored draft with its words, so a launch that ends
+        // early keeps them.
+        let session = await testDraftStore.beginSession(instanceId: "instance-progress-lifecycle", chatId: model.chat.id)
+        let seeded = try await testDraftStore.save("Hello", session: session)
+        XCTAssertTrue(seeded)
+        model.queueLaunchSend(AidenLaunchSend(prompt: "Hello"))
+        XCTAssertEqual(model.draft, "Hello")
+        model.draft = ""
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.draft, "", "The stored copy came back over the person's edit")
+
+        model.draft = "Something else"
+        XCTAssertTrue(model.isReadyForLaunchSend)
+        model.sendForLaunch()
+        model.draft = "Hello"
+        model.sendForLaunch()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 0)
+        XCTAssertEqual(model.draft, "Hello")
+        model.setAllowsMutations(false)
+    }
+}
