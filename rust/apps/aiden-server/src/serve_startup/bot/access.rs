@@ -1,7 +1,7 @@
 //! What one durable Bot on `aiden serve` may use now: its folders, command line, connections, skills
 //! and helpers, made from its admission each time (`tools` in `packages/cli/src/bots.ts:452-617`).
 
-use aiden_bot_runtime::bot_command_output::BotCommandOutput;
+use aiden_bot_runtime::tools::command_output::BotCommandOutput;
 use aiden_bots::capability::bindings::BoundBotCustomSelection;
 use aiden_bots::capability::catalog_core::BotCapabilityCatalogSnapshot;
 use aiden_bots::capability::shared::bot_full_computer_label;

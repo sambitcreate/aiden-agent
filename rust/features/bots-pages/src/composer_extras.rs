@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use aiden_ui::components::shell::drop_to_attach;
 use aiden_ui::{Pal, Type};
-use rune::{El, Key, KeyEvent, Tx};
+use rune::{El, Key, KeyEvent, TextEdit, Tx};
+
+use crate::chat_pane::append_dictated;
 
 /// Composer key hook run before the composer's own keys; `true` means it consumed the key.
 pub type ComposerKeyPreview<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
@@ -71,6 +73,9 @@ pub struct BotComposerExtras<S> {
     pub on_drag_over: Option<crate::ActionCallback<S, bool>>,
     /// Files are over the composer now: the card says that they can be dropped.
     pub dragged_over: bool,
+    /// What dictation has heard so far: shown after the draft, which takes the words once they are
+    /// final (`composer.tsx:1462-1470`).
+    pub heard: String,
     /// Small pictures of the attached files, in their order; `None` for one that is no picture.
     pub thumbnails: Vec<Option<rune::Image>>,
 }
@@ -86,12 +91,26 @@ impl<S> Default for BotComposerExtras<S> {
             on_files: None,
             on_drag_over: None,
             dragged_over: false,
+            heard: String::new(),
             thumbnails: Vec::new(),
         }
     }
 }
 
 impl<S: 'static> BotComposerExtras<S> {
+    /// The message box while dictation still changes its last words: nobody can edit or send those
+    /// (`composer.tsx:4324-4330`, `:1710`).
+    pub(crate) fn hearing(&self, edit: &TextEdit) -> Option<TextEdit> {
+        if self.heard.is_empty() {
+            return None;
+        }
+        let mut shown = edit.clone();
+        let mut words = edit.text.clone();
+        append_dictated(&mut words, &self.heard);
+        shown.replace_text(words.as_str());
+        Some(shown)
+    }
+
     /// Puts the hooks on the message box. `own` holds the composer's own early keys, tried after
     /// the host's.
     pub(crate) fn attach(&self, input: El, own: impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static) -> El {

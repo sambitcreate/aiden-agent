@@ -118,10 +118,15 @@ pub(super) fn message_box<S: 'static>(
     let offers_queue = state.offers_queue();
     let cb_text = on_text.clone();
     let (cb_enter, cb_escape, cb_command) = (on_action.clone(), on_action.clone(), on_action.clone());
-    let (escape_stops, approval_keys) = (state.escape_stops(), state.approval_keys());
+    let (escape_stops, approval_keys) =
+        (state.escape_stops(), state.approval_keys().filter(|_| composer.heard.is_empty()));
     // ⌘↩ answers an approval first when one can be allowed here.
     let queues = running && offers_queue && !blocked && !has_handoff && !state.approval_shortcut_offered(true);
-    let input = text_input(&edits.composer, t.regular)
+    let hearing = composer.hearing(&edits.composer);
+    let (readiness, previewing) = (blocked, hearing.is_some());
+    let blocked = blocked || previewing;
+    let input = text_input(hearing.as_ref().unwrap_or(&edits.composer), t.regular)
+        .read_only(previewing)
         .key("rb-composer")
         .role("textbox")
         .label(placeholder.clone())
@@ -147,7 +152,7 @@ pub(super) fn message_box<S: 'static>(
         });
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
-        if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
+        if ev.key == Key::Escape && escape_stops && !previewing && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, RemoteBotChatAction::Stop);
             return true;
         }
@@ -180,7 +185,7 @@ pub(super) fn message_box<S: 'static>(
             .on_press(press(on_action, RemoteBotChatAction::Send));
         trailing.push(send.build(p, t));
     }
-    let status = state.composer_readiness_message().filter(|_| blocked).map(|message| {
+    let status = state.composer_readiness_message().filter(|_| readiness).map(|message| {
         row().key("rb-composer-readiness").role("status").child(words(message, t.small, p.text2).min_w(0.0).wrap())
     });
     let shell = ComposerShell {

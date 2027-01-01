@@ -34,7 +34,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - `/btw` side questions are missing in Usage and spending, and may start while the chat answers. `D/turns/btw.rs`
 - An outside edit of `~/.aiden/config.json` shows only after a restart (no edit is lost). `crates/aiden-config/src/watch.rs`
 - Profile offers Save where Electron opens the Mac's share sheet. `D/profile_page.rs`
-- The Bot's message box shows no preview of the words while you dictate, and has no Live button. `features/bots-pages/src/composer_extras.rs`
 - "What I've learned" and Open work open inside the Bot panel instead of in place of the chat. `D/bots/side_panel/views.rs`
 - A Bot has to sign in to its websites again: its browser sign-ins from Electron are not taken over (your own can be imported). `crates/aiden-browser/src/import/electron.rs`
 - On loudspeakers Live can hear itself when a microphone or speaker other than the system's is chosen. `D/live/audio_devices.rs`
@@ -156,6 +155,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The Connect card shows a plug instead of the app's logo. `features/bots-pages/src/chat_pane_view/cards.rs`
 - Several Connect cards are looked up one after another, so the chat opens later. `crates/aiden-bot-runtime/src/live_projection/cards.rs`
 - The "Clear" section of a Bot's Settings is empty. `features/bots-pages/src/advanced.rs`
+- A Bot whose model is named by a path (`/models/llama`) has no model when Electron opens the same profile; choose one there. `crates/aiden-bots/src/capability/model_identity.rs`
 - A Custom Bot saved before v0.31 can't save its access; choose "Use everything" or make a new Bot (as in Electron). `crates/aiden-bots/src/capability/bindings.rs`
 - Opening a Bot's settings from an issue does not bring Aiden's window forward. `D/bots/live.rs`
 - When a card opens in a rare place of the start, no notification is sent; the card shows. `crates/aiden-bot-runtime/src/bot_handoff_notifications.rs`

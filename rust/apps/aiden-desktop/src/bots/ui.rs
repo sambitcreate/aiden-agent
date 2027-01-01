@@ -5039,6 +5039,7 @@ mod tests {
     mod bot_composer;
     mod bot_switch;
     mod forget_all;
+    mod heard_words;
     mod left_sends;
     mod paired_bot_look;
     mod remote_bot_composer;

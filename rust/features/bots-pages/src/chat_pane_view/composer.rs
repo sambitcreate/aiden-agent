@@ -106,10 +106,14 @@ pub(super) fn message_box<S: 'static>(
     let (cb_text, cb_enter) = (on_text.clone(), on_action.clone());
     let (cb_escape, cb_shortcut) = (on_action.clone(), on_action.clone());
     // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
-    let on_keys = state.approval_on_keys();
+    let on_keys = state.approval_on_keys().filter(|_| composer.heard.is_empty());
     let queues = running && !blocked && !has_handoff;
     let escape_stops = state.escape_stops();
-    let input = text_input(&edits.composer, t.regular)
+    let hearing = composer.hearing(&edits.composer);
+    let (readiness, previewing) = (blocked, hearing.is_some());
+    let blocked = blocked || previewing;
+    let input = text_input(hearing.as_ref().unwrap_or(&edits.composer), t.regular)
+        .read_only(previewing)
         .key("bcp-composer")
         .role("textbox")
         .label(placeholder.clone())
@@ -130,7 +134,7 @@ pub(super) fn message_box<S: 'static>(
         });
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
-        if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
+        if ev.key == Key::Escape && escape_stops && !previewing && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, BotChatPaneAction::Stop);
             return true;
         }
@@ -171,7 +175,7 @@ pub(super) fn message_box<S: 'static>(
             trailing.push(send);
         }
     }
-    let status = state.composer_readiness_message().filter(|_| blocked).map(|message| {
+    let status = state.composer_readiness_message().filter(|_| readiness).map(|message| {
         row().key("bcp-composer-readiness").role("status").child(text(message, t.small, p.text2).min_w(0.0).wrap())
     });
     let shell = ComposerShell {

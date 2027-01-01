@@ -11,6 +11,7 @@ use aiden_json::Object;
 use crate::durable_harness::EntryRecord;
 use crate::error::{BotError, BotResult, BotSignal};
 
+pub mod command_output;
 pub(crate) mod connector_identity;
 pub mod host;
 

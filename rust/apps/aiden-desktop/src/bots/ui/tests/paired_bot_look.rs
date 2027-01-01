@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::*;
 
-const BOT: &str = "bot-planner";
+pub(super) const BOT: &str = "bot-planner";
 
 /// A story's conversation as the paired computer sends it.
 fn wire(name: &str) -> RemoteBotSessionWire {
@@ -44,7 +44,7 @@ fn opened() -> (tempfile::TempDir, Harness<App>) {
 }
 
 /// The paired computer sends a story's conversation in place of the one on show.
-fn show(name: &str) -> (tempfile::TempDir, Harness<App>) {
+pub(super) fn show(name: &str) -> (tempfile::TempDir, Harness<App>) {
     let (dir, mut h) = opened();
     let mut wire = wire(name);
     h.update(|s, tx| {

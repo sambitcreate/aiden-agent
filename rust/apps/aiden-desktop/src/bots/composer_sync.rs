@@ -336,6 +336,7 @@ pub(super) fn extras(
         on_files: Some(Rc::new(super::message_files::receive)),
         on_drag_over: Some(Rc::new(|app: &mut App, over: bool| app.bots_ui.composer_history.dragged_over = over)),
         dragged_over: history.dragged_over,
+        heard: super::chat_sync::heard(s).to_owned(),
         active_option: highlighted.map(|entry| (HISTORY_LIST_KEY.to_owned(), history_option_key(&entry.id))),
         thumbnails: thumbnails(s),
     }

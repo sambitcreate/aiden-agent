@@ -1980,10 +1980,7 @@ impl DurableConversation {
             self.run_single_tool(call, state.task, args, signal.clone()).await
         };
         if signal.aborted() {
-            let live = lock(&self.inner.live);
-            let shown = live.tools.iter().rev().find(|slot| slot.call_id == call.id).map(|slot| slot.output.clone());
-            drop(live);
-            if let Some(shown) = shown.filter(|shown| !shown.text.is_empty()) {
+            if let Some(shown) = ShownOutput::of_call(&self.inner.live, &call.id) {
                 self.inner.storage.save_output(&self.inner.id, state.task, &shown)?;
             }
             return Ok(None);

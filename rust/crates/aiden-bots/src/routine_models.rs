@@ -20,6 +20,8 @@ use crate::peers::authority::{
     BotPeerExecutionBinding, BotPeerInputOrigin, BotPeerRootBudget, inspect_bot_peer_input_origin,
 };
 
+mod claim_lookup;
+
 /// Ordered list of thinking levels (`BOT_ROUTINE_THINKING_LEVELS`).
 pub const BOT_ROUTINE_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -2331,17 +2333,6 @@ impl BotRoutineModelService {
                 reported_cost_usd: r.reported_cost_usd.unwrap_or(0.0),
             })
             .collect())
-    }
-
-    /// The claim whose request `input` is, when its answer was saved and its Bot is still the same one.
-    pub fn claim_of_dispatch(&self, input: &SpendingDispatchInput) -> Result<Option<BotExecutionClaim>, String> {
-        let digest = digest_json(&normalize_spending_dispatch(input)?);
-        let (state, _) = self.load()?;
-        let row = state
-            .response_evidence
-            .iter()
-            .find(|row| row.observed && row.retired != Some(true) && digest_json(&row.dispatch) == digest);
-        Ok(row.and_then(|row| self.get_claim(&row.facts.bot_id, &row.facts.claim_id, &row.facts.request_id).ok()))
     }
 
     /// Look up authenticated cost for a live or retired delegate dispatch (`responseCostForDispatch`).

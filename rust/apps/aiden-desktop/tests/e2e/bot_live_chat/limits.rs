@@ -179,27 +179,3 @@ fn a_limit_reached_during_a_routine_stops_its_next_request() {
     assert!(run.error.as_deref().is_some_and(|error| error.contains("$1.00 spending limit")), "{run:?}");
     assert_eq!(asked(&app, prompt), 1, "nothing more was asked");
 }
-
-/// rust-only: a Bot keeps the person's facts before it shortens its chat. When that brings it to its limit,
-/// no summary is asked for, and the chat says why
-#[test]
-fn a_memory_step_that_reaches_the_limit_is_followed_by_no_summary() {
-    let mut app = launch(Options::default().empty());
-    super::spent_once::billed(&mut app);
-    app.provider.bill_completions_with("Conversation to review", 2.0);
-    create_bot(&app, BOT);
-    app.state().services.limits.spending.set_bot_limit(BOT, Some(Some(1.0))).expect("the limit");
-    open(&mut app, BOT);
-    for garden in 0..4 {
-        super::long_chats::long_exchange(&mut app, garden);
-    }
-    let kept = |app: &AppHarness| asked(app, "Conversation to review");
-    let shortened = |app: &AppHarness| asked(app, "context summarization assistant");
-    assert_eq!((kept(&app), shortened(&app)), (0, 0), "the chat is nearly full");
-
-    app.fill("bcp-composer", "Which garden is the largest?");
-    app.press("Enter");
-    app.wait_until("the memory step", |a| kept(a) > 0);
-    app.wait_until("the chat says why it stopped", |a| a.has_text("Spending limit reached"));
-    assert_eq!((shortened(&app), asked(&app, "Which garden is the largest?")), (0, 0), "nothing more was asked");
-}

@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use aiden_bot_runtime::bot_command_output::BotCommandOutput;
 use aiden_bot_runtime::durable_harness::{EntryRecord, EntryScanOrder, TOOL_INTERRUPTED, TOOL_RESULT_ENTRY_KIND};
 use aiden_bot_runtime::tool_adapter::adapt_bot_tool_candidate;
+use aiden_bot_runtime::tools::command_output::BotCommandOutput;
 use aiden_core::SystemClock;
 use aiden_tools::coding::{CodingToolsOptions, build_coding_tools};
 

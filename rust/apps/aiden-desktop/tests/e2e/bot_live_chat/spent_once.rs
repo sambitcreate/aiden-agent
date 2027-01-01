@@ -11,7 +11,7 @@ use super::pause_and_stop::{running, say_notes};
 const BOT: &str = "bot-spender";
 
 /// Has the fake model bill each answer as OpenRouter does.
-pub(super) fn billed(app: &mut AppHarness) {
+fn billed(app: &mut AppHarness) {
     let mut providers = app.state().services.providers.all();
     for provider in &mut providers {
         provider.deployment = Some("hosted".to_owned());
