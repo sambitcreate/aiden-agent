@@ -28,6 +28,15 @@ If macOS says the app can't be checked, it was copied from another Mac. This cop
 8. **Phone:** Settings, Connections, turn on Remote Access and pair your phone. It appears as a second computer.
 9. **Live:** Settings, Voice & Speech, Aiden Live, add a Google key. Talk with the sound on the loudspeakers: Aiden should not answer itself, and you can interrupt it.
 
+## New since the last copy, five minutes
+
+1. **Your own send key:** in Settings, Keyboard shortcuts, set "Send message" to Command-Return and "Insert new line" to Return. Type two lines and send them. Look also at the small return arrow in the key labels.
+2. **Pictures for any model:** pick a model that can't see and paste a screenshot. It should be attached as a file, and the model gets the file's path instead of the picture.
+3. **File names:** after Aiden read or changed files, click a file name in its activity list: the file should open. Right-click has Open file and Show in Finder.
+4. **Unsent files:** add a file to a message, don't send it, quit and open again. It should still be there.
+5. **Microsoft sign-in:** add a connector that signs in with a Microsoft work account, if you have one. Before, such a sign-in was refused at its end.
+6. **Saving that fails:** a setting that can't be saved now shows a banner with Retry. You will hardly see it; if you do, write down when.
+
 ## The browser, five minutes
 
 Tests can't click in a window, so nobody has seen these yet:
