@@ -92,13 +92,12 @@ final class AidenChatViewModel {
     @ObservationIgnored private var leftBehindWork: LeftBehindWork?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var progressObservationGeneration: UInt64 = 0
-    @ObservationIgnored private var titleRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var titleRefreshID: UUID?
-    @ObservationIgnored private var terminalReconciliationTask: Task<Void, Never>?
+    @ObservationIgnored private var titleRefresh = AidenTaskSlot<UUID>()
+    @ObservationIgnored private var terminalReconciliation = AidenTaskSlot<UUID>()
     /// Bounded re-reads for a just-settled reply whose visual snapshots the
     /// Mac is still capturing (they land after the reply commits).
-    @ObservationIgnored private(set) var visualSnapshotRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var visualSnapshotRefreshID: UUID?
+    @ObservationIgnored private var visualSnapshotRefresh = AidenTaskSlot<UUID>()
+    var visualSnapshotRefreshTask: Task<Void, Never>? { visualSnapshotRefresh.task }
     // Deterministic test seam for the wait between snapshot re-reads.
     @ObservationIgnored var visualSnapshotRefreshSleep: @MainActor (Duration) async throws -> Void = {
         try await Task.sleep(for: $0)
@@ -577,9 +576,9 @@ final class AidenChatViewModel {
         pendingStreamingRevealTask?.cancel()
         streamTask?.cancel()
         progressTask?.cancel()
-        titleRefreshTask?.cancel()
-        visualSnapshotRefreshTask?.cancel()
-        terminalReconciliationTask?.cancel()
+        titleRefresh.task?.cancel()
+        visualSnapshotRefresh.task?.cancel()
+        terminalReconciliation.task?.cancel()
         draftPersistenceTask?.cancel()
         attachmentPreparationTask?.cancel()
         stagingWorkerTasks.values.forEach { $0.cancel() }
@@ -622,8 +621,8 @@ final class AidenChatViewModel {
         runInputReceipt = nil
         transcriptGeneration &+= 1
         streamTask?.cancel()
-        terminalReconciliationTask?.cancel()
-        titleRefreshTask?.cancel()
+        terminalReconciliation.task?.cancel()
+        titleRefresh.task?.cancel()
         stopVisualSnapshotRefresh()
         stopProgressObservation()
         clearProgressState()
@@ -1919,9 +1918,7 @@ final class AidenChatViewModel {
 
         composerGeneration &+= 1
         transcriptGeneration &+= 1
-        titleRefreshTask?.cancel()
-        titleRefreshTask = nil
-        titleRefreshID = nil
+        titleRefresh.cancel()
         stopVisualSnapshotRefresh()
         explicitSendCount &+= 1
         isStarting = true
@@ -3627,8 +3624,7 @@ final class AidenChatViewModel {
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) {
         guard !isRemoved else { return }
-        terminalReconciliationTask?.cancel()
-        terminalReconciliationTask = nil
+        terminalReconciliation.cancel()
         streamTask?.cancel()
         activeStreamID = stream.streamId
         lastLocalTurnId = stream.turnId
@@ -3816,7 +3812,7 @@ final class AidenChatViewModel {
     /// or cancelling either.
     func waitForStreamWork() async {
         await streamTask?.value
-        await terminalReconciliationTask?.value
+        await terminalReconciliation.task?.value
     }
 
     private func setWaitingForNetwork(_ waiting: Bool, streamID: String) async {
@@ -4468,10 +4464,9 @@ final class AidenChatViewModel {
     /// visual snapshot the Mac is capturing. One schedule runs at a time; the
     /// re-reads it makes come back through here and are absorbed by it.
     private func scheduleVisualSnapshotRefresh(context: AidenRemoteRequestContext) {
-        guard visualSnapshotRefreshTask == nil, nextVisualSnapshotRefreshDelay(attempt: 0) != nil else { return }
+        guard !visualSnapshotRefresh.isRunning, nextVisualSnapshotRefreshDelay(attempt: 0) != nil else { return }
         let refreshID = UUID()
-        visualSnapshotRefreshID = refreshID
-        visualSnapshotRefreshTask = Task { [weak self] in
+        visualSnapshotRefresh.start(refreshID) { [weak self] in
             var attempt = 0
             while true {
                 guard !Task.isCancelled,
@@ -4483,9 +4478,7 @@ final class AidenChatViewModel {
                 guard !Task.isCancelled, let model = self,
                       await model.rereadForVisualSnapshots(context: context) else { break }
             }
-            guard let model = self, model.visualSnapshotRefreshID == refreshID else { return }
-            model.visualSnapshotRefreshTask = nil
-            model.visualSnapshotRefreshID = nil
+            self?.visualSnapshotRefresh.finish(refreshID)
         }
     }
 
@@ -4521,9 +4514,7 @@ final class AidenChatViewModel {
     /// Stop waiting for late snapshots: the chat left the screen, the app went
     /// to the background, or a new turn started. The next load re-arms it.
     func stopVisualSnapshotRefresh() {
-        visualSnapshotRefreshTask?.cancel()
-        visualSnapshotRefreshTask = nil
-        visualSnapshotRefreshID = nil
+        visualSnapshotRefresh.cancel()
     }
 
     /// Page back one window from the oldest message on screen. If the Mac no
@@ -4609,17 +4600,11 @@ final class AidenChatViewModel {
     }
 
     private func schedulePendingTitleRefresh(context: AidenRemoteRequestContext) {
-        guard titleRefreshTask == nil else { return }
+        guard !titleRefresh.isRunning else { return }
         let refreshID = UUID()
-        titleRefreshID = refreshID
-        titleRefreshTask = Task { [weak self] in
+        titleRefresh.start(refreshID) { [weak self] in
             guard let self else { return }
-            defer {
-                if titleRefreshID == refreshID {
-                    titleRefreshTask = nil
-                    titleRefreshID = nil
-                }
-            }
+            defer { titleRefresh.finish(refreshID) }
             for delay in AidenChatTitleReconciliation.retryMilliseconds {
                 do {
                     try await Task.sleep(for: .milliseconds(delay))
@@ -4728,10 +4713,11 @@ final class AidenChatViewModel {
         expectedStreamID: String,
         context: AidenRemoteRequestContext
     ) {
-        guard terminalReconciliationTask == nil else { return }
-        terminalReconciliationTask = Task { [weak self] in
+        guard !terminalReconciliation.isRunning else { return }
+        let reconciliationID = UUID()
+        terminalReconciliation.start(reconciliationID) { [weak self] in
             guard let self else { return }
-            defer { terminalReconciliationTask = nil }
+            defer { terminalReconciliation.finish(reconciliationID) }
             var attempt = 0
             while !Task.isCancelled && coordinator.isLive(context) && activeStreamID == expectedStreamID {
                 do {
