@@ -37,6 +37,21 @@ struct AidenHostConnectionLifecycle: Equatable {
         let route: AidenHostConnection.ConnectRoute
     }
 
+    /// What the coordinator learns about the machine outside a connect attempt.
+    enum OwnerEvent: Equatable, Sendable {
+        /// The machine answered a pairing or a workspace read.
+        case answered
+        case credentialMissing
+        /// The selection reached this machine because the one before it went.
+        case arrivedAfterRemoval
+        /// A connect starts next, so the state from before it no longer shows.
+        case connectFollows
+    }
+
+    enum OwnerEffect: Equatable, Sendable {
+        case notifyNeedsPairing
+    }
+
     private(set) var custody: Custody
     private(set) var connectionState: AidenRemoteConnectionState
     private(set) var connectionIssue: AidenConnectionIssue?
@@ -244,6 +259,37 @@ struct AidenHostConnectionLifecycle: Equatable {
         settledState = nil
         connectionIssue = nil
         connectionState = isRevoked ? .needsPairing : .connecting
+    }
+
+    /// A revoked machine takes only `credentialMissing`: nothing brings it back.
+    mutating func apply(_ event: OwnerEvent) -> [OwnerEffect] {
+        switch (event, custody) {
+        case (.credentialMissing, .active), (.credentialMissing, .revoked):
+            connectionState = .needsPairing
+            settledState = nil
+            return [.notifyNeedsPairing]
+        case (.answered, .active):
+            connectionIssue = nil
+            connectionState = .connected
+            settledState = nil
+        case (.arrivedAfterRemoval, .active):
+            guard connectionState != .connected else { break }
+            connectionIssue = nil
+            connectionState = .connecting
+            settledState = nil
+        case (.connectFollows, .active):
+            connectionState = .connecting
+            settledState = nil
+        // The selection can reach a machine revoked in the background, which
+        // the coordinator takes down instead of connecting.
+        case (.arrivedAfterRemoval, .revoked):
+            connectionIssue = nil
+        case (.connectFollows, .revoked):
+            break
+        case (.answered, .revoked):
+            AidenMachineTrace.refused(event, in: custody, by: Self.self)
+        }
+        return []
     }
 
     /// Adopts an externally provided connection state. Revoked connections only

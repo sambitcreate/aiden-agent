@@ -572,6 +572,18 @@ final class AidenHostConnection {
         self.installation = installation
     }
 
+    /// What the coordinator learned about this machine outside its connect.
+    func apply(_ event: AidenHostConnectionLifecycle.OwnerEvent) {
+        var next = lifecycle
+        let effects = next.apply(event)
+        if next != lifecycle { lifecycle = next }
+        for effect in effects {
+            switch effect {
+            case .notifyNeedsPairing: delegate?.hostConnectionNeedsPairing(self)
+            }
+        }
+    }
+
     func adopt(connectionState: AidenRemoteConnectionState) {
         if lifecycle.adopt(connectionState: connectionState) {
             delegate?.hostConnectionNeedsPairing(self)

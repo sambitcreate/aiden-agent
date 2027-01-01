@@ -170,29 +170,25 @@ final class AidenRemoteCoordinator {
     private let clientFactory: ClientFactory
     /// One connection per paired machine, the selected one included.
     let hosts: AidenHostRegistry
+    private var selection: Selection
     /// The registry's entry for the selected machine, nil only when none is
     /// selected.
-    private(set) var selectedConnection: AidenHostConnection?
-    /// What the app shows while `selectedConnection` is nil.
-    private var unselected: NoSelection
-    private(set) var connectionIssue: AidenConnectionIssue? {
-        get { if let selectedConnection { selectedConnection.connectionIssue } else { unselected.connectionIssue } }
-        set {
-            if let selectedConnection {
-                selectedConnection.adopt(connectionIssue: newValue)
-            } else {
-                unselected.connectionIssue = newValue
-            }
+    var selectedConnection: AidenHostConnection? {
+        switch selection {
+        case .none: nil
+        case .machine(let connection): connection
         }
     }
-    private(set) var connectionState: AidenRemoteConnectionState {
-        get { if let selectedConnection { selectedConnection.connectionState } else { unselected.connectionState } }
-        set {
-            if let selectedConnection {
-                selectedConnection.adopt(connectionState: newValue)
-            } else {
-                unselected.connectionState = newValue
-            }
+    var connectionIssue: AidenConnectionIssue? {
+        switch selection {
+        case .none(let shown): shown.connectionIssue
+        case .machine(let connection): connection.connectionIssue
+        }
+    }
+    var connectionState: AidenRemoteConnectionState {
+        switch selection {
+        case .none(let shown): shown.connectionState
+        case .machine(let connection): connection.connectionState
         }
     }
     private(set) var server: AidenServer? {
@@ -248,6 +244,12 @@ final class AidenRemoteCoordinator {
         selectedConnection?.generation
     }
 
+    private enum Selection {
+        /// No machine, with what the app shows meanwhile.
+        case none(NoSelection)
+        case machine(AidenHostConnection)
+    }
+
     private struct NoSelection {
         var connectionState: AidenRemoteConnectionState
         var connectionIssue: AidenConnectionIssue?
@@ -271,7 +273,7 @@ final class AidenRemoteCoordinator {
             clientFactory: clientFactory,
             probeClientFactory: Self.probeClientFactory
         )
-        unselected = .init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting)
+        selection = .none(.init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting))
         hosts.delegate = self
         syncSelectedConnection()
     }
@@ -306,7 +308,7 @@ final class AidenRemoteCoordinator {
             clientFactory: clientFactory,
             probeClientFactory: probeClientFactory ?? clientFactory
         )
-        unselected = .init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting)
+        selection = .none(.init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting))
         hosts.delegate = self
         syncSelectedConnection()
     }
@@ -316,7 +318,7 @@ final class AidenRemoteCoordinator {
         guard installationStore.activeInstallation != nil else {
             syncSelectedConnection()
             advanceConnectionGeneration()
-            connectionState = .needsPairing
+            askForPairing()
             updateIntentCatalog(for: nil)
             return
         }
@@ -324,14 +326,7 @@ final class AidenRemoteCoordinator {
     }
 
     func pair(qrPayload: String) async -> AidenPairingAttemptResult {
-        guard !isMutating else { return .failed }
-        isMutating = true
-        presentedError = nil
-        defer { isMutating = false }
-
-        let previousConnectionState = connectionState
-        var credentialIssued = false
-        do {
+        await pair {
             guard let data = qrPayload.data(using: .utf8) else {
                 throw AidenRemoteClientError.invalidResponse
             }
@@ -342,25 +337,26 @@ final class AidenRemoteCoordinator {
                 deviceType: Self.deviceType,
                 clientVersion: Self.clientVersion
             )
-            credentialIssued = true
-            try await activatePairing(payload: payload, exchange: exchange)
-            return .succeeded
-        } catch let error where aidenIsCancellation(error) {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            if credentialIssued {
-                presentedError = Self.pendingCredentialRecoveryMessage
-            }
-            return .cancelled
-        } catch {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            presentedError = credentialIssued
-                ? Self.pendingCredentialRecoveryMessage
-                : error.localizedDescription
-            return .failed
+            return (payload, exchange)
         }
     }
 
     func pair(manualCode: String, endpoint: URL) async -> AidenPairingAttemptResult {
+        await pair {
+            let result = try await AidenRemoteClient.pair(
+                manualCode: manualCode,
+                endpoint: endpoint,
+                deviceName: Self.deviceName,
+                deviceType: Self.deviceType,
+                clientVersion: Self.clientVersion
+            )
+            return (result.payload, result.exchange)
+        }
+    }
+
+    private func pair(
+        exchanging exchange: () async throws -> (AidenRemotePairing.PairingPayload, AidenRemotePairing.PairingExchange)
+    ) async -> AidenPairingAttemptResult {
         guard !isMutating else { return .failed }
         isMutating = true
         presentedError = nil
@@ -369,28 +365,34 @@ final class AidenRemoteCoordinator {
         let previousConnectionState = connectionState
         var credentialIssued = false
         do {
-            let result = try await AidenRemoteClient.pair(
-                manualCode: manualCode,
-                endpoint: endpoint,
-                deviceName: Self.deviceName,
-                deviceType: Self.deviceType,
-                clientVersion: Self.clientVersion
-            )
+            let (payload, exchange) = try await exchange()
             credentialIssued = true
-            try await activatePairing(payload: result.payload, exchange: result.exchange)
+            try await activatePairing(payload: payload, exchange: exchange)
             return .succeeded
-        } catch let error where aidenIsCancellation(error) {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
+        } catch {
+            if installationStore.activeInstallation == nil {
+                askForPairing()
+            } else {
+                selectedConnection?.adopt(connectionState: previousConnectionState)
+            }
+            let wasCancelled = aidenIsCancellation(error)
             if credentialIssued {
                 presentedError = Self.pendingCredentialRecoveryMessage
+            } else if !wasCancelled {
+                presentedError = error.localizedDescription
             }
-            return .cancelled
-        } catch {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            presentedError = credentialIssued
-                ? Self.pendingCredentialRecoveryMessage
-                : error.localizedDescription
-            return .failed
+            return wasCancelled ? .cancelled : .failed
+        }
+    }
+
+    /// The selected machine has no credential to use, or no machine is selected.
+    private func askForPairing() {
+        switch selection {
+        case .none(let shown):
+            guard shown.connectionState != .needsPairing else { return }
+            selection = .none(.init(connectionState: .needsPairing, connectionIssue: shown.connectionIssue))
+        case .machine(let connection):
+            connection.apply(.credentialMissing)
         }
     }
 
@@ -440,8 +442,7 @@ final class AidenRemoteCoordinator {
         }
         self.server = validatedServer
         applyWorkspaceSnapshot(validatedWorkspaces, instanceId: installation.id)
-        connectionIssue = nil
-        connectionState = .connected
+        connection?.apply(.answered)
         if let connection,
            await connection.negotiateProgressCapabilitiesIfNeeded(
                server: validatedServer,
@@ -466,7 +467,7 @@ final class AidenRemoteCoordinator {
     func connectActiveInstallation() async {
         guard let connection = syncSelectedConnection() else {
             advanceConnectionGeneration()
-            connectionState = .needsPairing
+            askForPairing()
             server = nil
             workspaces = []
             updateIntentCatalog(for: nil)
@@ -555,14 +556,14 @@ final class AidenRemoteCoordinator {
 
     func refreshWorkspaces() async {
         guard let installationId = defaultInstanceId else {
-            connectionState = .needsPairing
+            askForPairing()
             return
         }
         let client: AidenRemoteClient
         do {
             client = try activeClient()
         } catch AidenRemoteClientError.missingCredential {
-            connectionState = .needsPairing
+            askForPairing()
             return
         } catch {
             // A failed read, such as the Keychain's, says nothing about the pairing.
@@ -574,8 +575,7 @@ final class AidenRemoteCoordinator {
             let refreshed = try await client.workspaces()
             guard isCurrentContext(installationId: installationId, generation: generation) else { return }
             applyWorkspaceSnapshot(refreshed, instanceId: installationId)
-            connectionIssue = nil
-        connectionState = .connected
+            selectedConnection?.apply(.answered)
         } catch let error where aidenIsCancellation(error) {
             // A cancelled read (a view that went away) says nothing about the connection.
             return
@@ -1402,19 +1402,18 @@ final class AidenRemoteCoordinator {
     @discardableResult
     private func syncSelectedConnection(stoppingOutgoingConnect: Bool = true) -> AidenHostConnection? {
         if installationStore.activeInstallation == nil, let outgoing = selectedConnection {
-            unselected = NoSelection(
+            selection = .none(.init(
                 connectionState: outgoing.connectionState,
                 connectionIssue: outgoing.connectionIssue
-            )
-            selectedConnection = nil
+            ))
         }
         hosts.sync(with: installationStore.installations)
         let connection = installationStore.activeInstallationId.flatMap { hosts.connection(for: $0) }
-        if selectedConnection !== connection {
+        if let connection, selectedConnection !== connection {
             // An attempt the person was waiting on stops with the selection, so
             // its late answer can't land on a machine they have left.
             if stoppingOutgoingConnect { selectedConnection?.cancelConnect() }
-            selectedConnection = connection
+            selection = .machine(connection)
         }
         return connection
     }
@@ -1462,8 +1461,7 @@ final class AidenRemoteCoordinator {
             server = nil
             workspaces = []
         }
-        connectionIssue = nil
-        connectionState = .connecting
+        selectedConnection.apply(.arrivedAfterRemoval)
     }
 
     private func mutateOutcome(
@@ -1763,8 +1761,12 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
         }
         await purgeInstallationData(installationId, knownWorkspaceIds: knownWorkspaceIds)
         updateIntentCatalog(for: installationId)
-        connectionState = installationStore.activeInstallation == nil ? .needsPairing : .connecting
-        return installationStore.activeInstallation == nil ? .needsPairing : .connectNext
+        guard installationStore.activeInstallation != nil else {
+            askForPairing()
+            return .needsPairing
+        }
+        selectedConnection?.apply(.connectFollows)
+        return .connectNext
     }
 
     /// For a caller that isn't inside the revoked machine's attempt, like
