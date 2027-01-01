@@ -58,7 +58,7 @@ enum AidenRemoteProtocol {
     ]
 }
 
-enum AidenPairingBootstrapError: Error, Equatable {
+enum AidenPairingBootstrapError: Error, Equatable, LocalizedError {
     case unsupportedProtocol
     case invalidInstance
     case invalidEndpoint
@@ -66,12 +66,25 @@ enum AidenPairingBootstrapError: Error, Equatable {
     case weakSecret
     case expired
     case excessiveTTL
+
+    var errorDescription: String? {
+        switch self {
+        case .expired:
+            String(localized: "That code has expired. Make a new one on your computer.")
+        case .unsupportedProtocol, .invalidInstance, .invalidEndpoint, .invalidFingerprint, .weakSecret, .excessiveTTL:
+            String(localized: "That code can't be used. Make a new one on your computer.")
+        }
+    }
 }
 
-enum AidenPairingPayloadError: Error, Equatable {
+enum AidenPairingPayloadError: Error, Equatable, LocalizedError {
     case invalidKind
     case invalidTrust
     case invalidCACertificateData
+
+    var errorDescription: String? {
+        String(localized: "That code can't be used. Make a new one on your computer.")
+    }
 }
 
 enum AidenManualPairingError: Error, Equatable, LocalizedError {

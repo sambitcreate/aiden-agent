@@ -327,10 +327,14 @@ final class AidenRemoteCoordinator {
 
     func pair(qrPayload: String) async -> AidenPairingAttemptResult {
         await pair {
-            guard let data = qrPayload.data(using: .utf8) else {
-                throw AidenRemoteClientError.invalidResponse
+            let payload: AidenRemotePairing.PairingPayload
+            do {
+                payload = try AidenRemoteJSONDecoder.decodePairingPayload(from: Data(qrPayload.utf8))
+            } catch let error as AidenPairingBootstrapError {
+                throw error
+            } catch {
+                throw AidenPairingPayloadError.invalidKind
             }
-            let payload = try AidenRemoteJSONDecoder.decodePairingPayload(from: data)
             let exchange = try await AidenRemoteClient.pair(
                 payload: payload,
                 deviceName: Self.deviceName,
