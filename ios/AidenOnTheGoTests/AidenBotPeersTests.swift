@@ -604,6 +604,17 @@ private actor PeerHost: AidenBotPeersTransport {
         await host.releaseExchange(.failure(URLError(.timedOut))); await first.value
         XCTAssertNotNil(m.detail); XCTAssertNil(m.message, "An older read's failure shows over an exchange that loaded")
     }
+    func testAReadSentBeforeASavedChangeDoesNotBringTheOldSettingsBack() async throws {
+        let host = try PeerHost(); let m = model(host); await m.load(); let old = try XCTUnwrap(m.settings)
+        await host.holdNextSettings(); let read = Task { await m.load() }
+        while await host.heldSettings == nil { await Task.yield() }
+        m.draft = "Saved while refreshing"; await m.describe()
+        XCTAssertNil(m.pending); let saved = try XCTUnwrap(m.settings); XCTAssertNotEqual(saved, old)
+        let catalogReads = await host.catalogReads
+        await host.releaseSettings(old); await read.value
+        XCTAssertEqual(m.settings, saved); XCTAssertFalse(m.needsReview, "The person's own save was called someone else's change")
+        XCTAssertFalse(m.loading); let after = await host.catalogReads; XCTAssertEqual(after, catalogReads + 1, "The rest of the page is still read")
+    }
 
     func testWrongJournalScopeAndResourceNamespaceFailClosedBeforeMutation() async throws {
         let host = try PeerHost(); let journal = store(); defer { try? FileManager.default.removeItem(at: journal.root) }
@@ -698,18 +709,18 @@ final class AidenBotSettingsReviewMachineTests: XCTestCase {
     private var states: [(name: String, machine: Machine)] {
         [
             ("unread", Machine()), ("unread with a kept draft", Machine(base: one)),
-            ("in step", machine(after: .received(one))),
-            ("review", machine(after: .received(one), .received(two))),
+            ("in step", machine(after: .read(one, sentAt: 0))),
+            ("review", machine(after: .read(one, sentAt: 0), .read(two, sentAt: 0))),
             ("review with nothing read", machine(base: one, after: .conflicted)),
             ("review with nothing at all", machine(after: .conflicted)),
         ]
     }
 
-    func testAReceivedCopyStartsADraftOrIsComparedWithTheOneItStartedFrom() {
+    func testAReadCopyStartsADraftOrIsComparedWithTheOneItStartedFrom() {
         for (name, start) in states {
             for copy in [one, two] {
                 var machine = start
-                let effects = machine.handle(.received(copy))
+                let effects = machine.handle(.read(copy, sentAt: 0))
                 XCTAssertEqual(machine.latest, copy, name)
                 if start.base == nil {
                     XCTAssertEqual(effects, [.showDraft(of: copy), .persist], name); XCTAssertEqual(machine.base, copy, name)
@@ -722,9 +733,28 @@ final class AidenBotSettingsReviewMachineTests: XCTestCase {
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
     }
 
+    func testAReadFromBeforeAnAnswerChangesNothingInAnyState() {
+        for (name, start) in states {
+            for answer in [Machine.Event.saved(two, reviewsDraft: false), .saved(two, reviewsDraft: true), .refused(with: two)] {
+                var machine = start; let mark = machine.readMark; _ = machine.handle(answer); let answered = machine
+                XCTAssertEqual(machine.handle(.read(one, sentAt: mark)), [], name); XCTAssertEqual(machine, answered, name)
+                _ = machine.handle(.read(one, sentAt: machine.readMark)); XCTAssertEqual(machine.latest, one, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testARefusalsCopyIsTakenLikeAReads() {
+        for (name, start) in states {
+            var read = start; var refused = start
+            XCTAssertEqual(refused.handle(.refused(with: two)), read.handle(.read(two, sentAt: 0)), name)
+            XCTAssertEqual(refused.state, read.state, name)
+        }
+    }
+
     func testTheSameRevisionKeepsTheCopyTheDraftStartedFrom() {
-        var machine = machine(after: .received(one)); let renamed = Saved(revision: "1", note: "renamed pair")
-        XCTAssertEqual(machine.handle(.received(renamed)), [])
+        var machine = machine(after: .read(one, sentAt: 0)); let renamed = Saved(revision: "1", note: "renamed pair")
+        XCTAssertEqual(machine.handle(.read(renamed, sentAt: 0)), [])
         XCTAssertEqual(machine.state, .inStep(renamed, base: one))
     }
 

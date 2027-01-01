@@ -325,6 +325,30 @@ final class AidenBotRoutineModelsTests: XCTestCase {
         await h.set(original); await m.load(); XCTAssertTrue(m.needsReview, "Only the person's choice settles a review")
         m.useSaved(); XCTAssertFalse(m.needsReview); XCTAssertEqual(m.draft, .inherit)
     }
+    func testAReadSentBeforeASaveAndLandingAfterItChangesNothing() async throws {
+        let h = try host(); let m = model(h); await m.load(); let old = try XCTUnwrap(m.settings)
+        await h.holdSettingsRead(); let read = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        m.select(choice, fallback: false); await h.hold(); let save = Task { await m.save() }
+        while await h.held == nil { await Task.yield() }
+        let nonce = try XCTUnwrap(m.pending?.request.mutationId); let selection = try XCTUnwrap(m.draft)
+        let saved = try settings("saved", selection: selection, nonce: nonce)
+        await h.release(.accepted(settings: saved, mutationId: nonce, replayed: false)); await save.value
+        XCTAssertNil(m.pending); let catalogReads = await h.catalogReads
+        await h.releaseSettingsRead(.success(old)); await read.value
+        XCTAssertEqual(m.settings, saved); XCTAssertEqual(m.draft, selection)
+        XCTAssertFalse(m.needsReview, "The person's own save was called someone else's change"); XCTAssertFalse(m.loading)
+        let after = await h.catalogReads; XCTAssertEqual(after, catalogReads + 1, "The rest of the page is still read")
+    }
+    func testAReadSentBeforeARefusedSaveDoesNotReplaceTheCopyToReview() async throws {
+        let h = try host(); let m = model(h); await m.load(); let old = try XCTUnwrap(m.settings)
+        await h.holdSettingsRead(); let read = Task { await m.load() }
+        while await h.heldSettings == nil { await Task.yield() }
+        m.select(choice, fallback: false); let latest = try settings("elsewhere")
+        await h.queue(.success(.rejected(code: .conflict, settings: latest))); await m.save(); XCTAssertEqual(m.settings, latest)
+        await h.releaseSettingsRead(.success(old)); await read.value
+        XCTAssertEqual(m.settings, latest); m.keepDraft(); XCTAssertEqual(m.baseline?.revision, "elsewhere")
+    }
 
     func testParsedUnavailableAndLaterPermissionRefusalKeepExactFrozenSave() async throws {
         let h = try host(); let m = model(h); await m.load(); m.select(choice, fallback: false)

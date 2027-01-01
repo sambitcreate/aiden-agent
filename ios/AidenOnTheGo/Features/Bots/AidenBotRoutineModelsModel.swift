@@ -75,9 +75,10 @@ final class AidenBotRoutineModelsModel {
         let token = read.begin(); publishLoading()
         defer { read.cancel(token); publishLoading() }
         do {
+            let mark = review.readMark
             let loaded = try await transport.routineModelSettings(botId: botID, routineId: routineID)
             guard scopeIsCurrent, read.isCurrent(token) else { return }
-            try apply(loaded)
+            try apply(loaded, as: .read(loaded, sentAt: mark))
             let recent = try await transport.routineModelRuns(botId: botID, routineId: routineID)
             guard scopeIsCurrent, read.isCurrent(token) else { return }
             guard recent.count <= 64, Set(recent.map(\.runId)).count == recent.count else { throw AidenRemoteClientError.invalidResponse }
@@ -96,10 +97,10 @@ final class AidenBotRoutineModelsModel {
 
     private func publishLoading() { if loading != read.isLoading { loading = read.isLoading } }
 
-    private func apply(_ loaded: AidenRoutineModelSettings) throws {
+    private func apply(_ loaded: AidenRoutineModelSettings, as event: AidenBotSettingsReviewMachine<AidenRoutineModelSettings>.Event) throws {
         guard loaded.botId == botID, loaded.routineId == routineID else { throw AidenRemoteClientError.invalidResponse }
         if let pending, loaded.lastMutationId == pending.request.mutationId { settle(loaded, nonce: pending.request.mutationId) }
-        else { send(.received(loaded)) }
+        else { send(event) }
     }
 
     private func send(_ event: AidenBotSettingsReviewMachine<AidenRoutineModelSettings>.Event) {
@@ -157,7 +158,7 @@ final class AidenBotRoutineModelsModel {
                 guard replyNonce == nonce else { throw AidenRemoteClientError.invalidResponse }
                 settle(settings, nonce: replyNonce)
             case let .rejected(code, current):
-                if let current { try apply(current) }
+                if let current { try apply(current, as: .refused(with: current)) }
                 let resolution = mutation.resolveRejection(matching: nonce, isUncertainOutcome: code == .unavailable) { settlingID in
                     persistStore(pending: nil, settling: settlingID)
                 }
