@@ -144,6 +144,26 @@ final class AidenScheduledListTests: XCTestCase {
         XCTAssertNil(model.loadFailure)
     }
 
+    func testAComputerStillConnectingIsNotCalledOffline() async throws {
+        let coordinator = AidenDemoHosts.coordinator(
+            .full,
+            responder: responder,
+            machinePreferences: AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        let model = AidenScheduledTasksModel(
+            coordinator: coordinator,
+            cache: AidenScheduledTaskCache(root: root),
+            notifier: AidenScheduledRunNotifier(defaults: AidenDemoHosts.isolatedDefaults(), center: SilentAlertCenter())
+        )
+        XCTAssertFalse(model.isConnected)
+        XCTAssertFalse(model.isOffline, "it has not had its chance to answer")
+
+        responder.reply(instanceId: "studio", path: "/server", status: 503, json: Data("{}".utf8))
+        await coordinator.start()
+        XCTAssertFalse(model.isConnected)
+        XCTAssertTrue(model.isOffline, "it was asked and did not answer")
+    }
+
     func testATasksPageNamesItsWorkspace() async throws {
         let model = try await makeModel()
         XCTAssertEqual(model.workspaceName(try task("task_morning_brief", in: model).workspaceId), "Aiden Agent")

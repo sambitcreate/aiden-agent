@@ -165,7 +165,8 @@ final class AidenScheduledTasksModel {
         machine == nil ? coordinator.connectionState : pickedConnection?.connectionState
     }
     var isConnected: Bool { connectionState == .connected && activationContext.map(coordinator.holds) == true }
-    var isConnecting: Bool { connectionState == .connecting }
+    /// Down, and not on its way up. A page that is still connecting says nothing.
+    var isOffline: Bool { !isConnected && connectionState != .connecting }
     var canReadSchedules: Bool { currentAccess.canRead }
     var canWriteSchedules: Bool { currentAccess.canWrite }
     var canManageSchedules: Bool { canReadSchedules && canWriteSchedules }
@@ -792,10 +793,9 @@ struct AidenScheduledTaskDetailView: View {
         .aidenAnimation(.change, value: runs.value)
         .aidenAnimation(.change, value: runs.failure)
         .aidenBottomActionBar {
-            if let task, model.canManageSchedules {
+            if task != nil, model.canManageSchedules {
                 AidenBusyButton("Run now", isBusy: isRunning) { isConfirmingRun = true }
                     .disabled(!canChange)
-                    .id(task.id)
             }
         }
         .toolbar {
@@ -956,10 +956,12 @@ struct AidenScheduledTaskDetailView: View {
     }
 
     private var note: String? {
+        guard model.isConnected else {
+            return model.isOffline ? String(localized: "Offline. You can change this task once the computer is back.") : nil
+        }
         if !model.canWriteSchedules {
             return String(localized: "View only — schedule write access is required to run, pause, edit, or delete this task.")
         }
-        if !model.isConnected { return String(localized: "Offline. You can change this task once the computer is back.") }
         if model.settings?.enabled == false { return String(localized: "Scheduled tasks are off on this computer, so this one doesn't run.") }
         return model.outcomeMessage
     }
@@ -1647,7 +1649,7 @@ struct AidenScheduledTaskEditor: View {
                 VStack(alignment: .leading, spacing: AidenSpacing.s) {
                     if let refusal = model.presentedError {
                         AidenRefusalText(refusal)
-                    } else if !model.isConnected {
+                    } else if model.isOffline {
                         note(String(localized: "Offline. You can save this once the computer is back."))
                     }
                     AidenBusyButton(task == nil ? "Create task" : "Save", isBusy: model.isMutating) {
@@ -1656,7 +1658,7 @@ struct AidenScheduledTaskEditor: View {
                     .disabled(!model.isConnected || reviewValidationMessage != nil || model.isMutating)
                 }
                 .aidenAnimation(.change, value: model.presentedError)
-                .aidenAnimation(.change, value: model.isConnected)
+                .aidenAnimation(.change, value: model.isOffline)
             }
         }
         .onDisappear { model.presentedError = nil }

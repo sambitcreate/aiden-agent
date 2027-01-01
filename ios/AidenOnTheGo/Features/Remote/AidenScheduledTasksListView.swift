@@ -54,7 +54,7 @@ struct AidenScheduledTasksView: View {
 
     private var content: AidenScheduledListContent {
         .resolve(
-            canRead: model.canReadSchedules, isOffline: !model.isConnected && !model.isConnecting,
+            canRead: model.canReadSchedules, isOffline: model.isOffline,
             hasRead: model.hasRead, failure: model.loadFailure, taskCount: model.tasks.count
         )
     }
@@ -222,7 +222,9 @@ struct AidenScheduledTasksView: View {
     /// Why the switches can't be flipped or don't count, when that's so;
     /// otherwise the last outcome, if any.
     private var note: String? {
-        if !model.isConnected { return String(localized: "Offline. The switches work again once the computer is back.") }
+        guard model.isConnected else {
+            return model.isOffline ? String(localized: "Offline. The switches work again once the computer is back.") : nil
+        }
         if !model.canWriteSchedules { return String(localized: "View only. This phone can see the tasks but not change them.") }
         if model.settings?.enabled == false { return String(localized: "Scheduled tasks are off on this computer, so none of these run. Turn them on in Task settings.") }
         return model.outcomeMessage
