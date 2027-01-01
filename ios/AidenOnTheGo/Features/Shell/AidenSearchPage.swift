@@ -14,6 +14,7 @@ struct AidenSearchPage: View {
 
     /// All, Chats and Bots. Files waits on a file index on the computers.
     static let scopes: [AidenSearchScope] = [.all, .chats, .bots]
+    private static let recentLimit = 8
 
     @Environment(\.aidenPalette) private var palette
     @FocusState private var fieldIsFocused: Bool
@@ -23,9 +24,9 @@ struct AidenSearchPage: View {
         VStack(alignment: .leading, spacing: AidenSpacing.m) {
             HStack(spacing: AidenSpacing.s) {
                 Button(action: onBack) {
-                    Label("Back", systemImage: "chevron.left")
+                    Label("Back", systemImage: "chevron.backward")
                 }
-                .buttonStyle(AidenSearchRoundButtonStyle())
+                .buttonStyle(AidenChromeIconButtonStyle())
                 .accessibilityIdentifier("aiden.search.back")
                 field(query: $model.query)
             }
@@ -41,20 +42,20 @@ struct AidenSearchPage: View {
                         searchIsFocused: $fieldIsFocused,
                         onOpen: onOpen
                     )
+                    .transition(.opacity)
                 } else {
-                    // Nothing typed: the page waits for the field, not a list.
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { fieldIsFocused = false }
-                        .accessibilityHidden(true)
+                    recentList
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .aidenAnimation(.change, value: model.hasQuery)
+            .aidenAnimation(.change, value: model.scope)
         }
         .padding(.top, AidenSpacing.s)
         .frame(maxWidth: 640)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The canvas, as the list's headings and card ground are, so the
+        // The canvas, as the list's headings and rows are, so the
         // headings sit on the page rather than on a band of their own.
         .background(palette.canvas.ignoresSafeArea())
         .foregroundStyle(palette.foreground)
@@ -75,7 +76,123 @@ struct AidenSearchPage: View {
         let scope: AidenSearchScope
     }
 
-    /// A filled capsule. Focus shows in its caret, not a ring.
+    @ViewBuilder
+    private var recentList: some View {
+        let now = Date()
+        if model.scope == .bots {
+            let bots = recentBots
+            if bots.isEmpty, inboxStore.listState == .loading {
+                recentSkeleton
+            } else if bots.isEmpty {
+                emptyRecentArea
+            } else {
+                List {
+                    Section {
+                        ForEach(bots) { row in
+                            Button { onOpen(.bot(row.id)) } label: {
+                                AidenTextRow(
+                                    title: row.bot.name,
+                                    time: AidenSearchTime.text(for: row.bot.updatedAt, now: now),
+                                    leading: {
+                                        AidenBotCanonicalAvatarView(
+                                            coordinator: coordinator,
+                                            machine: row.id.instanceId,
+                                            botID: row.id.objectId,
+                                            avatar: row.bot.avatar,
+                                            name: row.bot.name,
+                                            size: 28
+                                        )
+                                    },
+                                    trailing: { EmptyView() }
+                                )
+                            }
+                            .buttonStyle(AidenTextRowButtonStyle())
+                            .aidenListRow()
+                        }
+                    } header: {
+                        AidenListSectionHeader(title: String(localized: "Recent"))
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { fieldIsFocused = false }
+                }
+            }
+        } else {
+            let recents = AidenChatsList.entries(
+                snapshots: Array(inboxStore.snapshots.values),
+                hiddenMachines: inboxStore.hiddenMachines,
+                limit: Self.recentLimit
+            )
+            if recents.isEmpty, inboxStore.listState == .loading {
+                recentSkeleton
+            } else if recents.isEmpty {
+                emptyRecentArea
+            } else {
+                List {
+                    Section {
+                        ForEach(recents) { entry in
+                            Button { openRecentChat(entry) } label: {
+                                AidenTextRow(
+                                    title: entry.title,
+                                    time: AidenSearchTime.text(for: entry.updatedAt, now: now),
+                                    leading: { EmptyView() },
+                                    trailing: { EmptyView() }
+                                )
+                            }
+                            .buttonStyle(AidenTextRowButtonStyle())
+                            .aidenListRow()
+                        }
+                    } header: {
+                        AidenListSectionHeader(title: String(localized: "Recent"))
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { fieldIsFocused = false }
+                }
+            }
+        }
+    }
+
+    private var recentBots: [AidenMachineBotRow] {
+        Array(
+            inboxStore.botSections().flatMap(\.rows)
+                .sorted { lhs, rhs in
+                    if lhs.bot.updatedAt != rhs.bot.updatedAt { return lhs.bot.updatedAt > rhs.bot.updatedAt }
+                    return (lhs.id.instanceId, lhs.id.deviceId, lhs.id.objectId)
+                        < (rhs.id.instanceId, rhs.id.deviceId, rhs.id.objectId)
+                }
+                .prefix(Self.recentLimit)
+        )
+    }
+
+    private var recentSkeleton: some View {
+        ScrollView {
+            AidenChatListSkeleton(rowCount: 4, accessibilityText: "Loading chats")
+                .padding(.horizontal, AidenSpacing.l)
+                .padding(.top, AidenSpacing.s)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var emptyRecentArea: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { fieldIsFocused = false }
+            .accessibilityHidden(true)
+    }
+
+    private func openRecentChat(_ entry: AidenChatListEntry) {
+        inboxStore.homeModel(for: entry.id.instanceId)?.markViewed(chatID: entry.id.objectId)
+        onOpen(entry.route)
+    }
+
+    /// A raised capsule field at 44pt. Focus shows in its caret, not a ring.
     private func field(query: Binding<String>) -> some View {
         HStack(spacing: AidenSpacing.s) {
             Image(systemName: "magnifyingglass")
@@ -90,7 +207,7 @@ struct AidenSearchPage: View {
             .focused($fieldIsFocused)
             .submitLabel(.search)
             .autocorrectionDisabled()
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
             if !query.wrappedValue.isEmpty {
                 Button {
                     query.wrappedValue = ""
@@ -108,44 +225,9 @@ struct AidenSearchPage: View {
             }
         }
         .padding(.horizontal, AidenSpacing.l)
-        .frame(minHeight: AidenSearchPageMetrics.height)
-        .background(Capsule().fill(palette.foreground.opacity(0.06)))
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .background(Capsule().fill(AidenSettingsTokens.cardFill(palette)))
         .contentShape(Capsule())
         .onTapGesture { fieldIsFocused = true }
-    }
-}
-
-private enum AidenSearchPageMetrics {
-    static let height: CGFloat = 48
-}
-
-/// The page's round Back button: raised, on a soft shadow, as the drawer's
-/// Settings button is. The whole circle takes the tap.
-private struct AidenSearchRoundButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Round(configuration: configuration)
-    }
-
-    private struct Round: View {
-        let configuration: Configuration
-        @Environment(\.aidenPalette) private var palette
-        @Environment(\.aidenReduceMotion) private var reduceMotion
-
-        var body: some View {
-            configuration.label
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(palette.foreground)
-                .frame(width: AidenSearchPageMetrics.height, height: AidenSearchPageMetrics.height)
-                .background {
-                    Circle()
-                        .fill(palette.raised)
-                        .shadow(color: palette.foreground.opacity(0.08), radius: 5, y: 2)
-                }
-                .contentShape(Circle())
-                .opacity(configuration.isPressed ? 0.6 : 1)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
-        }
     }
 }

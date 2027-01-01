@@ -2324,6 +2324,22 @@ final class AidenShellUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Opening Search before typing shows Recent chats, and tapping one opens that chat.
+    func testOpeningSearchShowsRecentChatsAndTappingOpensOne() {
+        let app = AidenStateMatrix.launch(scenario: .busy)
+        XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
+
+        openDrawer(in: app)
+        searchField(in: app).tap()
+        XCTAssertTrue(AidenStateMatrix.drawerSearchField(in: app).waitForExistence(timeout: 5), "Search did not open")
+        XCTAssertTrue(app.staticTexts["Recent"].firstMatch.waitForExistence(timeout: 5), "Search did not list Recent before typing")
+        let recentChat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test")).firstMatch
+        XCTAssertTrue(recentChat.waitForExistence(timeout: 5), "Recent did not list the chat")
+        recentChat.tap()
+        XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "Tapping a Recent chat did not open it")
+        app.terminate()
+    }
+
     /// A drag that XCUITest's `swipeUp()` doesn't make: slow, from one spot to another.
     /// A flick from `swipeUp()` left the list where it was, which is why an earlier
     /// attempt saw no scroll and no change of keyboard.
