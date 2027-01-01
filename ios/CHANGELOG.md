@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **2027-01-01 — A calmer Live call.** The call follows the app's light or dark look. Seven voice bars move with the voice being heard, yours or Aiden's, and lie down to dots when nobody speaks; under Reduce Motion one still shape fades in instead. Captions are plain words pinned to the newest, and Camera, Mute and End carry their names. **Close** says it ends the call. A reply arrives faster than it's spoken, so the bars and "Speaking" now last until it has been heard. The camera closes when the call ends; it used to stay open over an ended call. Starting, hanging up and a call that stops by itself each have one haptic. No Remote wire or revision change.
+
 - **2027-01-01 — The Model sheet is one fat slider.** The chip's sheet is the stop's name, its model, and one track you drag: the thumb follows the finger, ticks as it passes each stop and springs home. A stop that can't run stops the thumb and says why in the line under the name; tapping it does the same. The list of stops is gone. **Other models** is a page of the same sheet, and **Back to my usual** (was Reset to home) names its stop. Settings → Agent Slider has the same quiet rows, and no longer stays on its loading shape when the pairing is replaced while it reads. No Remote wire or revision change.
 
 - **2026-12-20 — Models open without a freeze.** The composer's model chip and the Agent Slider's **Other models** open a searchable list by provider instead of a menu. A model with thinking levels opens a page of them. The menu built every model and every level before it appeared, so a long catalog stalled the app; the list builds only the rows on screen. Provider artwork is decoded once instead of on every draw. No Remote wire or revision change.

@@ -174,7 +174,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 
 ## Likely bugs
 
-- STATUS: every entry was found by reading code; none was reproduced. Each needs a failing test first and its own commit, separate from the conversion. Wave 1 is the exception: the bugs listed for its machines were proven and fixed, except `io-live-call` (the camera sheet belongs to AidenLiveVoiceCallView, so it waits for that view) and `io-live-audio-engine` (it couldn't be made to fail). READ AGAIN marks those whose code I rechecked at HEAD 2670f18c7c; the rest rest on the earlier checker's verdict.
+- STATUS: every entry was found by reading code; none was reproduced. Each needs a failing test first and its own commit, separate from the conversion. Wave 1 is the exception: the bugs listed for its machines were proven and fixed, except `io-live-audio-engine` (it couldn't be made to fail). READ AGAIN marks those whose code I rechecked at HEAD 2670f18c7c; the rest rest on the earlier checker's verdict.
 - FIX FIRST: shell-home-machine-aim: Home's computer chip can leave the computer the person picked, so the message goes to the wrong Mac.
 - FIX FIRST: bots-advanced-load (READ AGAIN): `.task(id: sessionIdentity.pairing)` in AidenBotAdvancedView calls `reset(for:)` on every appearance, so returning from a pushed page loses unsaved edits. AidenBotProfileView has the missing `startedPairing` guard.
 - FIX FIRST: remote-workspace-file-document (READ AGAIN): `AidenWorkspaceFilesModel.save` sets `document` and `draft` from the answer without checking that the same file is open or that the person kept typing.
@@ -208,7 +208,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 - models-new-chat-link: another Mac's reconnect can dismiss the consent alert, and expiry is silent.
 - models-live-activity-run-card: a finished row can be revived.
 - chat-camera-session: a late ready overwrites interrupted. Confirm on a phone.
-- io-live-call: the camera sheet stays over an ended call.
+- io-live-call: the camera sheet stays over an ended call. Fixed 2027-01-01 with the new call screen.
 - SMALLER, chat: chat-presented-alert; chat-composer-suggestion-loads; chat-read-aloud; chat-app-control-panel; chat-app-proposal-card; models-app-proposal-read; chat-gallery-save (Save stays off for 2.5 seconds); chat-workspace-chat-list-load (No chats yet after a failed load); chat-browser-recording-card (old failure still shown).
 - SMALLER, Bots: bots-turn-control-intent; bots-messaging-section-save; bots-peers-visit-and-load; bots-peer-evidence; bots-routine-models-draft-review; bots-routines-list; bots-allowed-list; remote-bot-chat-tools-load; bots-home-preset-start (failure invisible with several machines, key matched by preset only).
 - SMALLER, workspaces and settings: remote-workspace-file-index; remote-workspace-folder-pages; remote-folder-browser-load; remote-directory-rename-draft; remote-providers-load; remote-provider-creation-save; remote-approval-mode-load; remote-approval-rules-writes; remote-approval-picker-load; remote-settings-per-computer-readings; remote-scheduled-assistant-chat-start; remote-scheduled-detail-runs (No completed runs yet while loading).
