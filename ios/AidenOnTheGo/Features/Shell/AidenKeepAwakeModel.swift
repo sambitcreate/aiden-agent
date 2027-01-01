@@ -111,6 +111,8 @@ final class AidenKeepAwakeModel {
             guard computer == computerGeneration, !(error is CancellationError), !Task.isCancelled else { return }
             // No route here (an older host or `aiden serve`): leave the row out.
             if Self.isMissingRoute(error) {
+                // A save since then knows better than a read from before it.
+                guard writes == writeGeneration, pendingEnabled == nil else { return }
                 status = nil
                 isUnavailable = true
                 removeSnapshot(computerId: computerId, deviceId: deviceId)

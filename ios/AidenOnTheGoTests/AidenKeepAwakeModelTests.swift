@@ -415,6 +415,24 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    /// A read that overlaps a save is older than the save's answer, whichever
+    /// way the read ends.
+    func testAMissingRouteReadDuringASaveNeverHidesWhatItSaved() async throws {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(readFailure: try Self.serverError(404, code: "not_found"), holds: true)
+        let save = model.setEnabled(true, transport: computer)
+        await waitForHeldCall(on: computer)
+
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertTrue(model.showsRow)
+        await computer.release()
+        await save?.value
+
+        XCTAssertEqual(model.isOn, true)
+        XCTAssertTrue(model.showsRow)
+    }
+
     func testColdOpenHydratesCachedKeepAwakeBeforeLiveReadCompletes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-keep-awake-swr-\(UUID().uuidString)", directoryHint: .isDirectory)
