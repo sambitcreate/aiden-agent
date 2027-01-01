@@ -199,13 +199,32 @@ async function waitForRoutineRun(h: ReturnType<typeof harness>, taskId: string, 
   assert.fail("the pending routine fire did not settle");
 }
 
+/** Return a future UTC calendar date (~30 days ahead) whose next 5-field cron match stays in the same year. */
+function futureOnceDate(daysAhead = 30): {
+  year: number;
+  month: number;
+  day: number;
+  date: string;
+} {
+  const target = new Date(Date.now() + daysAhead * 86_400_000);
+  const year = target.getUTCFullYear();
+  const month = target.getUTCMonth() + 1;
+  const day = month === 2 && target.getUTCDate() === 29 ? 28 : target.getUTCDate();
+  return {
+    year,
+    month,
+    day,
+    date: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+  };
+}
+
 test("restart recovers a claimed one-time fire before Pi submission", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
   const routine = await h.routines.create({
     botId: "bot-chef",
     name: "One-time reminder",
-    schedule: { kind: "once", date: "2027-01-02", time: "09:00" },
+    schedule: { kind: "once", date: futureOnceDate().date, time: "09:00" },
     prompt: "Tell me to call Mom.",
   });
   const due = Date.now() - 1_000;
@@ -237,7 +256,7 @@ test("the protected model claim precedes the scheduler receipt and survives SIGK
     cron: "0 9 * * *",
     timezone: "UTC",
     prompt: "Use the accepted choice.",
-    routineSchedule: { kind: "once", date: "2027-01-02", time: "09:00" },
+    routineSchedule: { kind: "once", date: futureOnceDate().date, time: "09:00" },
   });
   const due = Date.now() - 1_000;
   await store.updateRuntime(task.id, { nextRunAt: due });
@@ -1460,14 +1479,14 @@ async function waitForRun(h: ReturnType<typeof harness>, taskId: string, runId: 
 test("a one-off routine runs once and then switches itself off", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
-  const nextYear = new Date().getUTCFullYear() + 1;
+  const target = futureOnceDate();
   const routine = await h.routines.create({
     botId: "bot-chef",
     name: "Party reminder",
-    schedule: { kind: "once", date: `${nextYear}-03-14`, time: "17:00" },
+    schedule: { kind: "once", date: target.date, time: "17:00" },
     prompt: "Remind me to buy candles.",
   });
-  assert.equal(routine.nextRunAt, Date.UTC(nextYear, 2, 14, 17, 0));
+  assert.equal(routine.nextRunAt, Date.UTC(target.year, target.month - 1, target.day, 17, 0));
   await h.scheduler.start();
 
   await fireWhenDue(t, h, routine.id);
@@ -1477,7 +1496,7 @@ test("a one-off routine runs once and then switches itself off", async (t) => {
   assert.equal(latest?.nextRunAt, undefined);
   assert.equal(h.session.sends.length, 1);
   // A subsequent wake a year later must not repeat the spent one-off routine.
-  t.mock.timers.setTime(Date.UTC(nextYear + 1, 2, 14, 17, 0));
+  t.mock.timers.setTime(Date.UTC(target.year + 1, target.month - 1, target.day, 17, 0));
   h.scheduler.resume();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.session.sends.length, 1);
@@ -1486,11 +1505,11 @@ test("a one-off routine runs once and then switches itself off", async (t) => {
 test("a one-off fire skipped by a paused Bot catches up once after Resume", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
-  const nextYear = new Date().getUTCFullYear() + 1;
+  const target = futureOnceDate();
   const routine = await h.routines.create({
     botId: "bot-chef",
     name: "Party reminder",
-    schedule: { kind: "once", date: `${nextYear}-03-14`, time: "17:00" },
+    schedule: { kind: "once", date: target.date, time: "17:00" },
     prompt: "Remind me to buy candles.",
   });
   h.session.states.set("bot-chef", { kind: "interrupted", submissionId: "paused" });
@@ -1974,12 +1993,12 @@ test("a visible reply or a failure reaches the Bot's other surfaces once; silenc
 test("a wake-up fires once into its Bot's chat as the Bot's own note, then leaves the routines list", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
-  const nextYear = new Date().getUTCFullYear() + 1;
-  const setAt = Date.UTC(nextYear, 2, 14, 15, 10);
+  const target = futureOnceDate();
+  const setAt = Date.UTC(target.year, target.month - 1, target.day, 15, 10);
   const wakeUp = await h.routines.create({
     botId: "bot-chef",
     name: "Wake-up",
-    schedule: { kind: "once", date: `${nextYear}-03-14`, time: "17:00" },
+    schedule: { kind: "once", date: target.date, time: "17:00" },
     prompt: "See whether the dough has risen.",
     wakeUp: { setAt },
   });
@@ -2012,13 +2031,13 @@ test("a wake-up fires once into its Bot's chat as the Bot's own note, then leave
 test("a wake-up skipped while its Bot was paused catches up once after Resume", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
-  const nextYear = new Date().getUTCFullYear() + 1;
+  const target = futureOnceDate();
   const wakeUp = await h.routines.create({
     botId: "bot-chef",
     name: "Wake-up",
-    schedule: { kind: "once", date: `${nextYear}-03-14`, time: "17:00" },
+    schedule: { kind: "once", date: target.date, time: "17:00" },
     prompt: "Ask how the bake went.",
-    wakeUp: { setAt: Date.UTC(nextYear, 2, 14, 9, 0) },
+    wakeUp: { setAt: Date.UTC(target.year, target.month - 1, target.day, 9, 0) },
   });
   h.session.states.set("bot-chef", { kind: "interrupted", submissionId: "paused" });
   await h.scheduler.start();
@@ -2043,12 +2062,12 @@ test("a wake-up skipped while its Bot was paused catches up once after Resume", 
 });
 
 test("a wake-up marker cannot be added through the routine IPC parser", () => {
-  const nextYear = new Date().getUTCFullYear() + 1;
+  const target = futureOnceDate();
   assert.throws(() =>
     parseBotRoutineCreate({
       botId: "bot-chef",
       name: "Wake-up",
-      schedule: { kind: "once", date: `${nextYear}-03-14`, time: "17:00" },
+      schedule: { kind: "once", date: target.date, time: "17:00" },
       prompt: "Forged.",
       wakeUp: { setAt: 1 },
     }),
@@ -2153,11 +2172,10 @@ test("a routine skipped because its Bot is paused fires no routine hook", async 
 test("a surviving self-wake task cannot submit after its durable permission is revoked", async (t) => {
   const h = harness();
   t.after(() => h.scheduler.stop());
-  const nextYear = new Date().getUTCFullYear() + 1;
   const wake = await h.routines.create({
     botId: "bot-chef",
     name: "Wake-up",
-    schedule: { kind: "once", date: `${nextYear}-03-14`, time: "17:00" },
+    schedule: { kind: "once", date: futureOnceDate().date, time: "17:00" },
     prompt: "Check the oven.",
     wakeUp: { setAt: 123 },
   });
@@ -2176,7 +2194,7 @@ for (const timing of ["while permission is pending", "just after permission reso
       botId: "bot-chef",
       name: "Wake-up",
       prompt: "Check the oven.",
-      schedule: { kind: "once", date: `${new Date().getUTCFullYear() + 1}-03-14`, time: "17:00" },
+      schedule: { kind: "once", date: futureOnceDate().date, time: "17:00" },
       wakeUp: { setAt: 123 },
     });
     let startCheck!: () => void;
