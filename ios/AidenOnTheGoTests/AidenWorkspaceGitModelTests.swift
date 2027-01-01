@@ -188,6 +188,27 @@ final class AidenWorkspaceGitModelTests: XCTestCase {
         XCTAssertNil(model.pushCapability, "Push would be confirmed on an answer from before the failure")
     }
 
+    // MARK: Compare
+
+    func testACancelledCompareDoesNotOpenTheOneBefore() async throws {
+        let git = try git()
+        let model = AidenWorkspaceGitModel()
+        await refresh(model, git)
+        await model.compare(client: git.client, workspaceId: git.workspace, baseRef: "main", isCurrent: { true })
+        XCTAssertNotNil(model.comparison)
+        let asked = git.count("POST \(git.root)/compare")
+        let release = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/compare")
+        let comparing = Task {
+            await model.compare(client: git.client, workspaceId: git.workspace, baseRef: "release", isCurrent: { true })
+        }
+        try await waitUntil("the compare goes out") { git.count("POST \(git.root)/compare") == asked + 1 }
+        comparing.cancel()
+        _ = await comparing.value
+        release()
+
+        XCTAssertNil(model.comparison, "The comparison with main would open for release")
+        XCTAssertNil(model.errorMessage)
+    }
 }
 
 final class AidenTestLog: @unchecked Sendable {

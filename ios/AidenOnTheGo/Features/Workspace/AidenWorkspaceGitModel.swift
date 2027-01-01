@@ -224,6 +224,8 @@ final class AidenWorkspaceGitModel {
     /// True once the comparison asked for is there to show.
     @discardableResult
     func compare(client: AidenRemoteClient, workspaceId: String, baseRef: String, isCurrent: @MainActor () -> Bool) async -> Bool {
+        comparing.clear()
+        comparison = nil
         let token = comparing.begin()
         do {
             let result = try await client.compareGit(workspaceId: workspaceId, baseRef: baseRef)
