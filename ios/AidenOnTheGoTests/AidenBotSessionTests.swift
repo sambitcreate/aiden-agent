@@ -182,7 +182,7 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
         }
     }
     func queueResume(_ result: Result<AidenBotSessionStateView, Error>) { locked { _resumeResults.append(result) } }
-    func failConnections(with error: Error) { locked { _connectionError = error } }
+    func failConnections(with error: Error?) { locked { _connectionError = error } }
     func failNextSend(with error: Error) { locked { _sendErrors.append(error) } }
     /// Every request under `key` fails with `error` from now on, as the Mac's ledger replays it.
     func answerKey(_ key: UUID, with error: Error) { locked { _keyErrors[key] = error } }
@@ -1424,6 +1424,24 @@ final class AidenBotSessionTests: XCTestCase {
         await model.requestConnection(pluginId: "unknown-app")
         XCTAssertEqual(transport.connectionKeys.count, 2)
         XCTAssertNotEqual(transport.connectionKeys[0], transport.connectionKeys[1], "A definitive 404 does not pin the key.")
+    }
+
+    func testAConnectionRequestThatMayHaveArrivedGoesAgainUnderItsKeyAndASentOneNever() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loadedModel(transport, try session(seq: 1, entries: []))
+        transport.failConnections(with: CancellationError())
+        await model.requestConnection(pluginId: "gmail")
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.sentConnectionRequests.contains("gmail"))
+        transport.failConnections(with: URLError(.networkConnectionLost))
+        await model.requestConnection(pluginId: "gmail")
+        XCTAssertEqual(model.errorMessage, "Your computer didn’t get that request. Please try again.")
+        transport.failConnections(with: nil)
+        await model.requestConnection(pluginId: "gmail")
+        await model.requestConnection(pluginId: "gmail")
+        XCTAssertEqual(transport.connectionKeys.count, 3)
+        XCTAssertEqual(Set(transport.connectionKeys).count, 1)
+        XCTAssertEqual(model.sentConnectionRequests, ["gmail"])
     }
 
     // MARK: Failed turns
