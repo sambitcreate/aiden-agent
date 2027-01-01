@@ -161,6 +161,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoHosts.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoBotUX.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoFoundationRoutes.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceFiles.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoAgentSlider.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenPreviewFixtureView.swift",
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostConnectScheduler.swift",

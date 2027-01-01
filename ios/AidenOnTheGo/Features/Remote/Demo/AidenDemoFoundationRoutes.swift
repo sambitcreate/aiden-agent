@@ -107,6 +107,7 @@ enum AidenDemoFull {
         }
         registerSchedules(instanceId: id, host: host, responder: responder, now: now)
         registerGit(instanceId: id, responder: responder)
+        AidenDemoWorkspaceFiles.register(instanceId: id, responder: responder)
         AidenDemoRevision71.register(instanceId: id, host: host, responder: responder, now: now)
         if AidenDemoLiveVisual.isRequested { AidenDemoLiveVisual.register(instanceId: id, responder: responder) }
     }
