@@ -563,4 +563,154 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         XCTAssertEqual(microphone.stops, 0)
         model.end()
     }
+
+    // MARK: - The call's own states
+
+    private typealias Machine = AidenLiveVoiceCallMachine
+
+    private let session = AidenLiveVoiceSession(
+        sessionId: "live_test_session_0000001", chunkMs: 40, maxBytesPerPost: 12_800, camera: false, maxDurationSeconds: 900
+    )
+
+    /// One machine in each state, all on call 1.
+    private var everyState: [Machine] {
+        let opening = Machine.Event.start
+        let starting: [Machine.Event] = [opening, .microphoneOpened(1)]
+        let waiting = starting + [.sessionStarted(1, session)]
+        let live = waiting + [.ready(1, waiting: 0)]
+        return [[], [opening], starting, waiting, live, live + [.heard(1, waiting: 5_120)], live + [.hungUp]].map { events in
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+    }
+
+    private func everyEvent(_ id: Int) -> [Machine.Event] {
+        [
+            .start, .microphoneOpened(id), .microphoneRefused(id, message: "No"), .sessionStarted(id, session),
+            .sessionRefused(id, message: "No"), .ready(id, waiting: 0), .replied(id), .interrupted(id), .turnCompleted(id),
+            .hostEnded(id, message: "Over"), .streamLost(id), .heard(id, waiting: 0), .microphoneFailed(id),
+            .posted(id, waiting: 0), .postGone(id), .hungUp, .leftForeground,
+        ]
+    }
+
+    func testEveryCallStateAnswersTheEventsItAllowsAndRefusesTheRest() {
+        let post = Machine.Effect.post(1, sessionId: session.sessionId, bytes: 5_120)
+        let hangUp = Machine.Effect.hangUp(sessionId: session.sessionId)
+        let lost = "The connection to your computer was lost."
+        let left = "The call ended when Aiden left the screen."
+        XCTAssertEqual(everyState.map(\.state), [
+            .idle, .openingMicrophone(1), .startingSession(1), .awaitingReady(1, session, nil),
+            .live(1, session, .listening, isPosting: false), .live(1, session, .listening, isPosting: true), .ended(message: nil),
+        ])
+        typealias Answer = (Machine.State, [Machine.Effect])
+        func answers(_ machine: Machine) -> [String: Answer] {
+            switch machine.state {
+            case .idle:
+                return ["start": (.openingMicrophone(1), [.openCall(1)]), "hungUp": (.idle, []), "leftForeground": (.idle, [])]
+            case .openingMicrophone:
+                return [
+                    "microphoneOpened": (.startingSession(1), []),
+                    "microphoneRefused": (.ended(message: "No"), [.closeCall]),
+                    "hungUp": (.ended(message: nil), [.closeCall]),
+                    "leftForeground": (.ended(message: left), [.closeCall]),
+                ]
+            case .startingSession:
+                return [
+                    "sessionStarted": (.awaitingReady(1, session, nil), []),
+                    "sessionRefused": (.ended(message: "No"), [.closeCall]),
+                    "hungUp": (.ended(message: nil), [.closeCall]),
+                    "leftForeground": (.ended(message: left), [.closeCall]),
+                ]
+            case .awaitingReady:
+                return [
+                    "ready": (.live(1, session, .listening, isPosting: false), []),
+                    "replied": (.awaitingReady(1, session, .speaking), []),
+                    "interrupted": (.awaitingReady(1, session, .listening), [.flushPlayback]),
+                    "turnCompleted": (.awaitingReady(1, session, .listening), []),
+                    "heard": (.awaitingReady(1, session, nil), []),
+                    "hostEnded": (.ended(message: "Over"), [.closeCall]),
+                    "streamLost": (.ended(message: lost), [.closeCall, hangUp]),
+                    "microphoneFailed": (.ended(message: "The microphone stopped."), [.closeCall, hangUp]),
+                    "hungUp": (.ended(message: nil), [.closeCall, hangUp]),
+                    "leftForeground": (.ended(message: left), [.closeCall, hangUp]),
+                ]
+            case .live(_, _, _, let isPosting):
+                var all: [String: Answer] = [
+                    "ready": (.live(1, session, .listening, isPosting: isPosting), []),
+                    "replied": (.live(1, session, .speaking, isPosting: isPosting), []),
+                    "interrupted": (.live(1, session, .listening, isPosting: isPosting), [.flushPlayback]),
+                    "turnCompleted": (.live(1, session, .listening, isPosting: isPosting), []),
+                    "heard": (.live(1, session, .listening, isPosting: isPosting), []),
+                    "hostEnded": (.ended(message: "Over"), [.closeCall]),
+                    "streamLost": (.ended(message: lost), [.closeCall, hangUp]),
+                    "microphoneFailed": (.ended(message: "The microphone stopped."), [.closeCall, hangUp]),
+                    "hungUp": (.ended(message: nil), [.closeCall, hangUp]),
+                    "leftForeground": (.ended(message: left), [.closeCall, hangUp]),
+                ]
+                if isPosting {
+                    all["posted"] = (.live(1, session, .listening, isPosting: false), [])
+                    all["postGone"] = (.ended(message: lost), [.closeCall])
+                }
+                return all
+            case .ended:
+                return [
+                    "start": (.openingMicrophone(2), [.openCall(2)]),
+                    "hungUp": (.ended(message: nil), []),
+                    "leftForeground": (.ended(message: nil), []),
+                ]
+            }
+        }
+        for start in everyState {
+            let allowed = answers(start)
+            for event in everyEvent(1) {
+                _ = AidenMachineTrace.take(from: Machine.self)
+                var machine = start
+                let effects = machine.handle(event)
+                let name = Self.name(event)
+                if let (state, expected) = allowed[name] {
+                    XCTAssertEqual(machine.state, state, "\(start.state) + \(event)")
+                    XCTAssertEqual(effects, expected, "\(start.state) + \(event)")
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+                } else if start.call != nil {
+                    XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+                    XCTAssertEqual(effects, [], "\(start.state) + \(event)")
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), [name])
+                }
+            }
+        }
+        var gathered = everyState[4]
+        XCTAssertEqual(gathered.handle(.heard(1, waiting: 5_119)), [], "under four chunks waits")
+        XCTAssertEqual(gathered.handle(.heard(1, waiting: 5_121)), [post], "only whole chunks go")
+        XCTAssertEqual(gathered.handle(.heard(1, waiting: 9_999)), [], "one post at a time")
+        XCTAssertEqual(
+            gathered.handle(.posted(1, waiting: 64_000)),
+            [.post(1, sessionId: session.sessionId, bytes: 12_800)],
+            "a backlog goes the most a post may hold at a time"
+        )
+    }
+
+    func testAnEarlierCallsEventsChangeNothingButWhatItLeftBehindIsPutAway() {
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for start in everyState {
+            for event in everyEvent(99) where event.call != nil {
+                var machine = start
+                let effects = machine.handle(event)
+                XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+                switch event {
+                case .microphoneOpened:
+                    XCTAssertEqual(effects, start.call == nil ? [.stopAudio] : [], "a newer call keeps the microphone")
+                case .sessionStarted:
+                    XCTAssertEqual(effects, [.hangUp(sessionId: session.sessionId)])
+                default:
+                    XCTAssertEqual(effects, [], "\(start.state) + \(event)")
+                }
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "a late answer is normal")
+    }
+
+    private static func name(_ event: Machine.Event) -> String {
+        Mirror(reflecting: event).children.first?.label ?? "\(event)"
+    }
 }
