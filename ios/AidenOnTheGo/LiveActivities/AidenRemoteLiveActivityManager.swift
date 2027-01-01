@@ -1,6 +1,227 @@
 import ActivityKit
 import Foundation
 
+/// The runs that are going, and what each one shows: on a card of its own, or
+/// on a row of its Mac's summary. Only the system knows which cards are still
+/// up, so the manager picks: a run's card while one is up and isn't merging,
+/// its row otherwise.
+struct AidenRunCardMachine: Equatable, Sendable {
+    typealias Content = AgentRunActivityAttributes.ContentState
+    typealias Summary = AidenRunsSummaryActivityAttributes.ContentState
+    typealias Reducer = AgentRunActivityStateReducer
+    /// The activity's own id.
+    typealias CardID = String
+
+    struct Run: Hashable, Sendable {
+        let instanceID: String
+        let streamID: String
+    }
+
+    struct Row: Equatable, Sendable {
+        var chatID: String
+        var content: Content
+    }
+
+    enum Card: Equatable, Sendable {
+        case showing(Content)
+        /// Being folded into its Mac's summary. It stays up until its end
+        /// lands, and its run goes to the summary row meanwhile.
+        case merging(Content)
+
+        var content: Content {
+            switch self {
+            case .showing(let content), .merging(let content): content
+            }
+        }
+
+        fileprivate func with(_ content: Content) -> Card {
+            switch self {
+            case .showing: .showing(content)
+            case .merging: .merging(content)
+            }
+        }
+    }
+
+    struct MergingCard: Equatable, Sendable {
+        let id: CardID
+        let streamID: String
+        let chatID: String
+    }
+
+    struct Change: Equatable, Sendable {
+        let event: Reducer.Event
+        let at: Date
+        /// Reply text may not show on the Lock Screen.
+        var dropsExcerpt = false
+    }
+
+    enum Event: Equatable, Sendable {
+        case runStarted(Run)
+        case runEnded(Run)
+        /// The Mac was revoked or removed.
+        case macForgotten(instanceID: String)
+
+        /// A card that is up with this content: just requested, or found after
+        /// a relaunch.
+        case cardFound(CardID, Content)
+        case cardRestarted(CardID, Content)
+        case cardChanged(CardID, Change)
+        case cardRevoked(CardID, at: Date)
+        case cardGone(CardID)
+
+        case mergeBegan(instanceID: String, [MergingCard], adding: String, Row)
+        /// The system refused the summary.
+        case mergeFailed(instanceID: String, [CardID])
+        case mergeEnded([CardID])
+
+        /// What a summary left from before a relaunch says of its runs.
+        case rowsFound(instanceID: String, [String: Row])
+        case rowChanged(Run, Change)
+        case summaryWentStale(instanceID: String)
+        case summaryGone(instanceID: String)
+    }
+
+    enum Dismissal: Equatable, Sendable {
+        case now
+        case after(TimeInterval)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case updateCard(CardID, Content)
+        case endCard(CardID, Content, Dismissal)
+        case updateSummary(instanceID: String, Summary)
+        case endSummary(instanceID: String, Summary)
+        case liveRunsChanged(Bool)
+    }
+
+    /// Every run started and not yet finished, whether or not it has a card:
+    /// background grace keeps alerts going without one.
+    private(set) var live: Set<Run> = []
+    private(set) var cards: [CardID: Card] = [:]
+    /// By Mac, then stream.
+    private(set) var rows: [String: [String: Row]] = [:]
+
+    func isMerging(_ id: CardID) -> Bool {
+        if case .merging = cards[id] { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .runStarted(let run):
+            return changeLive { $0.insert(run) }
+        case .runEnded(let run):
+            return changeLive { $0.remove(run) }
+        case .macForgotten(let instanceID):
+            rows[instanceID] = nil
+            return changeLive { live in live = live.filter { $0.instanceID != instanceID } }
+
+        case .cardFound(let id, let content):
+            if let card = cards[id] {
+                AidenMachineTrace.refused(event, in: card, by: Self.self)
+            } else {
+                cards[id] = .showing(content)
+            }
+            return []
+        case .cardRestarted(let id, let content):
+            cards[id] = .showing(content)
+            return [.updateCard(id, content)]
+        case .cardChanged(let id, let change):
+            guard let card = cards[id] else { return [] }
+            let content = Self.applying(change, to: card.content)
+            cards[id] = card.with(content)
+            guard case .finished(let status, _, _) = change.event else { return [.updateCard(id, content)] }
+            return [.endCard(id, content, .after(status == .complete ? 300 : 30))]
+        case .cardRevoked(let id, let now):
+            guard let card = cards[id] else { return [] }
+            let content = Reducer.reduce(
+                .finished(.failed, activity: String(localized: "Connection revoked")),
+                state: card.content,
+                now: now
+            )
+            cards[id] = card.with(content)
+            return [.endCard(id, content, .now)]
+        case .cardGone(let id):
+            cards[id] = nil
+            return []
+
+        case .mergeBegan(let instanceID, let merging, let streamID, let row):
+            var macRows = rows[instanceID] ?? [:]
+            for other in merging {
+                guard let content = cards[other.id]?.content else { continue }
+                cards[other.id] = .merging(content)
+                macRows[other.streamID] = Row(chatID: other.chatID, content: content)
+            }
+            // A run already on the summary is reattaching: its row keeps what
+            // it last showed, and the status that follows brings it up to date.
+            if macRows[streamID] == nil { macRows[streamID] = row }
+            rows[instanceID] = macRows
+            return [.updateSummary(instanceID: instanceID, summary(for: instanceID))]
+        case .mergeFailed(let instanceID, let ids):
+            rows[instanceID] = nil
+            for id in ids {
+                guard case .merging(let content) = cards[id] else { continue }
+                cards[id] = .showing(content)
+            }
+            return []
+        case .mergeEnded(let ids):
+            for id in ids where isMerging(id) { cards[id] = nil }
+            return []
+
+        case .rowsFound(let instanceID, let found):
+            if rows[instanceID]?.isEmpty != false { rows[instanceID] = found }
+            return []
+        case .rowChanged(let run, let change):
+            guard var row = rows[run.instanceID]?[run.streamID] else { return [] }
+            row.content = Self.applying(change, to: row.content)
+            rows[run.instanceID]?[run.streamID] = row
+            let summary = summary(for: run.instanceID)
+            guard summary.rows.allSatisfy(\.isFinal) else {
+                return [.updateSummary(instanceID: run.instanceID, summary)]
+            }
+            rows[run.instanceID] = nil
+            return [.endSummary(instanceID: run.instanceID, summary)]
+        case .summaryWentStale(let instanceID):
+            var summary = summary(for: instanceID)
+            guard summary.rows.contains(where: { !$0.isFinal }) else { return [] }
+            summary.isStale = true
+            return [.updateSummary(instanceID: instanceID, summary)]
+        case .summaryGone(let instanceID):
+            rows[instanceID] = nil
+            return []
+        }
+    }
+
+    private static func applying(_ change: Change, to content: Content) -> Content {
+        let next = Reducer.reduce(change.event, state: content, now: change.at)
+        guard change.dropsExcerpt, !next.responseExcerpt.isEmpty else { return next }
+        return Reducer.reduce(.excerptCleared, state: next)
+    }
+
+    private mutating func changeLive(_ change: (inout Set<Run>) -> Void) -> [Effect] {
+        let hadRuns = !live.isEmpty
+        change(&live)
+        return live.isEmpty == hadRuns ? [.liveRunsChanged(!live.isEmpty)] : []
+    }
+
+    private func summary(for instanceID: String) -> Summary {
+        let rows = (rows[instanceID] ?? [:]).map { streamID, row in
+            AidenRunsSummaryActivityAttributes.Row(
+                streamID: streamID,
+                chatID: row.chatID,
+                title: row.content.sessionTitle,
+                status: row.content.status,
+                updatedAt: row.content.updatedAt,
+                isFinal: row.content.isFinal,
+                isStale: row.content.isStale && !row.content.isFinal
+            )
+        }
+        // A run still going that was marked stale (its status may be old)
+        // makes the summary read as old until that run's next real update.
+        return Summary(rows: AidenRunsSummaryPolicy.ordered(rows), isStale: rows.contains(where: \.isStale))
+    }
+}
+
 /// Owns the app-side Live Activity lifecycle. The widget renders only the
 /// bounded state written here and never receives network credentials.
 @MainActor
@@ -24,43 +245,23 @@ final class AidenRemoteLiveActivityManager {
         case immediate
     }
 
+    private typealias Machine = AidenRunCardMachine
+    private typealias Run = AidenRunCardMachine.Run
     private typealias ContentState = AgentRunActivityAttributes.ContentState
     private typealias SummaryActivity = Activity<AidenRunsSummaryActivityAttributes>
     private typealias SummaryState = AidenRunsSummaryActivityAttributes.ContentState
-
-    private struct SummaryRun {
-        var chatID: String
-        var state: ContentState
-    }
 
     private let preferences: @MainActor () -> AidenNotificationPreferences
     /// False keeps this manager off the device's ActivityKit entirely: it
     /// requests, updates and ends nothing and sees no existing activities.
     private let drivesActivityKit: Bool
     private var currentActivity: Activity<AgentRunActivityAttributes>?
-    private var stateByActivityID: [String: ContentState] = [:]
+    private var machine = AidenRunCardMachine()
     private var throttleByActivityID: [String: AidenLatestValueThrottle<ContentState>] = [:]
-    /// Runs on each Mac's summary card, by Mac then stream. The reducer
-    /// state keeps advancing here after the run's own card has ended.
-    private var summaryRuns: [String: [String: SummaryRun]] = [:]
     private var summaryThrottleByID: [String: AidenLatestValueThrottle<SummaryState>] = [:]
-    /// Single-run cards being folded into a summary. They stay live until
-    /// their end lands, so updates skip them and go to the summary row.
-    private var mergingActivityIDs: Set<String> = []
-    /// Every run started and not yet finished, by Mac then stream, whether or
-    /// not it has a card: background grace keeps alerts going without one.
-    private var liveRuns: [String: Set<String>] = [:] {
-        didSet {
-            let now = hasLiveRuns
-            guard now != (oldValue.values.contains { !$0.isEmpty }) else { return }
-            onLiveRunsChange?(now)
-        }
-    }
 
     /// Whether any run is still going on any Mac, merged into a summary or not.
-    var hasLiveRuns: Bool {
-        liveRuns.values.contains { !$0.isEmpty }
-    }
+    var hasLiveRuns: Bool { !machine.live.isEmpty }
 
     /// Called once each time `hasLiveRuns` flips.
     var onLiveRunsChange: (@MainActor (Bool) -> Void)?
@@ -110,7 +311,7 @@ final class AidenRemoteLiveActivityManager {
         streamID: String,
         machineName: String = String(localized: "your computer")
     ) async {
-        liveRuns[instanceID, default: []].insert(streamID)
+        await run(send(.runStarted(Run(instanceID: instanceID, streamID: streamID))))
         guard drivesActivityKit, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let startedAt = Date()
         let attributes = AgentRunActivityAttributes(
@@ -129,14 +330,13 @@ final class AidenRemoteLiveActivityManager {
 
         if let existing = activity(instanceID: instanceID, streamID: streamID) {
             currentActivity = existing
-            stateByActivityID[existing.id] = state
-            await throttle(for: existing).submitUrgent(state)
+            await run(send(.cardRestarted(existing.id, state)), card: existing)
             return
         }
 
         let others = systemActivities.filter {
-            $0.attributes.instanceID == instanceID && isLive($0) && !self.state(for: $0).isFinal
-                && !mergingActivityIDs.contains($0.id)
+            $0.attributes.instanceID == instanceID && isLive($0) && !shownContent(of: $0).isFinal
+                && !machine.isMerging($0.id)
         }
         if summary(for: instanceID) != nil || !others.isEmpty {
             await mergeIntoSummary(
@@ -144,7 +344,8 @@ final class AidenRemoteLiveActivityManager {
                 deviceID: deviceID,
                 machineName: machineName,
                 others: others,
-                adding: (streamID: streamID, run: SummaryRun(chatID: chatID, state: state))
+                adding: streamID,
+                row: Machine.Row(chatID: chatID, content: state)
             )
             return
         }
@@ -156,7 +357,7 @@ final class AidenRemoteLiveActivityManager {
                 pushType: nil
             )
             currentActivity = activity
-            stateByActivityID[activity.id] = state
+            send(.cardFound(activity.id, state))
             throttle(for: activity).markDelivered(state)
         } catch {
             currentActivity = nil
@@ -171,23 +372,21 @@ final class AidenRemoteLiveActivityManager {
     ) async {
         switch state {
         case .queued, .reconciling:
-            await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.reduce(
-                    .statusRefreshed(.starting, activity: String(localized: "Starting response")),
-                    state: $0
-                )
-            }
+            await update(
+                instanceID: instanceID,
+                streamID: streamID,
+                .statusRefreshed(.starting, activity: String(localized: "Starting response")),
+                urgency: .immediate
+            )
         case .running:
-            await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.reduce(
-                    .statusRefreshed(.responding, activity: String(localized: "Writing response")),
-                    state: $0
-                )
-            }
+            await update(
+                instanceID: instanceID,
+                streamID: streamID,
+                .statusRefreshed(.responding, activity: String(localized: "Writing response")),
+                urgency: .immediate
+            )
         case .waitingForApproval:
-            await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.reduce(.waitingRefreshed, state: $0)
-            }
+            await update(instanceID: instanceID, streamID: streamID, .waitingRefreshed, urgency: .immediate)
         case .done:
             await finish(instanceID: instanceID, streamID: streamID, status: .complete, message: String(localized: "Response complete"))
         case .error, .interrupted:
@@ -198,41 +397,26 @@ final class AidenRemoteLiveActivityManager {
     }
 
     func appendResponse(_ text: String, instanceID: String, streamID: String) async {
-        await update(instanceID: instanceID, streamID: streamID) { state in
-            let updated = AgentRunActivityStateReducer.reduce(
-                .token(includesResponseExcerpts ? text : " "),
-                state: state
-            )
-            return includesResponseExcerpts
-                ? updated
-                : AgentRunActivityStateReducer.reduce(.excerptCleared, state: updated)
-        }
+        // The run is writing either way; what it writes is only kept if it may show.
+        await update(instanceID: instanceID, streamID: streamID, .token(includesResponseExcerpts ? text : " "))
     }
 
     func reasoning(instanceID: String, streamID: String) async {
-        await update(instanceID: instanceID, streamID: streamID) {
-            AgentRunActivityStateReducer.reduce(.reasoning, state: $0)
-        }
+        await update(instanceID: instanceID, streamID: streamID, .reasoning)
     }
 
     func toolStarted(name: String?, instanceID: String, streamID: String) async {
-        await update(instanceID: instanceID, streamID: streamID) {
-            AgentRunActivityStateReducer.reduce(.toolStarted(name: name), state: $0)
-        }
+        await update(instanceID: instanceID, streamID: streamID, .toolStarted(name: name))
     }
 
     func toolFinished(instanceID: String, streamID: String) async {
-        await update(instanceID: instanceID, streamID: streamID) {
-            AgentRunActivityStateReducer.reduce(.toolCompleted, state: $0)
-        }
+        await update(instanceID: instanceID, streamID: streamID, .toolCompleted)
     }
 
     /// `target` is set only when this device may answer the approval, so
     /// the card can offer Deny.
     func approvalRequired(instanceID: String, streamID: String, target: AgentRunApprovalTarget?) async {
-        await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-            AgentRunActivityStateReducer.reduce(.approvalRequired(target), state: $0)
-        }
+        await update(instanceID: instanceID, streamID: streamID, .approvalRequired(target), urgency: .immediate)
     }
 
     /// An approval answered from a card or notification: every card still
@@ -240,18 +424,13 @@ final class AidenRemoteLiveActivityManager {
     /// means it was settled elsewhere without saying how.
     func approvalAnswered(approvalID: String, decision: AgentRunApprovalAnswer?) async {
         for activity in systemActivities where isLive(activity) {
-            let current = state(for: activity)
-            guard current.approval?.approvalID == approvalID else { continue }
-            let next = AgentRunActivityStateReducer.reduce(.approvalAnswered(decision), state: current)
-            stateByActivityID[activity.id] = next
+            guard shownContent(of: activity).approval?.approvalID == approvalID else { continue }
             currentActivity = activity
-            await throttle(for: activity).submitUrgent(next)
+            await change(activity, .approvalAnswered(decision), keepsExcerpt: true)
         }
-        for (instanceID, runs) in summaryRuns {
-            for (streamID, run) in runs where run.state.approval?.approvalID == approvalID {
-                await updateSummaryRun(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                    AgentRunActivityStateReducer.reduce(.approvalAnswered(decision), state: $0)
-                }
+        for (instanceID, rows) in machine.rows {
+            for (streamID, row) in rows where row.content.approval?.approvalID == approvalID {
+                await changeRow(of: Run(instanceID: instanceID, streamID: streamID), .approvalAnswered(decision))
             }
         }
     }
@@ -260,73 +439,50 @@ final class AidenRemoteLiveActivityManager {
     /// asking stops asking. `landed` is false when the question was already
     /// answered or gone, so the card says it no longer waits.
     func questionAnswered(instanceID: String, chatID: String, landed: Bool) async {
-        func next(_ state: ContentState) -> ContentState {
-            landed
-                ? AgentRunActivityStateReducer.reduce(.questionAnswered, state: state)
-                : AgentRunActivityStateReducer.reduce(.approvalAnswered(nil), state: state)
-        }
+        let event: AgentRunActivityStateReducer.Event = landed ? .questionAnswered : .approvalAnswered(nil)
         for activity in systemActivities where isLive(activity) && activity.attributes.instanceID == instanceID
-            && activity.attributes.sessionID == chatID && !mergingActivityIDs.contains(activity.id) {
-            let current = state(for: activity)
-            guard current.status == .waitingForAnswer else { continue }
-            let updated = next(current)
-            stateByActivityID[activity.id] = updated
+            && activity.attributes.sessionID == chatID && !machine.isMerging(activity.id) {
+            guard shownContent(of: activity).status == .waitingForAnswer else { continue }
             currentActivity = activity
-            await throttle(for: activity).submitUrgent(updated)
+            await change(activity, event, keepsExcerpt: true)
         }
         // A Reply can launch a fresh process: read the rows off the summary.
-        if let summary = summary(for: instanceID) { rehydrateSummaryRuns(from: summary) }
-        for (streamID, run) in summaryRuns[instanceID] ?? [:]
-        where run.chatID == chatID && run.state.status == .waitingForAnswer {
-            await updateSummaryRun(instanceID: instanceID, streamID: streamID, urgency: .immediate, transform: next)
+        if let summary = summary(for: instanceID) { rehydrateRows(from: summary) }
+        for (streamID, row) in machine.rows[instanceID] ?? [:]
+        where row.chatID == chatID && row.content.status == .waitingForAnswer {
+            await changeRow(of: Run(instanceID: instanceID, streamID: streamID), event)
         }
     }
 
     func questionRequired(instanceID: String, streamID: String) async {
-        await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-            AgentRunActivityStateReducer.reduce(.questionRequired, state: $0)
-        }
+        await update(instanceID: instanceID, streamID: streamID, .questionRequired, urgency: .immediate)
     }
 
     func markStale(instanceID: String, streamID: String) async {
-        await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-            AgentRunActivityStateReducer.reduce(.wentStale, state: $0)
-        }
+        await update(instanceID: instanceID, streamID: streamID, .wentStale, urgency: .immediate)
     }
 
     func markAllStale() async {
         for activity in systemActivities where isLive(activity) {
-            let state = AgentRunActivityStateReducer.reduce(.wentStale, state: state(for: activity))
-            stateByActivityID[activity.id] = state
-            await throttle(for: activity).submitUrgent(state)
+            await change(activity, .wentStale, keepsExcerpt: true)
         }
         for summary in systemSummaries where isLive(summary) {
-            rehydrateSummaryRuns(from: summary)
-            var state = summaryState(for: summary.attributes.instanceID)
-            guard state.rows.contains(where: { !$0.isFinal }) else { continue }
-            state.isStale = true
-            await summaryThrottle(for: summary).submitUrgent(state)
+            rehydrateRows(from: summary)
+            await run(send(.summaryWentStale(instanceID: summary.attributes.instanceID)), summary: summary)
         }
     }
 
     func endAll(forInstanceID instanceID: String) async {
         for activity in systemActivities
         where activity.attributes.instanceID == instanceID && isLive(activity) {
-            let state = AgentRunActivityStateReducer.reduce(
-                .finished(.failed, activity: String(localized: "Connection revoked")),
-                state: state(for: activity)
-            )
-            stateByActivityID[activity.id] = state
-            discardThrottle(for: activity.id)
-            await activity.end(content(for: state), dismissalPolicy: .immediate)
-            stateByActivityID[activity.id] = nil
-            if currentActivity?.id == activity.id { currentActivity = nil }
+            _ = shownContent(of: activity)
+            await run(send(.cardRevoked(activity.id, at: Date())), card: activity)
         }
         for summary in systemSummaries where summary.attributes.instanceID == instanceID && isLive(summary) {
-            await endSummary(summary, state: summary.content.state, dismissalPolicy: .immediate)
+            send(.summaryGone(instanceID: instanceID))
+            await end(summary, state: summary.content.state, dismissalPolicy: .immediate)
         }
-        summaryRuns[instanceID] = nil
-        liveRuns[instanceID] = nil
+        await run(send(.macForgotten(instanceID: instanceID)))
     }
 
     func finish(
@@ -336,32 +492,14 @@ final class AidenRemoteLiveActivityManager {
         message: String,
         errorSummary: String? = nil
     ) async {
-        // The card's final write goes first; the change can end the grace.
-        defer { liveRuns[instanceID]?.remove(streamID) }
-        guard let activity = activity(instanceID: instanceID, streamID: streamID) else {
-            await updateSummaryRun(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.reduce(
-                    .finished(status, activity: message, errorSummary: errorSummary),
-                    state: $0
-                )
-            }
-            return
-        }
-        var state = AgentRunActivityStateReducer.reduce(
+        await update(
+            instanceID: instanceID,
+            streamID: streamID,
             .finished(status, activity: message, errorSummary: errorSummary),
-            state: state(for: activity)
+            urgency: .immediate
         )
-        if !includesResponseExcerpts, !state.responseExcerpt.isEmpty {
-            state = AgentRunActivityStateReducer.reduce(.excerptCleared, state: state)
-        }
-        stateByActivityID[activity.id] = state
-        discardThrottle(for: activity.id)
-        let policy: ActivityUIDismissalPolicy = status == .complete
-            ? .after(Date().addingTimeInterval(300))
-            : .after(Date().addingTimeInterval(30))
-        await activity.end(content(for: state), dismissalPolicy: policy)
-        stateByActivityID[activity.id] = nil
-        if currentActivity?.id == activity.id { currentActivity = nil }
+        // Last: this can end the background grace that the final write needs.
+        await run(send(.runEnded(Run(instanceID: instanceID, streamID: streamID))))
     }
 
     /// Reconciles activities persisted by iOS after relaunch against the pinned,
@@ -380,12 +518,10 @@ final class AidenRemoteLiveActivityManager {
                   Self.isSamePairing(activity.attributes.deviceID, deviceID) else {
                 discardThrottle(for: activity.id)
                 await activity.end(nil, dismissalPolicy: .immediate)
-                stateByActivityID[activity.id] = nil
+                send(.cardGone(activity.id))
                 continue
             }
-            if stateByActivityID[activity.id] == nil {
-                stateByActivityID[activity.id] = activity.content.state
-            }
+            _ = shownContent(of: activity)
             do {
                 let status = try await client.streamStatus(id: streamID)
                 guard isCurrent() else { return }
@@ -397,21 +533,19 @@ final class AidenRemoteLiveActivityManager {
                 )
             } catch {
                 guard isCurrent() else { return }
-                let state = AgentRunActivityStateReducer.reduce(.wentStale, state: state(for: activity))
-                stateByActivityID[activity.id] = state
-                await throttle(for: activity).submitUrgent(state)
+                await change(activity, .wentStale, keepsExcerpt: true)
             }
         }
         for summary in systemSummaries where summary.attributes.instanceID == instanceID && isLive(summary) {
             guard isCurrent() else { return }
             // A summary from an older pairing of the machine.
             guard Self.isSamePairing(summary.attributes.deviceID, deviceID) else {
-                await endSummary(summary, state: summary.content.state, dismissalPolicy: .immediate)
-                summaryRuns[instanceID] = nil
+                send(.summaryGone(instanceID: instanceID))
+                await end(summary, state: summary.content.state, dismissalPolicy: .immediate)
                 continue
             }
-            rehydrateSummaryRuns(from: summary)
-            for (streamID, run) in summaryRuns[instanceID] ?? [:] where !run.state.isFinal {
+            rehydrateRows(from: summary)
+            for (streamID, row) in machine.rows[instanceID] ?? [:] where !row.content.isFinal {
                 guard let status = try? await client.streamStatus(id: streamID) else { continue }
                 guard isCurrent() else { return }
                 await updateStatus(instanceID: instanceID, streamID: streamID, state: status.state)
@@ -468,30 +602,28 @@ final class AidenRemoteLiveActivityManager {
         deviceID: String?,
         machineName: String,
         others: [Activity<AgentRunActivityAttributes>],
-        adding new: (streamID: String, run: SummaryRun)
+        adding streamID: String,
+        row: AidenRunCardMachine.Row
     ) async {
         let existing = summary(for: instanceID)
-        if let existing { rehydrateSummaryRuns(from: existing) }
+        if let existing { rehydrateRows(from: existing) }
         // From here on, before the first await, events for these runs land on
         // their summary rows rather than the cards that are ending.
-        mergingActivityIDs.formUnion(others.map(\.id))
-        defer { mergingActivityIDs.subtract(others.map(\.id)) }
-        var runs = summaryRuns[instanceID] ?? [:]
-        for other in others {
-            runs[other.attributes.streamID ?? other.id] = SummaryRun(
-                chatID: other.attributes.sessionID,
-                state: state(for: other)
-            )
-        }
-        // A run already on the summary is reattaching: its row keeps what it
-        // last showed, and the status that follows brings it up to date.
-        if runs[new.streamID] == nil { runs[new.streamID] = new.run }
-        summaryRuns[instanceID] = runs
-        let summaryState = summaryState(for: instanceID)
-
+        let effects = send(.mergeBegan(
+            instanceID: instanceID,
+            others.map {
+                Machine.MergingCard(
+                    id: $0.id,
+                    streamID: $0.attributes.streamID ?? $0.id,
+                    chatID: $0.attributes.sessionID
+                )
+            },
+            adding: streamID,
+            row
+        ))
         if let existing {
-            await summaryThrottle(for: existing).submitUrgent(summaryState)
-        } else {
+            await run(effects, summary: existing)
+        } else if case .updateSummary(_, let summaryState)? = effects.first {
             do {
                 let activity = try SummaryActivity.request(
                     attributes: AidenRunsSummaryActivityAttributes(
@@ -504,93 +636,61 @@ final class AidenRemoteLiveActivityManager {
                 )
                 summaryThrottle(for: activity).markDelivered(summaryState)
             } catch {
-                summaryRuns[instanceID] = nil
+                send(.mergeFailed(instanceID: instanceID, others.map(\.id)))
                 AidenDiagnostics.record(.liveActivity, event: .liveActivityFailed, outcome: .degraded, code: .unavailable)
                 return
             }
         }
 
         for other in others {
-            let state = state(for: other)
+            let state = machine.cards[other.id]?.content ?? other.content.state
             discardThrottle(for: other.id)
             await other.end(content(for: state), dismissalPolicy: .immediate)
-            stateByActivityID[other.id] = nil
             if currentActivity?.id == other.id { currentActivity = nil }
         }
+        send(.mergeEnded(others.map(\.id)))
     }
 
-    private func updateSummaryRun(
-        instanceID: String,
-        streamID: String,
-        urgency: UpdateUrgency,
-        transform: (ContentState) -> ContentState
+    private func changeRow(
+        of run: AidenRunCardMachine.Run,
+        _ event: AgentRunActivityStateReducer.Event,
+        urgency: UpdateUrgency = .immediate
     ) async {
-        guard let summary = summary(for: instanceID) else {
-            summaryRuns[instanceID] = nil
+        guard let summary = summary(for: run.instanceID) else {
+            send(.summaryGone(instanceID: run.instanceID))
             return
         }
-        rehydrateSummaryRuns(from: summary)
-        guard var run = summaryRuns[instanceID]?[streamID] else { return }
-        run.state = transform(run.state)
-        summaryRuns[instanceID]?[streamID] = run
-        let state = summaryState(for: instanceID)
-        if state.rows.allSatisfy(\.isFinal) {
-            await endSummary(summary, state: state, dismissalPolicy: .after(Date().addingTimeInterval(300)))
-            return
-        }
-        switch urgency {
-        case .coalesced:
-            await summaryThrottle(for: summary).submit(state)
-        case .immediate:
-            await summaryThrottle(for: summary).submitUrgent(state)
-        }
+        rehydrateRows(from: summary)
+        let change = Machine.Change(event: event, at: Date(), dropsExcerpt: !includesResponseExcerpts)
+        await self.run(send(.rowChanged(run, change)), summary: summary, urgency: urgency)
     }
 
     /// After a relaunch the summary's rows are all that's left of its runs.
-    private func rehydrateSummaryRuns(from summary: SummaryActivity) {
+    private func rehydrateRows(from summary: SummaryActivity) {
         let instanceID = summary.attributes.instanceID
-        guard summaryRuns[instanceID]?.isEmpty != false else { return }
-        var runs: [String: SummaryRun] = [:]
+        guard machine.rows[instanceID]?.isEmpty != false else { return }
+        var rows: [String: Machine.Row] = [:]
         for row in summary.content.state.rows {
-            var state = AgentRunActivityStateReducer.initialState(
+            var content = AgentRunActivityStateReducer.initialState(
                 sessionID: row.chatID,
                 sessionTitle: row.title,
                 startedAt: row.updatedAt
             )
-            state.status = row.status
-            state.updatedAt = row.updatedAt
-            state.isFinal = row.isFinal
-            state.isStale = row.isStale
-            runs[row.streamID] = SummaryRun(chatID: row.chatID, state: state)
+            content.status = row.status
+            content.updatedAt = row.updatedAt
+            content.isFinal = row.isFinal
+            content.isStale = row.isStale
+            rows[row.streamID] = Machine.Row(chatID: row.chatID, content: content)
         }
-        summaryRuns[instanceID] = runs
+        send(.rowsFound(instanceID: instanceID, rows))
     }
 
-    private func summaryState(for instanceID: String) -> SummaryState {
-        let runs = summaryRuns[instanceID] ?? [:]
-        let rows = runs.map { streamID, run in
-            AidenRunsSummaryActivityAttributes.Row(
-                streamID: streamID,
-                chatID: run.chatID,
-                title: run.state.sessionTitle,
-                status: run.state.status,
-                updatedAt: run.state.updatedAt,
-                isFinal: run.state.isFinal,
-                isStale: run.state.isStale && !run.state.isFinal
-            )
-        }
-        // A run still going that was marked stale (its status may be old)
-        // makes the summary read as old until that run's next real update.
-        return SummaryState(rows: AidenRunsSummaryPolicy.ordered(rows), isStale: rows.contains(where: \.isStale))
-    }
-
-    private func endSummary(
+    private func end(
         _ summary: SummaryActivity,
         state: SummaryState,
         dismissalPolicy: ActivityUIDismissalPolicy
     ) async {
         summaryThrottleByID.removeValue(forKey: summary.id)?.cancel()
-        summaryRuns[summary.attributes.instanceID] = nil
         await summary.end(summaryContent(state), dismissalPolicy: dismissalPolicy)
     }
 
@@ -609,26 +709,80 @@ final class AidenRemoteLiveActivityManager {
     private func update(
         instanceID: String,
         streamID: String,
-        urgency: UpdateUrgency = .coalesced,
-        transform: (ContentState) -> ContentState
+        _ event: AgentRunActivityStateReducer.Event,
+        urgency: UpdateUrgency = .coalesced
     ) async {
         guard let activity = activity(instanceID: instanceID, streamID: streamID), isLive(activity) else {
-            await updateSummaryRun(instanceID: instanceID, streamID: streamID, urgency: urgency, transform: transform)
+            await changeRow(of: Run(instanceID: instanceID, streamID: streamID), event, urgency: urgency)
             return
         }
         currentActivity = activity
-        var state = transform(state(for: activity))
-        if !includesResponseExcerpts, !state.responseExcerpt.isEmpty {
-            state = AgentRunActivityStateReducer.reduce(.excerptCleared, state: state)
+        await change(activity, event, urgency: urgency)
+    }
+
+    private func change(
+        _ activity: Activity<AgentRunActivityAttributes>,
+        _ event: AgentRunActivityStateReducer.Event,
+        urgency: UpdateUrgency = .immediate,
+        keepsExcerpt: Bool = false
+    ) async {
+        _ = shownContent(of: activity)
+        let change = Machine.Change(
+            event: event,
+            at: Date(),
+            dropsExcerpt: !keepsExcerpt && !includesResponseExcerpts
+        )
+        await run(send(.cardChanged(activity.id, change)), card: activity, urgency: urgency)
+    }
+
+    @discardableResult
+    private func send(_ event: AidenRunCardMachine.Event) -> [AidenRunCardMachine.Effect] {
+        machine.handle(event)
+    }
+
+    /// The machine has always moved on by now; only the ActivityKit write is
+    /// coalesced, so a later urgent update or end carries every token.
+    private func run(
+        _ effects: [AidenRunCardMachine.Effect],
+        card: Activity<AgentRunActivityAttributes>? = nil,
+        summary: SummaryActivity? = nil,
+        urgency: UpdateUrgency = .immediate
+    ) async {
+        for effect in effects {
+            switch effect {
+            case .updateCard(_, let state):
+                guard let card else { continue }
+                await submit(state, to: throttle(for: card), urgency: urgency)
+            case .endCard(let id, let state, let dismissal):
+                guard let card else { continue }
+                discardThrottle(for: id)
+                let policy: ActivityUIDismissalPolicy = switch dismissal {
+                case .now: .immediate
+                case .after(let seconds): .after(Date().addingTimeInterval(seconds))
+                }
+                await card.end(content(for: state), dismissalPolicy: policy)
+                send(.cardGone(id))
+                if currentActivity?.id == id { currentActivity = nil }
+            case .updateSummary(_, let state):
+                guard let summary else { continue }
+                await submit(state, to: summaryThrottle(for: summary), urgency: urgency)
+            case .endSummary(_, let state):
+                guard let summary else { continue }
+                await end(summary, state: state, dismissalPolicy: .after(Date().addingTimeInterval(300)))
+            case .liveRunsChanged(let hasLiveRuns):
+                onLiveRunsChange?(hasLiveRuns)
+            }
         }
-        // The reducer state always advances; only the ActivityKit write is
-        // coalesced, so a later urgent update or end carries every token.
-        stateByActivityID[activity.id] = state
+    }
+
+    private func submit<Value>(
+        _ value: Value,
+        to throttle: AidenLatestValueThrottle<Value>,
+        urgency: UpdateUrgency
+    ) async {
         switch urgency {
-        case .coalesced:
-            await throttle(for: activity).submit(state)
-        case .immediate:
-            await throttle(for: activity).submitUrgent(state)
+        case .coalesced: await throttle.submit(value)
+        case .immediate: await throttle.submitUrgent(value)
         }
     }
 
@@ -650,12 +804,11 @@ final class AidenRemoteLiveActivityManager {
         throttleByActivityID.removeValue(forKey: activityID)?.cancel()
     }
 
-    private func state(
-        for activity: Activity<AgentRunActivityAttributes>
-    ) -> AgentRunActivityAttributes.ContentState {
-        if let state = stateByActivityID[activity.id] { return state }
+    /// A card left from before a relaunch is taken over as the system has it.
+    private func shownContent(of activity: Activity<AgentRunActivityAttributes>) -> ContentState {
+        if let card = machine.cards[activity.id] { return card.content }
         let state = activity.content.state
-        stateByActivityID[activity.id] = state
+        send(.cardFound(activity.id, state))
         return state
     }
 
@@ -663,13 +816,13 @@ final class AidenRemoteLiveActivityManager {
         if let currentActivity,
            Self.matches(currentActivity.attributes, instanceID: instanceID, streamID: streamID),
            isLive(currentActivity),
-           !mergingActivityIDs.contains(currentActivity.id) {
+           !machine.isMerging(currentActivity.id) {
             return currentActivity
         }
         return systemActivities.first {
             Self.matches($0.attributes, instanceID: instanceID, streamID: streamID)
                 && isLive($0)
-                && !mergingActivityIDs.contains($0.id)
+                && !machine.isMerging($0.id)
         }
     }
 

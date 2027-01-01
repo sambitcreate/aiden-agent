@@ -3573,3 +3573,174 @@ private final class FakeBackgroundTaskHost: AidenBackgroundTaskHost {
         expirationHandler?()
     }
 }
+
+final class AidenRunCardMachineTests: XCTestCase {
+    private typealias Machine = AidenRunCardMachine
+
+    private let now = Date(timeIntervalSince1970: 1_000)
+    private let run = Machine.Run(instanceID: "mac", streamID: "s1")
+    private let other = Machine.Run(instanceID: "mac", streamID: "s2")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func content(_ title: String) -> Machine.Content {
+        AgentRunActivityStateReducer.initialState(sessionID: title, sessionTitle: title, startedAt: now)
+    }
+
+    private func row(_ title: String) -> Machine.Row { Machine.Row(chatID: title, content: content(title)) }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func change(_ event: Machine.Reducer.Event, dropsExcerpt: Bool = false) -> Machine.Change {
+        Machine.Change(event: event, at: now.addingTimeInterval(1), dropsExcerpt: dropsExcerpt)
+    }
+
+    private var finished: Machine.Reducer.Event { .finished(.complete, activity: "Response complete") }
+
+    private var merge: Machine.Event {
+        .mergeBegan(instanceID: "mac", [.init(id: "card", streamID: "s1", chatID: "One")], adding: "s2", row("Two"))
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("empty", Machine()),
+            ("showing", machine(after: .runStarted(run), .cardFound("card", content("One")))),
+            ("merging", machine(after: .cardFound("card", content("One")), merge)),
+            ("merged", machine(after: .cardFound("card", content("One")), merge, .mergeEnded(["card"]))),
+        ]
+    }
+
+    func testACardOrRowThatIsGoneTakesNoChange() {
+        let gone = Machine.Run(instanceID: "mac", streamID: "gone")
+        for (name, start) in states() {
+            for event in [
+                Machine.Event.cardChanged("gone", change(.reasoning)),
+                .cardRevoked("gone", at: now),
+                .cardGone("gone"),
+                .mergeEnded(["gone"]),
+                .rowChanged(gone, change(.reasoning)),
+                .runEnded(gone),
+            ] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testACardAlreadyKnownIsNotFoundAgain() {
+        for (name, start) in states() where name == "showing" || name == "merging" {
+            var machine = start
+            XCTAssertEqual(machine.handle(.cardFound("card", content("Older"))), [], name)
+            XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(
+                AidenMachineTrace.take(from: Machine.self),
+                [.init(machine: "AidenRunCardMachine", state: name, event: "cardFound")]
+            )
+        }
+    }
+
+    func testRunsChangeOnlyWhenTheFirstStartsAndTheLastEnds() {
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(.runStarted(run)), [.liveRunsChanged(true)])
+        XCTAssertEqual(machine.handle(.runStarted(run)), [])
+        XCTAssertEqual(machine.handle(.runStarted(other)), [])
+        XCTAssertEqual(machine.handle(.runEnded(run)), [])
+        XCTAssertEqual(machine.handle(.macForgotten(instanceID: "another mac")), [])
+        XCTAssertEqual(machine.handle(.macForgotten(instanceID: "mac")), [.liveRunsChanged(false)])
+        XCTAssertEqual(machine.handle(.runEnded(other)), [])
+    }
+
+    func testAFinishedCardEndsAfterAWhileAndARevokedOneAtOnce() throws {
+        for (status, seconds) in [(AgentRunActivityStatus.complete, 300.0), (.failed, 30), (.cancelled, 30)] {
+            var machine = machine(after: .cardFound("card", content("One")))
+            let effects = machine.handle(.cardChanged("card", change(.finished(status, activity: "Over"))))
+            let end = try XCTUnwrap(machine.cards["card"]?.content)
+            XCTAssertTrue(end.isFinal)
+            XCTAssertEqual(effects, [.endCard("card", end, .after(seconds))])
+            _ = machine.handle(.cardGone("card"))
+            XCTAssertEqual(machine.cards, [:])
+        }
+        var machine = machine(after: .cardFound("card", content("One")))
+        let effects = machine.handle(.cardRevoked("card", at: now))
+        XCTAssertEqual(effects, [.endCard("card", try XCTUnwrap(machine.cards["card"]?.content), .now)])
+    }
+
+    func testReplyTextIsDroppedOnlyWhenItMayNotShow() {
+        for drops in [false, true] {
+            var machine = machine(after: .cardFound("card", content("One")))
+            _ = machine.handle(.cardChanged("card", change(.token("private"), dropsExcerpt: drops)))
+            XCTAssertEqual(machine.cards["card"]?.content.responseExcerpt, drops ? "" : "private")
+        }
+    }
+
+    func testAMergeMovesTheCardsRunToARowAndKeepsWhatItShowed() throws {
+        var machine = machine(after: .cardFound("card", content("One")), .cardChanged("card", change(.reasoning)))
+        guard case .updateSummary("mac", let summary)? = machine.handle(merge).first else { return XCTFail("No summary") }
+        XCTAssertEqual(Set(summary.rows.map(\.streamID)), ["s1", "s2"])
+        XCTAssertEqual(summary.rows.first { $0.streamID == "s1" }?.status, .thinking)
+        XCTAssertTrue(machine.isMerging("card"))
+
+        // The card still shows what it did; the run has moved on.
+        _ = machine.handle(.rowChanged(run, change(.toolCompleted)))
+        XCTAssertEqual(machine.cards["card"]?.content.status, .thinking)
+        XCTAssertEqual(machine.rows["mac"]?["s1"]?.content.status, .responding)
+
+        var refused = machine
+        XCTAssertEqual(refused.handle(.mergeFailed(instanceID: "mac", ["card"])), [])
+        XCTAssertFalse(refused.isMerging("card"))
+        XCTAssertNotNil(refused.cards["card"])
+        XCTAssertNil(refused.rows["mac"])
+
+        XCTAssertEqual(machine.handle(.mergeEnded(["card"])), [])
+        XCTAssertEqual(machine.cards, [:])
+        XCTAssertEqual(machine.rows["mac"]?.count, 2)
+    }
+
+    func testARunAlreadyOnTheSummaryKeepsItsRow() {
+        var machine = machine(after: .cardFound("card", content("One")), merge, .mergeEnded(["card"]))
+        _ = machine.handle(.rowChanged(other, change(.reasoning)))
+        _ = machine.handle(.mergeBegan(instanceID: "mac", [], adding: "s2", row("Two")))
+        XCTAssertEqual(machine.rows["mac"]?["s2"]?.content.status, .thinking)
+    }
+
+    func testTheSummaryEndsWithItsLastRun() {
+        var machine = machine(after: .cardFound("card", content("One")), merge, .mergeEnded(["card"]))
+        guard case .updateSummary? = machine.handle(.rowChanged(run, change(finished))).first else {
+            return XCTFail("One run is still going")
+        }
+        guard case .endSummary("mac", let summary)? = machine.handle(.rowChanged(other, change(finished))).first else {
+            return XCTFail("The summary outlived its runs")
+        }
+        XCTAssertEqual(summary.rows.map(\.isFinal), [true, true])
+        XCTAssertNil(machine.rows["mac"])
+    }
+
+    func testAStaleSummaryLeavesItsRowsAsTheyWere() {
+        var empty = Machine()
+        XCTAssertEqual(empty.handle(.summaryWentStale(instanceID: "mac")), [])
+        let start = machine(after: .rowsFound(instanceID: "mac", ["s1": row("One")]))
+        var machine = start
+        guard case .updateSummary("mac", let summary)? = machine.handle(.summaryWentStale(instanceID: "mac")).first else {
+            return XCTFail("The summary still reads as current")
+        }
+        XCTAssertTrue(summary.isStale)
+        XCTAssertEqual(machine, start)
+    }
+
+    func testRowsFoundAfterARelaunchDoNotReplaceTheOnesInMemory() {
+        var machine = machine(after: .rowsFound(instanceID: "mac", ["s1": row("One")]))
+        _ = machine.handle(.rowsFound(instanceID: "mac", ["s1": row("Older")]))
+        XCTAssertEqual(machine.rows["mac"]?["s1"]?.chatID, "One")
+        _ = machine.handle(.summaryGone(instanceID: "mac"))
+        XCTAssertNil(machine.rows["mac"])
+    }
+}
