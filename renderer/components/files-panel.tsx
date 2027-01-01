@@ -101,8 +101,47 @@ export interface FilesEditorStateChangeOptions {
 const TREE_ROW_HEIGHT = 28;
 const TREE_OVERSCAN = 12;
 const DEFAULT_TREE_VIEWPORT_HEIGHT = 600;
+const GUTTER_LINE_HEIGHT = 20;
+const GUTTER_OVERSCAN = 12;
+const GUTTER_VERTICAL_PADDING = 12;
+const DEFAULT_GUTTER_VIEWPORT_HEIGHT = 600;
+const MAX_INTERACTIVE_GUTTER_LINES = 5_000;
 const MAX_LINE_NUMBER_CACHE_ENTRIES = 64;
 const lineNumbersCache = new Map<number, string>();
+
+const GUTTER_BUTTON_BASE_CLASS =
+  "absolute inset-x-0 block h-5 w-full cursor-pointer border-0 bg-transparent px-2 text-right font-mono leading-5 outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring";
+const GUTTER_BUTTON_SELECTED_CLASS = cn(
+  GUTTER_BUTTON_BASE_CLASS,
+  "bg-status-accent-surface font-medium text-status-accent",
+);
+const GUTTER_BUTTON_COMMENTED_CLASS = cn(
+  GUTTER_BUTTON_BASE_CLASS,
+  "bg-status-accent-surface/50 text-accent-text",
+);
+
+export interface FileEditorCommentRange {
+  startLine: number;
+  endLine: number;
+}
+
+export interface FileEditorGutterHandle {
+  syncScrollTop: (scrollTop: number) => void;
+}
+
+const EMPTY_COMMENTED_RANGES: ReadonlyArray<FileEditorCommentRange> = [];
+
+function readGutterLine(eventTarget: EventTarget | null): number | null {
+  const target =
+    eventTarget instanceof Element
+      ? eventTarget.closest<HTMLButtonElement>("button[data-file-gutter-line]")
+      : null;
+  if (!target) return null;
+  const rawLine = target.dataset.fileGutterLine;
+  if (!rawLine) return null;
+  const lineNumber = Number.parseInt(rawLine, 10);
+  return Number.isFinite(lineNumber) && lineNumber >= 1 ? lineNumber : null;
+}
 
 export function isMarkdownPath(path: string | null): boolean {
   return Boolean(path && /\.(?:md|mdx|markdown)$/iu.test(path));
@@ -120,14 +159,20 @@ function selectedTextWithinElement(container: Element | null): string {
     : "";
 }
 
-/** Count lines without splitting the entire document into an intermediate string array. */
-export function countTextLines(text: string): number {
+/** Count 1-based line number at offset `end` without allocating a substring slice or array. */
+export function countTextLinesUpTo(text: string, end: number): number {
+  const limit = Math.max(0, Math.min(text.length, end));
   let count = 1;
   let pos = -1;
-  while ((pos = text.indexOf("\n", pos + 1)) !== -1) {
+  while ((pos = text.indexOf("\n", pos + 1)) !== -1 && pos < limit) {
     count += 1;
   }
   return count;
+}
+
+/** Count lines without splitting the entire document into an intermediate string array. */
+export function countTextLines(text: string): number {
+  return countTextLinesUpTo(text, text.length);
 }
 
 /** Build or reuse a cached line-number column string for `lineCount` lines. */
@@ -482,6 +527,200 @@ const FilesTreePane = React.memo(function FilesTreePane({
   );
 });
 
+export const FileEditorGutter = React.memo(function FileEditorGutter({
+  handleRef,
+  lineCount,
+  hidden,
+  selectedStartLine,
+  selectedEndLine,
+  commentedRanges,
+  onLineClick,
+}: {
+  handleRef: React.Ref<FileEditorGutterHandle>;
+  lineCount: number;
+  hidden: boolean;
+  selectedStartLine: number | null;
+  selectedEndLine: number | null;
+  commentedRanges: ReadonlyArray<FileEditorCommentRange>;
+  onLineClick: (lineNumber: number, shiftKey: boolean) => void;
+}) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const lastScrollTopRef = React.useRef(0);
+  const [scrollTop, setScrollTop] = React.useState(0);
+  const [viewportHeight, setViewportHeight] = React.useState(0);
+  const [focusedLine, setFocusedLine] = React.useState<number | null>(null);
+
+  const safeLineCount = Math.max(1, lineCount);
+  const isInteractive = safeLineCount <= MAX_INTERACTIVE_GUTTER_LINES;
+  const plainLineNumbers = React.useMemo(
+    () => (isInteractive ? null : formatLineNumbers(safeLineCount)),
+    [isInteractive, safeLineCount],
+  );
+  const effectiveViewportHeight =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_GUTTER_VIEWPORT_HEIGHT;
+  const totalLinesHeight = safeLineCount * GUTTER_LINE_HEIGHT;
+  const maxScrollTop = Math.max(
+    0,
+    totalLinesHeight + GUTTER_VERTICAL_PADDING * 2 - effectiveViewportHeight,
+  );
+
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (!hidden && container.scrollTop !== lastScrollTopRef.current) {
+      container.scrollTop = lastScrollTopRef.current;
+    }
+    const updateHeight = () => setViewportHeight(container.clientHeight);
+    updateHeight();
+    return observeResize(container, updateHeight);
+  }, [hidden]);
+
+  // check-aiden-rules: allow no-unreasoned-state-sync clamp virtualized scroll window and focused line pin to shrunk DOM scrollHeight
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (lastScrollTopRef.current > maxScrollTop) {
+      lastScrollTopRef.current = maxScrollTop;
+    }
+    if (container && container.scrollTop > maxScrollTop) {
+      container.scrollTop = maxScrollTop;
+    }
+    if (scrollTop > maxScrollTop) {
+      setScrollTop((current) => (current > maxScrollTop ? maxScrollTop : current));
+    }
+    if (focusedLine !== null && (!isInteractive || focusedLine > safeLineCount)) {
+      setFocusedLine(null);
+    }
+  }, [focusedLine, isInteractive, maxScrollTop, safeLineCount, scrollTop]);
+
+  React.useImperativeHandle(
+    handleRef,
+    () => ({
+      syncScrollTop: (nextScrollTop: number) => {
+        const clamped = Number.isFinite(nextScrollTop) ? Math.max(0, nextScrollTop) : 0;
+        lastScrollTopRef.current = clamped;
+        if (containerRef.current) {
+          containerRef.current.scrollTop = clamped;
+        }
+        setScrollTop((current) => {
+          const currentRow = Math.floor(current / GUTTER_LINE_HEIGHT);
+          const nextRow = Math.floor(clamped / GUTTER_LINE_HEIGHT);
+          return currentRow === nextRow ? current : clamped;
+        });
+      },
+    }),
+    [],
+  );
+
+  const handleClick = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const lineNumber = readGutterLine(event.target);
+      if (lineNumber === null) return;
+      onLineClick(lineNumber, event.shiftKey);
+    },
+    [onLineClick],
+  );
+
+  const handleFocus = React.useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+    const lineNumber = readGutterLine(event.target);
+    if (lineNumber !== null) {
+      setFocusedLine(lineNumber);
+    }
+  }, []);
+
+  const handleBlur = React.useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+    const nextFocused = event.relatedTarget;
+    if (nextFocused instanceof Node && event.currentTarget.contains(nextFocused)) {
+      return;
+    }
+    setFocusedLine(null);
+  }, []);
+
+  const effectiveScrollTop = Math.min(scrollTop, maxScrollTop);
+  const firstVisibleRow = Math.floor(effectiveScrollTop / GUTTER_LINE_HEIGHT);
+  const lastVisibleRow = Math.ceil(
+    (effectiveScrollTop + effectiveViewportHeight) / GUTTER_LINE_HEIGHT,
+  );
+  const startIndex = Math.max(0, firstVisibleRow - GUTTER_OVERSCAN);
+  const endIndex = Math.min(safeLineCount, lastVisibleRow + GUTTER_OVERSCAN);
+  const hasCommentedRanges = commentedRanges.length > 0;
+
+  const renderLineButton = (lineNumber: number) => {
+    const isSelected =
+      selectedStartLine !== null &&
+      selectedEndLine !== null &&
+      lineNumber >= selectedStartLine &&
+      lineNumber <= selectedEndLine;
+    const isCommented =
+      hasCommentedRanges &&
+      commentedRanges.some((range) => lineNumber >= range.startLine && lineNumber <= range.endLine);
+    return (
+      <button
+        key={lineNumber}
+        type="button"
+        data-file-gutter-line={lineNumber}
+        data-file-gutter-selected={isSelected ? "true" : undefined}
+        data-file-gutter-commented={isCommented ? "true" : undefined}
+        aria-label={`Select line ${lineNumber}`}
+        style={{ top: (lineNumber - 1) * GUTTER_LINE_HEIGHT }}
+        className={
+          isSelected
+            ? GUTTER_BUTTON_SELECTED_CLASS
+            : isCommented
+              ? GUTTER_BUTTON_COMMENTED_CLASS
+              : GUTTER_BUTTON_BASE_CLASS
+        }
+      >
+        {lineNumber}
+      </button>
+    );
+  };
+
+  const buttons: React.ReactNode[] = [];
+  if (isInteractive) {
+    const pinnedFocusedLine =
+      focusedLine !== null && focusedLine >= 1 && focusedLine <= safeLineCount ? focusedLine : null;
+    if (pinnedFocusedLine !== null && pinnedFocusedLine - 1 < startIndex) {
+      buttons.push(renderLineButton(pinnedFocusedLine));
+    }
+    for (let index = startIndex; index < endIndex; index += 1) {
+      buttons.push(renderLineButton(index + 1));
+    }
+    if (pinnedFocusedLine !== null && pinnedFocusedLine - 1 >= endIndex) {
+      buttons.push(renderLineButton(pinnedFocusedLine));
+    }
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      data-file-editor-gutter=""
+      onClick={isInteractive ? handleClick : undefined}
+      onFocus={isInteractive ? handleFocus : undefined}
+      onBlur={isInteractive ? handleBlur : undefined}
+      className={cn(
+        "min-w-10 overflow-hidden border-r border-separator bg-well py-3 text-right tabular-nums text-tertiary select-none",
+        hidden && "hidden",
+      )}
+    >
+      {isInteractive ? (
+        <>
+          <div
+            aria-hidden="true"
+            className="invisible h-0 overflow-hidden px-2 font-mono tabular-nums"
+          >
+            {safeLineCount}
+          </div>
+          <div style={{ height: totalLinesHeight, position: "relative" }}>{buttons}</div>
+        </>
+      ) : (
+        <pre aria-hidden="true" className="m-0 px-2">
+          {plainLineNumbers}
+        </pre>
+      )}
+    </div>
+  );
+});
+
 function FilesEditorPane({
   workspaceId,
   presentationChatId,
@@ -559,7 +798,7 @@ function FilesEditorPane({
   const [previewPath, setPreviewPath] = React.useState<string | null>(null);
   const [markdownMode, setMarkdownMode] = React.useState<"preview" | "edit">("edit");
   const [previewSelectedText, setPreviewSelectedText] = React.useState("");
-  const gutterRef = React.useRef<HTMLDivElement>(null);
+  const gutterHandleRef = React.useRef<FileEditorGutterHandle>(null);
   const commentInputRef = React.useRef<HTMLInputElement>(null);
   const markdownPreviewRef = React.useRef<HTMLDivElement>(null);
   const isMarkdownFile = isMarkdownPath(selectedPath);
@@ -700,6 +939,7 @@ function FilesEditorPane({
         setSaving(false);
         setWrap(restored?.wrap ?? false);
         loadedPathRef.current = restored ? nextPath : null;
+        gutterHandleRef.current?.syncScrollTop(0);
       },
     }),
     [refreshOpenFile],
@@ -828,7 +1068,14 @@ function FilesEditorPane({
   const saveShortcutBinding = useShortcutBinding("file.save");
 
   const lineCount = countTextLines(draft);
-  const lineNumbers = React.useMemo(() => formatLineNumbers(lineCount), [lineCount]);
+  const fileCommentedRanges = React.useMemo(() => {
+    if (!selectedPath || commentedRanges.length === 0) return EMPTY_COMMENTED_RANGES;
+    const matching = commentedRanges.filter((range) => range.path === selectedPath);
+    return matching.length > 0 ? matching : EMPTY_COMMENTED_RANGES;
+  }, [commentedRanges, selectedPath]);
+  const handleEditorScroll = React.useCallback((event: React.UIEvent<HTMLElement>) => {
+    gutterHandleRef.current?.syncScrollTop(event.currentTarget.scrollTop);
+  }, []);
   const activeComment = React.useMemo(
     () =>
       commentDraft && selectedPath && commentDraft.path === selectedPath
@@ -866,13 +1113,16 @@ function FilesEditorPane({
         normalizedEnd > normalizedStart && textarea.value[normalizedEnd - 1] === "\n"
           ? normalizedEnd - 1
           : normalizedEnd;
-      const startLine = textarea.value.slice(0, normalizedStart).split("\n").length;
-      const endLine = textarea.value.slice(0, effectiveEnd).split("\n").length;
-      setTextSelectionRange({
-        path: selectedPath,
-        startLine: Math.max(1, startLine),
-        endLine: Math.max(1, endLine),
-      });
+      const startLine = countTextLinesUpTo(textarea.value, normalizedStart);
+      const endLine = countTextLinesUpTo(textarea.value, effectiveEnd);
+      setTextSelectionRange((current) =>
+        current &&
+        current.path === selectedPath &&
+        current.startLine === startLine &&
+        current.endLine === endLine
+          ? current
+          : { path: selectedPath, startLine, endLine },
+      );
     },
     [selectedPath],
   );
@@ -916,8 +1166,8 @@ function FilesEditorPane({
           : normalizedEnd;
       range = {
         path: selectedPath,
-        startLine: Math.max(1, textarea.value.slice(0, normalizedStart).split("\n").length),
-        endLine: Math.max(1, textarea.value.slice(0, effectiveEnd).split("\n").length),
+        startLine: countTextLinesUpTo(textarea.value, normalizedStart),
+        endLine: countTextLinesUpTo(textarea.value, effectiveEnd),
       };
     }
     const startLine = range?.startLine ?? 1;
@@ -1105,9 +1355,10 @@ function FilesEditorPane({
                     size="small"
                     iconOnly
                     disabled={!documentState.data}
-                    onClick={() =>
-                      setPreviewPath((current) => (current === selectedPath ? null : selectedPath))
-                    }
+                    onClick={() => {
+                      setPreviewPath((current) => (current === selectedPath ? null : selectedPath));
+                      gutterHandleRef.current?.syncScrollTop(0);
+                    }}
                     aria-label={previewMode ? "Edit file" : "Preview syntax highlighting"}
                     aria-pressed={previewMode}
                     title={previewMode ? "Edit file" : "Preview syntax highlighting"}
@@ -1269,66 +1520,21 @@ function FilesEditorPane({
                         wrap ? "grid-cols-1" : "grid-cols-[auto_minmax(0,1fr)]",
                       )}
                     >
-                      <div
-                        ref={gutterRef}
-                        data-file-editor-gutter=""
-                        className={cn(
-                          "min-w-10 overflow-hidden border-r border-separator bg-well py-3 text-right tabular-nums text-tertiary select-none",
-                          wrap && "hidden",
-                        )}
-                      >
-                        {lineCount <= 5_000 ? (
-                          Array.from({ length: lineCount }, (_, index) => {
-                            const lineNumber = index + 1;
-                            const isSelected = Boolean(
-                              activeComment &&
-                              lineNumber >= activeComment.startLine &&
-                              lineNumber <= activeComment.endLine,
-                            );
-                            const isCommented = commentedRanges.some(
-                              (range) =>
-                                range.path === selectedPath &&
-                                lineNumber >= range.startLine &&
-                                lineNumber <= range.endLine,
-                            );
-                            return (
-                              <button
-                                key={lineNumber}
-                                type="button"
-                                data-file-gutter-line={lineNumber}
-                                data-file-gutter-selected={isSelected ? "true" : undefined}
-                                aria-label={`Select line ${lineNumber}`}
-                                onClick={(event) =>
-                                  handleGutterLineClick(lineNumber, event.shiftKey)
-                                }
-                                className={cn(
-                                  "block h-5 w-full cursor-pointer border-0 bg-transparent px-2 text-right font-mono leading-5 outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
-                                  isSelected &&
-                                    "bg-status-accent-surface font-medium text-status-accent",
-                                  !isSelected &&
-                                    isCommented &&
-                                    "bg-status-accent-surface/50 text-accent-text",
-                                )}
-                              >
-                                {lineNumber}
-                              </button>
-                            );
-                          })
-                        ) : (
-                          <pre aria-hidden="true" className="m-0 px-2">
-                            {lineNumbers}
-                          </pre>
-                        )}
-                      </div>
+                      <FileEditorGutter
+                        handleRef={gutterHandleRef}
+                        lineCount={lineCount}
+                        hidden={wrap}
+                        selectedStartLine={activeComment?.startLine ?? null}
+                        selectedEndLine={activeComment?.endLine ?? null}
+                        commentedRanges={fileCommentedRanges}
+                        onLineClick={handleGutterLineClick}
+                      />
                       {previewMode ? (
                         <pre
                           role="region"
                           aria-label={`Preview ${selectedPath}`}
                           tabIndex={0}
-                          onScroll={(event) => {
-                            if (gutterRef.current)
-                              gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-                          }}
+                          onScroll={handleEditorScroll}
                           className={cn(
                             "m-0 h-full min-h-0 w-full overflow-auto bg-transparent p-3 text-primary outline-none select-text",
                             wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
@@ -1372,10 +1578,7 @@ function FilesEditorPane({
                           onSelect={(event) => syncTextareaSelection(event.currentTarget)}
                           onKeyUp={(event) => syncTextareaSelection(event.currentTarget)}
                           onMouseUp={(event) => syncTextareaSelection(event.currentTarget)}
-                          onScroll={(event) => {
-                            if (gutterRef.current)
-                              gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-                          }}
+                          onScroll={handleEditorScroll}
                           aria-label={`Edit ${selectedPath}`}
                           aria-readonly={saving || interactionBlocked}
                           readOnly={saving || interactionBlocked}

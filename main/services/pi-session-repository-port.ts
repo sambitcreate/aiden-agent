@@ -173,9 +173,13 @@ export async function inspectPiSessionFile(
     size = info.size;
     mtimeMs = info.mtimeMs;
     stamp = piSessionFileStamp(info);
-    const buffer = Buffer.alloc(METADATA_SCAN_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    prefix = buffer.subarray(0, bytesRead);
+    if (size === 0) {
+      prefix = Buffer.alloc(0);
+    } else {
+      const buffer = Buffer.alloc(Math.min(size, METADATA_SCAN_BYTES));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      prefix = buffer.subarray(0, bytesRead);
+    }
   } finally {
     await handle.close();
   }
