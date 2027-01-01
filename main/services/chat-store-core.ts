@@ -117,6 +117,8 @@ async function syncPath(target: string): Promise<void> {
 
 export interface ChatStoreDurability {
   readFile?: (target: string) => Promise<string>;
+  /** Test seam: stat a chat file during referenced-image scans. */
+  lstatChatFile?: (target: string) => Promise<import("node:fs").BigIntStats>;
   syncDirectory?: (target: string) => Promise<void>;
   syncFile?: (target: string) => Promise<void>;
   /** Told once per unreadable payload that was moved aside with its bytes intact. */
@@ -153,6 +155,11 @@ const IMAGE_READ_CONCURRENCY = 4;
 const IMAGE_SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
 /** Every image hash a chat file names, whatever state the file is in. */
 const STORED_IMAGE_HASH = /"sha256"\s*:\s*"([0-9a-f]{64})"/gu;
+/** Exact ASCII prefix every `STORED_IMAGE_HASH` match begins with, for fast Buffer pre-checks. */
+const STORED_IMAGE_HASH_NEEDLE = Buffer.from('"sha256"');
+const EMPTY_IMAGE_HASHES: readonly string[] = [];
+/** Maximum file-stamp-keyed referenced hash lists memoized across image sweeps. */
+const REFERENCED_IMAGE_HASH_CACHE_LIMIT = 4_096;
 const IMAGE_SWEEP_MARKER = ".sweep-needed";
 /** The longest wait before retrying a sweep that could not finish. */
 const IMAGE_SWEEP_MAX_RETRY_MS = 60 * 60 * 1000;
@@ -307,6 +314,8 @@ export function createChatStore(
   const syncDirectory = durability.syncDirectory ?? syncPath;
   const syncFile = durability.syncFile ?? syncPath;
   const readFile = durability.readFile ?? ((target: string) => fs.readFile(target, "utf-8"));
+  const lstatChatFile =
+    durability.lstatChatFile ?? ((target: string) => fs.lstat(target, { bigint: true }));
   const images =
     durability.images ??
     createChatImageStore(resolveChatsDir, {
@@ -322,6 +331,8 @@ export function createChatStore(
     string,
     { stamp: string; images: Map<string, { mimeType: string; size: number }> }
   >();
+  /** File-stamp-keyed referenced image hashes across sweeps, avoiding re-reads of unchanged chats. */
+  const referencedImageHashCache = new Map<string, { stamp: string; hashes: readonly string[] }>();
   let imageSweepTimer: ReturnType<typeof setTimeout> | undefined;
   let imageSweepRunning: Promise<unknown> | undefined;
   let imageSweepRetryMs: number | undefined;
@@ -1581,17 +1592,75 @@ export function createChatStore(
    * read, which cancels the sweep.
    */
   async function referencedImageHashes(directory: string): Promise<Set<string> | undefined> {
+    const entries = (await fs.readdir(directory, { withFileTypes: true })).filter((entry) =>
+      entry.isFile(),
+    );
     const referenced = new Set<string>();
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      let text: string;
-      try {
-        text = await fs.readFile(path.join(directory, entry.name), "utf-8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        return undefined;
+    const liveFiles = new Set<string>();
+    let failed = false;
+
+    await mapWithConcurrency(
+      entries,
+      INDEX_SCAN_CONCURRENCY,
+      async (entry) => {
+        const file = path.join(directory, entry.name);
+        liveFiles.add(file);
+        let stat: import("node:fs").BigIntStats;
+        try {
+          stat = await lstatChatFile(file);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            referencedImageHashCache.delete(file);
+            return;
+          }
+          referencedImageHashCache.delete(file);
+          failed = true;
+          return;
+        }
+        if (!stat.isFile()) {
+          referencedImageHashCache.delete(file);
+          failed = true;
+          return;
+        }
+        const stamp = `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+        const cached = referencedImageHashCache.get(file);
+        if (cached && cached.stamp === stamp) {
+          for (const hash of cached.hashes) referenced.add(hash);
+          return;
+        }
+        let buf: Buffer;
+        try {
+          buf = await fs.readFile(file);
+        } catch (error) {
+          referencedImageHashCache.delete(file);
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+          failed = true;
+          return;
+        }
+        let hashes: readonly string[] = EMPTY_IMAGE_HASHES;
+        if (buf.indexOf(STORED_IMAGE_HASH_NEEDLE) !== -1) {
+          const text = buf.toString("utf-8");
+          let found: Set<string> | undefined;
+          for (const match of text.matchAll(STORED_IMAGE_HASH)) {
+            (found ??= new Set()).add(match[1]!);
+          }
+          if (found) hashes = Array.from(found);
+        }
+        for (const hash of hashes) referenced.add(hash);
+        referencedImageHashCache.delete(file);
+        referencedImageHashCache.set(file, { stamp, hashes });
+        while (referencedImageHashCache.size > REFERENCED_IMAGE_HASH_CACHE_LIMIT) {
+          referencedImageHashCache.delete(referencedImageHashCache.keys().next().value!);
+        }
+      },
+      () => failed,
+    );
+
+    if (failed) return undefined;
+    for (const file of referencedImageHashCache.keys()) {
+      if (path.dirname(file) === directory && !liveFiles.has(file)) {
+        referencedImageHashCache.delete(file);
       }
-      for (const match of text.matchAll(STORED_IMAGE_HASH)) referenced.add(match[1]!);
     }
     return referenced;
   }
@@ -1616,7 +1685,7 @@ export function createChatStore(
     options: { onlyWhenNeeded?: boolean } = {},
   ): Promise<{ removed: number; nextDueInMs?: number; incomplete?: true }> {
     const directory = await resolveChatsDir();
-    const marker = await sweepMarkerPath();
+    const marker = path.join(directory, CHAT_IMAGES_DIRECTORY, IMAGE_SWEEP_MARKER);
     let mark: string | undefined;
     try {
       mark = await fs.readFile(marker, "utf-8");
@@ -1624,24 +1693,22 @@ export function createChatStore(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     if (options.onlyWhenNeeded && mark === undefined) return { removed: 0 };
-    try {
-      await fs.access(path.join(directory, CHAT_IMAGES_DIRECTORY));
-    } catch {
-      return { removed: 0 };
-    }
-    const referenced = await referencedImageHashes(directory);
-    // A chat file could not be read, so nothing is known to be unused yet.
-    if (!referenced) return mark === undefined ? { removed: 0 } : { removed: 0, incomplete: true };
     const startedAt = Date.now();
-    const result = await images.sweep(referenced, {
+    const result = await images.sweep(() => referencedImageHashes(directory), {
       graceMs: imageSweepGraceMs,
       isProtected: (sha256) =>
         Date.now() - (imageReferencedAt.get(sha256) ?? -Infinity) < imageSweepGraceMs,
     });
+    // A chat file could not be read, so nothing is known to be unused yet.
+    if (result.incomplete) {
+      return mark === undefined ? { removed: 0 } : { removed: 0, incomplete: true };
+    }
     for (const [sha256, at] of imageReferencedAt) {
       if (startedAt - at >= imageSweepGraceMs) imageReferencedAt.delete(sha256);
     }
-    // Keep the marker while unused files wait out their grace, or when a
+    // Keep the marker while potentially unused files wait out their grace
+    // (including recent or protected images skipped before scanning chats,
+    // which clear on the follow-up sweep once they leave grace), or when a
     // delete marked it again during this sweep.
     if (mark !== undefined && result.deferred === 0) {
       const current = await fs.readFile(marker, "utf-8").catch(() => undefined);
