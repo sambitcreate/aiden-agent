@@ -17,7 +17,11 @@ struct AidenSearchPage: View {
     private static let recentLimit = 8
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var scaledIconSize: CGFloat = 17
     @FocusState private var fieldIsFocused: Bool
+
+    private var fieldIconSize: CGFloat { min(scaledIconSize, 24) }
 
     var body: some View {
         @Bindable var model = model
@@ -196,7 +200,7 @@ struct AidenSearchPage: View {
     private func field(query: Binding<String>) -> some View {
         HStack(spacing: AidenSpacing.s) {
             Image(systemName: "magnifyingglass")
-                .font(.body)
+                .font(.system(size: fieldIconSize, weight: .regular))
                 .foregroundStyle(palette.secondary)
                 .accessibilityHidden(true)
             TextField(text: query, prompt: Text("Search").foregroundStyle(palette.secondary)) {
@@ -215,13 +219,13 @@ struct AidenSearchPage: View {
                 } label: {
                     Label("Clear search", systemImage: "xmark")
                         .labelStyle(.iconOnly)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: min(fieldIconSize, 20), weight: .semibold))
                         .foregroundStyle(palette.secondary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, -AidenSpacing.m)
+                .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? 0 : -AidenSpacing.m)
             }
         }
         .padding(.horizontal, AidenSpacing.l)

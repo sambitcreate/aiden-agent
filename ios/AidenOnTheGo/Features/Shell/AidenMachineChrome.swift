@@ -266,24 +266,16 @@ struct AidenMachineStrip: View {
             haptics?.play(.selection)
             filter = choice
         } label: {
-            HStack(spacing: AidenSpacing.xs) {
-                label
-                if isOffline {
-                    Text(verbatim: "· offline")
-                        .foregroundStyle(palette.secondary)
-                        .accessibilityHidden(true)
+            AidenMachineFilterChoiceLabel(isSelected: isSelected) {
+                HStack(spacing: AidenSpacing.xs) {
+                    label
+                    if isOffline {
+                        Text(verbatim: "· offline")
+                            .foregroundStyle(palette.secondary)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
-            .aidenType(.control)
-            .fontWeight(isSelected ? .semibold : .regular)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
-            .padding(.horizontal, AidenSpacing.l)
-            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-            .background(palette.softFill.opacity(isSelected ? 1 : 0), in: Capsule())
-            .contentShape(Capsule())
-            .aidenAnimation(.choose, value: isSelected)
         }
         .buttonStyle(AidenPressStyle())
         .accessibilityLabel(name)
@@ -292,16 +284,30 @@ struct AidenMachineStrip: View {
     }
 }
 
-/// One choice in the strip. The fill says which is picked, and with
-/// Differentiate Without Colour on, a checkmark says it too.
+/// One choice in the strip. The soft pill (or high-contrast solid thumb under
+/// Increase Contrast) says which is picked, and with Differentiate Without
+/// Colour on, a checkmark says it too.
 struct AidenMachineFilterChoiceLabel<Content: View>: View {
     let isSelected: Bool
     @ViewBuilder let content: () -> Content
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let highContrast = contrast == .increased
+        let colors = AidenSegmentColors(palette, increasedContrast: highContrast)
+        let fill: Color = if isSelected {
+            highContrast ? Color(aidenHex: colors.thumbHex) : palette.softFill
+        } else {
+            .clear
+        }
+        let ink: Color = if isSelected {
+            highContrast ? Color(aidenHex: colors.selectedLabelHex) : palette.foreground
+        } else {
+            palette.secondary
+        }
         HStack(spacing: AidenSpacing.s) {
             if isSelected && differentiateWithoutColor {
                 Image(systemName: "checkmark")
@@ -310,14 +316,16 @@ struct AidenMachineFilterChoiceLabel<Content: View>: View {
             }
             content()
         }
-        .font(.subheadline.weight(isSelected ? .medium : .regular))
+        .aidenType(.control)
+        .fontWeight(isSelected ? .semibold : .regular)
         .lineLimit(1)
         .truncationMode(.tail)
-        .foregroundStyle(isSelected ? palette.onFillAccent : palette.foreground)
-        .padding(.horizontal, AidenSpacing.m)
-        .frame(minHeight: 44)
-        .background(isSelected ? palette.fillAccent : palette.raised, in: Capsule())
+        .foregroundStyle(ink)
+        .padding(.horizontal, AidenSpacing.l)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .background(fill, in: Capsule())
         .contentShape(Capsule())
+        .aidenAnimation(.choose, value: isSelected)
     }
 }
 

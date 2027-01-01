@@ -991,30 +991,88 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             return XCTFail("Missing approval choices")
         }
 
-        // Allow plays .success, refusal rolls back and plays .error.
+        // Allow does NOT fire before settlement; refusal rolls back and plays .error.
         loader.answer(chatA, choice: allow)
-        XCTAssertEqual(played.map(\.0), [.success])
-        XCTAssertEqual(played.last?.1, "prompt-answer:chat-allow:v1")
-        await eventually("answer in flight") { machine.answersOut == 1 }
+        XCTAssertTrue(played.isEmpty, "Haptic must not fire before authoritative settlement")
+        await eventually("answer 1 in flight") { machine.answersOut == 1 }
         machine.settleAnswer(with: URLError(.networkConnectionLost))
-        await eventually("rolled back") { loader.failures[chatA] != nil }
-        XCTAssertEqual(played.map(\.0), [.success, .error])
-        XCTAssertEqual(played.last?.1, "prompt-error:chat-allow:v1")
+        await eventually("rolled back 1") { loader.failures[chatA] != nil }
+        XCTAssertEqual(played.map(\.0), [.error])
+        XCTAssertEqual(played.last?.1, "prompt-error:\(chatA.storageKey):v1:1")
 
-        // Deny plays .soft.
+        // Retry Allow -> fail again gets a distinct attempt dedupe key so the second .error isn't silenced.
+        loader.answer(chatA, choice: allow)
+        await eventually("answer 2 in flight") { machine.answersOut == 1 }
+        machine.settleAnswer(with: URLError(.timedOut))
+        await eventually("rolled back 2") { played.count == 2 }
+        XCTAssertEqual(played.map(\.0), [.error, .error])
+        XCTAssertEqual(played.last?.1, "prompt-error:\(chatA.storageKey):v1:2")
+        XCTAssertNotEqual(played[0].1, played[1].1)
+
+        // Deny settles -> .soft fires on authoritative settlement with storageKey + attempt.
         loader.answer(chatA, choice: deny)
-        XCTAssertEqual(played.map(\.0), [.success, .error, .soft])
         await eventually("deny in flight") { machine.answersOut == 1 }
+        XCTAssertEqual(played.count, 2, "Deny haptic must wait for settlement")
         machine.settleAnswer()
         await eventually("deny settled") {
             if case .answered = loader.entry(for: chatA) { return true }
             return false
         }
+        XCTAssertEqual(played.map(\.0), [.error, .error, .soft])
+        XCTAssertEqual(played.last?.1, "prompt-answer:\(chatA.storageKey):v1:3")
 
-        // Question reply plays .soft.
+        // Another paired Mac with the same chat objectId and version uses its own storageKey (no collision)
+        // and Allow settling plays .success.
+        let otherMacChat = AidenHostObjectID(instanceId: "laptop", deviceId: "phone", objectId: "chat-allow")
+        loader.appear(otherMacChat, key: "v1")
+        await eventually("other mac stream opened") { machine.readCount == 2 }
+        machine.send(try approvalEvent("a1"), to: otherMacChat)
+        await eventually("other mac approval loaded") {
+            if case .loaded(.approval) = loader.entry(for: otherMacChat) { return true }
+            return false
+        }
+        guard case .loaded(.approval(let promptOther)) = loader.entry(for: otherMacChat),
+              let allowOther = promptOther.choices.first(where: { $0.decision == .allow }) else {
+            return XCTFail("Missing other mac approval choice")
+        }
+        loader.answer(otherMacChat, choice: allowOther)
+        await eventually("other mac answer in flight") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("other mac settled") {
+            if case .answered = loader.entry(for: otherMacChat) { return true }
+            return false
+        }
+        XCTAssertEqual(played.map(\.0), [.error, .error, .soft, .success])
+        XCTAssertEqual(played.last?.1, "prompt-answer:\(otherMacChat.storageKey):v1:1")
+        XCTAssertNotEqual(played[2].1, played[3].1)
+
+        // Answered elsewhere (409 loser) plays ZERO haptics.
+        let loserChat = id("chat-loser")
+        loader.appear(loserChat, key: "v1")
+        await eventually("loser stream opened") { machine.readCount == 3 }
+        machine.send(try approvalEvent("a-loser"), to: loserChat)
+        await eventually("loser approval loaded") {
+            if case .loaded(.approval) = loader.entry(for: loserChat) { return true }
+            return false
+        }
+        guard case .loaded(.approval(let promptLoser)) = loader.entry(for: loserChat),
+              let allowLoser = promptLoser.choices.first(where: { $0.decision == .allow }) else {
+            return XCTFail("Missing loser approval choice")
+        }
+        let countBeforeLoser = played.count
+        loader.answer(loserChat, choice: allowLoser)
+        await eventually("loser answer in flight") { machine.answersOut == 1 }
+        machine.settleAnswer(with: try serverError(409, code: "approval_resolved", details: #","details":{"decision":"deny"}"#))
+        await eventually("loser settled") {
+            if case .answered = loader.entry(for: loserChat) { return true }
+            return false
+        }
+        XCTAssertEqual(played.count, countBeforeLoser, "Prompt answered elsewhere must play no haptic")
+
+        // Question reply plays .soft on settlement.
         let chatQ = id("chat-question")
         loader.appear(chatQ, key: "vq1")
-        await eventually("question stream opened") { machine.readCount == 2 }
+        await eventually("question stream opened") { machine.readCount == 4 }
         machine.send(try questionEvent(), to: chatQ)
         await eventually("question loaded") {
             if case .loaded(.question) = loader.entry(for: chatQ) { return true }
@@ -1025,13 +1083,14 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             return XCTFail("Missing question reply")
         }
         loader.reply(chatQ, with: option)
-        XCTAssertEqual(played.map(\.0), [.success, .error, .soft, .soft])
-        XCTAssertEqual(played.last?.1, "prompt-answer:chat-question:vq1")
         await eventually("reply in flight") { machine.answersOut == 1 }
+        XCTAssertEqual(played.count, countBeforeLoser)
         machine.settleAnswer()
         await eventually("reply settled") {
             if case .answered = loader.entry(for: chatQ) { return true }
             return false
         }
+        XCTAssertEqual(played.map(\.0), [.error, .error, .soft, .success, .soft])
+        XCTAssertEqual(played.last?.1, "prompt-answer:\(chatQ.storageKey):vq1:1")
     }
 }

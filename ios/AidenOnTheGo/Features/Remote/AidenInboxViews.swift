@@ -341,12 +341,16 @@ struct AidenInboxNoticeBanner: View {
                 .foregroundStyle(palette.foreground)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let onUndo {
-                Button("Undo", action: onUndo)
-                    .aidenType(.control)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
-                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                    .buttonStyle(AidenPressStyle(scale: 1))
+                Button(action: onUndo) {
+                    Text("Undo")
+                        .aidenType(.control)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .padding(.horizontal, AidenSpacing.s)
+                        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AidenPressStyle(scale: 1))
             }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -365,6 +369,48 @@ struct AidenInboxNoticeBanner: View {
         .background(palette.raised, in: Capsule())
         .shadow(color: palette.foreground.opacity(0.10), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Hosts `AidenInboxNoticeBanner` with one-shot VoiceOver announcement and
+/// VoiceOver-aware auto-dismissal, shared by Inbox and All chats.
+struct AidenInboxNoticeBannerHost: View {
+    private struct Timing: Hashable {
+        let id: UUID
+        let voiceOver: Bool
+    }
+
+    let store: AidenUnifiedInboxStore
+    var transitionEdge: Edge = .top
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @State private var announcedNoticeID: UUID?
+
+    var body: some View {
+        if let machineNotice = store.notice {
+            let notice = machineNotice.notice
+            AidenInboxNoticeBanner(
+                notice: notice,
+                palette: palette,
+                onUndo: notice.undo == nil || notice.revision == nil ? nil : {
+                    Task { await store.undo(machineNotice) }
+                },
+                onDismiss: { store.dismissNotice() }
+            )
+            .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
+            .task(id: Timing(id: notice.id, voiceOver: voiceOverEnabled)) {
+                if voiceOverEnabled, announcedNoticeID != notice.id {
+                    announcedNoticeID = notice.id
+                    AccessibilityNotification.Announcement(notice.message).post()
+                }
+                guard let delay = notice.remainingDelay(voiceOverRunning: voiceOverEnabled) else { return }
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                if store.notice?.notice.id == notice.id { store.dismissNotice() }
+            }
+        }
     }
 }
 
@@ -573,7 +619,12 @@ struct AidenPendingChatDelete: Equatable, Sendable {
 
 extension View {
     /// Leading and trailing swipe actions plus matching VoiceOver actions for a chat row.
-    func aidenInboxSwipeActions(_ actions: AidenInboxRowActions, palette: AidenPalette) -> some View {
+    /// Pass `onDelete` so Delete shares one `.accessibilityActions` block with triage actions.
+    func aidenInboxSwipeActions(
+        _ actions: AidenInboxRowActions,
+        palette: AidenPalette,
+        onDelete: (() -> Void)? = nil
+    ) -> some View {
         self
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 if let markRead = actions.markRead {
@@ -601,6 +652,7 @@ extension View {
                 if let markRead = actions.markRead { Button("Mark read", action: markRead) }
                 if let done = actions.done { Button(actions.doneLabel, action: done) }
                 if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
+                if let onDelete { Button("Delete chat", action: onDelete) }
             }
     }
 
@@ -636,7 +688,7 @@ private struct AidenDeleteChatConfirmModifier: ViewModifier {
                         isDestructive: true,
                         onCancel: { pending = nil },
                         onConfirm: {
-                            let target = pending ?? shown
+                            guard let target = pending else { return }
                             pending = nil
                             onConfirm(target)
                         }
@@ -664,6 +716,8 @@ struct AidenInboxListRow: View {
     var scrollRow: AnyHashable? = nil
     /// The row's place in its section's card, or nil for a row on the canvas.
     var card: AidenListCardPosition? = nil
+    /// VoiceOver Delete rotor action when the row's computer is online.
+    var onDeleteAction: (() -> Void)? = nil
     let open: () -> Void
 
     var body: some View {
@@ -680,7 +734,7 @@ struct AidenInboxListRow: View {
             .aidenListScrollRow(scrollRow)
         }
         .buttonStyle(AidenTextRowButtonStyle())
-        .aidenInboxSwipeActions(actions, palette: palette)
+        .aidenInboxSwipeActions(actions, palette: palette, onDelete: onDeleteAction)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .aidenListRow(isSelected: isSelected)
     }

@@ -18,6 +18,10 @@ struct AidenDockRecent: Identifiable, Equatable {
     let route: AidenAppRoute
     let title: String
     let subtitle: String?
+    /// True when `subtitle` is already the row's status reason (e.g. a Bot's
+    /// attention reason), so the popover renders it directly in status tone
+    /// without duplicating or parsing English text.
+    var subtitleIsStatus: Bool = false
     let icon: Icon
     let status: Status
 
@@ -103,10 +107,12 @@ enum AidenDockRecents {
         }
         let rows = runningFirst(newest, isRunning: { AidenBotAttention.isRunning($0.bot) }).prefix(cap).map { row in
             let purpose = row.bot.purpose.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = AidenBotAttention.reason(row.bot)
             return AidenDockRecent(
                 route: .bot(row.id),
                 title: row.bot.name,
-                subtitle: AidenBotAttention.reason(row.bot) ?? (purpose.isEmpty ? nil : purpose),
+                subtitle: reason ?? (purpose.isEmpty ? nil : purpose),
+                subtitleIsStatus: reason != nil,
                 icon: .bot(row.bot.avatar.semantic),
                 status: status(
                     running: AidenBotAttention.isRunning(row.bot),

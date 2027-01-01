@@ -311,6 +311,7 @@ struct AidenInboxTabView: View {
                 isDimmed: roster.isOffline(row.id.instanceId),
                 isSelected: selection?.screen == row.route,
                 scrollRow: row.id,
+                onDeleteAction: isOnline ? { deleteCandidate = pendingDelete } : nil,
                 open: { onOpen(row.route) }
             )
             .contextMenu {
@@ -324,11 +325,6 @@ struct AidenInboxTabView: View {
                     },
                     onDelete: { deleteCandidate = pendingDelete }
                 )
-            }
-            .accessibilityActions {
-                if isOnline {
-                    Button("Delete chat") { deleteCandidate = pendingDelete }
-                }
             }
         case .bot(let bot):
             // No Bot triage exists, so a Bot row has no swipes and no menu.
@@ -556,11 +552,6 @@ struct AidenCatchUpButton: View {
 
 /// The Inbox tab's root: the list, fed by the store, and the banner over it.
 struct AidenInboxTabRootView: View {
-    private struct NoticeTiming: Hashable {
-        let id: UUID
-        let voiceOver: Bool
-    }
-
     let store: AidenUnifiedInboxStore
     var coordinator: AidenRemoteCoordinator? = nil
     var runningHome = AidenRunningHome.accessory
@@ -583,11 +574,8 @@ struct AidenInboxTabRootView: View {
     /// Fixed segment when pushed as a Put away page (Snoozed or Done).
     var lockedSegment: AidenInboxSegment? = nil
 
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    /// The banner VoiceOver last heard, so one shown again isn't announced twice.
-    @State private var announcedNoticeID: UUID?
     @State private var segment = AidenInboxSegment.all
     /// Made when the list first shows, so a tab never shown reads nothing.
     @State private var prompts: AidenPendingPromptLoader?
@@ -667,36 +655,10 @@ struct AidenInboxTabRootView: View {
         }
     }
 
-    @ViewBuilder
     private var noticeBanner: some View {
-        if let machineNotice = store.notice {
-            let notice = machineNotice.notice
-            AidenInboxNoticeBanner(
-                notice: notice,
-                palette: palette,
-                onUndo: notice.undo == nil || notice.revision == nil ? nil : {
-                    Task { await store.undo(machineNotice) }
-                },
-                onDismiss: { store.dismissNotice() }
-            )
+        AidenInboxNoticeBannerHost(store: store, transitionEdge: .top)
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            .task(id: NoticeTiming(id: notice.id, voiceOver: voiceOverEnabled)) {
-                // The banner can't take focus, so VoiceOver hears it here, once.
-                // Marked only while VoiceOver is on, so turning it on mid-banner
-                // still reads the banner out.
-                if voiceOverEnabled, announcedNoticeID != notice.id {
-                    announcedNoticeID = notice.id
-                    AccessibilityNotification.Announcement(notice.message).post()
-                }
-                // Only what is left of the window since it was posted.
-                guard let delay = notice.remainingDelay(voiceOverRunning: voiceOverEnabled) else { return }
-                try? await Task.sleep(for: delay)
-                guard !Task.isCancelled else { return }
-                if store.notice?.notice.id == notice.id { store.dismissNotice() }
-            }
-        }
     }
 }
 

@@ -625,18 +625,28 @@ final class AidenPendingPromptLoader {
 
     // MARK: Answering
 
+    /// Per-row monotonic answer attempt counter so retries after rollback get
+    /// fresh dedupe keys while any single settled attempt never double-fires.
+    @ObservationIgnored private var answerAttempts: [AidenHostObjectID: Int] = [:]
+
     /// Sends an approval answer. The card reads as answered at once; if the
     /// machine doesn't take it, the card comes back with why.
     func answer(_ id: AidenHostObjectID, choice: AidenPendingPromptChoice) {
         guard cards[id]?.isAnswering != true, case .loaded(.approval(let prompt)) = entries[id],
               prompt.choices.contains(choice) || prompt.moreChoices.contains(choice) else { return }
         let version = promptVersions[id] ?? prompt.approvalId
-        onHaptic?(choice.decision == .allow ? .success : .soft, "prompt-answer:\(id.objectId):\(version)")
         let taken = AidenPendingPromptSettlement.approval(
             approvalID: prompt.approvalId,
             decision: choice.decision == .allow ? .allow : .deny
         )
-        send(id, prompt: .approval(prompt), version: version, line: choice.answered, taken: taken) { [source] in
+        send(
+            id,
+            prompt: .approval(prompt),
+            version: version,
+            line: choice.answered,
+            taken: taken,
+            successHaptic: choice.decision == .allow ? .success : .soft
+        ) { [source] in
             try await source.respondToApproval(id, prompt, choice)
         }
     }
@@ -646,14 +656,14 @@ final class AidenPendingPromptLoader {
         guard cards[id]?.isAnswering != true, case .loaded(.question(let prompt)) = entries[id],
               prompt.replies.contains(reply) else { return }
         let version = promptVersions[id] ?? prompt.promptId
-        onHaptic?(.soft, "prompt-answer:\(id.objectId):\(version)")
         let key = UUID()
         send(
             id,
             prompt: .question(prompt),
             version: version,
             line: String(localized: "Answered: \(reply.text)"),
-            taken: .question(landed: true)
+            taken: .question(landed: true),
+            successHaptic: .soft
         ) { [source] in
             try await source.respondToQuestion(id, prompt, reply, key)
         }
@@ -665,8 +675,11 @@ final class AidenPendingPromptLoader {
         version: String,
         line: String,
         taken: AidenPendingPromptSettlement,
+        successHaptic: AidenHapticEvent,
         request: @escaping @MainActor () async throws -> Void
     ) {
+        let attempt = answerAttempts[id, default: 0] + 1
+        answerAttempts[id] = attempt
         tell(id, .answerSent)
         failures[id] = nil
         entries[id] = .answering(prompt, line: line)
@@ -690,12 +703,13 @@ final class AidenPendingPromptLoader {
             if case .answering = self.entries[id] { isShown = true }
             switch outcome {
             case .success:
+                self.onHaptic?(successHaptic, "prompt-answer:\(id.storageKey):\(version):\(attempt)")
                 if isShown { self.entries[id] = .answered(line) }
                 self.source.answered(id)
                 await self.source.settled(id, taken)
             case .failure(let error):
                 if let loser = AidenForeignRunResolution.loser(from: error) {
-                    // Someone answered first: the card says so, and stays answered.
+                    // Someone answered first: the card says so, stays answered, and plays no haptic.
                     if isShown { self.entries[id] = .answered(loser.notice) }
                     self.source.answered(id)
                     await self.source.settled(id, Self.settlement(lost: loser, prompt: prompt))
@@ -704,7 +718,7 @@ final class AidenPendingPromptLoader {
                 guard isShown else { return }
                 self.entries[id] = .loaded(prompt)
                 if !aidenIsCancellation(error) {
-                    self.onHaptic?(.error, "prompt-error:\(id.objectId):\(version)")
+                    self.onHaptic?(.error, "prompt-error:\(id.storageKey):\(version):\(attempt)")
                     self.failures[id] = switch prompt {
                     case .approval: String(localized: "Your answer wasn’t sent. Try again.")
                     case .question: String(localized: "Your reply wasn’t sent. Try again.")

@@ -93,7 +93,8 @@ struct AidenDrawerView<Compose: View>: View {
                     .aidenType(.rowTitle)
                     .foregroundStyle(search.hasQuery ? palette.foreground : palette.secondary)
                     .multilineTextAlignment(.leading)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, AidenSpacing.l)
@@ -586,7 +587,12 @@ struct AidenDrawerPush: ViewModifier {
                     Rectangle().padding(-400).ignoresSafeArea()
                 }
             }
-            .shadow(color: Color.black.opacity(offset > 0 ? 0.14 * progress : 0), radius: 18, x: -4, y: 0)
+            .shadow(
+                color: Color.black.opacity(offset != 0 ? 0.14 * progress : 0),
+                radius: 18,
+                x: offset >= 0 ? -4 : 4,
+                y: 0
+            )
             .offset(x: offset)
     }
 }

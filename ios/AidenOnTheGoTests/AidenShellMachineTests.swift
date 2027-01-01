@@ -340,7 +340,7 @@ final class AidenShellMachineTests: XCTestCase {
 
     func testAgentRosterNavigationReconcilesAndDismissesOnDrop() throws {
         typealias Machine = AidenAgentRosterNavigationMachine
-        func makeAgent(_ id: String, parent: String? = nil) throws -> AidenRemoteChatAgent {
+        func makeAgentPayload(_ id: String, parent: String? = nil) -> [String: Any] {
             var payload: [String: Any] = [
                 "agentId": id, "depth": parent == nil ? 1 : 2, "revision": 1,
                 "role": "scout", "label": id, "taskPreview": "work",
@@ -349,10 +349,27 @@ final class AidenShellMachineTests: XCTestCase {
                 "turns": 1, "tools": 0, "tokens": 10,
             ]
             if let parent { payload["parentAgentId"] = parent }
-            return try JSONDecoder().decode(
-                AidenRemoteChatAgent.self, from: JSONSerialization.data(withJSONObject: payload)
+            return payload
+        }
+        func makeAgent(_ id: String, parent: String? = nil) throws -> AidenRemoteChatAgent {
+            try JSONDecoder().decode(
+                AidenRemoteChatAgent.self, from: JSONSerialization.data(withJSONObject: makeAgentPayload(id, parent: parent))
             )
         }
+        func makeRoster(_ agents: [[String: Any]], turnId: String = "t1", revision: Int = 1) throws -> AidenRemoteChatAgentRoster {
+            let payload: [String: Any] = [
+                "version": 1, "chatId": "c1", "turnId": turnId,
+                "previousTurns": [], "availability": "ready",
+                "epoch": "e1", "revision": revision,
+                "updatedAt": "2026-11-05T09:00:01Z",
+                "agents": agents,
+            ]
+            return try JSONDecoder().decode(
+                AidenRemoteChatAgentRoster.self, from: JSONSerialization.data(withJSONObject: payload)
+            )
+        }
+        let rootPayload = makeAgentPayload("root")
+        let childPayload = makeAgentPayload("child", parent: "root")
         let root = try makeAgent("root")
         let child = try makeAgent("child", parent: "root")
 
@@ -365,6 +382,17 @@ final class AidenShellMachineTests: XCTestCase {
         XCTAssertEqual(machine.state, .detail(turnID: "t1", path: ["root", "child"]))
         XCTAssertEqual(machine.path, ["root", "child"])
 
+        // Roster update while in detail reconciles missing child back to surviving parent,
+        // and drops to roster when all agents on the path vanish.
+        let bothRoster = try makeRoster([rootPayload, childPayload], revision: 1)
+        let rootOnlyRoster = try makeRoster([rootPayload], revision: 2)
+        let emptyRoster = try makeRoster([], revision: 3)
+        XCTAssertEqual(machine.handle(.rosterUpdated(previous: bothRoster, current: rootOnlyRoster)), [])
+        XCTAssertEqual(machine.state, .detail(turnID: "t1", path: ["root"]))
+        XCTAssertEqual(machine.handle(.rosterUpdated(previous: rootOnlyRoster, current: emptyRoster)), [])
+        XCTAssertEqual(machine.state, .roster(turnID: "t1"))
+
+        XCTAssertEqual(machine.handle(.openAgent("child", agents: [root, child])), [])
         // Epoch change drops detail back to roster while keeping turn.
         XCTAssertEqual(machine.handle(.epochChanged), [])
         XCTAssertEqual(machine.state, .roster(turnID: "t1"))

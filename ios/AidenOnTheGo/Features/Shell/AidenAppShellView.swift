@@ -1454,9 +1454,10 @@ struct AidenAppShellView: View {
     }
 
     private func nextInCatchUp() {
+        let hadRun = navigation.catchUp != nil
         let next = navigation.advanceCatchUp(in: catchUpQueue)
         markViewed(next)
-        if next == nil, case .catchUpFinished(let ending) = navigation.inboxPath.last, ending.walked {
+        if hadRun, next == nil, case .catchUpFinished(let ending) = navigation.inboxPath.last, ending.walked {
             coordinator.haptics.play(.success, scope: newWork.hapticScope)
         }
     }

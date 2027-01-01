@@ -1101,12 +1101,29 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(items, [])
     }
 
-    func testPutAwayRouteIsNotSavedInNavigationSnapshot() {
+    func testPutAwayRouteIsNotSavedInNavigationSnapshot() throws {
         let navigation = AidenAppNavigation()
         navigation.tab = .inbox
         navigation.open(.putAway(.snoozed))
         XCTAssertEqual(navigation.inboxPath, [.putAway(.snoozed)])
         XCTAssertTrue(navigation.snapshot.inboxPath.isEmpty, "Put away pages are transient and must not be restored")
+
+        // Round-trip encoded snapshot without .putAway and decode an older snapshot without .putAway.
+        let encoded = try JSONEncoder().encode(navigation.snapshot)
+        let decoded = try JSONDecoder().decode(AidenAppNavigationSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.tab, .inbox)
+        XCTAssertTrue(decoded.inboxPath.isEmpty)
+        let legacyJSON = Data(#"{"tab":"inbox","chatsPath":[],"inboxPath":[],"botsPath":[],"workspacesPath":[],"savedPaths":{}}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(AidenAppNavigationSnapshot.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.tab, .inbox)
+        XCTAssertTrue(decodedLegacy.inboxPath.isEmpty)
+        // A snapshot explicitly encoding .putAway decodes safely too.
+        let withPutAway = AidenAppNavigationSnapshot(tab: .inbox, inboxPath: [.putAway(.done)])
+        let roundTrippedPutAway = try JSONDecoder().decode(
+            AidenAppNavigationSnapshot.self,
+            from: try JSONEncoder().encode(withPutAway)
+        )
+        XCTAssertEqual(roundTrippedPutAway.inboxPath, [.putAway(.done)])
 
         navigation.inboxPath = []
         navigation.besideList = false

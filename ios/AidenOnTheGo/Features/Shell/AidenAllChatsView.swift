@@ -23,9 +23,8 @@ struct AidenAllChatsView<Compose: View>: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
 
     var body: some View {
-        let lookup = chatLookup
         AidenSteadyRows(page, hasRows: { !$0.chats.days.isEmpty }) { page in
-            list(page: page, lookup: lookup)
+            list(page: page)
         }
         .background(palette.canvas.ignoresSafeArea())
         .navigationTitle("Chats")
@@ -59,7 +58,7 @@ struct AidenAllChatsView<Compose: View>: View {
         .aidenDeleteChatConfirm(pending: $deleteCandidate) { target in
             if let onDelete { onDelete(target.id) } else { perform(.delete, on: target.id) }
         }
-        .onChange(of: deleteCandidateValidity(in: lookup)) { _, isValid in
+        .onChange(of: deleteCandidateValidity) { _, isValid in
             if !isValid, deleteCandidate != nil { deleteCandidate = nil }
         }
         .aidenTabTask(id: 0) {
@@ -71,7 +70,7 @@ struct AidenAllChatsView<Compose: View>: View {
         }
     }
 
-    private func list(page: Page, lookup: [AidenHostObjectID: RowMetadata]) -> some View {
+    private func list(page: Page) -> some View {
         List {
             Text("Chats")
                 .aidenType(.pageTitle)
@@ -91,7 +90,7 @@ struct AidenAllChatsView<Compose: View>: View {
             ForEach(page.chats.days) { day in
                 AidenListSectionHeader(title: day.title)
                 ForEach(day.rows) { chat in
-                    chatRow(chat, metadata: lookup[chat.id])
+                    chatRow(chat)
                 }
             }
             if !page.chats.days.isEmpty { older.homeRow() }
@@ -106,20 +105,9 @@ struct AidenAllChatsView<Compose: View>: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let machineNotice = store.notice {
-                let notice = machineNotice.notice
-                AidenInboxNoticeBanner(
-                    notice: notice,
-                    palette: palette,
-                    onUndo: notice.undo == nil || notice.revision == nil ? nil : {
-                        Task { await store.undo(machineNotice) }
-                    },
-                    onDismiss: { store.dismissNotice() }
-                )
+            AidenInboxNoticeBannerHost(store: store, transitionEdge: .bottom)
                 .padding(.horizontal, AidenSpacing.l)
                 .padding(.bottom, AidenSpacing.l)
-                .transition(.aidenArrive(reduceMotion: reduceMotion))
-            }
         }
         .aidenAnimation(.change, value: store.notice?.notice.id)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > AidenSpacing.xxxl } action: {
@@ -135,32 +123,35 @@ struct AidenAllChatsView<Compose: View>: View {
         let computerName: String
     }
 
-    private var chatLookup: [AidenHostObjectID: RowMetadata] {
-        var result: [AidenHostObjectID: RowMetadata] = [:]
-        for snapshot in store.snapshots.values where !snapshot.isBlocked && !store.hiddenMachines.contains(snapshot.instanceId) {
-            let online = snapshot.isOnline && !store.roster.isOffline(snapshot.instanceId)
-            let computerName = store.roster.labels[snapshot.instanceId]?.name ?? String(localized: "this computer")
-            for summary in snapshot.chats {
-                let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
-                let offer = AidenInbox.rowOffer(
-                    for: summary,
-                    isOpen: false,
-                    now: now,
-                    supportsReadState: snapshot.supportsReadState && online,
-                    supportsTriage: snapshot.supportsTriage && online
-                )
-                result[id] = RowMetadata(offer: offer, isOnline: online, title: summary.title, computerName: computerName)
-            }
+    /// Computes triage offer & online state on demand for a single visible row
+    /// rather than scanning all snapshots on every `body` pass.
+    private func rowMetadata(for id: AidenHostObjectID) -> RowMetadata? {
+        guard let snapshot = store.snapshots[id.instanceId],
+              !snapshot.isBlocked,
+              !store.hiddenMachines.contains(snapshot.instanceId),
+              snapshot.deviceId == id.deviceId,
+              let summary = snapshot.chats.first(where: { $0.id == id.objectId }) else {
+            return nil
         }
-        return result
+        let online = snapshot.isOnline && !store.roster.isOffline(snapshot.instanceId)
+        let computerName = store.roster.labels[snapshot.instanceId]?.name ?? String(localized: "this computer")
+        let offer = AidenInbox.rowOffer(
+            for: summary,
+            isOpen: false,
+            now: now,
+            supportsReadState: snapshot.supportsReadState && online,
+            supportsTriage: snapshot.supportsTriage && online
+        )
+        return RowMetadata(offer: offer, isOnline: online, title: summary.title, computerName: computerName)
     }
 
-    private func deleteCandidateValidity(in lookup: [AidenHostObjectID: RowMetadata]) -> Bool {
+    private var deleteCandidateValidity: Bool {
         guard let candidate = deleteCandidate else { return true }
-        return lookup[candidate.id]?.isOnline == true
+        return rowMetadata(for: candidate.id)?.isOnline == true
     }
 
-    private func chatRow(_ chat: AidenAllChats.Row, metadata: RowMetadata?) -> some View {
+    private func chatRow(_ chat: AidenAllChats.Row) -> some View {
+        let metadata = rowMetadata(for: chat.id)
         let offer = metadata?.offer ?? AidenInboxRowOffer(markRead: false, done: false, snooze: false, alsoMarkRead: false)
         let isOnline = metadata?.isOnline ?? false
         let actions = AidenInboxRowActions(
@@ -180,7 +171,11 @@ struct AidenAllChatsView<Compose: View>: View {
             .aidenListScrollRow(chat.id)
         }
         .buttonStyle(AidenTextRowButtonStyle())
-        .aidenInboxSwipeActions(actions, palette: palette)
+        .aidenInboxSwipeActions(
+            actions,
+            palette: palette,
+            onDelete: isOnline ? { deleteCandidate = pendingDelete } : nil
+        )
         .contextMenu {
             AidenChatRowMenu(
                 offer: offer,
@@ -193,11 +188,6 @@ struct AidenAllChatsView<Compose: View>: View {
                 },
                 onDelete: { deleteCandidate = pendingDelete }
             )
-        }
-        .accessibilityActions {
-            if isOnline {
-                Button("Delete chat") { deleteCandidate = pendingDelete }
-            }
         }
         .aidenListRow()
     }

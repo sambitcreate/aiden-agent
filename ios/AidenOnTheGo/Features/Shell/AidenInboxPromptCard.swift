@@ -150,12 +150,14 @@ struct AidenInboxPromptCard: View {
     }
 
     private var ageText: some View {
-        Text(AidenInboxDuration.text(since: since, now: Date()))
-            .aidenType(.footnote)
-            .foregroundStyle(palette.secondary)
-            .monospacedDigit()
-            .fixedSize()
-            .accessibilityLabel(since.formatted(.relative(presentation: .named)))
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            Text(AidenInboxDuration.text(since: since, now: context.date))
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+                .monospacedDigit()
+                .fixedSize()
+                .accessibilityLabel(since.formatted(.relative(presentation: .named)))
+        }
     }
 
     @ViewBuilder
@@ -258,11 +260,15 @@ struct AidenInboxPromptCard: View {
                 .accessibilityLabel("Command: \(command)")
                 .accessibilityIdentifier("aiden.inbox-prompt.command")
             if commandIsTruncated || Self.commandExceedsPreviewLines(command) {
-                Button("Show all", action: open)
-                    .aidenType(.footnote)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.secondary)
-                    .buttonStyle(AidenPressStyle(scale: 1))
+                Button(action: open) {
+                    Text("Show all")
+                        .aidenType(.footnote)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.secondary)
+                        .frame(minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AidenPressStyle(scale: 1))
             }
         }
     }

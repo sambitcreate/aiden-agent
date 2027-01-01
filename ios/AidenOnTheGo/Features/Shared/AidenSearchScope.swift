@@ -96,6 +96,14 @@ struct AidenSearchScopeBar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityAdjustableAction { direction in
+                        let offset = direction == .increment ? 1 : direction == .decrement ? -1 : 0
+                        guard offset != 0,
+                              let next = AidenPillSegmentedControl.step(from: selection, by: offset, in: scopes),
+                              next != selection else { return }
+                        haptics?.play(.selection)
+                        selection = next
+                    }
                 }
             }
             .background(

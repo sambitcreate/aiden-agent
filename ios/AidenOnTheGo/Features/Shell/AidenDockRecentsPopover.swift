@@ -88,6 +88,7 @@ struct AidenDockHost: View {
 
     private func tapped(_ tab: AidenAppTab) {
         if opensRecents(tab) {
+            guard list.shown == nil else { return }
             onOpenRecents?()
             _ = list.handle(.opened(recents(selection)))
         } else {
@@ -171,6 +172,7 @@ private struct AidenDockRecentsCover: View {
                         if tab == list.tab.barTab { close() } else { onSelect(tab) }
                     }
                 )
+                .equatable()
                 .frame(width: dock.width, height: dock.height)
                 .position(x: dock.midX - window.minX, y: dock.midY - window.minY)
                 .accessibilitySortPriority(1)
@@ -332,12 +334,14 @@ private struct AidenDockRecentRow: View {
     private var detailLine: some View {
         switch row.status {
         case .running:
-            let detail = row.subtitle == String(localized: "Working") ? nil : row.subtitle
-            AidenStatusText("Working", tone: .working, detail: detail)
+            if row.subtitleIsStatus, let subtitle = row.subtitle {
+                AidenStatusText("\(subtitle)", tone: .working)
+            } else {
+                AidenStatusText("Working", tone: .working, detail: row.subtitle)
+            }
         case .needsYou:
-            if let subtitle = row.subtitle,
-               subtitle.localizedCaseInsensitiveContains("need") {
-                AidenStatusText(LocalizedStringKey(subtitle), tone: .warning)
+            if row.subtitleIsStatus, let subtitle = row.subtitle {
+                AidenStatusText("\(subtitle)", tone: .warning)
             } else {
                 AidenStatusText("Needs you", tone: .warning, detail: row.subtitle)
             }

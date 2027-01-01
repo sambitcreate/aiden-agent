@@ -109,10 +109,12 @@ private struct AidenConfirmOverlayModifier<Card: View>: ViewModifier {
                         palette.scrim
                             .ignoresSafeArea()
                             .onTapGesture(perform: onDismiss)
+                            .allowsHitTesting(isPresented)
                             .accessibilityHidden(true)
                             .transition(.opacity)
                         card
                             .padding(AidenSpacing.xxl)
+                            .allowsHitTesting(isPresented)
                             .accessibilityAddTraits(.isModal)
                             .accessibilityAction(.escape, onDismiss)
                             .transition(.aidenArrive(reduceMotion: reduceMotion))
