@@ -19407,6 +19407,115 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertEqual(controller.status, .idle)
     }
 
+    // MARK: The camera's own states
+
+    private typealias Machine = AidenAttachmentCameraMachine
+
+    /// One machine in each state, all but the first on run 1.
+    private var everyState: [Machine] {
+        let ready: [Machine.Event] = [.start(.authorized), .setUp(1)]
+        return [
+            [], [.start(.notDetermined)], [.start(.authorized)], ready, ready + [.shutterPressed], ready + [.switchPressed],
+            ready + [.interrupted], [.start(.denied)],
+        ].map { (events: [Machine.Event]) in
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+    }
+
+    private func everyEvent(_ run: Int) -> [Machine.Event] {
+        [
+            .permissionAnswered(run, granted: true), .permissionAnswered(run, granted: false), .setUp(run),
+            .setUpFailed(run, .unavailable), .shutterPressed, .photoFinished(1, failed: false), .switchPressed,
+            .switched(run), .switchFailed(run), .interrupted, .interruptionEnded, .resumed(run), .mediaServicesReset,
+            .runtimeFailed,
+        ]
+    }
+
+    private func name(_ event: Machine.Event) -> String {
+        Mirror(reflecting: event).children.first?.label ?? "\(event)"
+    }
+
+    func testEveryCameraStateAnswersTheEventsItAllowsAndRefusesTheRest() {
+        XCTAssertEqual(everyState.map(\.state), [
+            .off, .askingPermission(1), .settingUp(1), .ready(1), .capturing(1), .switching(1), .interrupted(1),
+            .unusable(1, .denied),
+        ])
+        XCTAssertEqual(everyState.map(\.status), [
+            .idle, .requestingPermission, .configuring, .ready, .capturing, .configuring, .interrupted, .denied,
+        ])
+        let anyRun: Set = ["photoFinished", "interrupted", "interruptionEnded", "resumed", "mediaServicesReset", "runtimeFailed"]
+        func allowed(_ state: Machine.State) -> Set<String> {
+            switch state {
+            case .off: anyRun.subtracting(["resumed"])
+            case .askingPermission: anyRun.union(["permissionAnswered"])
+            case .settingUp: anyRun.union(["setUp", "setUpFailed"])
+            case .ready: anyRun.union(["shutterPressed", "switchPressed"])
+            case .capturing: anyRun
+            case .switching: anyRun.union(["switched", "switchFailed"])
+            case .interrupted, .unusable: anyRun.union(["setUp", "setUpFailed", "switched", "switchFailed"])
+            }
+        }
+        for start in everyState {
+            for event in everyEvent(1) where !allowed(start.state).contains(name(event)) {
+                _ = AidenMachineTrace.take(from: Machine.self)
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(start.state) + \(event)")
+                XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self).map(\.event),
+                    event.run != nil && start.run == nil ? [] : [name(event)], "\(start.state) + \(event)"
+                )
+            }
+            for event in everyEvent(99) where event.run != nil {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(start.state) + \(event)")
+                XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+            }
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "a late answer is normal")
+
+            let next = (start.run ?? 0) + 1
+            for (authorization, state, effects) in [
+                (AVAuthorizationStatus.authorized, Machine.State.settingUp(next), [Machine.Effect.setUp(next)]),
+                (.notDetermined, .askingPermission(next), [.askPermission(next)]),
+                (.denied, .unusable(next, .denied), []), (.restricted, .unusable(next, .restricted), []),
+            ] {
+                var machine = start
+                XCTAssertEqual(machine.handle(.start(authorization)), effects, "\(start.state)")
+                XCTAssertEqual(machine.state, state, "\(start.state)")
+            }
+            var machine = start
+            XCTAssertEqual(machine.handle(.stop), [.stop, .showMessage(nil)])
+            XCTAssertEqual(machine.state, .off)
+            XCTAssertNil(machine.shot)
+        }
+    }
+
+    func testEachCameraStepLeadsToTheNext() {
+        func after(_ index: Int, _ event: Machine.Event) -> (state: Machine.State, effects: [Machine.Effect]) {
+            var machine = everyState[index]
+            let effects = machine.handle(event)
+            return (machine.state, effects)
+        }
+        let asking = 1, settingUp = 2, ready = 3, capturing = 4, switching = 5, interrupted = 6
+        XCTAssertTrue(after(asking, .permissionAnswered(1, granted: true)) == (.settingUp(1), [.setUp(1)]))
+        XCTAssertTrue(after(asking, .permissionAnswered(1, granted: false)) == (.unusable(1, .denied), []))
+        XCTAssertTrue(after(settingUp, .setUp(1)) == (.ready(1), []))
+        XCTAssertTrue(after(settingUp, .setUpFailed(1, .unavailable)) == (.unusable(1, .unavailable), []))
+        XCTAssertTrue(after(ready, .shutterPressed) == (.capturing(1), [.showMessage(nil), .takePhoto(1)]))
+        XCTAssertTrue(after(ready, .switchPressed) == (.switching(1), [.switchCamera(1)]))
+        XCTAssertTrue(after(capturing, .photoFinished(1, failed: false)) == (.ready(1), [.handOverPhoto]))
+        XCTAssertTrue(after(capturing, .photoFinished(1, failed: true))
+            == (.ready(1), [.showMessage("Photo capture failed. Try again."), .handOverPhoto]))
+        XCTAssertTrue(after(capturing, .photoFinished(2, failed: false)) == (.capturing(1), []))
+        XCTAssertTrue(after(switching, .switched(1)) == (.ready(1), []))
+        XCTAssertTrue(after(interrupted, .interruptionEnded) == (.interrupted(1), [.resume(1)]))
+        XCTAssertTrue(after(interrupted, .resumed(1)) == (.ready(1), []))
+        XCTAssertTrue(after(ready, .mediaServicesReset) == (.ready(1), [.resume(1)]))
+        XCTAssertTrue(after(ready, .runtimeFailed) == (.unusable(1, .failed("Camera became unavailable.")), []))
+    }
+
     // MARK: Pinned bugs
 
     func testPinsThatAPhotoHidesAnInterruption() async {

@@ -28,6 +28,179 @@ enum AidenAttachmentCameraPermissionPolicy {
     }
 }
 
+/// What the attachment camera is doing. The message under the shutter and which
+/// camera is in use are the controller's.
+struct AidenAttachmentCameraMachine: Equatable, Sendable {
+    /// From one start to the next start or stop. Never reused.
+    typealias RunID = Int
+    typealias ShotID = Int
+
+    enum State: Equatable, Sendable {
+        case off
+        case askingPermission(RunID)
+        case settingUp(RunID)
+        case ready(RunID)
+        case capturing(RunID)
+        case switching(RunID)
+        /// Another app or Split View has the camera.
+        case interrupted(RunID?)
+        case unusable(RunID, AidenAttachmentCameraStatus)
+    }
+
+    enum Event: Equatable, Sendable {
+        case start(AVAuthorizationStatus)
+        case stop
+        case permissionAnswered(RunID, granted: Bool)
+        case setUp(RunID)
+        case setUpFailed(RunID, AidenAttachmentCameraStatus)
+        case shutterPressed
+        case photoFinished(ShotID, failed: Bool)
+        case switchPressed
+        case switched(RunID)
+        case switchFailed(RunID)
+        case interrupted
+        case interruptionEnded
+        case resumed(RunID)
+        case mediaServicesReset
+        case runtimeFailed
+
+        var run: RunID? {
+            switch self {
+            case .start, .stop, .shutterPressed, .photoFinished, .switchPressed, .interrupted, .interruptionEnded,
+                 .mediaServicesReset, .runtimeFailed: nil
+            case .permissionAnswered(let id, _), .setUp(let id), .setUpFailed(let id, _), .switched(let id),
+                 .switchFailed(let id), .resumed(let id): id
+            }
+        }
+    }
+
+    enum Effect: Equatable, Sendable {
+        case askPermission(RunID)
+        case setUp(RunID)
+        case resume(RunID)
+        case stop
+        case takePhoto(ShotID)
+        case handOverPhoto
+        case switchCamera(RunID)
+        case showMessage(String?)
+    }
+
+    private(set) var state: State = .off
+    /// The photo still on its way. An interruption doesn't recall it.
+    private(set) var shot: ShotID?
+    private var lastRunID: RunID = 0
+    private var lastShotID: ShotID = 0
+
+    var run: RunID? {
+        switch state {
+        case .off: nil
+        case .interrupted(let id): id
+        case .askingPermission(let id), .settingUp(let id), .ready(let id), .capturing(let id), .switching(let id),
+             .unusable(let id, _): id
+        }
+    }
+
+    var status: AidenAttachmentCameraStatus {
+        switch state {
+        case .off: .idle
+        case .askingPermission: .requestingPermission
+        case .settingUp, .switching: .configuring
+        case .ready: .ready
+        case .capturing: .capturing
+        case .interrupted: .interrupted
+        case .unusable(_, let status): status
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        if let id = event.run, id != run { return [] }
+        switch (event, state) {
+        case (.start(let authorization), _):
+            lastRunID += 1
+            switch authorization {
+            case .authorized:
+                state = .settingUp(lastRunID)
+                return [.setUp(lastRunID)]
+            case .notDetermined:
+                state = .askingPermission(lastRunID)
+                return [.askPermission(lastRunID)]
+            case .denied, .restricted:
+                state = .unusable(lastRunID, AidenAttachmentCameraPermissionPolicy.status(for: authorization))
+            @unknown default:
+                state = .unusable(lastRunID, AidenAttachmentCameraPermissionPolicy.status(for: authorization))
+            }
+            return []
+        case (.stop, _):
+            state = .off
+            shot = nil
+            return [.stop, .showMessage(nil)]
+
+        case (.permissionAnswered(let id, granted: true), .askingPermission):
+            state = .settingUp(id)
+            return [.setUp(id)]
+        case (.permissionAnswered(let id, granted: false), .askingPermission):
+            state = .unusable(id, .denied)
+            return []
+        case (.setUp(let id), .settingUp), (.setUp(let id), .interrupted), (.setUp(let id), .unusable),
+             (.switched(let id), .switching), (.switched(let id), .interrupted), (.switched(let id), .unusable),
+             (.resumed(let id), _):
+            state = .ready(id)
+            return []
+        case (.setUpFailed(let id, let status), .settingUp), (.setUpFailed(let id, let status), .interrupted),
+             (.setUpFailed(let id, let status), .unusable):
+            state = .unusable(id, status)
+            return []
+        case (.switchFailed(let id), .switching), (.switchFailed(let id), .interrupted), (.switchFailed(let id), .unusable):
+            state = .unusable(id, .failed("Camera switching failed."))
+            return []
+
+        case (.shutterPressed, .ready(let id)):
+            lastShotID += 1
+            shot = lastShotID
+            state = .capturing(id)
+            return [.showMessage(nil), .takePhoto(lastShotID)]
+        case (.switchPressed, .ready(let id)):
+            state = .switching(id)
+            return [.switchCamera(id)]
+        case (.photoFinished(let id, let failed), _):
+            guard id == shot else { return [] }
+            shot = nil
+            if let run { state = .ready(run) }
+            return (failed ? [.showMessage("Photo capture failed. Try again.")] : []) + [.handOverPhoto]
+
+        case (.interrupted, _):
+            state = .interrupted(run)
+            return []
+        case (.interruptionEnded, _), (.mediaServicesReset, _):
+            guard let run else { return [] }
+            return [.resume(run)]
+        case (.runtimeFailed, _):
+            guard let run else { return [] }
+            state = .unusable(run, .failed("Camera became unavailable."))
+            return []
+
+        case (.permissionAnswered, .off), (.permissionAnswered, .settingUp), (.permissionAnswered, .ready),
+             (.permissionAnswered, .capturing), (.permissionAnswered, .switching), (.permissionAnswered, .interrupted),
+             (.permissionAnswered, .unusable),
+             (.setUp, .off), (.setUp, .askingPermission), (.setUp, .ready), (.setUp, .capturing), (.setUp, .switching),
+             (.setUpFailed, .off), (.setUpFailed, .askingPermission), (.setUpFailed, .ready), (.setUpFailed, .capturing),
+             (.setUpFailed, .switching),
+             (.switched, .off), (.switched, .askingPermission), (.switched, .settingUp), (.switched, .ready),
+             (.switched, .capturing),
+             (.switchFailed, .off), (.switchFailed, .askingPermission), (.switchFailed, .settingUp), (.switchFailed, .ready),
+             (.switchFailed, .capturing),
+             (.shutterPressed, .off), (.shutterPressed, .askingPermission), (.shutterPressed, .settingUp),
+             (.shutterPressed, .capturing), (.shutterPressed, .switching), (.shutterPressed, .interrupted),
+             (.shutterPressed, .unusable),
+             (.switchPressed, .off), (.switchPressed, .askingPermission), (.switchPressed, .settingUp),
+             (.switchPressed, .capturing), (.switchPressed, .switching), (.switchPressed, .interrupted),
+             (.switchPressed, .unusable):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// The camera itself. Everything but the permission runs on the controller's
 /// session queue.
 protocol AidenAttachmentCameraHardware: AnyObject, Sendable {
@@ -55,10 +228,10 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
 
     private let hardware: any AidenAttachmentCameraHardware
     private let sessionQueue = DispatchQueue(label: "com.aiden.attachment-camera.session")
-    private var activeToken: UUID?
+    /// Used only on the session queue.
     private var captureRotationAngle: CGFloat = 0
-    private var captureCompletion: ((Result<Data, Error>) -> Void)?
-    private var captureFence = AidenAttachmentLifecycleFence()
+    @MainActor private var machine = AidenAttachmentCameraMachine()
+    @MainActor private var captureCompletion: ((Result<Data, Error>) -> Void)?
     private var notificationTokens: [NSObjectProtocol] = []
 
     override convenience init() {
@@ -77,101 +250,111 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         }
     }
 
-    func start() {
-        let token = UUID()
-        let authorization = hardware.authorization
-        publish(status: AidenAttachmentCameraPermissionPolicy.status(for: authorization))
-        sessionQueue.async { [weak self] in self?.activeToken = token }
+    @MainActor
+    func start() { send(.start(hardware.authorization)) }
 
-        switch authorization {
-        case .authorized:
-            configureAndStart(token: token)
-        case .notDetermined:
-            hardware.requestAccess { [weak self] granted in
-                guard let self else { return }
-                if granted {
-                    self.configureAndStart(token: token)
-                } else {
-                    self.publish(status: .denied, ifActive: token)
-                }
-            }
-        case .denied:
-            publish(status: .denied, ifActive: token)
-        case .restricted:
-            publish(status: .restricted, ifActive: token)
-        @unknown default:
-            publish(status: .unavailable, ifActive: token)
-        }
-    }
-
+    @MainActor
     func stop() {
-        captureFence.invalidate()
         captureCompletion = nil
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            self.activeToken = nil
-            self.hardware.stop()
-        }
-        publish(status: .idle)
-        publishCaptureError(nil)
+        send(.stop)
     }
 
     func setCaptureRotationAngle(_ angle: CGFloat) {
         sessionQueue.async { [weak self] in self?.captureRotationAngle = angle }
     }
 
+    @MainActor
     func capturePhoto(completion: @escaping (Result<Data, Error>) -> Void) {
         guard status == .ready else { return }
-        status = .capturing
-        captureErrorMessage = nil
-        let captureGeneration = captureFence.begin()
         captureCompletion = completion
-
-        sessionQueue.async { [weak self] in
-            guard let self, self.hardware.isRunning else {
-                self?.completeCapture(
-                    .failure(AidenAttachmentCameraError.sessionUnavailable),
-                    generation: captureGeneration
-                )
-                return
-            }
-            self.hardware.capture(rotationAngle: self.captureRotationAngle) { [weak self] result in
-                self?.completeCapture(result, generation: captureGeneration)
-            }
-        }
+        send(.shutterPressed)
     }
 
+    @MainActor
     func switchCamera() {
         guard status == .ready else { return }
-        status = .configuring
-        sessionQueue.async { [weak self] in
-            guard let self, let token = self.activeToken else { return }
-            do {
-                if let device = try self.hardware.switchCamera() {
-                    self.publishDevice(device, ifActive: token)
-                }
-                self.publish(status: .ready, ifActive: token)
-            } catch {
-                self.publish(status: .failed("Camera switching failed."), ifActive: token)
+        send(.switchPressed)
+    }
+
+    /// `photo` is the one a `photoFinished` is about.
+    @MainActor
+    private func send(_ event: AidenAttachmentCameraMachine.Event, photo: Result<Data, Error>? = nil) {
+        let effects = machine.handle(event)
+        if status != machine.status { status = machine.status }
+        for effect in effects { perform(effect, photo: photo) }
+    }
+
+    @MainActor
+    private func perform(_ effect: AidenAttachmentCameraMachine.Effect, photo: Result<Data, Error>?) {
+        switch effect {
+        case .askPermission(let run):
+            hardware.requestAccess { [weak self] granted in self?.report(.permissionAnswered(run, granted: granted)) }
+        case .setUp(let run):
+            sessionQueue.async { [weak self] in self?.setUp(run) }
+        case .resume(let run):
+            sessionQueue.async { [weak self] in
+                self?.hardware.run()
+                self?.report(.resumed(run))
             }
+        case .stop:
+            sessionQueue.async { [weak self] in self?.hardware.stop() }
+        case .takePhoto(let shot):
+            sessionQueue.async { [weak self] in self?.takePhoto(shot) }
+        case .handOverPhoto:
+            let completion = captureCompletion
+            captureCompletion = nil
+            if let photo { completion?(photo) }
+        case .switchCamera(let run):
+            sessionQueue.async { [weak self] in self?.switchCamera(run) }
+        case .showMessage(let message):
+            if captureErrorMessage != message { captureErrorMessage = message }
         }
     }
 
-    private func configureAndStart(token: UUID) {
-        publish(status: .configuring, ifActive: token)
-        sessionQueue.async { [weak self] in
-            guard let self, self.activeToken == token else { return }
-            do {
-                if let device = try self.hardware.setUp() {
-                    self.publishDevice(device, ifActive: token)
-                }
-                self.hardware.run()
-                self.publish(status: .ready, ifActive: token)
-            } catch AidenAttachmentCameraError.cameraUnavailable {
-                self.publish(status: .unavailable, ifActive: token)
-            } catch {
-                self.publish(status: .failed("Camera could not start."), ifActive: token)
-            }
+    private func report(_ event: AidenAttachmentCameraMachine.Event, photo: Result<Data, Error>? = nil) {
+        DispatchQueue.main.async { [weak self] in self?.send(event, photo: photo) }
+    }
+
+    // MARK: On the session queue
+
+    private func setUp(_ run: AidenAttachmentCameraMachine.RunID) {
+        do {
+            if let device = try hardware.setUp() { publishDevice(device, run) }
+            hardware.run()
+            report(.setUp(run))
+        } catch AidenAttachmentCameraError.cameraUnavailable {
+            report(.setUpFailed(run, .unavailable))
+        } catch {
+            report(.setUpFailed(run, .failed("Camera could not start.")))
+        }
+    }
+
+    private func switchCamera(_ run: AidenAttachmentCameraMachine.RunID) {
+        do {
+            if let device = try hardware.switchCamera() { publishDevice(device, run) }
+            report(.switched(run))
+        } catch {
+            report(.switchFailed(run))
+        }
+    }
+
+    private func takePhoto(_ shot: AidenAttachmentCameraMachine.ShotID) {
+        guard hardware.isRunning else {
+            report(.photoFinished(shot, failed: true), photo: .failure(AidenAttachmentCameraError.sessionUnavailable))
+            return
+        }
+        hardware.capture(rotationAngle: captureRotationAngle) { [weak self] result in
+            var failed = false
+            if case .failure = result { failed = true }
+            self?.report(.photoFinished(shot, failed: failed), photo: result)
+        }
+    }
+
+    private func publishDevice(_ device: AVCaptureDevice, _ run: AidenAttachmentCameraMachine.RunID) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, machine.run == run else { return }
+            captureDevice = device
+            cameraPosition = device.position
         }
     }
 
@@ -182,82 +365,21 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
                 forName: AVCaptureSession.wasInterruptedNotification,
                 object: session,
                 queue: nil
-            ) { [weak self] _ in
-                guard let self else { return }
-                self.publish(status: .interrupted)
-            },
+            ) { [weak self] _ in self?.report(.interrupted) },
             center.addObserver(
                 forName: AVCaptureSession.interruptionEndedNotification,
                 object: session,
                 queue: nil
-            ) { [weak self] _ in
-                guard let self else { return }
-                self.sessionQueue.async {
-                    guard let token = self.activeToken else { return }
-                    self.hardware.run()
-                    self.publish(status: .ready, ifActive: token)
-                }
-            },
+            ) { [weak self] _ in self?.report(.interruptionEnded) },
             center.addObserver(
                 forName: AVCaptureSession.runtimeErrorNotification,
                 object: session,
                 queue: nil
             ) { [weak self] notification in
-                guard let self else { return }
                 let error = notification.userInfo?[AVCaptureSessionErrorKey] as? AVError
-                self.sessionQueue.async {
-                    guard let token = self.activeToken else { return }
-                    if error?.code == .mediaServicesWereReset {
-                        self.hardware.run()
-                        self.publish(status: .ready, ifActive: token)
-                    } else {
-                        self.publish(status: .failed("Camera became unavailable."), ifActive: token)
-                    }
-                }
-            }
+                self?.report(error?.code == .mediaServicesWereReset ? .mediaServicesReset : .runtimeFailed)
+            },
         ]
-    }
-
-    private func publish(status: AidenAttachmentCameraStatus, ifActive token: UUID? = nil) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let token {
-                self.sessionQueue.async { [weak self] in
-                    guard let self, self.activeToken == token else { return }
-                    DispatchQueue.main.async { [weak self] in self?.status = status }
-                }
-            } else {
-                self.status = status
-            }
-        }
-    }
-
-    private func publishDevice(_ device: AVCaptureDevice, ifActive token: UUID) {
-        sessionQueue.async { [weak self] in
-            guard let self, self.activeToken == token else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.captureDevice = device
-                self?.cameraPosition = device.position
-            }
-        }
-    }
-
-    private func publishCaptureError(_ message: String?) {
-        DispatchQueue.main.async { [weak self] in self?.captureErrorMessage = message }
-    }
-
-    private func completeCapture(_ result: Result<Data, Error>, generation: UUID) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            guard self.captureFence.consume(generation) else { return }
-            self.status = .ready
-            if case .failure = result {
-                self.captureErrorMessage = "Photo capture failed. Try again."
-            }
-            let completion = self.captureCompletion
-            self.captureCompletion = nil
-            completion?(result)
-        }
     }
 }
 
