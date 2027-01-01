@@ -366,9 +366,8 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertTrue(model.hasLoaded)
     }
 
-    /// Pins today's answer: the failed read counts as one, so the page says the
-    /// workspace has no chats.
-    func testAFirstReadThatFailedCountsAsRead() async throws {
+    /// The page only says a workspace has no chats once the Mac said so.
+    func testAFirstReadThatFailedDoesNotCountAsRead() async throws {
         serveDefaultWorkspaces()
         responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
         let model = try laptopChats()
@@ -378,7 +377,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertTrue(model.chats.isEmpty)
         XCTAssertNotNil(model.presentedError)
         XCTAssertFalse(model.isLoading)
-        XCTAssertTrue(model.hasLoaded)
+        XCTAssertFalse(model.hasLoaded)
     }
 
     func testAReadAfterAFailedOneGetsTheList() async throws {
@@ -2548,6 +2547,7 @@ final class AidenWorkspaceChatListMachineTests: XCTestCase {
             XCTAssertTrue(machine.isAsking)
             _ = machine.handle(.ended(id, ending))
             XCTAssertEqual(machine.state, .settled(settled))
+            XCTAssertEqual(machine.hasAnswer, settled != .unanswered)
         }
     }
 }

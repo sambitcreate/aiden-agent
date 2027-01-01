@@ -53,6 +53,14 @@ struct AidenWorkspaceChatListMachine: Equatable, Sendable {
         }
     }
 
+    /// Whether an empty list means the workspace has no chats.
+    var hasAnswer: Bool {
+        switch settled {
+        case .listed, .gone: true
+        case .unread, .unanswered: false
+        }
+    }
+
     private var read: ReadID? {
         switch state {
         case .settled: nil
@@ -171,8 +179,7 @@ final class AidenWorkspaceChatsModel {
     private func send(_ event: AidenWorkspaceChatListMachine.Event) {
         let effects = list.handle(event)
         if isLoading != list.isAsking { isLoading = list.isAsking }
-        let isRead = list.settled != .unread
-        if hasLoaded != isRead { hasLoaded = isRead }
+        if hasLoaded != list.hasAnswer { hasLoaded = list.hasAnswer }
         for case .startRead(let id) in effects {
             reading.start(id) {
                 let ending = await self.read(id)
