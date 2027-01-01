@@ -70,9 +70,10 @@ struct AidenBotProfileLoadMachine: Equatable, Sendable {
             state = .cold(nil)
             return []
 
-        case (.asked(isSaving: true), _):
+        case (.asked(isSaving: true), .shown(let refresh)):
+            state = .shown(.due(wasOffline: refresh.isOffline))
             return []
-        case (.asked(isSaving: false), .cold), (.asked(isSaving: false), .failed):
+        case (.asked, .cold), (.asked, .failed):
             lastToken += 1
             state = .cold(lastToken)
             return [.read(lastToken)]
@@ -86,7 +87,7 @@ struct AidenBotProfileLoadMachine: Equatable, Sendable {
             state = .shown(.none)
             return []
         case (.overtaken(let token), .shown(.reading(let current, let wasOffline))) where current == token:
-            state = .shown(wasOffline ? .offline : .none)
+            state = .shown(.due(wasOffline: wasOffline))
             return []
         case (.failed(let token, let message), .cold(let current)) where current == token:
             state = .failed(message)

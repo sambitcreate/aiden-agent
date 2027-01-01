@@ -393,7 +393,18 @@ final class AidenBotProfileLoadMachineTests: XCTestCase {
         XCTAssertFalse(saved.isOffline)
         XCTAssertTrue(saved.after(.failed(1, "Offline")).isOffline)
         XCTAssertEqual(saved.after(.loaded(1)).state, .shown(.none))
-        XCTAssertEqual(saved.after(.overtaken(1)).state, .shown(.none))
+    }
+
+    /// The Mac answers a save before it is asked what it holds.
+    func testARefreshDuringASaveRunsWhenTheSaveEnds() {
+        var machine = shown
+        XCTAssertEqual(machine.handle(.asked(isSaving: true)), [])
+        XCTAssertEqual(machine.handle(.savesEnded), [.read(2)])
+
+        var overtaken = shown.after(.asked(isSaving: false), .failed(2, "Offline"), .asked(isSaving: false), .overtaken(3))
+        XCTAssertTrue(overtaken.isOffline)
+        XCTAssertEqual(overtaken.handle(.savesEnded), [.read(4)])
+        XCTAssertEqual(overtaken.handle(.savesEnded), [], "one refresh, however many saves end")
     }
 
     func testOfflineStaysSaidUntilAReadLands() {
