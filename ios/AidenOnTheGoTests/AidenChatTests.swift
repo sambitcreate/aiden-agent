@@ -20872,3 +20872,28 @@ extension AidenChatTests {
         model.stopProgressObservation()
     }
 }
+
+// MARK: - The models a chat can run on
+
+extension AidenChatTests {
+    @MainActor
+    func testAFailedOrUnchangedModelReadKeepsTheModelsAlreadyShown() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SliderMac(busyOnce: false)
+        let preferences = AidenModelPreferenceStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "AidenCatalogReads.\(UUID())")))
+        let model = try await sliderModel(mac, preferences: preferences)
+        let shown = try XCTUnwrap(model.catalog)
+        for status in [503, 304] {
+            AidenChatProgressLifecycleURLProtocol.setResponseOverride { request in
+                guard request.url?.path.hasSuffix("/models") == true else { return mac.response(request) }
+                return (status, "application/json", Data(#"{"error":{"code":"internal_error","message":"Try again","requestId":"models","retryable":true}}"#.utf8))
+            }
+            await model.load(observeProgress: false)
+            XCTAssertEqual(model.catalog, shown, "\(status)")
+            XCTAssertTrue(model.hasSettledModelCatalog, "\(status)")
+            XCTAssertEqual(model.agentSliderState?.currentStop?.id, "fast", "\(status)")
+            XCTAssertNil(model.presentedError, "\(status)")
+        }
+        model.stopProgressObservation()
+    }
+}
