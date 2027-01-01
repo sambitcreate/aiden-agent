@@ -196,11 +196,12 @@ final class AidenNetworkPathMonitor {
 
     let availability = AidenNetworkAvailability()
     private let monitor = NWPathMonitor()
-    private let interfaceSwitchDebouncer = AidenInterfaceSwitchDebouncer()
+    private let interfaceSwitchDebouncer: AidenInterfaceSwitchDebouncer
     private var pathChangeListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var interfaceSwitchListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     private init() {
+        interfaceSwitchDebouncer = AidenInterfaceSwitchDebouncer()
         // Deliver on the main queue and apply synchronously: hopping through
         // unstructured Tasks would not keep rapid path changes in order, so a
         // stale "unsatisfied" could land after a newer "satisfied".
@@ -219,7 +220,14 @@ final class AidenNetworkPathMonitor {
         monitor.start(queue: .main)
     }
 
-    private func handlePathUpdate(
+    #if DEBUG
+    /// A monitor that never watches the system's path; tests feed it updates.
+    init(debouncer: AidenInterfaceSwitchDebouncer) {
+        interfaceSwitchDebouncer = debouncer
+    }
+    #endif
+
+    func handlePathUpdate(
         available: Bool,
         constrained: Bool,
         signature: AidenNetworkRouteSignature?

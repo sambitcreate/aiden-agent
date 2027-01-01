@@ -309,6 +309,109 @@ final class AidenNetworkPathTests: XCTestCase {
         }
         XCTFail("condition not met", file: file, line: line)
     }
+
+    // MARK: - Telling listeners the route changed
+
+    private let wifi = AidenNetworkRouteSignature(primaryInterfaceName: "en0", primaryInterfaceType: "wifi", gateways: ["192.168.1.1"])
+    private let cellular = AidenNetworkRouteSignature(primaryInterfaceName: "pdp_ip0", primaryInterfaceType: "cellular")
+
+    func testANewRouteIsReportedOnceItHasHeld() async throws {
+        let routes = RouteMonitorHarness()
+        routes.satisfied(wifi)
+        routes.satisfied(wifi)
+        routes.satisfied(nil)
+        try await settle()
+        XCTAssertEqual(routes.debounces, 0, "the first route, the same one and an unreadable one aren't a switch")
+
+        routes.satisfied(cellular)
+        try await eventually { routes.isDebouncing }
+        XCTAssertEqual(routes.switches.value, 0)
+        routes.elapse()
+        try await eventually { routes.switches.value == 1 }
+
+        routes.satisfied(cellular)
+        try await settle()
+        XCTAssertEqual(routes.debounces, 1)
+    }
+
+    func testAnotherUpdateOnTheNewRouteLeavesTheDebounceRunning() async throws {
+        let routes = RouteMonitorHarness()
+        routes.satisfied(wifi)
+        routes.satisfied(cellular)
+        try await eventually { routes.isDebouncing }
+        routes.satisfied(cellular)
+        routes.satisfied(nil)
+        try await settle()
+        XCTAssertEqual(routes.debounces, 1, "nothing restarts it")
+        routes.elapse()
+        try await eventually { routes.switches.value == 1 }
+    }
+
+    func testMovingAwayAndBackInsideTheDebounceReportsOneSwitch() async throws {
+        let routes = RouteMonitorHarness()
+        routes.satisfied(wifi)
+        routes.satisfied(cellular)
+        try await eventually { routes.debounces == 1 && routes.isDebouncing }
+        routes.satisfied(wifi)
+        try await eventually { routes.debounces == 2 && routes.isDebouncing }
+        routes.elapse()
+        try await eventually { routes.switches.value == 1 }
+    }
+
+    func testReturningToTheSameRouteAfterAnOutageIsNoSwitch() async throws {
+        let routes = RouteMonitorHarness()
+        routes.satisfied(wifi)
+        routes.unsatisfied()
+        XCTAssertFalse(routes.monitor.availability.isNetworkAvailable)
+        routes.satisfied(wifi)
+        try await settle()
+        XCTAssertEqual(routes.debounces, 0)
+        XCTAssertEqual(routes.switches.value, 0)
+    }
+
+    func testReturningToTheFirstRouteAfterASwitchWasCutShortStillReportsOne() async throws {
+        let routes = RouteMonitorHarness()
+        routes.satisfied(wifi)
+        routes.satisfied(cellular)
+        try await eventually { routes.isDebouncing }
+        routes.unsatisfied()
+        try await eventually { !routes.isDebouncing }
+        routes.satisfied(wifi)
+        try await eventually { routes.isDebouncing }
+        routes.elapse()
+        try await eventually { routes.switches.value == 1 }
+    }
+
+    /// Pins the lost report: the phone did change route, and nobody is told.
+    func testPinsThatReturningOnTheNewRouteAfterASwitchWasCutShortReportsNothing() async throws {
+        let routes = RouteMonitorHarness()
+        routes.satisfied(wifi)
+        routes.satisfied(cellular)
+        try await eventually { routes.isDebouncing }
+        routes.unsatisfied()
+        try await eventually { !routes.isDebouncing }
+        routes.satisfied(cellular)
+        try await settle()
+        XCTAssertEqual(routes.debounces, 1)
+        XCTAssertEqual(routes.switches.value, 0)
+    }
+
+    func testEverySatisfiedPathIsAPathChangeAndALostOneIsNot() async throws {
+        let routes = RouteMonitorHarness()
+        try await settle()
+        for (index, path) in [wifi, wifi, nil, cellular].enumerated() {
+            routes.satisfied(path)
+            try await eventually { routes.pathChanges.value == index + 1 }
+        }
+        routes.unsatisfied()
+        try await settle()
+        XCTAssertEqual(routes.pathChanges.value, 4)
+    }
+
+    private func settle() async throws {
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(10))
+    }
 }
 
 @MainActor
@@ -339,5 +442,75 @@ private final class ManualSleeper {
             wasCancelled = true
             throw error
         }
+    }
+}
+
+/// A path monitor fed by the test, with what its listeners were told.
+@MainActor
+private final class RouteMonitorHarness {
+    let monitor: AidenNetworkPathMonitor
+    let switches = Counter()
+    let pathChanges = Counter()
+    private let gate: DebounceGate
+    private var listeners: [Task<Void, Never>] = []
+
+    init() {
+        let gate = DebounceGate()
+        self.gate = gate
+        monitor = AidenNetworkPathMonitor(debouncer: AidenInterfaceSwitchDebouncer { _ in try await gate.wait() })
+        let switched = monitor.interfaceSwitches()
+        let changed = monitor.pathChanges()
+        listeners = [
+            Task { [switches] in for await _ in switched { switches.value += 1 } },
+            Task { [pathChanges] in for await _ in changed { pathChanges.value += 1 } },
+        ]
+    }
+
+    deinit { listeners.forEach { $0.cancel() } }
+
+    var debounces: Int { gate.started }
+    var isDebouncing: Bool { !gate.waiting.isEmpty }
+
+    func satisfied(_ route: AidenNetworkRouteSignature?) {
+        monitor.handlePathUpdate(available: true, constrained: false, signature: route)
+    }
+
+    func unsatisfied() {
+        monitor.handlePathUpdate(available: false, constrained: false, signature: nil)
+    }
+
+    func elapse() { gate.open() }
+}
+
+/// Holds every debounce until the test lets it elapse or it is cancelled.
+@MainActor
+private final class DebounceGate {
+    private(set) var started = 0
+    private(set) var waiting: [Int: CheckedContinuation<Void, Error>] = [:]
+
+    func wait() async throws {
+        started += 1
+        let id = started
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                MainActor.assumeIsolated {
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        waiting[id] = continuation
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.waiting.removeValue(forKey: id)?.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    func open() {
+        let held = waiting
+        waiting = [:]
+        for continuation in held.values { continuation.resume() }
     }
 }
