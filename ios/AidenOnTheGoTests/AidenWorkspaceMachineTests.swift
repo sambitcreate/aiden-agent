@@ -70,6 +70,15 @@ final class AidenWorkspaceMachineTests: XCTestCase {
         XCTAssertEqual(took.handle(.saved(3, saved)), [.settleDraft(sent: "sent", saved: "sent")])
         XCTAssertEqual(took.document, saved)
         XCTAssertEqual(took.state.save, .idle)
+        // Another file on screen doesn't.
+        var left = savingBehindB
+        XCTAssertEqual(left.handle(.saved(3, saved)), [])
+        XCTAssertEqual(left.document, b)
+        XCTAssertFalse(left.isSaving)
+        var leftRefused = savingBehindB
+        XCTAssertEqual(leftRefused.handle(.saveFailed(3, .conflict)), [], "A file that was left said its save failed")
+        XCTAssertEqual(leftRefused.state.save, .idle)
+
         var refused = saving
         XCTAssertEqual(refused.handle(.saveFailed(3, .refused)), [.showSaveFailure(.refused)])
         XCTAssertEqual(refused.state.save, .idle)

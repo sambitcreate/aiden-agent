@@ -146,6 +146,27 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
         XCTAssertEqual(mac.model.draft, "newer\n")
     }
 
+    /// Save, leave, open another file: the first file's answer is late.
+    func testALateSaveAnswerLeavesTheFileOpenedSinceAlone() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", file(rotatedId, "Notes.md", "edited\n", version: "3"))
+        let release = mac.responder.hold(instanceId: Self.host, path: "\(Self.root)/\(notesId)")
+        let saving = Task { await mac.model.save(coordinator: mac.coordinator) }
+        try await waitUntil("the save goes out") { mac.count("PUT \(Self.root)/\(self.notesId)") == 1 }
+
+        _ = await mac.model.open(try entry("README.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "typed in the readme\n"
+        release()
+        _ = await saving.value
+
+        XCTAssertEqual(mac.model.document?.displayPath, "README.md", "The saved file took the open one's place")
+        XCTAssertEqual(mac.model.draft, "typed in the readme\n")
+        XCTAssertEqual(try entry("Notes.md", in: mac.model).id, rotatedId)
+    }
+
     // MARK: The tree
 
     func testACancelledReadLeavesTheSavedTreeMarkedAsSaved() async throws {

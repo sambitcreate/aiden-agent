@@ -113,14 +113,18 @@ struct AidenWorkspaceDocumentMachine: Equatable, Sendable {
             }
 
         case .saved(let token, let document):
-            guard case .saving(token, _, let sent) = state.save else { return [] }
+            guard case .saving(token, let saving, let sent) = state.save else { return [] }
             state.save = .idle
-            guard case .open(let opening, _, _) = state.page else { return [] }
+            guard case .open(let opening, _, _) = state.page, opening == saving else { return [] }
             state.page = .open(opening: opening, document, isSavedCopy: false)
             return [.settleDraft(sent: sent, saved: document.content)]
 
         case .saveFailed(let token, let failure):
-            guard case .saving(token, _, _) = state.save else { return [] }
+            guard case .saving(token, let saving, _) = state.save else { return [] }
+            guard case .open(let opening, _, _) = state.page, opening == saving else {
+                state.save = .idle
+                return []
+            }
             state.save = failure == .conflict ? .conflicted : .idle
             return failure == .cancelled ? [] : [.showSaveFailure(failure)]
         }
