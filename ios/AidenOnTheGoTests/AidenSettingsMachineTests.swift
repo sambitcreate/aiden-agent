@@ -283,6 +283,68 @@ final class AidenSettingsMachineTests: XCTestCase {
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.state), ["saving", "saving", "finished", "finished"])
     }
 
+    // MARK: Forgetting a computer
+
+    func testForgettingMovesEachStateOneWay() {
+        typealias Machine = AidenMachineForgetMachine
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let mac = Machine.Subject(id: "a", name: "Mac", message: "Gone")
+        let other = Machine.Subject(id: "b", name: "Mini", message: "Gone")
+        let idle = machine()
+        let asking = machine(.ask(mac))
+        let forgetting = machine(.ask(mac), .confirm)
+        let failed = machine(.ask(mac), .confirm, .ended(failure: "No"))
+        func run(_ start: Machine, _ event: Machine.Event) -> (Machine.State, [Machine.Effect]) {
+            var machine = start
+            let effects = machine.handle(event)
+            return (machine.state, effects)
+        }
+        for start in [idle, asking, failed] { XCTAssertTrue(run(start, .ask(other)) == (.confirming(other), [])) }
+        XCTAssertTrue(run(asking, .confirm) == (.forgetting(mac), [.forget("a")]))
+        XCTAssertTrue(run(asking, .cancel) == (.idle, []))
+        XCTAssertTrue(run(forgetting, .ended(failure: nil)) == (.idle, []))
+        XCTAssertEqual(failed.state, .failed("No"))
+        XCTAssertTrue(run(failed, .dismissFailure) == (.idle, []))
+        for start in [idle, forgetting, failed] { XCTAssertTrue(run(start, .cancel) == (start.state, [])) }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+        for start in [idle, forgetting, failed] { XCTAssertTrue(run(start, .confirm) == (start.state, []), "Only what was asked is forgotten") }
+        XCTAssertTrue(run(forgetting, .ask(other)) == (forgetting.state, []))
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 4)
+    }
+
+    #if DEBUG
+    func testForgettingAsksFirstAndTheQuestionKeepsItsWordsAsItLeaves() async throws {
+        let preferences = AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder(), machinePreferences: preferences)
+        let machines = AidenMachinesModel(coordinator: coordinator, preferences: preferences)
+        machines.register()
+        let forget = AidenMachineForgetModel(machines: machines)
+        let laptop = try XCTUnwrap(machines.row("laptop"))
+
+        forget.ask(laptop)
+        XCTAssertTrue(forget.isAsking)
+        forget.cancel()
+        XCTAssertFalse(forget.isAsking)
+        XCTAssertNotNil(machines.row("laptop"))
+        let unasked = await forget.confirm(hapticScope: UUID(), fallback: "")
+        XCTAssertFalse(unasked)
+        XCTAssertNotNil(machines.row("laptop"), "Nothing is forgotten without the question")
+
+        forget.ask(laptop)
+        let gone = await forget.confirm(hapticScope: UUID(), fallback: "")
+        XCTAssertTrue(gone)
+        XCTAssertNil(machines.row("laptop"))
+        XCTAssertFalse(forget.isAsking)
+        XCTAssertEqual(forget.subject?.name, laptop.name)
+        XCTAssertNil(forget.failure)
+    }
+    #endif
+
     // MARK: The memory switch
 
     func testTheMemorySwitchMovesEachStateOneWay() {

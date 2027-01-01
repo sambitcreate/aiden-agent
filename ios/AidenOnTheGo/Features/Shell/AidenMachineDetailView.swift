@@ -72,7 +72,7 @@ struct AidenMachineDetailView: View {
     @Environment(AidenUnifiedInboxStore.self) private var inboxStore: AidenUnifiedInboxStore?
     @State private var model: AidenMachinesModel
     @State private var editing = false
-    @State private var showsForget = false
+    @State private var forget: AidenMachineForgetModel
     @State private var failure: String?
     @State private var hapticScope = UUID()
     @State private var keepAwake: AidenKeepAwakeModel
@@ -85,7 +85,9 @@ struct AidenMachineDetailView: View {
         self.instanceId = instanceId
         self.coordinator = coordinator
         self.preferences = preferences
-        _model = State(initialValue: AidenMachinesModel(coordinator: coordinator, preferences: preferences))
+        let model = AidenMachinesModel(coordinator: coordinator, preferences: preferences)
+        _model = State(initialValue: model)
+        _forget = State(initialValue: AidenMachineForgetModel(machines: model))
         _keepAwake = State(initialValue: AidenKeepAwakeModel(snapshotCache: coordinator.readSnapshotCache))
     }
 
@@ -152,7 +154,7 @@ struct AidenMachineDetailView: View {
 
             // Last on the page, where a slip of the thumb won't reach it.
             Button {
-                showsForget = true
+                forget.ask(row)
             } label: {
                 Text("Forget this computer")
                     .aidenType(.rowTitle)
@@ -175,25 +177,33 @@ struct AidenMachineDetailView: View {
                 onCancel: { editing = false }
             )
         }
-        .aidenConfirmOverlay(isPresented: showsForget, onDismiss: { showsForget = false }) {
+        .aidenConfirmOverlay(isPresented: forget.isAsking, onDismiss: { forget.cancel() }) {
             AidenConfirmCard(
-                title: "Forget \(row.name)?",
-                message: "\(model.forgetMessage(for: instanceId))",
+                title: "Forget \(forget.subject?.name ?? row.name)?",
+                message: "\(forget.subject?.message ?? "")",
                 confirmTitle: "Forget",
-                onCancel: { showsForget = false },
+                onCancel: { forget.cancel() },
                 onConfirm: {
-                    showsForget = false
-                    Task { await forget() }
+                    Task {
+                        let isGone = await forget.confirm(
+                            hapticScope: hapticScope,
+                            fallback: String(localized: "The computer is still paired. Try again in a moment.")
+                        )
+                        if isGone { dismiss() }
+                    }
                 }
             )
         }
         .alert(
             "Could not complete that",
-            isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+            isPresented: Binding(
+                get: { (failure ?? forget.failure) != nil },
+                set: { if !$0 { failure = nil; if forget.failure != nil { forget.dismissFailure() } } }
+            )
         ) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(failure ?? "")
+            Text(failure ?? forget.failure ?? "")
         }
     }
 
@@ -324,20 +334,5 @@ struct AidenMachineDetailView: View {
             for: outcome,
             fallback: String(localized: "The computer did not answer. It is now the default computer, and you can reconnect from here.")
         )
-    }
-
-    private func forget() async {
-        let key = "machine-forget:\(UUID().uuidString)"
-        let outcome = await model.forget(instanceId)
-        switch outcome {
-        case .success:
-            model.playHaptic(.success, scope: hapticScope, key: key)
-            dismiss()
-        case .failure:
-            model.playHaptic(.error, scope: hapticScope, key: key)
-        case .busy, .cancelled, .stale:
-            break
-        }
-        failure = model.failureMessage(for: outcome, fallback: String(localized: "The computer is still paired. Try again in a moment."))
     }
 }

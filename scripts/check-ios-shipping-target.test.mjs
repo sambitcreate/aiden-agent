@@ -140,6 +140,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shell/AidenMachinesView.swift",
   "AidenOnTheGo/Features/Shell/AidenMachineChrome.swift",
   "AidenOnTheGo/Features/Shell/AidenMachineDetailView.swift",
+  "AidenOnTheGo/Features/Shell/AidenMachineForgetMachine.swift",
   "AidenOnTheGo/Features/Shell/AidenNewWorkMachinePicker.swift",
   "AidenOnTheGo/Features/Shell/AidenNewWorkChatFlow.swift",
   "AidenOnTheGo/Features/Bots/AidenBotCreateOperations+Machine.swift",

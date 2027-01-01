@@ -311,8 +311,7 @@ struct AidenMachinesView: View {
 
     @Environment(\.aidenPalette) private var palette
     @State private var model: AidenMachinesModel
-    @State private var machineToForget: String?
-    @State private var forgetFailure: String?
+    @State private var forget: AidenMachineForgetModel
     @State private var hapticScope = UUID()
 
     init(
@@ -323,7 +322,9 @@ struct AidenMachinesView: View {
         self.coordinator = coordinator
         self.preferences = preferences
         self.addMachine = addMachine
-        _model = State(initialValue: AidenMachinesModel(coordinator: coordinator, preferences: preferences))
+        let model = AidenMachinesModel(coordinator: coordinator, preferences: preferences)
+        _model = State(initialValue: model)
+        _forget = State(initialValue: AidenMachineForgetModel(machines: model))
     }
 
     var body: some View {
@@ -347,7 +348,7 @@ struct AidenMachinesView: View {
                         .accessibilityLabel(row.accessibilityLabel)
                         .accessibilityValue(row.accessibilityValue)
                         .swipeActions(edge: .trailing) {
-                            Button("Forget", role: .destructive) { machineToForget = row.id }
+                            Button("Forget", role: .destructive) { forget.ask(row) }
                                 .disabled(model.isBusy)
                         }
                         .swipeActions(edge: .leading) {
@@ -401,32 +402,24 @@ struct AidenMachinesView: View {
         .onAppear { model.activateHaptics(scope: hapticScope) }
         .onDisappear { model.deactivateHaptics(scope: hapticScope) }
         .confirmationDialog(
-            forgetTitle,
-            isPresented: Binding(
-                get: { machineToForget != nil },
-                set: { if !$0 { machineToForget = nil } }
-            ),
+            "Forget \(forget.subject?.name ?? "")?",
+            isPresented: Binding(get: { forget.isAsking }, set: { if !$0 { forget.cancel() } }),
             titleVisibility: .visible
         ) {
             Button("Forget computer", role: .destructive) {
-                guard let id = machineToForget else { return }
-                machineToForget = nil
-                Task {
-                    let outcome = await model.forget(id)
-                    handle(outcome)
-                }
+                Task { await forget.confirm(hapticScope: hapticScope, fallback: String(localized: "It is still paired. Try again in a moment.")) }
             }
-            Button("Cancel", role: .cancel) { machineToForget = nil }
+            Button("Cancel", role: .cancel) { forget.cancel() }
         } message: {
-            if let id = machineToForget { Text(model.forgetMessage(for: id)) }
+            Text(forget.subject?.message ?? "")
         }
         .alert(
             "Could not forget this computer",
-            isPresented: Binding(get: { forgetFailure != nil }, set: { if !$0 { forgetFailure = nil } })
+            isPresented: Binding(get: { forget.failure != nil }, set: { if !$0 { forget.dismissFailure() } })
         ) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(forgetFailure ?? "")
+            Text(forget.failure ?? "")
         }
     }
 
@@ -434,24 +427,6 @@ struct AidenMachinesView: View {
     /// and the page is built only when a row is opened.
     private func link(to row: AidenMachineRow) -> some View {
         NavigationLink(value: AidenAppRoute.machine(instanceId: row.id)) { AidenMachineRowView(row: row) }
-    }
-
-    private var forgetTitle: String {
-        guard let id = machineToForget, let row = model.row(id) else { return String(localized: "Forget this computer?") }
-        return String(localized: "Forget \(row.name)?")
-    }
-
-    private func handle(_ outcome: AidenRemoteMutationOutcome<Void>) {
-        let key = "machine-forget:\(UUID().uuidString)"
-        switch outcome {
-        case .success:
-            model.playHaptic(.success, scope: hapticScope, key: key)
-        case .failure:
-            model.playHaptic(.error, scope: hapticScope, key: key)
-        case .busy, .cancelled, .stale:
-            break
-        }
-        forgetFailure = model.failureMessage(for: outcome, fallback: String(localized: "It is still paired. Try again in a moment."))
     }
 }
 
