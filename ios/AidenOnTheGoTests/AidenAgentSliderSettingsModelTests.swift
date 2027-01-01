@@ -92,6 +92,33 @@ final class AidenAgentSliderSettingsModelTests: XCTestCase {
         }
     }
 
+    /// Two reads of one computer overlap: only the newer one's answer shows.
+    func testAnOlderReadsLateAnswerIsDropped() async {
+        let model = AidenAgentSliderSettingsModel()
+        await model.load(instanceId: "studio") {
+            .init(read: {
+                await model.load(instanceId: "studio", source: self.answering("newer"))
+                return self.catalog("older")
+            }, isCurrent: { true })
+        }
+        XCTAssertEqual(name(model), "newer")
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testACancelledTryAgainLeavesTheFailureItWasAskedFrom() async {
+        let model = AidenAgentSliderSettingsModel()
+        await model.load(instanceId: "studio", source: failing())
+        await Task {
+            await model.load(instanceId: "studio") {
+                .init(read: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    throw URLError(.cancelled)
+                }, isCurrent: { true })
+            }
+        }.value
+        XCTAssertEqual(model.errorMessage, AidenAgentSliderSettingsModel.couldNotLoad, "no way left to try again")
+    }
+
     /// Pins today's dead end: the pairing was replaced under the same computer,
     /// so the answer says nothing and the skeleton stays.
     func testAReadWhoseConnectionWasReplacedLeavesTheSkeleton() async {

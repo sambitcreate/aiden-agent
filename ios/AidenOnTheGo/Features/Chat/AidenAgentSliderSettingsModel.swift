@@ -14,8 +14,9 @@ final class AidenAgentSliderSettingsModel {
 
     private(set) var catalog: AidenModelCatalog?
     private(set) var errorMessage: String?
-    /// The computer `catalog` came from.
-    @ObservationIgnored private var loadedInstanceId: String?
+    /// The computer `phase` is about.
+    @ObservationIgnored private var instanceId: String?
+    @ObservationIgnored private var phase = AidenReadPhase<AidenModelCatalog>()
 
     static let notConnected = String(localized: "Connect to your paired computer.")
     static let couldNotLoad = String(localized: "Couldn't load the Agent Slider from your computer.")
@@ -23,21 +24,31 @@ final class AidenAgentSliderSettingsModel {
     /// Reads `instanceId`'s slider. Another read of the same computer keeps the
     /// stops on screen; only another computer's starts from nothing.
     func load(instanceId: String?, source: () -> Source?) async {
-        if loadedInstanceId != instanceId { catalog = nil }
-        loadedInstanceId = instanceId
-        errorMessage = nil
+        if self.instanceId != instanceId { phase.clear() }
+        self.instanceId = instanceId
+        let token = phase.begin()
+        publish()
+        defer {
+            phase.cancel(token)
+            publish()
+        }
         guard let source = source() else {
-            errorMessage = Self.notConnected
+            phase.fail(token, Self.notConnected)
             return
         }
         do {
             let value = try await source.read()
             guard source.isCurrent(), !Task.isCancelled else { return }
-            catalog = value
-            errorMessage = nil
+            phase.finish(token, value)
         } catch {
             guard source.isCurrent(), !Task.isCancelled else { return }
-            errorMessage = Self.couldNotLoad
+            phase.fail(token, Self.couldNotLoad)
         }
+    }
+
+    private func publish() {
+        if catalog != phase.value { catalog = phase.value }
+        let failure = phase.isLoading ? nil : phase.failure
+        if errorMessage != failure { errorMessage = failure }
     }
 }
