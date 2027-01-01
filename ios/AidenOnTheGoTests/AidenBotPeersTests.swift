@@ -596,3 +596,65 @@ private actor PeerHost: AidenBotPeersTransport {
         XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.botPeers)); XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.botPeers)); XCTAssertTrue(AidenRemoteCoordinator.capabilitiesAskedForAlone.contains([.botPeers]))
     }
 }
+
+final class AidenBotVisitMachineTests: XCTestCase {
+    private typealias Machine = AidenBotVisitMachine
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, machine: Machine)] {
+        [("idle", Machine()), ("reading", machine(after: .readBegan)), ("away", machine(after: .left))]
+    }
+
+    func testAnEndedReadThatIsNotTheCurrentOneChangesNothingInAnyState() {
+        for (name, start) in states {
+            var machine = start
+            machine.handle(.readEnded(99))
+            XCTAssertEqual(machine, start, name)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testOnlyAReadWhileAwayIsRefused() {
+        for (name, start) in states {
+            var machine = start
+            machine.handle(.readBegan)
+            if name == "away" {
+                XCTAssertEqual(machine, start)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [.init(machine: "AidenBotVisitMachine", state: "away", event: "readBegan")])
+            } else {
+                XCTAssertEqual(machine.visit, start.visit, name); XCTAssertEqual(machine.read, machine.newest, name)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+            }
+        }
+    }
+
+    func testLeavingDropsTheReadAndTheNextVisitIsAnother() {
+        for (name, start) in states where name != "away" {
+            var machine = start
+            machine.handle(.cameToFront); XCTAssertEqual(machine, start, "\(name): still the same visit")
+            machine.handle(.left); XCTAssertNil(machine.visit); XCTAssertNil(machine.read)
+            let away = machine; machine.handle(.left); XCTAssertEqual(machine, away)
+            machine.handle(.cameToFront)
+            XCTAssertNotEqual(machine.visit, start.visit, name); XCTAssertNil(machine.read, name)
+            if let read = start.read { let returned = machine; machine.handle(.readEnded(read)); XCTAssertEqual(machine, returned) }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testANewerReadReplacesTheOneThatWasOut() throws {
+        var machine = machine(after: .readBegan); let first = try XCTUnwrap(machine.read)
+        machine.handle(.readBegan); let second = try XCTUnwrap(machine.read); XCTAssertNotEqual(first, second)
+        machine.handle(.readEnded(first)); XCTAssertEqual(machine.read, second)
+        machine.handle(.readEnded(second)); XCTAssertNil(machine.read); XCTAssertNotNil(machine.visit)
+    }
+}

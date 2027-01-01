@@ -23,6 +23,65 @@ func aidenPeerFailureIsAmbiguous(_ error: Error) -> Bool {
     AidenRemoteFailureClassification.isAmbiguous(error, policy: .beforeEffectRefusal())
 }
 
+/// Whether a page is in front, and the read going on while it is. Shared by
+/// Bot peers and one exchange, which hold no task to cancel: a reply that
+/// comes back to another visit, or after a newer read, is dropped.
+struct AidenBotVisitMachine: Equatable, Sendable {
+    typealias Token = Int
+
+    enum State: Equatable, Sendable {
+        case away
+        case visiting(Token, reading: Token?)
+    }
+
+    enum Event: Equatable, Sendable {
+        case cameToFront
+        case left
+        case readBegan
+        case readEnded(Token)
+    }
+
+    /// A page starts in front.
+    private(set) var state: State = .visiting(1, reading: nil)
+    /// The newest visit or read.
+    private(set) var newest: Token = 1
+
+    var visit: Token? {
+        if case .visiting(let visit, _) = state { return visit }
+        return nil
+    }
+
+    var read: Token? {
+        if case .visiting(_, let read) = state { return read }
+        return nil
+    }
+
+    mutating func handle(_ event: Event) {
+        switch (event, state) {
+        case (.cameToFront, .away):
+            state = .visiting(next(), reading: nil)
+        case (.left, .visiting):
+            _ = next()
+            state = .away
+        case (.cameToFront, .visiting), (.left, .away):
+            break
+        case (.readBegan, .visiting(let visit, _)):
+            state = .visiting(visit, reading: next())
+        case (.readEnded(let token), .visiting(let visit, let read)) where read == token:
+            state = .visiting(visit, reading: nil)
+        case (.readEnded, .visiting), (.readEnded, .away):
+            break
+        case (.readBegan, .away):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+        }
+    }
+
+    private mutating func next() -> Token {
+        newest += 1
+        return newest
+    }
+}
+
 @MainActor @Observable
 final class AidenBotPeersModel {
     let botID: String
@@ -38,8 +97,8 @@ final class AidenBotPeersModel {
     private(set) var needsReview = false; var message: String?
     @ObservationIgnored private(set) var persistenceFailure: String?
     @ObservationIgnored private var restoring = true
-    private var generation = 0
     private var active = true
+    @ObservationIgnored private var page = AidenBotVisitMachine()
 
     var pending: AidenPeerAttempt? { mutation.pending }
     var busy: Bool { mutation.isInFlight }
@@ -65,26 +124,32 @@ final class AidenBotPeersModel {
     }
 
     private var current: Bool { active && isCurrent() && mutation.storageIsCurrent }
-    var visitToken: Int { generation }
+    var visitToken: Int { page.newest }
     var canReadExchanges: Bool { mayReadExchanges() }
     var canWrite: Bool { current && mayWrite() && mutation.canWrite }
     var canEdit: Bool { canWrite && settings != nil && pending == nil && !busy }
     var canSaveDescription: Bool { canEdit && !needsReview && baseline != nil && draft != baseline?.routingDescription && (try? AidenPeerWire.text(draft, scalars: 1000, bytes: 2048, empty: true)) != nil }
-    func setActive(_ value: Bool) { if value != active { active = value; generation += 1; loading = false } }
+    func setActive(_ value: Bool) { track(value ? .cameToFront : .left) }
+    private func track(_ event: AidenBotVisitMachine.Event) {
+        page.handle(event)
+        if active != (page.visit != nil) { active = page.visit != nil }
+        if loading != (page.read != nil) { loading = page.read != nil }
+    }
 
     func load() async {
-        guard current else { return }; generation += 1; let visit = generation; loading = true
-        defer { if visit == generation { loading = false } }
+        guard current else { return }; track(.readBegan)
+        guard let read = page.read else { return }
+        defer { track(.readEnded(read)) }
         do {
             let snapshot = try await transport.botPeerSettings(botId: botID)
-            guard current, visit == generation else { return }; try apply(snapshot)
+            guard current, page.read == read else { return }; try apply(snapshot)
             let offered = try await transport.botPeerCatalog(botId: botID)
-            guard current, visit == generation, offered.botId == botID else { return }; catalog = offered
+            guard current, page.read == read, offered.botId == botID else { return }; catalog = offered
             if mayReadExchanges() {
                 let list = try await transport.botPeerExchanges(botId: botID)
-                guard current, visit == generation, mayReadExchanges(), list.botId == botID else { return }; exchanges = list.exchanges
+                guard current, page.read == read, mayReadExchanges(), list.botId == botID else { return }; exchanges = list.exchanges
             } else { exchanges = [] }
-        } catch { if current, visit == generation { message = "Peers couldn’t be loaded. Your draft and pending change are kept." } }
+        } catch { if current, page.read == read { message = "Peers couldn’t be loaded. Your draft and pending change are kept." } }
     }
 
     private func apply(_ snapshot: AidenPeerSettings) throws {
@@ -105,11 +170,11 @@ final class AidenBotPeersModel {
     }
     /// The UI confirms current names; catalog identity/revision is rechecked at this action.
     func approve(_ choice: AidenPeerCatalog.Bot, catalogRevision: String, visit: Int) async {
-        guard visit == generation, canApprove(choice), let baseline, catalog?.revision == catalogRevision else { return }
+        guard visit == visitToken, canApprove(choice), let baseline, catalog?.revision == catalogRevision else { return }
         await begin(.init(action: .approve, botId: botID, expectedRevision: baseline.revision, catalogRevision: catalogRevision, peerBotId: choice.botId))
     }
     func revoke(_ pair: AidenPeerPair, visit: Int) async {
-        guard visit == generation, canEdit, !needsReview, let baseline, settings?.pairs.contains(pair) == true else { return }
+        guard visit == visitToken, canEdit, !needsReview, let baseline, settings?.pairs.contains(pair) == true else { return }
         await begin(.init(action: .revoke, botId: botID, expectedRevision: baseline.revision, pairId: pair.id, pairRevision: pair.revision))
     }
 
@@ -137,11 +202,11 @@ final class AidenBotPeersModel {
             mutation.abandonInFlightIfUnsettled(matching: attempt.nonce)
             return
         }
-        let visit = generation
+        let visit = visitToken
         defer { mutation.abandonInFlightIfUnsettled(matching: request.mutationId) }
         do {
             let result = try await aidenBotWithin(.seconds(12)) { [transport] in try await transport.mutateBotPeers(request) }
-            guard current, visit == generation, mutation.isCurrentInFlight(attempt) else { return }
+            guard current, visit == visitToken, mutation.isCurrentInFlight(attempt) else { return }
             if let snapshot = result.snapshot { guard snapshot.botId == botID else { throw AidenRemoteClientError.invalidResponse } }
             switch result {
             case let .accepted(snapshot, nonce, _):
@@ -159,7 +224,7 @@ final class AidenBotPeersModel {
                     : "This change wasn’t saved. Refresh and review the current settings. Your draft is kept."
             }
         } catch {
-            guard current, visit == generation else { return }
+            guard current, visit == visitToken else { return }
             let resolution = mutation.resolveFailure(matching: request.mutationId, error: error) { settlingID in
                 persistStore(pending: nil, settling: settlingID)
             }
@@ -223,8 +288,9 @@ final class AidenBotPeerExchangeModel {
     private var mutation: AidenDurablePendingMutation<AidenPeerAttempt>
     private(set) var detail: AidenPeerExchangeDetail?; private(set) var evidence: AidenPeerEvidence?
     private(set) var loading = false; private(set) var needsRefresh = false; var message: String?
-    private var generation = 0; private var active = true
-    private var readGeneration = 0; private var evidenceGeneration = 0
+    private var active = true
+    @ObservationIgnored private var page = AidenBotVisitMachine()
+    private var evidenceGeneration = 0
     @ObservationIgnored private(set) var persistenceFailure: String?
     /// A protected pending receipt must have been observed in this foreground visit.
     private var protectedPendingNonce: UUID?
@@ -261,12 +327,23 @@ final class AidenBotPeerExchangeModel {
         detail?.summary.state == .stopping || detail?.summary.lastStop.map { !$0.state.terminal } == true
     }
     var canStop: Bool { canWrite && !busy && !needsRefresh && pending == nil && !hasHostPendingStop && detail?.summary.canStop == true }
-    func setActive(_ value: Bool) { if value != active { active = value; generation += 1; loading = false; evidence = nil; protectedPendingNonce = nil } }
+    func setActive(_ value: Bool) {
+        guard value != active else { return }
+        track(value ? .cameToFront : .left)
+        evidence = nil; protectedPendingNonce = nil
+    }
+    private func track(_ event: AidenBotVisitMachine.Event) {
+        page.handle(event)
+        if active != (page.visit != nil) { active = page.visit != nil }
+        if loading != (page.read != nil) { loading = page.read != nil }
+    }
 
     func load() async {
-        guard current else { return }; let visit = generation; readGeneration += 1; let read = readGeneration; loading = true; defer { if read == readGeneration { loading = false } }
-        do { let value = try await transport.botPeerExchange(botId: botID, exchangeId: exchangeID); guard current, visit == generation, read == readGeneration else { return }; try apply(value, authoritative: true) }
-        catch { if current, visit == generation { message = "The exchange couldn’t be loaded. Any pending Stop is kept." } }
+        guard current else { return }; track(.readBegan)
+        guard let visit = page.visit, let read = page.read else { return }
+        defer { track(.readEnded(read)) }
+        do { let value = try await transport.botPeerExchange(botId: botID, exchangeId: exchangeID); guard current, page.read == read else { return }; try apply(value, authoritative: true) }
+        catch { if current, page.visit == visit { message = "The exchange couldn’t be loaded. Any pending Stop is kept." } }
     }
 
     private func apply(_ value: AidenPeerExchangeDetail, authoritative: Bool) throws {
@@ -321,11 +398,11 @@ final class AidenBotPeerExchangeModel {
             mutation.abandonInFlightIfUnsettled(matching: attempt.nonce)
             return
         }
-        let visit = generation
+        let visit = page.visit
         defer { mutation.abandonInFlightIfUnsettled(matching: request.mutationId) }
         do {
             let result = try await aidenBotWithin(.seconds(12)) { [transport] in try await transport.stopBotPeerExchange(request) }
-            guard current, visit == generation, mutation.isCurrentInFlight(attempt) else { return }
+            guard current, page.visit == visit, mutation.isCurrentInFlight(attempt) else { return }
             if let exchange = result.exchange { guard exchange.id == exchangeID, AidenPeerWire.owns(exchange.summary, botID: botID) else { throw AidenRemoteClientError.invalidResponse } }
             switch result {
             case let .accepted(exchange, nonce, _):
@@ -344,7 +421,7 @@ final class AidenBotPeerExchangeModel {
                     : "Stop wasn’t accepted. Refresh the exchange before trying again."
             }
         } catch {
-            guard current, visit == generation else { return }
+            guard current, page.visit == visit else { return }
             let resolution = mutation.resolveFailure(matching: request.mutationId, error: error) { settlingID in
                 persistStore(pending: nil, settling: settlingID)
             }
@@ -362,14 +439,14 @@ final class AidenBotPeerExchangeModel {
     }
 
     func loadEvidence(_ kind: AidenOpenWorkEvidenceKind) async {
-        guard current else { return }; let visit = generation; evidenceGeneration += 1; let read = evidenceGeneration; evidence = nil
+        guard current else { return }; let visit = page.visit; evidenceGeneration += 1; let read = evidenceGeneration; evidence = nil
         do {
             let value = try await transport.botPeerEvidence(botId: botID, exchangeId: exchangeID, kind: kind)
-            guard current, visit == generation, read == evidenceGeneration else { return }
+            guard current, page.visit == visit, read == evidenceGeneration else { return }
             guard value.exchangeId == exchangeID, value.kind == kind, let detail,
                   value.botId == (kind == .source ? detail.summary.sender.botId : detail.summary.recipient.botId) else { throw AidenRemoteClientError.invalidResponse }
             evidence = value
-        } catch { if current, visit == generation { message = "The computer couldn’t provide this evidence. It may no longer be retained." } }
+        } catch { if current, page.visit == visit { message = "The computer couldn’t provide this evidence. It may no longer be retained." } }
     }
     func clearEvidence() { evidenceGeneration += 1; evidence = nil }
 
