@@ -148,7 +148,7 @@ final class AidenBotChatToolsModel {
             }
             guard retained, coordinator.holds(context) else { throw CancellationError() }
             send(.loaded(token, loadedBot, loadedCatalog, context))
-        } catch is CancellationError {
+        } catch where aidenIsCancellation(error) {
             send(.stopped(token))
         } catch {
             if let context = capturedContext,

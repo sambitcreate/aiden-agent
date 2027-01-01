@@ -166,6 +166,16 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         _ = await refresh.value
     }
 
+    func testAReadCalledOffLeavesWhatShowedAndSaysNothing() async throws {
+        let tools = makeTools()
+        await tools.load(coordinator: coordinator)
+        try await keep(policyRevision: "older")
+        responder.fail(instanceId: "studio", path: "/bots/\(Self.botID)", code: .cancelled)
+        await tools.load(coordinator: coordinator)
+        XCTAssertNil(tools.errorMessage)
+        XCTAssertEqual(grant(tools)?.botPolicyRevision, "bot_policy_revision_4")
+    }
+
     // MARK: Routines
 
     func testASavedAndADeletedRoutineChangeTheListAtOnce() async throws {
