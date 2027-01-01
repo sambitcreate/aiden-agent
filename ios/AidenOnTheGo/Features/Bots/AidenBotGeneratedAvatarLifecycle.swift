@@ -207,10 +207,12 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
 
     enum Change: Equatable, Sendable {
         case none
-        /// Once dropped, its outcome isn't taken, but it still has to end
-        /// before another begins.
-        case uploading(Token, isDropped: Bool)
-        case removing(Token, isDropped: Bool)
+        /// Cancelled before it is sent, an upload isn't. After that the Mac may
+        /// have the photo, so its outcome is still taken, and only the
+        /// candidate that went meanwhile is left out of it.
+        case uploading(Token, isCancelled: Bool)
+        /// A removal isn't the candidate's, so cancelling that leaves it alone.
+        case removing(Token, isCancelled: Bool)
     }
 
     enum Event: Equatable, Sendable {
@@ -301,8 +303,19 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
         }
     }
 
+    /// Whether a change may still be sent.
     func takesChange(_ token: Token) -> Bool {
-        change == .uploading(token, isDropped: false) || change == .removing(token, isDropped: false)
+        switch change {
+        case .uploading(token, isCancelled: false), .removing(token, _): true
+        case .none, .uploading, .removing: false
+        }
+    }
+
+    private var isCancelled: Bool {
+        switch change {
+        case .none: false
+        case .uploading(_, let isCancelled), .removing(_, let isCancelled): isCancelled
+        }
     }
 
     mutating func handle(_ event: Event) {
@@ -343,15 +356,17 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
         case .uploadBegan:
             guard change == .none, candidate != nil else { return refuse(event) }
             dropRead()
-            change = .uploading(next(), isDropped: false)
+            change = .uploading(next(), isCancelled: false)
         case .removalBegan:
             guard change == .none else { return refuse(event) }
             dropRead()
-            change = .removing(next(), isDropped: false)
+            change = .removing(next(), isCancelled: false)
         case .notSent(let token, let message):
             if takesChange(token) { notice = message }
         case .changeEnded(let token):
-            if changeToken == token { change = .none }
+            guard changeToken == token else { return }
+            if case .uploading(_, isCancelled: true) = change { unansweredUpload = nil }
+            change = .none
 
         case .candidateOutdated(let token, let message):
             guard takesChange(token) else { return }
@@ -364,17 +379,15 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
             notice = nil
         case .uploadLanded(let attempt):
             guard unansweredUpload == attempt else { return }
-            pick = .none
             unansweredUpload = nil
             unansweredRemoval = nil
-            notice = nil
+            dropPick(saying: nil)
         case .uploadUnconfirmed(let attempt, let message):
-            if unansweredUpload == attempt { notice = message }
+            if unansweredUpload == attempt, !isCancelled { notice = message }
         case .uploadSuperseded(let attempt, let message):
             guard unansweredUpload == attempt else { return }
-            pick = .none
             unansweredUpload = nil
-            notice = message
+            dropPick(saying: message)
         case .uploadRefused(let attempt):
             if unansweredUpload == attempt { unansweredUpload = nil }
 
@@ -385,10 +398,9 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
             notice = nil
         case .removed(let token, let attempt):
             guard takesChange(token), unansweredRemoval == attempt else { return }
-            pick = .none
-            unansweredUpload = nil
             unansweredRemoval = nil
-            notice = nil
+            unansweredUpload = nil
+            dropPick(saying: nil)
         case .removalUnconfirmed(let token, let attempt, let message):
             if takesChange(token), unansweredRemoval == attempt { notice = message }
         case .removalSuperseded(let token, let attempt, let message):
@@ -411,12 +423,22 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
         stopWaitingForRead()
         if load == .failed { load = .idle }
         switch change {
-        case .uploading(let token, _): change = .uploading(token, isDropped: true)
-        case .removing(let token, _): change = .removing(token, isDropped: true)
-        case .none: break
+        case .uploading(let token, _):
+            change = .uploading(token, isCancelled: true)
+        case .removing(let token, _):
+            change = .removing(token, isCancelled: true)
+            unansweredUpload = nil
+        case .none:
+            unansweredUpload = nil
         }
-        unansweredUpload = nil
         notice = nil
+    }
+
+    /// Ends the candidate a change was for, unless the person already has.
+    private mutating func dropPick(saying message: String?) {
+        guard !isCancelled else { return }
+        pick = .none
+        notice = message
     }
 
     @discardableResult

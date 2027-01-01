@@ -1228,6 +1228,27 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         XCTAssertNil(model.errorMessage, "Nothing failed"); XCTAssertEqual(mac.shown, PhotoMac.revision("c")); XCTAssertFalse(model.isBusy)
         await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canUseCandidate, "The next photo can't be used")
     }
+    @MainActor
+    func testCancelDuringAnUploadThatLandsStillShowsTheMacsPhoto() async throws {
+        for reply in [PhotoMac.Reply.accept, .loseAfterSaving] {
+            let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+            await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate); mac.reply = reply
+            if reply == .accept {
+                await holding(PhotoMac.avatarPath, { await model.useCandidate() }) { model.cancelCandidate(); XCTAssertFalse(model.hasCandidate); XCTAssertTrue(model.isBusy) }
+            } else {
+                await holding(PhotoMac.avatarPath + "/" + PhotoMac.revision("b"), { await model.useCandidate() }) { model.cancelCandidate() }
+            }
+            XCTAssertEqual(mac.shown, PhotoMac.revision("b"), "The Mac has the new photo and the phone still shows the old one")
+            XCTAssertEqual(mac.changes, [PhotoMac.revision("b")]); XCTAssertFalse(model.hasCandidate); XCTAssertFalse(model.isBusy); XCTAssertNil(model.errorMessage)
+        }
+    }
+    @MainActor
+    func testCancellingACandidateDuringARemovalStillRemovesThePhoto() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        await holding(PhotoMac.avatarPath, { await model.revertToSemanticAvatar() }) { model.cancelCandidate() }
+        XCTAssertEqual(mac.deletes, 1); XCTAssertNil(mac.shown, "The photo is gone from the Mac and still shown here"); XCTAssertEqual(mac.changes, [nil]); XCTAssertFalse(model.isBusy)
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
@@ -1483,7 +1504,7 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
     func testResetAndCancelLeaveNoCandidateAndNoNoticeInAnyState() {
         for (name, start) in states {
             var cancelled = start; cancelled.handle(.cancelled)
-            XCTAssertNil(cancelled.candidate, name); XCTAssertNil(cancelled.notice, name); XCTAssertNil(cancelled.unansweredUpload, name)
+            XCTAssertNil(cancelled.candidate, name); XCTAssertNil(cancelled.notice, name); XCTAssertEqual(cancelled.unansweredUpload, name.hasPrefix("upload") && start.change != .none ? start.unansweredUpload : nil, name)
             XCTAssertEqual(cancelled.unansweredRemoval, start.unansweredRemoval, name); XCTAssertEqual(cancelled.isBusy, start.change != .none, name)
             var reset = start; reset.handle(.reset)
             XCTAssertEqual(reset.phase, .idle, name); XCTAssertNil(reset.candidate); XCTAssertNil(reset.notice); XCTAssertNil(reset.unansweredUpload); XCTAssertNil(reset.unansweredRemoval)
@@ -1519,6 +1540,27 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
         var superseded = start; superseded.handle(.uploadSuperseded(sent, "n")); XCTAssertNil(superseded.candidate); XCTAssertNil(superseded.unansweredUpload); XCTAssertEqual(superseded.notice, "n")
         var refused = start; refused.handle(.uploadRefused(sent)); XCTAssertNotNil(refused.candidate); XCTAssertNil(refused.unansweredUpload)
         var repicked = start; repicked.handle(.picked); XCTAssertNil(repicked.unansweredUpload, "Another photo is another request")
+    }
+
+    func testACancelledUploadStillTellsWhatTheMacDidAndNothingElse() {
+        let sent = upload("r")
+        for event in [Machine.Event.cancelled, .picked] {
+            let start = machineWithCandidate(after: .uploadBegan, .uploadSent(2, sent), event)
+            XCTAssertEqual(start.unansweredUpload, sent); XCTAssertFalse(start.takesChange(2)); XCTAssertTrue(start.isBusy)
+            for outcome in [Machine.Event.uploadLanded(sent), .uploadSuperseded(sent, "n"), .uploadUnconfirmed(sent, "n"), .uploadRefused(sent)] {
+                var machine = start; machine.handle(outcome); machine.handle(.changeEnded(2))
+                XCTAssertEqual(machine.pick, start.pick, "Whatever was picked since stays"); XCTAssertNil(machine.notice); XCTAssertNil(machine.unansweredUpload); XCTAssertEqual(machine.change, .none)
+            }
+        }
+        var unsent = machineWithCandidate(after: .uploadBegan, .cancelled); let cancelled = unsent
+        unsent.handle(.uploadSent(2, sent)); unsent.handle(.notSent(2, "n")); XCTAssertEqual(unsent, cancelled)
+    }
+
+    func testCancellingACandidateLeavesARemovalGoing() {
+        let sent = removal("r")
+        var machine = machineWithCandidate(after: .removalBegan, .cancelled); XCTAssertTrue(machine.takesChange(2))
+        machine.handle(.removalSent(2, sent)); machine.handle(.picked); let picked = machine.pick
+        machine.handle(.removed(2, sent)); XCTAssertNil(machine.unansweredRemoval); XCTAssertEqual(machine.pick, picked)
     }
 
     func testARemovalKeepsItsAttemptUntilTheMacAnswers() {
