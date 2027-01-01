@@ -476,6 +476,75 @@ final class AidenSimulatorFrameStream: AidenSimulatorTaskReceiver, @unchecked Se
     }
 }
 
+/// One input socket's connection, used once and never reopened.
+struct AidenSimulatorInputSocketMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case ready
+        case connecting
+        case open
+        /// The helper said why it's closing; the connection hasn't ended yet.
+        case closing(code: Int)
+        case closed
+    }
+
+    enum Event: Equatable, Sendable {
+        case start
+        case opened
+        case screen(AidenSimulatorScreenConfig)
+        case peerClosed(code: Int)
+        case completed(httpStatus: Int?)
+        case close
+    }
+
+    enum Effect: Equatable, Sendable {
+        case connect
+        case turnHardwareKeyboardOff
+        case disconnect
+        case reportConnected
+        case reportScreen(AidenSimulatorScreenConfig)
+        case reportClosed(code: Int?, httpStatus: Int?)
+    }
+
+    private(set) var state: State = .ready
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.start, .ready):
+            state = .connecting
+            return [.connect]
+        case (.opened, .connecting):
+            state = .open
+            return [.turnHardwareKeyboardOff, .reportConnected]
+        // A message can be handed over before the notice that the socket opened.
+        case (.screen(let screen), .connecting), (.screen(let screen), .open), (.screen(let screen), .closing):
+            return [.reportScreen(screen)]
+        case (.peerClosed(let code), .connecting), (.peerClosed(let code), .open):
+            state = .closing(code: code)
+            return []
+        case (.completed(let status), .connecting), (.completed(let status), .open):
+            state = .closed
+            return [.reportClosed(code: nil, httpStatus: status)]
+        case (.completed(let status), .closing(let code)):
+            state = .closed
+            return [.reportClosed(code: code, httpStatus: status)]
+        // Closing it from here isn't news to whoever asked.
+        case (.close, .ready), (.close, .connecting), (.close, .open), (.close, .closing):
+            state = .closed
+            return [.disconnect]
+
+        // The connection is still winding down.
+        case (.opened, .closed), (.screen, .closed), (.peerClosed, .closed), (.completed, .closed), (.close, .closed):
+            return []
+
+        case (.start, .connecting), (.start, .open), (.start, .closing), (.start, .closed),
+             (.opened, .ready), (.opened, .open), (.opened, .closing),
+             (.screen, .ready), (.peerClosed, .ready), (.peerClosed, .closing), (.completed, .ready):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// The helper input socket of one device.
 final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Sendable {
     enum Event: Sendable {
@@ -490,9 +559,7 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
     private let onEvent: @Sendable (Event) -> Void
     private let lock = NSLock()
     private var task: URLSessionWebSocketTask?
-    private var isOpen = false
-    private var isClosed = false
-    private var closeCode: Int?
+    private var machine = AidenSimulatorInputSocketMachine()
 
     fileprivate init(
         session: URLSession,
@@ -506,32 +573,34 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
         self.onEvent = onEvent
     }
 
-    func start() {
-        let task = session.webSocketTask(with: request)
-        task.maximumMessageSize = 64 * 1_024
-        lock.withLock { self.task = task }
-        router.register(self, for: task)
-        task.resume()
-        receive(on: task)
-    }
+    func start() { handle(.start) }
 
     func send(_ message: Data) {
-        let task = lock.withLock { isOpen && !isClosed ? self.task : nil }
+        let task = lock.withLock { machine.state == .open ? self.task : nil }
         task?.send(.data(message)) { _ in }
     }
 
-    func close() {
-        let task = lock.withLock { () -> URLSessionWebSocketTask? in
-            isClosed = true
-            isOpen = false
-            return self.task
-        }
-        task?.cancel(with: .normalClosure, reason: nil)
-    }
+    func close() { handle(.close) }
 
-    private func emit(_ event: Event) {
-        guard !lock.withLock({ isClosed }) else { return }
-        onEvent(event)
+    private func handle(_ event: AidenSimulatorInputSocketMachine.Event) {
+        for effect in lock.withLock({ machine.handle(event) }) {
+            switch effect {
+            case .connect:
+                let task = session.webSocketTask(with: request)
+                task.maximumMessageSize = 64 * 1_024
+                lock.withLock { self.task = task }
+                router.register(self, for: task)
+                task.resume()
+                receive(on: task)
+            case .turnHardwareKeyboardOff:
+                lock.withLock { task }?
+                    .send(.data(AidenSimulatorHelperMessage.hardwareKeyboard(enabled: false))) { _ in }
+            case .disconnect: lock.withLock { task }?.cancel(with: .normalClosure, reason: nil)
+            case .reportConnected: onEvent(.connected)
+            case .reportScreen(let screen): onEvent(.screen(screen))
+            case .reportClosed(let code, let status): onEvent(.closed(closeCode: code, httpStatus: status))
+            }
+        }
     }
 
     private func receive(on task: URLSessionWebSocketTask) {
@@ -539,34 +608,18 @@ final class AidenSimulatorInputSocket: AidenSimulatorTaskReceiver, @unchecked Se
             guard let self, case .success(let message) = result else { return }
             if case .data(let data) = message,
                let screen = AidenSimulatorHelperMessage.screenConfig(from: data) {
-                emit(.screen(screen))
+                handle(.screen(screen))
             }
-            guard !lock.withLock({ self.isClosed }) else { return }
+            guard lock.withLock({ self.machine.state != .closed }) else { return }
             receive(on: task)
         }
     }
 
-    func didOpenSocket() {
-        let task = lock.withLock { () -> URLSessionWebSocketTask? in
-            guard !isClosed else { return nil }
-            isOpen = true
-            return self.task
-        }
-        guard let task else { return }
-        task.send(.data(AidenSimulatorHelperMessage.hardwareKeyboard(enabled: false))) { _ in }
-        emit(.connected)
-    }
+    func didOpenSocket() { handle(.opened) }
 
-    func didCloseSocket(code: Int) {
-        lock.withLock { closeCode = code }
-    }
+    func didCloseSocket(code: Int) { handle(.peerClosed(code: code)) }
 
     func didComplete(task: URLSessionTask, error: Error?) {
-        let code = lock.withLock { () -> Int? in
-            isOpen = false
-            return closeCode
-        }
-        let status = (task.response as? HTTPURLResponse)?.statusCode
-        emit(.closed(closeCode: code, httpStatus: status))
+        handle(.completed(httpStatus: (task.response as? HTTPURLResponse)?.statusCode))
     }
 }

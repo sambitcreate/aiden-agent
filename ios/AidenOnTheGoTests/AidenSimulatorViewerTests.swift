@@ -1093,6 +1093,7 @@ final class AidenSimulatorConnectionTests: XCTestCase {
 
 final class AidenSimulatorMachineTests: XCTestCase {
     private typealias Stream = AidenSimulatorFrameStreamMachine
+    private typealias Socket = AidenSimulatorInputSocketMachine
 
     private func name(_ event: Any) -> String { Mirror(reflecting: event).children.first?.label ?? "\(event)" }
 
@@ -1131,6 +1132,51 @@ final class AidenSimulatorMachineTests: XCTestCase {
                 XCTAssertEqual(machine.state, answer?.0 ?? state, "\(state) + \(event)")
                 XCTAssertEqual(effects, answer?.1 ?? [], "\(state) + \(event)")
                 XCTAssertEqual(AidenMachineTrace.take(from: Stream.self).map(\.event), answer == nil ? [name(event)] : [], "\(state)")
+            }
+        }
+    }
+
+    func testEverySocketStateAnswersTheEventsItAllowsAndRefusesTheRest() {
+        let screen = AidenSimulatorScreenConfig(width: 1206, height: 2622, orientation: .portrait)
+        let states: [(Socket.State, [Socket.Event])] = [
+            (.ready, []), (.connecting, [.start]), (.open, [.start, .opened]),
+            (.closing(code: 4401), [.start, .opened, .peerClosed(code: 4401)]), (.closed, [.start, .close]),
+        ]
+        let events: [Socket.Event] = [
+            .start, .opened, .screen(screen), .peerClosed(code: 1001), .completed(httpStatus: 101), .close,
+        ]
+        for (state, path) in states {
+            var start = Socket()
+            for event in path { _ = start.handle(event) }
+            XCTAssertEqual(start.state, state)
+            let allowed: [String: (Socket.State, [Socket.Effect])] = switch state {
+            case .ready: ["start": (.connecting, [.connect]), "close": (.closed, [.disconnect])]
+            case .connecting: [
+                "opened": (.open, [.turnHardwareKeyboardOff, .reportConnected]), "screen": (.connecting, [.reportScreen(screen)]),
+                "peerClosed": (.closing(code: 1001), []), "completed": (.closed, [.reportClosed(code: nil, httpStatus: 101)]),
+                "close": (.closed, [.disconnect]),
+            ]
+            case .open: [
+                "screen": (.open, [.reportScreen(screen)]), "peerClosed": (.closing(code: 1001), []),
+                "completed": (.closed, [.reportClosed(code: nil, httpStatus: 101)]), "close": (.closed, [.disconnect]),
+            ]
+            case .closing: [
+                "screen": (.closing(code: 4401), [.reportScreen(screen)]),
+                "completed": (.closed, [.reportClosed(code: 4401, httpStatus: 101)]), "close": (.closed, [.disconnect]),
+            ]
+            case .closed: [
+                "opened": (.closed, []), "screen": (.closed, []), "peerClosed": (.closed, []),
+                "completed": (.closed, []), "close": (.closed, []),
+            ]
+            }
+            for event in events {
+                _ = AidenMachineTrace.take(from: Socket.self)
+                var machine = start
+                let effects = machine.handle(event)
+                let answer = allowed[name(event)]
+                XCTAssertEqual(machine.state, answer?.0 ?? state, "\(state) + \(event)")
+                XCTAssertEqual(effects, answer?.1 ?? [], "\(state) + \(event)")
+                XCTAssertEqual(AidenMachineTrace.take(from: Socket.self).map(\.event), answer == nil ? [name(event)] : [], "\(state)")
             }
         }
     }
