@@ -636,17 +636,17 @@ struct AidenDrawerPush: ViewModifier {
 /// its own slide in when it appears and the shell slides it out before it
 /// takes the cover away (`close`).
 struct AidenDrawerOverlay<Drawer: View>: View {
-    let reveal: AidenDrawerReveal
+    /// The shell's, and not the content below.
+    let model: AidenShellDrawer
     let pushesContent: Bool
-    /// Slides it shut, then takes the cover away.
-    let close: () -> Void
     @ViewBuilder let drawer: () -> Drawer
 
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.layoutDirection) private var layoutDirection
     /// A drag's direction, fixed by its first move: only a sideways drag moves the drawer.
     @State private var dragIsSideways: Bool?
+
+    private var reveal: AidenDrawerReveal { model.reveal }
 
     /// Whether the screen slides aside, not only the drawer.
     private var slides: Bool { pushesContent && !reduceMotion }
@@ -702,7 +702,7 @@ struct AidenDrawerOverlay<Drawer: View>: View {
                     .ignoresSafeArea()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .simultaneousGesture(dragToClose(travel: travel))
+            .simultaneousGesture(dragToClose)
         }
         // The screen under the cover moves by the same travel as this column.
         .onGeometryChange(for: AidenDrawerReveal.Space.self) { proxy in
@@ -712,10 +712,7 @@ struct AidenDrawerOverlay<Drawer: View>: View {
             reveal.measure(drawer: space)
         }
         .onDisappear { reveal.measure(drawer: nil) }
-        .onAppear {
-            guard !reveal.isTracking, reveal.progress < 1 else { return }
-            reveal.settle(open: true, reduceMotion: reduceMotion)
-        }
+        .onAppear { model.coverAppeared() }
     }
 
     /// Where the drawer shows: the window up to `revealed`, and when the
@@ -745,7 +742,7 @@ struct AidenDrawerOverlay<Drawer: View>: View {
 
     /// The pushed screen's slice, or the scrim: a tap puts the drawer away.
     private var closeTarget: some View {
-        Button(action: close) {
+        Button { model.close(refocusingMenu: true) } label: {
             Color.clear.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -765,29 +762,19 @@ struct AidenDrawerOverlay<Drawer: View>: View {
     /// The drawer follows a sideways drag and settles by where it's let go
     /// and how fast. Global coordinates, so the drawer moving under the
     /// finger doesn't change the drag's own measure.
-    private func dragToClose(travel: CGFloat) -> some Gesture {
+    private var dragToClose: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .onChanged { value in
                 if dragIsSideways == nil {
                     dragIsSideways = abs(value.translation.width) > abs(value.translation.height)
                 }
                 guard dragIsSideways == true else { return }
-                reveal.progress = AidenDrawerGeometry.progress(
-                    start: 1, translation: value.translation.width, width: travel,
-                    rightToLeft: layoutDirection == .rightToLeft
-                )
+                model.dragged(value.translation.width)
             }
             .onEnded { value in
                 defer { dragIsSideways = nil }
                 guard dragIsSideways == true else { return }
-                if AidenDrawerGeometry.settlesOpen(
-                    progress: reveal.progress, velocity: value.velocity.width, width: travel,
-                    rightToLeft: layoutDirection == .rightToLeft
-                ) {
-                    reveal.settle(open: true, reduceMotion: reduceMotion)
-                } else {
-                    close()
-                }
+                model.dragEnded(velocity: value.velocity.width)
             }
     }
 }

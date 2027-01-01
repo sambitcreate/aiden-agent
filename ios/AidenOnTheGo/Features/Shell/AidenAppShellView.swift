@@ -171,6 +171,7 @@ final class AidenAppShellParts {
         let homeComposer: AidenNewChatComposerModel
         let homeFeed: AidenHomeFeedModel
         let search: AidenSearchModel
+        let drawer: AidenShellDrawer
         let listScroll: AidenListScrollPlaces
         let offlineNotices: AidenOfflineNoticeDismissals
         let dockScrub: AidenDockScrubCoordinator
@@ -207,22 +208,6 @@ struct AidenAppShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.aidenPalette) private var palette
-    private enum ShellSheet: Identifiable {
-        case runningChats
-        case pairing(showsDesktopCheck: Bool)
-        /// Run on (concept 12): every computer, which one new work starts on,
-        /// and pairing another.
-        case runOn
-
-        var id: String {
-            switch self {
-            case .runningChats: "running-chats"
-            case .runOn: "run-on"
-            case .pairing(let showsDesktopCheck): "pairing-\(showsDesktopCheck)"
-            }
-        }
-    }
-
     /// The navigation and compose flow, made on the shell's first draw. `init`
     /// runs on every ContentView render and `State` keeps only its first value,
     /// so building them there read and decoded the saved navigation each time.
@@ -230,11 +215,7 @@ struct AidenAppShellView: View {
     @State private var botSummaries: [AidenHostObjectID: AidenBotSummary] = [:]
     /// What Home's ambient background shows, read from the inbox.
     @State private var ambient = AidenAmbientActivityModel()
-    @State private var activeSheet: ShellSheet?
-    /// A sheet the drawer asked for (Add Computer, Computers): it is the
-    /// shell's, presented once the drawer's cover has gone, not in the same
-    /// update.
-    @State private var sheetAfterDrawer: ShellSheet?
+    @State private var activeSheet: AidenShellSheet?
     /// A page a sheet asked for (Run on's Manage computers): pushed once the
     /// sheet has gone, so the push doesn't land under a closing sheet.
     @State private var routeAfterSheet: AidenAppRoute?
@@ -256,18 +237,7 @@ struct AidenAppShellView: View {
     @State private var window = AidenWindowReader.Window()
     /// Whether the software keyboard is up. The compact dock gives way to it.
     @State private var keyboardIsUp = false
-    /// How far the drawer is open: the tabs slide aside by it at compact width.
-    @State private var drawerReveal = AidenDrawerReveal()
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    /// The drawer over the tabs (`AidenDrawerView`).
-    private var drawerIsOpen: Bool {
-        get { navigation.drawerIsOpen }
-        nonmutating set { navigation.drawerIsOpen = newValue }
-    }
-    /// Whether the drawer's cover is up. It outlasts `drawerIsOpen` while the
-    /// drawer slides shut, so the drawer stays under the returning tabs
-    /// however it was put away.
-    @State private var drawerCoverIsUp = false
     @Environment(\.layoutDirection) private var layoutDirection
     /// VoiceOver goes back to the showing tab's menu button when the drawer
     /// closes. Keyed by tab because every tab's list keeps its own button.
@@ -302,6 +272,7 @@ struct AidenAppShellView: View {
     private var chatScreens: AidenChatScreens { built.chatScreens }
     private var homeComposer: AidenNewChatComposerModel { built.homeComposer }
     private var homeFeed: AidenHomeFeedModel { built.homeFeed }
+    private var drawer: AidenShellDrawer { built.drawer }
 
     private var built: AidenAppShellParts.Built {
         parts.built { [coordinator, inboxStore, navigationStore, horizontalSizeClass, verticalSizeClass] in
@@ -351,6 +322,7 @@ struct AidenAppShellView: View {
                 homeComposer: homeComposer,
                 homeFeed: AidenHomeFeedModel(),
                 search: search,
+                drawer: AidenShellDrawer(navigation: navigation),
                 listScroll: AidenListScrollPlaces(),
                 offlineNotices: AidenOfflineNoticeDismissals(),
                 dockScrub: AidenDockScrubCoordinator(),
@@ -475,7 +447,7 @@ struct AidenAppShellView: View {
                 window: window.frame(in: screen.coordinateSpace) ?? screen.bounds)
             // Ignore keyboard appearances belonging to the modal drawer (e.g.
             // drawer Search) so the pushed screen behind it never jumps.
-            if next && (drawerIsOpen || drawerCoverIsUp) { return }
+            if next && (navigation.drawerIsOpen || drawer.coverIsUp) { return }
             updateKeyboardIsUp(next, from: note)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
@@ -489,7 +461,7 @@ struct AidenAppShellView: View {
         // are the shell's, so the new one opens where the old one was.
         .id(navigation.besideList)
         // At compact width the tabs slide aside to show the drawer under them.
-        .modifier(AidenDrawerPush(reveal: drawerReveal, isEnabled: drawerPushesContent))
+        .modifier(AidenDrawerPush(reveal: drawer.reveal, isEnabled: drawerPushesContent))
         .modifier(DrawerEdge(
             navigation: navigation,
             isAllowed: allowsDrawerEdge,
@@ -497,9 +469,9 @@ struct AidenAppShellView: View {
                 AidenDrawerEdgeSwipe(
                     isEnabled: atRoot,
                     layoutDirection: layoutDirection,
-                    onBegan: beginDrawerSwipe,
-                    onChanged: trackDrawerSwipe,
-                    onEnded: endDrawerSwipe
+                    onBegan: drawer.swipeBegan,
+                    onChanged: drawer.swiped,
+                    onEnded: drawer.swipeEnded
                 )
             }
         ))
@@ -509,16 +481,14 @@ struct AidenAppShellView: View {
         // it stays open as the display folds. The drawer runs its own slide;
         // the cover comes and goes without the system's.
         .fullScreenCover(
-            isPresented: Binding(get: { drawerCoverIsUp }, set: { if !$0 { closeDrawer() } }),
+            isPresented: Binding(get: { drawer.coverIsUp }, set: { if !$0 { closeDrawer() } }),
             onDismiss: {
                 // Search is the drawer's page; it goes with the drawer. The
                 // drawer's own task can't clear the flag once it's gone.
                 built.search.isPresented = false
                 drawerIsUnderSearch = false
                 drawerSearchReturns = 0
-                guard let sheet = sheetAfterDrawer else { return }
-                sheetAfterDrawer = nil
-                activeSheet = sheet
+                drawer.coverLeft()
             }
         ) {
             drawerOverlay
@@ -534,23 +504,20 @@ struct AidenAppShellView: View {
                     Text(coordinator.presentedError ?? "The operation could not be completed.")
                 }
         }
-        .transaction(value: drawerCoverIsUp) { $0.disablesAnimations = true }
+        .transaction(value: drawer.coverIsUp) { $0.disablesAnimations = true }
         // Something other than the drawer's own close put it away (a route
         // the navigation opened): the tabs slide back over it, then the
         // cover goes.
-        .onChange(of: drawerIsOpen) { _, isOpen in
-            guard !isOpen, drawerCoverIsUp else { return }
-            drawerReveal.isTracking = false
-            guard drawerReveal.progress > 0 else {
-                drawerCoverIsUp = false
-                return
-            }
-            drawerReveal.settle(open: false, reduceMotion: reduceMotion) {
-                drawerCoverIsUp = false
-            }
+        .onChange(of: navigation.drawerIsOpen) { drawer.navigationClosedIt() }
+        .onChange(of: DrawerLayout(reduceMotion: reduceMotion, direction: layoutDirection), initial: true) { _, layout in
+            drawer.reduceMotion = layout.reduceMotion
+            drawer.rightToLeft = layout.direction == .rightToLeft
+            drawer.putKeyboardAway = putKeyboardAwayForDrawer
+            drawer.present = { activeSheet = $0 }
+            drawer.focusMenuButton = { focusedMenuButton = navigation.tab }
         }
         // While the cover is up the drawer presents the flow; the shell can't.
-        .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawerCoverIsUp)
+        .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawer.coverIsUp)
         // Out here, with its edits, so opening or closing the display or a
         // rename on the computer (which rebuilds the workspace page) keeps it.
         .aidenWorkspaceSettingsPresentation(
@@ -630,6 +597,11 @@ struct AidenAppShellView: View {
         .task(id: archiveSyncID) {
             coordinator.setDeviceArchivedWorkspaceIDs(archiveSyncID.archivedIDs, for: archiveSyncID.instanceID)
         }
+    }
+
+    private struct DrawerLayout: Equatable {
+        let reduceMotion: Bool
+        let direction: LayoutDirection
     }
 
     /// The tabs at compact width, under Aiden's dock: each stays built at
@@ -1072,7 +1044,7 @@ struct AidenAppShellView: View {
                             model: homeComposer,
                             picker: newWork.homePicker,
                             liveVoice: coordinator,
-                            isDrawerOpen: drawerIsOpen || drawerCoverIsUp,
+                            isDrawerOpen: navigation.drawerIsOpen || drawer.coverIsUp,
                             onExpandedChange: { isComposerExpanded.wrappedValue = $0 },
                             onSuppressTabBarChange: { suppressesTabBar.wrappedValue = $0 }
                         )
@@ -1217,7 +1189,7 @@ struct AidenAppShellView: View {
     /// The showing tab being at its root is `DrawerEdge`'s to read, so a tab
     /// change doesn't redraw the shell.
     private var allowsDrawerEdge: Bool {
-        !drawerCoverIsUp && !navigation.besideList && !showsVerticalBar
+        !drawer.coverIsUp && !navigation.besideList && !showsVerticalBar
             // A sheet or alert up over the tab keeps the edge.
             && activeSheet == nil && !newWork.isShowingNewChat
             && coordinator.presentedError == nil
@@ -1228,7 +1200,7 @@ struct AidenAppShellView: View {
     private var drawerPushesContent: Bool { !navigation.besideList }
 
     private var drawerOverlay: some View {
-        AidenDrawerOverlay(reveal: drawerReveal, pushesContent: drawerPushesContent, close: closeDrawer) {
+        AidenDrawerOverlay(model: drawer, pushesContent: drawerPushesContent) {
             // Once Search covers it, the drawer isn't built at all: its list
             // is UIKit's, and neither hiding nor fading it keeps its rows out
             // of VoiceOver and the accessibility audit.
@@ -1276,18 +1248,14 @@ struct AidenAppShellView: View {
                 // list that its pick put away comes back over it.
                 if navigation.besideList { chatsColumns.visibility = .all }
             },
-            onOpenComputers: {
-                sheetAfterDrawer = .runOn
-                closeDrawer(refocusingMenu: false)
-            },
+            onOpenComputers: { drawer.close(then: .runOn) },
             onClose: closeDrawer,
             searchReturns: drawerSearchReturns
         ) {
             if hasNoComputers {
                 // Pairing is the shell's sheet, so the drawer goes first.
                 Button {
-                    sheetAfterDrawer = .pairing(showsDesktopCheck: hasNoComputers)
-                    closeDrawer(refocusingMenu: false)
+                    drawer.close(then: .pairing(showsDesktopCheck: hasNoComputers))
                 } label: {
                     Label("Add Computer", systemImage: "plus")
                 }
@@ -1328,7 +1296,7 @@ struct AidenAppShellView: View {
         Binding(
             get: {
                 if case .runOn? = activeSheet { return false }
-                return coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen
+                return coordinator.presentedError != nil && drawer.coverIsUp == whileDrawerIsOpen
             },
             set: { if !$0 { coordinator.presentedError = nil } }
         )
@@ -1347,79 +1315,24 @@ struct AidenAppShellView: View {
         }
     }
 
-    private func openDrawer() {
-        // Resign any active composer keyboard synchronously before presenting
-        // the full-screen drawer cover so UIKit doesn't stall mounting the
-        // cover or shift the bottom chrome mid-slide.
-        dismissKeyboard()
-        if keyboardIsUp {
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
-                keyboardIsUp = false
-            }
-        }
-        drawerReveal.isTracking = false
-        drawerIsOpen = true
-        if drawerCoverIsUp {
-            // Reopened while it was sliding shut.
-            drawerReveal.settle(open: true, reduceMotion: reduceMotion)
-        } else {
-            // The cover slides the drawer in once it's up.
-            drawerCoverIsUp = true
-        }
-    }
+    private func openDrawer() { drawer.open() }
 
     private func closeDrawer() {
         closeDrawer(refocusingMenu: true)
     }
 
-    /// Slides the drawer shut, and the tabs back, then takes its cover away.
-    /// Whatever the person picked opens underneath meanwhile.
     private func closeDrawer(refocusingMenu: Bool) {
-        guard drawerIsOpen else { return }
-        drawerReveal.isTracking = false
-        drawerReveal.settle(open: false, reduceMotion: reduceMotion) {
-            drawerIsOpen = false
-            drawerCoverIsUp = false
-            if refocusingMenu { focusedMenuButton = navigation.tab }
-        }
+        drawer.close(refocusingMenu: refocusingMenu)
     }
 
-    /// A finger on the leading edge: the drawer comes up shut and follows it.
-    private func beginDrawerSwipe() {
-        drawerReveal.isTracking = true
-        drawerReveal.progress = 0
-        drawerIsOpen = true
-        drawerCoverIsUp = true
-    }
-
-    private func trackDrawerSwipe(_ movement: AidenDrawerEdgeSwipe.Movement) {
-        guard drawerReveal.isTracking else { return }
-        drawerReveal.progress = AidenDrawerGeometry.progress(
-            start: 0, translation: movement.translation, width: drawerReveal.travel,
-            rightToLeft: layoutDirection == .rightToLeft
-        )
-    }
-
-    /// Let go: open or shut by where it is and how fast it was moving.
-    private func endDrawerSwipe(_ movement: AidenDrawerEdgeSwipe.Movement?) {
-        guard drawerReveal.isTracking else { return }
-        drawerReveal.isTracking = false
-        let staysOpen = movement.map {
-            AidenDrawerGeometry.settlesOpen(
-                progress: drawerReveal.progress, velocity: $0.velocity, width: drawerReveal.travel,
-                rightToLeft: layoutDirection == .rightToLeft
-            )
-        } ?? false
-        if staysOpen {
-            dismissKeyboard()
-            if keyboardIsUp {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
-                    keyboardIsUp = false
-                }
+    /// Resigned before the drawer's cover is presented, so UIKit doesn't stall
+    /// mounting the cover or shift the bottom chrome mid-slide.
+    private func putKeyboardAwayForDrawer() {
+        dismissKeyboard()
+        if keyboardIsUp {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
+                keyboardIsUp = false
             }
-            drawerReveal.settle(open: true, reduceMotion: reduceMotion)
-        } else {
-            closeDrawer(refocusingMenu: false)
         }
     }
 
