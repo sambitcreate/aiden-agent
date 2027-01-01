@@ -759,7 +759,8 @@ impl DesktopSubagentRuntime {
         let provider =
             meta.as_ref().and_then(|m| m.get("providerId").and_then(Value::as_str)).unwrap_or("openai").to_owned();
         let model = meta.as_ref().and_then(|m| m.get("model").and_then(Value::as_str)).unwrap_or("gpt-4o").to_owned();
-        (format!("gen-{}", self.ids.uuid()), provider, model)
+        let generation = aiden_subagents::new_ids::draw_safe_id(|| format!("gen-{}", self.ids.uuid()));
+        (generation, provider, model)
     }
 
     /// Cancels an active foreground or background run by `run_id`.
@@ -1306,6 +1307,8 @@ impl DesktopSubagentRuntime {
             SubagentToolDeclarationOptions {
                 list_helpers,
                 background_declared,
+                foreground_declared: audience.goal_round
+                    && aiden_subagents::feature_flag::subagent_background_enabled(env),
                 structured_output_declared,
                 acceptance_gates_declared,
                 // TS `worktreeDeclared`: a lead can ask for a helper's own worktree.

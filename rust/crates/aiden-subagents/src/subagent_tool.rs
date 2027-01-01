@@ -63,6 +63,9 @@ pub struct SubagentToolDeclarationOptions {
     pub model_choice_declared: Option<bool>,
     pub worktree_declared: bool,
     pub background_declared: bool,
+    /// `execution: "foreground"` alone, for a goal's round: its turn rules refuse a call without it
+    /// (`subagentCallLaunchesBackground`), and main's schema there has no such field to pass.
+    pub foreground_declared: bool,
     pub structured_output_declared: bool,
     pub acceptance_gates_declared: bool,
     pub custom_agents_declared: bool,
@@ -571,6 +574,8 @@ pub fn create_subagent_tool(
     };
     let execution_description = if declaration.background_declared {
         "Subagents run in the background by default and return immediately. Reports arrive as notices in this chat — do not poll in a loop. Pass execution: \"foreground\" only when you need the result synchronously in this turn. Management actions: \"status\", \"wait\" (<=30s), \"stop\", \"steer\" (<=8000 chars), \"retry\", \"resume\" (fresh run with bounded prior transcript + instruction), and \"detach\" (move an eligible foreground run to the background). Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send deadline or other budget fields. "
+    } else if declaration.foreground_declared {
+        "Helpers run in this turn only. Always pass execution: \"foreground\". Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send deadline or other budget fields. "
     } else {
         "Timing, deadlines, and run IDs are host-owned. A read-only task may request maxTurns up to 128; omission keeps 24 turns. Never send execution, deadline, or other budget fields. "
     };
@@ -790,6 +795,12 @@ pub fn create_subagent_tool(
         "action".into(),
         json!({ "type": "string", "enum": action_enum, "description": action_description(&declaration) }),
     );
+    if declaration.foreground_declared {
+        root_props.insert(
+            "execution".into(),
+            json!({ "type": "string", "enum": ["foreground"], "description": "Always \"foreground\" in this turn." }),
+        );
+    }
     if declaration.background_declared {
         root_props.insert(
             "execution".into(),

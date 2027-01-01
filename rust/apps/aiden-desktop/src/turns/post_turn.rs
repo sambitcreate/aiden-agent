@@ -320,7 +320,7 @@ pub(crate) fn delete_chat_entry(app: &mut App, id: &str) -> Result<(), String> {
         app.navigation.cancel_for_chat(id);
         app.draft_workspaces.remove(id);
         if app.draft_id == id {
-            app.draft_id = app.env.ids.uuid();
+            app.draft_id = aiden_subagents::new_ids::new_safe_uuid(app.env.ids.as_ref());
         }
         app.cleanup_deleted_chat_state(id);
         app.sync();

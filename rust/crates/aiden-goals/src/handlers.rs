@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -272,19 +273,4 @@ fn parse_token(value: &Value) -> Result<&str, String> {
         return Err("Invalid round.".to_owned());
     }
     Ok(s)
-}
-
-pub fn is_safe_subagent_identifier(value: &str) -> bool {
-    let len = value.len();
-    if len == 0 || len > 128 {
-        return false;
-    }
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_alphanumeric() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
 }

@@ -336,7 +336,8 @@ pub(crate) fn start_follow_up_turn(
     };
     let generation_busy = background.service.is_busy(chat_id);
     let now = u64::try_from(app.env.clock.now_ms()).unwrap_or(0);
-    let stream_id = format!("followup-{}-{}", base36(now), &app.env.ids.uuid()[..8]);
+    let stream_id =
+        aiden_subagents::new_ids::draw_safe_id(|| format!("followup-{}-{}", base36(now), &app.env.ids.uuid()[..8]));
     // `createUnattendedOwner(streamId)`.
     let owner_id = format!("follow-up:{stream_id}");
     let Some(lease) = app.services.admission.try_begin(chat_id, &stream_id, &owner_id, generation_busy) else {

@@ -15,6 +15,7 @@ aiden-json.workspace = true
 aiden-pi-ai.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+aiden-subagents.workspace = true
 async-trait.workspace = true
 getrandom.workspace = true
 indexmap.workspace = true

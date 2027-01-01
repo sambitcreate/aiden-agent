@@ -337,12 +337,15 @@ async fn window_reports_takes_offered_round_and_decline_falls_back() {
     let tok1 = sent.lock().expect("lock")["doc-a"][0].token.clone();
     assert_eq!(sent.lock().expect("lock")["doc-a"][0].chat_id, "chat-1");
 
-    assert!(
-        h.invoke(GOAL_START_WINDOW_ROUND_CHANNEL, "doc-a", &json!({ "token": tok1, "streamId": "bad stream id!" }))
-            .await
-            .unwrap_err()
-            .contains("Invalid chat stream")
-    );
+    // The second reads as hidden text, which a helper's grant refuses (main/handlers/goals.ts:161).
+    for bad in ["bad stream id!", "goal-c5d02fbc-9895-4b00-8411-000000000000"] {
+        assert!(
+            h.invoke(GOAL_START_WINDOW_ROUND_CHANNEL, "doc-a", &json!({ "token": tok1, "streamId": bad }))
+                .await
+                .unwrap_err()
+                .contains("Invalid chat stream")
+        );
+    }
     assert!(
         h.invoke(GOAL_START_WINDOW_ROUND_CHANNEL, "doc-b", &json!({ "token": tok1, "streamId": "s-1" }))
             .await

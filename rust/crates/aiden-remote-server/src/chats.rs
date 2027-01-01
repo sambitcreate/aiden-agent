@@ -2087,7 +2087,9 @@ impl ChatService {
                 return Err(ActionError::Failed(HostError::service(ErrorCode::InvalidRequest, message, 400)));
             }
             let turn_id = format!("turn_{}", (self.deps.uuid)());
-            let stream_id = format!("stream_{}", (self.deps.uuid)());
+            // The turn's helpers carry this id as their generation, and a grant refuses one that
+            // reads as hidden text. Main draws it unchecked (`aiden-remote-chats.ts:3825`).
+            let stream_id = aiden_subagents::new_ids::draw_safe_id(|| format!("stream_{}", (self.deps.uuid)()));
             let owner = self.deps.streams.create(device_id, &stream_id, chat_id, &turn_id).map_err(failed)?;
             let busy = || {
                 HostError::service(ErrorCode::TurnAlreadyActive, "This chat already has a response in progress.", 409)

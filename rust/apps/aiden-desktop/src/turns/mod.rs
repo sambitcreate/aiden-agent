@@ -996,7 +996,7 @@ impl App {
         }
         if self.open_chat_id() != Some(chat_id.as_str()) {
             self.enter_promoted_chat(&chat_id);
-            self.draft_id = self.env.ids.uuid();
+            self.draft_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
             self.sync_current_draft(None);
         }
         self.transcript.chat_id = self.composer_chat_id();
@@ -1504,7 +1504,7 @@ impl App {
                 self.commit_draft_send(&item.chat_id);
                 if self.open_chat_id() != Some(item.chat_id.as_str()) {
                     self.enter_promoted_chat(&item.chat_id);
-                    self.draft_id = self.env.ids.uuid();
+                    self.draft_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
                     self.sync_current_draft(None);
                 }
             }

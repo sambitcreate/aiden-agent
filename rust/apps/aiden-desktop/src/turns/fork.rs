@@ -243,7 +243,7 @@ impl aiden_chats::fork::ChatForkDeps for DesktopForkDeps<'_> {
     }
 
     fn new_chat_id(&self) -> Option<String> {
-        Some(self.app.env.ids.uuid())
+        Some(aiden_subagents::new_ids::new_safe_uuid(self.app.env.ids.as_ref()))
     }
 
     /// `journal: piCompactionSessionStore` (`chat-fork-service-main.ts`): the fork carries the

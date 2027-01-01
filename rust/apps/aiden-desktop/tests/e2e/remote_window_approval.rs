@@ -72,6 +72,11 @@ pub(crate) fn launch_and_pair() -> (AppHarness, u32, String) {
             .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
     );
     app.finish_lm_studio_onboarding();
+    pair(app)
+}
+
+/// Turns Remote Access on and pairs a test phone that may control runs.
+pub(crate) fn pair(mut app: AppHarness) -> (AppHarness, u32, String) {
     let mut port = 0u32;
     let mut secret = String::new();
     app.h.update(|state, _| {

@@ -706,6 +706,12 @@ impl GoalRoundLease for RoundLease {
     }
 }
 
+/// The id of a round's stream. The round's helpers carry it as their generation, and a grant refuses
+/// one that reads as hidden text.
+fn new_round_stream_id(ids: &dyn aiden_core::IdSource) -> String {
+    aiden_subagents::new_ids::draw_safe_id(|| format!("goal-{}", ids.uuid()))
+}
+
 #[async_trait]
 impl GoalRoundStarterDeps for StarterDeps {
     async fn offer(&self, chat_id: &str, payload: WindowRoundPayload) -> GoalWindowRoundResult {
@@ -716,7 +722,7 @@ impl GoalRoundStarterDeps for StarterDeps {
     }
 
     fn new_stream_id(&self) -> String {
-        format!("goal-{}", self.0.ids.uuid())
+        new_round_stream_id(self.0.ids.as_ref())
     }
 
     fn attended_turn_owner(&self, chat_id: &str, stream_id: &str) -> ChatGenerationOwner {
@@ -1264,7 +1270,7 @@ pub fn handle(s: &mut App, event: GoalEvent) {
                 );
                 return;
             }
-            arg.insert("streamId".into(), serde_json::Value::String(format!("goal-{}", s.env.ids.uuid())));
+            arg.insert("streamId".into(), serde_json::Value::String(new_round_stream_id(s.env.ids.as_ref())));
             s.goals.engine.spawn_invoke(aiden_goals::GOAL_START_WINDOW_ROUND_CHANNEL, serde_json::Value::Object(arg));
         }
         GoalEvent::StartRound { chat_id, stream_id, lease, prompt_id, params, reply } => {
