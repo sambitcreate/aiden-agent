@@ -20691,6 +20691,29 @@ extension AidenChatTests {
         XCTAssertNil(model.pendingSend)
         model.stopProgressObservation()
     }
+
+    /// Nothing of a removed chat may come back, least of all as a send.
+    @MainActor
+    func testTheBusyWaitOfARemovedChatEndsWithoutTouchingIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        let chatId = model.chat.id
+        await testDraftStore.remove(instanceId: "instance-progress-lifecycle", chatId: chatId)
+        await testCache.removeChat(instanceId: "instance-progress-lifecycle", chatId: chatId)
+        XCTAssertTrue(model.isRemoved)
+        XCTAssertFalse(model.canRetrySend)
+
+        sleeper.release()
+        try await waitUntil { !model.isWaitingToRetryRateLimitedSend }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 1)
+        XCTAssertEqual(model.chat.messages.map(\.text), [])
+        XCTAssertNil(model.streamState)
+        let session = await testDraftStore.beginSession(instanceId: "instance-progress-lifecycle", chatId: chatId)
+        let saved = try await testDraftStore.loadPendingSend(session: session, deviceId: "device-progress-lifecycle")
+        XCTAssertNil(saved, "The message was written back to disk")
+        model.stopProgressObservation()
+    }
 }
 
 // MARK: - Attachments on their way to the Mac

@@ -151,7 +151,7 @@ final class AidenChatViewModel {
     /// resend is coming. Nothing was appended, so Retry is safe.
     var isPendingSendRefusedBecauseBusy: Bool { pendingSendCoordinator.isPendingSendRefusedBecauseBusy }
     var canRetrySend: Bool {
-        pendingSendCoordinator.canRetry(
+        !isRemoved && pendingSendCoordinator.canRetry(
             inputs: AidenPendingSendCoordinator.RetryEligibilityInputs(
                 isConnected: isConnected,
                 isOwnerLive: coordinator.isLive(owner),
