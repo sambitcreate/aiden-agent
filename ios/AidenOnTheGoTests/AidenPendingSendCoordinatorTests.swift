@@ -226,3 +226,90 @@ final class AidenPendingSendCoordinatorTests: XCTestCase {
         XCTAssertFalse(scheduledStaleSession)
     }
 }
+
+final class AidenPendingSendMachineTests: XCTestCase {
+    private typealias Machine = AidenPendingSendMachine
+
+    private let first = pending("Hello")
+    private let fresh = pending("Hello")
+
+    private static func pending(_ text: String) -> Machine.PendingSend {
+        .init(deviceId: "dev-1", request: AidenTurnStart(text: text), key: UUID(), createdAt: Date(timeIntervalSince1970: 0), attachments: [])
+    }
+
+    private func busy(resendAfter delay: Duration? = .seconds(2)) -> Machine.Event {
+        .refusedAsBusy(fresh: fresh, resendAfter: delay)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("none", Machine()),
+            ("unconfirmed", machine(after: .saved(first))),
+            ("waiting", machine(after: .saved(first), busy())),
+            ("refusedBusy", machine(after: .saved(first), busy(resendAfter: nil))),
+        ]
+    }
+
+    func testAWaitThatWasReplacedResendsNothingInAnyState() {
+        for (name, start) in states() {
+            var machine = start
+            XCTAssertEqual(machine.handle(.delayPassed(99)), [], name)
+            XCTAssertEqual(machine, start, name)
+        }
+        var replaced = machine(after: .saved(first), busy(), .personActed, busy())
+        let waiting = replaced
+        XCTAssertEqual(replaced.handle(.delayPassed(1)), [])
+        XCTAssertEqual(replaced, waiting)
+        XCTAssertEqual(replaced.handle(.delayPassed(2)), [.resend])
+    }
+
+    func testAWaitResendsOnce() {
+        var machine = machine(after: .saved(first), busy())
+        XCTAssertEqual(machine.handle(.delayPassed(1)), [.resend])
+        XCTAssertEqual(machine.pendingSend, fresh)
+        XCTAssertNil(machine.waitID)
+        XCTAssertEqual(machine.handle(.delayPassed(1)), [])
+    }
+
+    func testWhateverEndsAWaitStopsItsTimer() {
+        for event in [Machine.Event.personActed, .settled, .saved(first), .loaded(nil), .loaded(first), busy(resendAfter: nil)] {
+            for (name, start) in states() {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), name == "waiting" ? [.cancelTimer] : [], "\(name) \(event)")
+                XCTAssertNil(machine.waitID, name)
+            }
+        }
+    }
+
+    func testAPersonActingKeepsTheMessageAndSettlingLetsItGo() {
+        for (name, start) in states() {
+            var acted = start, settled = start
+            _ = acted.handle(.personActed)
+            XCTAssertEqual(acted.pendingSend, start.pendingSend, name)
+            XCTAssertFalse(acted.isRefusedBusy, name)
+            XCTAssertEqual(acted.resends, 0, name)
+            _ = settled.handle(.settled)
+            XCTAssertEqual(settled.state, .none, name)
+            XCTAssertEqual(settled.resends, 0, name)
+        }
+    }
+
+    func testResendsInARowRunOutUntilOneSettles() {
+        var machine = machine(after: .saved(first))
+        for wait in 1...Machine.maxResends {
+            XCTAssertEqual(machine.handle(busy()), [.startTimer(wait, .seconds(2))])
+            _ = machine.handle(.delayPassed(wait))
+            _ = machine.handle(.saved(fresh))
+        }
+        XCTAssertEqual(machine.handle(busy()), [])
+        XCTAssertEqual(machine.state, .held(fresh, .refusedBusy))
+        _ = machine.handle(.settled)
+        XCTAssertEqual(machine.handle(busy()), [.startTimer(Machine.maxResends + 1, .seconds(2))])
+    }
+}
