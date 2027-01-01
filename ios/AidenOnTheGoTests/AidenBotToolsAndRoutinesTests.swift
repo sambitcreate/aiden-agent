@@ -245,6 +245,49 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertEqual(model.routines.map(\.id), ["brief", "review"])
     }
 
+    func testACreateThatMayHaveArrivedGoesOutAgainOnItsKeyOnlyForTheSameWords() async throws {
+        responder.reply(instanceId: "studio", method: "POST", path: routines) { _, _ in
+            (status: 503, json: self.json(["error": [
+                "code": "unavailable", "message": "Busy.", "requestId": "request_1", "retryable": true,
+            ] as [String: Any]]))
+        }
+        let model = AidenBotRoutineEditorModel(
+            coordinator: coordinator, machine: "studio", botID: Self.botID, routine: nil, onChange: { _ in }
+        )
+        var draft = AidenBotRoutineDraft()
+        draft.name = "Brief"
+        draft.message = "What's on today?"
+        await model.save(draft)
+        XCTAssertNotNil(model.message)
+        await model.save(draft)
+        draft.hour = 9
+        await model.save(draft)
+
+        let keys = responder.idempotencyKeys(instanceId: "studio")
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(keys[0], keys[1], "the same words are the same routine")
+        XCTAssertNotEqual(keys[1], keys[2], "changed words under the old key would be answered with the old routine")
+        XCTAssertFalse(model.isDone)
+    }
+
+    func testARoutineThatMayHaveBeenMadeIsLookedFor() async throws {
+        responder.reply(instanceId: "studio", method: "POST", path: routines) { _, _ in (status: 503, json: Data("{}".utf8)) }
+        answerRoutines([])
+        let list = makeRoutines()
+        await list.load()
+        let editor = AidenBotRoutineEditorModel(
+            coordinator: coordinator, machine: "studio", botID: Self.botID, routine: nil, onChange: list.apply
+        )
+        // It was made; only the answer was lost.
+        answerRoutines([routine("brief")])
+        var draft = AidenBotRoutineDraft()
+        draft.name = "Brief"
+        draft.message = "What's on today?"
+        await editor.save(draft)
+        try await waitUntil("the list to be read again") { list.routines.map(\.id) == ["brief"] }
+        XCTAssertNil(list.errorMessage, "the editor already said what went wrong")
+    }
+
     // MARK: Fixtures
 
     private final class Flag: @unchecked Sendable {

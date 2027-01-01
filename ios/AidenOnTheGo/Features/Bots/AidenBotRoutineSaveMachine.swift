@@ -52,7 +52,8 @@ struct AidenBotRoutineSaveMachine: Equatable, Sendable {
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
         case (.createAsked(let request, let newKey), .editing(let unanswered)):
-            let attempt = Attempt(request: request, key: unanswered?.key ?? newKey)
+            // The key belongs to these exact words: changed ones are a new routine.
+            let attempt = unanswered.flatMap { $0.request == request ? $0 : nil } ?? Attempt(request: request, key: newKey)
             message = nil
             state = .creating(attempt)
             return [.create(attempt)]
@@ -76,7 +77,7 @@ struct AidenBotRoutineSaveMachine: Equatable, Sendable {
         case (.failed(let why, let mayHaveArrived), .creating(let attempt)):
             message = why
             state = .editing(unanswered: mayHaveArrived ? attempt : nil)
-            return []
+            return mayHaveArrived ? [.reread(nil)] : []
         case (.failed(let why, _), .updating), (.failed(let why, _), .deleting):
             message = why
             state = .editing(unanswered: nil)

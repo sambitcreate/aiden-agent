@@ -249,6 +249,29 @@ final class AidenBotRoutineSaveMachineTests: XCTestCase {
     private var creating: Machine { Machine().after(.createAsked(request(), newKey: first)) }
     private var change: AidenBotRoutineUpdateRequest { try! AidenBotRoutineUpdateRequest(name: "Evening") }
 
+    func testALostCreateKeepsItsKeyForTheSameWordsOnly() {
+        let lost = creating.after(.failed("No answer", mayHaveArrived: true))
+        var same = lost
+        XCTAssertEqual(same.handle(.createAsked(request(), newKey: second)), [.create(.init(request: request(), key: first))])
+        var changed = lost
+        XCTAssertEqual(
+            changed.handle(.createAsked(request(hour: 9), newKey: second)),
+            [.create(.init(request: request(hour: 9), key: second))]
+        )
+        var refused = creating.after(.failed("Too long", mayHaveArrived: false))
+        XCTAssertEqual(refused.handle(.createAsked(request(), newKey: second)), [.create(.init(request: request(), key: second))])
+        var stopped = creating.after(.stopped)
+        XCTAssertEqual(stopped.handle(.createAsked(request(), newKey: second)), [.create(.init(request: request(), key: first))])
+    }
+
+    func testALostCreateIsLookedForInTheListAndARefusedOneIsNot() {
+        var lost = creating
+        XCTAssertEqual(lost.handle(.failed("No answer", mayHaveArrived: true)), [.reread(nil)])
+        XCTAssertEqual(lost.message, "No answer")
+        var refused = creating
+        XCTAssertEqual(refused.handle(.failed("Too long", mayHaveArrived: false)), [])
+    }
+
     func testARoutineThatMovedOnClosesTheEditorAndSaysWhyInTheList() {
         var machine = Machine().after(.updateAsked(change))
         XCTAssertEqual(machine.handle(.outdated("Changed")), [.reread("Changed"), .close])
