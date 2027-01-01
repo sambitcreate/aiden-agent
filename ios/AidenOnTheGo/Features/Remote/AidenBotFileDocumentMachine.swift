@@ -94,7 +94,8 @@ struct AidenBotFileDocumentMachine: Equatable, Sendable {
             state = .editing(editing, .reloading(token))
             return [.read(token, fileID: editing.document.id)]
 
-        case (.read(_, let document), .opening), (.read(_, let document), .editing):
+        case (.read(let token, let document), .opening(let current, _)) where current == token,
+             (.read(let token, let document), .editing(_, .reloading(let current))) where current == token:
             state = .editing(Editing(document: document, draft: document.content), nil)
             return []
 
@@ -129,7 +130,7 @@ struct AidenBotFileDocumentMachine: Equatable, Sendable {
              (.stopped(let token), .editing(let editing, .saving(let current, _))) where current == token:
             state = .editing(editing, nil)
             return []
-        case (.read, .closed), (.saved, _), (.failed, _), (.stopped, _):
+        case (.read, _), (.saved, _), (.failed, _), (.stopped, _):
             return []
 
         case (.listFailed(let notice), _):

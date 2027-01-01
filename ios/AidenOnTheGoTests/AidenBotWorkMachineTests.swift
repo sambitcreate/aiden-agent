@@ -31,6 +31,21 @@ final class AidenBotFileDocumentMachineTests: XCTestCase {
     private var saving: Machine { editing.after(.edited("Mine"), .saveAsked) }
     private var reloading: Machine { editing.after(.edited("Mine"), .reloadAsked) }
 
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectIgnored([.read(99, file("plan")), .saved(99, file("plan")), .failed(99, why), .stopped(99)], in: [
+            "closed": Machine(), "opening": opening, "editing": editing, "saving": saving, "reloading": reloading,
+        ])
+    }
+
+    func testTheFileTappedLastIsTheOneThatOpens() {
+        var machine = opening
+        XCTAssertEqual(machine.handle(.openAsked(fileID: "plan")), [.read(2, fileID: "plan")])
+        XCTAssertEqual(machine.openingFileID, "plan")
+        XCTAssertEqual(machine.handle(.read(1, file("notes"))), [])
+        XCTAssertNil(machine.editing)
+        XCTAssertEqual(machine.after(.read(2, file("plan"))).editing?.document, file("plan"))
+    }
+
     func testAFailureKeepsTheWordsAndOnlyAReloadReplacesThem() {
         let conflict = Machine.Notice(message: "Changed", offersReload: true)
         let failed = saving.after(.failed(2, conflict))

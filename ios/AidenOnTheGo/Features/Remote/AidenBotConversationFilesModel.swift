@@ -135,7 +135,7 @@ final class AidenBotConversationFilesModel {
             let client = try coordinator.remoteClient(for: grant.context)
             try await validateAccess(client: client, coordinator: coordinator, requiresWrite: requiresWrite)
             let answer = try await request(client)
-            guard coordinator.holds(grant.context), file.state != .closed else {
+            guard coordinator.holds(grant.context), file.isCurrent(token) else {
                 send(.stopped(token))
                 return false
             }

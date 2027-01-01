@@ -89,6 +89,23 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
+    func testTheFileTappedLastIsTheOneThatOpens() async throws {
+        let model = try await openedFiles(nil)
+        let release = responder.hold(instanceId: "studio", path: "\(files)/\(fileID("notes"))")
+        let notes = entryModel("notes", in: model)
+        let first = Task { await model.open(notes, coordinator: coordinator) }
+        try await waitUntil("the first file to be asked for") { self.asked("GET \(self.files)/\(self.fileID("notes"))") == 1 }
+
+        let second = await model.open(entryModel("plan", in: model), coordinator: coordinator)
+        XCTAssertTrue(second)
+        release()
+        let landed = await first.value
+
+        XCTAssertFalse(landed, "the first tap no longer opens anything")
+        XCTAssertEqual(model.document?.displayPath, "plan.md")
+        XCTAssertEqual(model.draft, "The plan")
+    }
+
     // MARK: What the chat can use
 
     func testASavedCopyShowsFirstButOnlyTheComputerOpensFiles() async throws {
