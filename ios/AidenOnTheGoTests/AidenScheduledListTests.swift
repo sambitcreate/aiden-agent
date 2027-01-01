@@ -301,6 +301,21 @@ final class AidenScheduledListTests: XCTestCase {
         release()
         await held.value
     }
+
+    // MARK: Reading the list again
+
+    func testAFailedReadSaysWhyAndKeepsTheTasks() async throws {
+        let model = try await makeModel()
+        let names = model.tasksByName.map(\.name)
+        responder.reply(
+            instanceId: "studio", path: "/scheduled-tasks", status: 500,
+            json: Data(#"{"error":{"code":"internal_error","message":"The list could not be read.","requestId":"r1","retryable":true}}"#.utf8)
+        )
+        await model.load()
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertEqual(model.tasksByName.map(\.name), names)
+        XCTAssertFalse(model.hasCurrentMcpInventory, "a legacy task can't be edited over connectors that may have changed")
+    }
 }
 
 /// Answers the permission question at once, so a load never waits on a prompt.

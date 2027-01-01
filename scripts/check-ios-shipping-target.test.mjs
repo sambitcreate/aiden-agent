@@ -523,6 +523,7 @@ const testSources = [
   "AidenRunOnSheetTests.swift",
   "AidenRunSummaryTests.swift",
   "AidenScheduledListTests.swift",
+  "AidenApprovalMachineTests.swift",
   "AidenSearchScopeModelTests.swift",
   "AidenSettingsAppearanceTests.swift",
   "AidenTabDeckTests.swift",
