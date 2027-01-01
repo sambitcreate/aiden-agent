@@ -286,6 +286,7 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
 
         computer.feed.yield(.audio(Data(count: 480)))
         computer.feed.yield(.turnComplete)
+        microphone.hear(1)
         await eventually("the turn to finish") { microphone.played.count == 2 && model.phase == .listening }
         model.end()
     }
@@ -319,14 +320,64 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         model.end()
     }
 
-    func testTheLevelRestsWhileTheSystemHoldsTheAudio() async {
+    func testAReplyIsSpokenUntilItHasBeenHeardNotUntilItHasArrived() async {
+        let computer = Computer()
         let microphone = Microphone()
-        let model = await readyCall(microphone: microphone)
+        let model = await readyCall(computer: computer, microphone: microphone)
+        // Captions come down the same stream, so one marks what has arrived.
+        func arrived(_ line: Int) async {
+            computer.feed.yield(.caption(line: line, role: .model, text: "\(line)", isFinal: true))
+            await eventually("line \(line)") { model.captions.last?.id == line }
+        }
+
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 80)))
+        computer.feed.yield(.turnComplete)
+        await arrived(1)
+        XCTAssertEqual(model.phase, .speaking, "all of it is here, and none of it has been heard")
+        microphone.hear(1, level: 0)
+        await eventually("half of it") { model.levels.count == 1 }
+        XCTAssertEqual(model.phase, .speaking)
+        microphone.hear(1, level: 0)
+        await eventually("the end of it") { model.phase == .listening }
+
+        // A second reply that starts while the first still plays keeps the turn.
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 40)))
+        computer.feed.yield(.turnComplete)
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 40)))
+        await arrived(2)
+        for _ in 1...3 { microphone.hear(1, level: 0) }
+        await eventually("both replies") { model.levels.last == 0 && model.levels.count >= 3 }
+        XCTAssertEqual(model.phase, .speaking, "the second reply hasn't finished arriving")
+        computer.feed.yield(.turnComplete)
+        await eventually("its end") { model.phase == .listening }
+
+        // The system's pause drops what was left to say, and the turn with it.
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 400)))
+        computer.feed.yield(.turnComplete)
+        await arrived(3)
+        XCTAssertEqual(model.phase, .speaking)
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.phase == .listening }
+        model.end()
+    }
+
+    func testTheLevelRestsWhileTheSystemHoldsTheAudio() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
         microphone.hear(1, level: 0.8)
         await eventually("the person") { model.levels.last == 0.8 }
         microphone.signal(.interruption(began: true))
         await eventually("the pause") { model.isPausedBySystem }
         XCTAssertEqual(model.levels, [], "the microphone stops then, so nothing else would bring the level down")
+
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 400)))
+        await eventually("a reply nobody can hear") { microphone.played.count == 1 }
+        microphone.signal(.interruption(began: false))
+        await eventually("the audio to come back") { !model.isPausedBySystem }
+        microphone.hear(1, level: 0)
+        await eventually("the next moment") { !model.levels.isEmpty }
+        XCTAssertEqual(model.levels, [0], "what came while the audio was held was never played")
         model.end()
     }
 

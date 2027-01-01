@@ -51,5 +51,8 @@ struct AidenLiveVoiceReplyLevels {
         return loudest
     }
 
+    /// Nothing of the reply is left to play.
+    var isEmpty: Bool { waiting.isEmpty }
+
     mutating func clear() { waiting = [] }
 }

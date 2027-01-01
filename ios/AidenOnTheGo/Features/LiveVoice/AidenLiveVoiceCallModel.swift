@@ -302,6 +302,8 @@ final class AidenLiveVoiceCallModel {
     @ObservationIgnored private var machine = AidenLiveVoiceCallMachine()
     @ObservationIgnored private var pending = Data()
     @ObservationIgnored private var replyLevels = AidenLiveVoiceReplyLevels()
+    /// The computer has sent all of its reply; some of it may still be to play.
+    @ObservationIgnored private var hasWholeReply = false
     @ObservationIgnored private var conversation = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
     @ObservationIgnored private var listening = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
     @ObservationIgnored private var keepingAlive = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
@@ -394,6 +396,7 @@ final class AidenLiveVoiceCallModel {
             queuedSinceCheck = false
             levels = []
             replyLevels.clear()
+            hasWholeReply = false
             isPausedBySystem = false
             isCameraOpen = false
         case .stopAudio:
@@ -465,14 +468,18 @@ final class AidenLiveVoiceCallModel {
             send(.ready(id, waiting: pending.count))
         case .audio(let pcm):
             audio.play(pcm)
-            replyLevels.append(pcm)
+            // What comes while the system has the audio is never played.
+            if !isPausedBySystem { replyLevels.append(pcm) }
+            hasWholeReply = false
             send(.replied(id))
         case let .caption(line, role, text, isFinal):
             upsertCaption(Caption(id: line, role: role, text: text, isFinal: isFinal))
         case .interrupted:
+            hasWholeReply = false
             send(.interrupted(id))
         case .turnComplete:
-            send(.turnCompleted(id))
+            hasWholeReply = true
+            completeTurnOnceHeard(id)
         case let .ended(reason, message):
             send(.hostEnded(id, message: message ?? Self.message(for: reason)))
         }
@@ -490,6 +497,7 @@ final class AidenLiveVoiceCallModel {
                 // also how far the reply has played.
                 let reply = replyLevels.advance(by: Double(pcm.count) / Self.inputBytesPerSecond)
                 record(phase == .speaking ? reply : max(reply, isHeld ? 0 : level))
+                completeTurnOnceHeard(id)
                 enqueue(isHeld ? Data(count: pcm.count) : pcm, id)
             case .interruption(let began):
                 isPausedBySystem = began
@@ -497,12 +505,21 @@ final class AidenLiveVoiceCallModel {
                     flushPlayback()
                     // The microphone stops too, and with it every new level.
                     levels = []
+                    completeTurnOnceHeard(id)
                 }
             case .failed:
                 send(.microphoneFailed(id))
                 return
             }
         }
+    }
+
+    /// A reply arrives faster than it's spoken, so its turn lasts until the end
+    /// of it has played.
+    private func completeTurnOnceHeard(_ id: AidenLiveVoiceCallMachine.CallID) {
+        guard hasWholeReply, replyLevels.isEmpty else { return }
+        hasWholeReply = false
+        send(.turnCompleted(id))
     }
 
     /// A held call whose microphone has gone quiet (iOS stops it while a

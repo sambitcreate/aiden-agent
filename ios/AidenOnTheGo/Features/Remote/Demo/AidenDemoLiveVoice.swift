@@ -95,10 +95,9 @@ struct AidenDemoLiveVoiceTransport: AidenLiveVoiceTransport {
                     } else {
                         try await Self.say(answer, line: 2, role: .model, over: replySeconds * 0.6, to: continuation)
                     }
-                    try await Task.sleep(for: .seconds(replySeconds * 0.5))
                     continuation.yield(.turnComplete)
                     if endsWithTimeLimit {
-                        try await Task.sleep(for: .milliseconds(400))
+                        try await Task.sleep(for: .milliseconds(900))
                         continuation.yield(.ended(reason: .timeLimit, message: nil))
                         continuation.finish()
                         return
