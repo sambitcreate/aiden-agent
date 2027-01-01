@@ -1,7 +1,7 @@
 # Known gaps of the Rust app
 
-What the Rust app does not do, or does differently from Aiden for Electron v0.75.0, as of 2026-12-31. On the
-Mac none of it was judged severe (P0 or P1). A few entries can lose something, or let one more request out, in a rare
+What the Rust app does not do, or does differently from Aiden for Electron, as of 2027-01-01. It is compared with
+`main` at `652f186cf9`, which is v0.75.0 and 19 changes more. On the Mac none of it was judged severe (P0 or P1). A few entries can lose something, or let one more request out, in a rare
 moment; they say so. Most were found by reading the two programs side by side and were never seen on a screen.
 
 - Mac first. Linux is paused; its own list is in the last section.
@@ -66,6 +66,11 @@ moment; they say so. Most were found by reading the two programs side by side an
 - `<Math>`, `<Kbd>`, `<Badge>` and `<Icon>` inside a visual's text or table cell show as plain characters. `features/transcript/src/visuals.rs`
 - A phone's approval card for a file edit shows only the path (as in Electron). `crates/aiden-remote-host/src/approval_card.rs`
 - An edit whose path is over 1,024 characters shows no preview on its card (as in Electron). `crates/aiden-shared/src/tool_approval_preview.rs`
+- A message to a chat on another computer sends a grabbed page element only as its picture (as in Electron). `D/remote_chat/send.rs`
+- "Continue in a new chat" with an empty message box leaves a waiting message in the old chat; Electron takes the first one along. `D/workspace_folder.rs`
+- A message sent in the first moment after the start, while its saved files are still read, goes without them; they stay in the box. `D/composer/drafts.rs`
+- When Send or New line is put on a key that a page command has too, the message box wins; in Electron the page command does. `features/composer/src/views/shell.rs`
+- A change of `config.json` made in Aiden's own terminal shows only after Aiden was left once. `D/view.rs`
 
 ## Models, context and cost
 
@@ -81,6 +86,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A Bot, routine or phone turn in the first moments of the one start that moves an old API key can fail once with "no key". `D/providers/legacy_keys.rs`
 - Resetting the setup in the same moment can leave that moved key behind. `D/onboarding_reset.rs`
 - Some usage events are never sent: approval mode, direction adopted, point used, drift checked, app frame added. `D/design/runtime.rs`
+- A long chat that got shorter (a summary, going back) while its size was being counted may not offer "Compact first?" until another long chat was open. `D/hosts/transcript/pressure/apart.rs`
 
 ## Tools, helpers and started chats
 
@@ -109,6 +115,10 @@ moment; they say so. Most were found by reading the two programs side by side an
 - "Replace all" with very many matches in one huge line can't be stopped. `crates/aiden-tools/src/coding/edit.rs`
 - PDFs: text that only limits printing stays unread, text in form objects counts as a scan, and old fonts lose curly quotes and ligatures (as in Electron). `crates/aiden-pdf/src`
 - Durable jobs and tool effects are saved more slowly than in Electron v0.75.0, and a deleted chat can wait up to 5 s for another reader. `crates/aiden-agent-runtime/src/effects/journal.rs`, `crates/aiden-bot-runtime/src/durable_jobs/store.rs`
+- After a short disk error the list of skills behind `$` can stay empty until something about them changes. `crates/aiden-skills/src/host.rs`
+- What a SubagentStop hook says after its reply ended comes as a notice; Electron only logs it. `D/chat_hooks.rs`
+- Stop, pressed while Git records a finished goal round, does not end the goal; press it again (as in Electron). `crates/aiden-chat-orchestration/src/service/settling.rs`
+- A text file of 8 to 16 MB that mentions `%PDF-` near its start and ends without a line break loses its last line when it is read in parts. `crates/aiden-tools/src/coding/pdf.rs`
 
 ## Bots
 
@@ -133,6 +143,11 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Look: the row menu does not show the bubble's shortcut, a working Bot's line has no shimmer, own messages are up to 512 px wide in a narrow column, the plan joins its count with a dot, Stop beside a routine is a filled button, and the box is not tinted while it has the keyboard. `features/bots/src/bot_sidebar.rs`, `features/bots-pages/src`
 - The page of a Bot whose chat is in a bubble was never compared with Electron's. `features/bots/src/bot_bubble_card.rs`
 - Bots on a paired computer: Find counts addresses behind links, and there is a Find button that Electron lacks. `features/bots-pages/src/remote_bot_chat_view.rs`
+- When one waiting card gives way to the next, the keyboard goes to the message box, so a quick second Return sends what stands there. `features/bots-pages/src/lib.rs`
+- The approval keys and a paired Bot's plan buttons answer what is current when the press arrives, which can be newer than what was drawn. `D/bots/approval_keys.rs`, `features/bots-pages/src/remote_bot_chat_view.rs`
+- New words of a Bot's reply appear at once; Electron fades them in. `D/bots/chat_face.rs`
+- "Forget all" while a single memory is being deleted can say "Memory cleared" too early, and an Open work editor opened right after saving another may close again. `D/bots/ui.rs`
+- A Bot folder that can't be locked because of a disk or permission error reads as "Another Aiden has the Bots open". `crates/aiden-bot-runtime/src/bot_session_service/opening.rs`
 
 ## Routines and scheduled tasks
 
@@ -148,6 +163,10 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A page shown by a run without a window in a design chat is still placed on the canvas. `D/turns/post_turn.rs`
 - A command of a run without a window still finds the device helper of an earlier turn. `D/turns/tools.rs`
 - A watch that finds nothing new rewrites `event-routines.json` each time. `crates/aiden-bot-routine-events/src/store.rs`
+- About one scheduled task in 400 gets a chat id that reads as hidden text; its helpers and workflow stages are then refused (as in Electron). `crates/aiden-schedule/src/store.rs`
+- A change that a connected app or Mail reported is lost for its task when Schedules is switched off or Aiden quits before it is handed over. `crates/aiden-schedule/src/triggers_runtime.rs`
+- After its saved calendar history was damaged, a calendar task starts once for everything ahead. `crates/aiden-schedule/src/triggers_runtime.rs`
+- A one-off routine more than a year ahead is refused with "Pick a time in the future" (as in Electron). `crates/aiden-schedule/src/store.rs`
 
 ## Browser
 
@@ -177,6 +196,8 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Look: dialogs stand in the middle of the canvas, only the title row of a chosen node is tinted, frame titles keep their size when zooming, the page menu has no greatest height, the line beside the side panel is missing, and paths in the component picker are not in the code font. `features/design-mode/src`
 - The wheel over the canvas's overview map moves instead of zooming; a press on Images' map jumps. `features/design-mode/src/canvas_shell/design_canvas_view.rs`, `features/images/src/views/canvas.rs`
 - Images: a node without a saved size is only 48 points high, so its fields hang below it; the page shows the chat's top bar above its own. `features/images/src/views/nodes.rs`, `D/view.rs`
+- A phone's turn in a design chat still watches the page files it writes, though it has no canvas. `D/app.rs`
+- The divider of a design story shows a focus ring where other dividers show a line; Command-Return does nothing in Images' Rename dialog. `features/design-mode/src/panels/layout.rs`, `features/images/src/views/home.rs`
 
 ## Settings and first start
 
@@ -188,6 +209,9 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Many lists treat a click on the chosen option as a change; the memory label of Workspace settings has no icon. `features/providers`, `features/models`, `features/onboarding`
 - An info hint opens by itself when a dialog gives the focus back. `crates/aiden-ui/src/components/overlay.rs`
 - Time fields of routines show 22:00, not 10:00 PM. `features/bots-pages/src/routines/editor.rs`
+- With a damaged `settings.json` the first start opens again and nothing can be saved; the page does not name the file as the reason (as in Electron). `crates/aiden-fs/src/store.rs`
+- When a hook's switch can't be saved, a hook that was switched off by itself in that moment is on again until a restart. `crates/aiden-hooks/src/trust_store.rs`
+- An old failure can greet the next skill dialog, and a second failure of Appearance can show the first one's words for a moment. `features/settings/src`
 
 ## Look
 
@@ -201,6 +225,8 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The dictation pill shows all words in one colour, does not rise in, and draws its wave from one level. `features/voice/src/pill.rs`
 - With SF Mono or Inter installed, the two apps pick different faces. `crates/aiden-ui/src/typo.rs`
 - A story's picture may differ from Electron's in edge smoothing; 104 such pictures are accepted by name. `features/*/tests/golden/accepted`
+- Resizing the window while a reply streams lets the chat ease to its new place; Electron lands at once. Needs a change in Rune.
+- Beside a browser page the line of the right panel's edge, and half of its focus mark, may lie under the page (not seen on a real screen). `crates/aiden-shell/src/workbench.rs`
 
 ## Moments in which the window stands still
 
@@ -226,6 +252,10 @@ Each is short, and Electron does the same work beside its window.
 - A Bot's summary is written while you wait. `S/serve_startup/bot`
 - A connector sign-in shared with the npm version was never tested in both directions. `S/serve_parity.rs`
 - There is no command that packages the server: its catalog and viewer files have to lie beside it (`README.md`). `crates/aiden-providers/src/bundled_catalog.rs`
+- An `apiKey` in `models.json` that is a shell command (`!command`) is refused; the npm version runs it. `S/daemon_turns/config_value.rs`
+- A scheduled task without workspace access is not told its folder. `S/daemon_turns.rs`
+- With `serve --profile-dir` a running reply goes on when its workspace's access changes. `S/host.rs`
+- After the computer slept, one refresh can renew a prompt cache that has ended, which costs a little; refreshes while a tool runs are missing in `usage.json`. `S/daemon_turns/cache_warming.rs`
 
 ## Masking of secrets
 
@@ -242,13 +272,15 @@ Each is short, and Electron does the same work beside its window.
 - A Computer Use permission does not renew the chat's summary token. `crates/aiden-chats/src/store.rs`
 - The program holds the folder it was built in, in a few unused fallbacks, and its 42 MB symbol table. `Cargo.toml`, `tools/rustc-release-wrapper.sh`
 - `cargo xtask catalog update` drops curated limits and does not try again. `xtask/src/update_model_capabilities.rs`
+- The shipped model list still takes about 40 MB of memory; a compact form made at build time would save most of it. `crates/aiden-providers/src/bundled_catalog.rs`
+- Quick Chat wakes four times a second when another chat is opened while a finished reply's chat can't be read, until the next reply ends. `D/quick_chat/window/ended_turn.rs`
 
 ## Tests
 
-- Some tests fail now and then on a loaded machine and pass alone: held Git gates, helper pills, LSP prepass, preview windows, device logs, folder watches. Run a failed one alone before you look for a defect.
+- Some tests fail now and then on a loaded machine and pass alone: held Git gates, helper pills, LSP prepass, preview windows, device logs, folder watches, a Bot's typeset formulas, the terminal window limit, dropping files on Quick Chat. Run a failed one alone before you look for a defect.
 - Four tests need Node or macOS's `com.apple.provenance` mark, so they fail on a machine without them.
 - The reference pictures for Linux are old. `parity/reference`
-- Some 340 of Electron's test cases that are new in v0.75.0 have no Rust test (reason "New in v0.75.0"). What they check was compared by reading. `parity/entries`
+- Some 330 of Electron's test cases that are new in v0.75.0 have no Rust test (reason "New in v0.75.0"). What they check was compared by reading. `parity/entries`
 
 ## Linux (paused)
 

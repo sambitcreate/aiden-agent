@@ -2,8 +2,8 @@
 
 While Aiden was ported to Rust, its Electron code was read line by line and measured. This page keeps what turned out
 to be wrong there, so that somebody can fix it in Electron, or knows why the two apps behave differently.
-Line numbers are those of the version that was read (v0.72.0 to v0.75.0) and may have moved. Nothing here was changed
-in Electron; the third column says what the Rust app does. 267 entries.
+Line numbers are those of the version that was read (v0.72.0 to v0.75.0, or `main` at `652f186cf9`) and may have moved.
+Nothing here was changed in Electron; the third column says what the Rust app does. 291 entries.
 
 The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.md).
 
@@ -36,11 +36,11 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 
 | Where | What is wrong | In Rust |
 | --- | --- | --- |
-| Chromium 150 key_storage_kwallet.cc and kwallet_dbus.cc with os_crypt_impl.cc (Electron 43.8.4, v0.75.0) | KWallet's dialog has 25 s: a person who types the wallet's password later than that gets "Secure storage is unavailable" until Aiden is restarted | fixed (LINUX-KEYRING): the dialog has three minutes |
-| Chromium 150 os_crypt_impl.cc, key_storage_libsecret.cc (Electron 43.8.4, v0.75.0) | Linux: a keyring that is locked or not started yet at the first read is given up on until a restart, also after it was unlocked | fixed (LINUX-KEYRING): it is looked at again, without a second dialog after one was closed |
-| Chromium 150 key_storage_libsecret.cc (Electron 43.8.4, v0.75.0) | Linux: a keyring that finds nothing while it is locked (KeePassXC) counts as one without a key, so a second key is made and saved keys no longer open | fixed (LINUX-KEYRING): it is unlocked and searched again first |
-| electron-builder 26.15.3 templates/linux/after-install.tpl (v0.75.0) | Linux DEB/RPM: the script tries user namespaces as root, so with `kernel.unprivileged_userns_clone=0`, or where AppArmor restricts them and the profile does not load, `chrome-sandbox` stays without setuid and the app's pages have no usable sandbox | fixed (LINUX-ENGINE): both settings are looked at too |
-| electron-builder 26.15.3 templates/linux/after-remove.tpl (v0.75.0) | RPM upgrade: the old version's `%postun` runs after the new version's `%post` and deletes the AppArmor profile that was just installed | fixed (LINUX-ENGINE): only the last version's removal deletes it, and it is loaded in `%posttrans` |
+| Chromium 150 key_storage_kwallet.cc and kwallet_dbus.cc with os_crypt_impl.cc (Electron 43.8.4, v0.75.0) | KWallet's dialog has 25 s: a person who types the wallet's password later than that gets "Secure storage is unavailable" until Aiden is restarted | fixed on an unmerged branch: the dialog has three minutes |
+| Chromium 150 os_crypt_impl.cc, key_storage_libsecret.cc (Electron 43.8.4, v0.75.0) | Linux: a keyring that is locked or not started yet at the first read is given up on until a restart, also after it was unlocked | fixed on an unmerged branch: it is looked at again, without a second dialog after one was closed |
+| Chromium 150 key_storage_libsecret.cc (Electron 43.8.4, v0.75.0) | Linux: a keyring that finds nothing while it is locked (KeePassXC) counts as one without a key, so a second key is made and saved keys no longer open | fixed on an unmerged branch: it is unlocked and searched again first |
+| electron-builder 26.15.3 templates/linux/after-install.tpl (v0.75.0) | Linux DEB/RPM: the script tries user namespaces as root, so with `kernel.unprivileged_userns_clone=0`, or where AppArmor restricts them and the profile does not load, `chrome-sandbox` stays without setuid and the app's pages have no usable sandbox | fixed on an unmerged branch: both settings are looked at too |
+| electron-builder 26.15.3 templates/linux/after-remove.tpl (v0.75.0) | RPM upgrade: the old version's `%postun` runs after the new version's `%post` and deletes the AppArmor profile that was just installed | fixed on an unmerged branch: only the last version's removal deletes it, and it is loaded in `%posttrans` |
 
 ## Bots and Bot computers
 
@@ -93,6 +93,11 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | renderer/shared/bot-live.ts `botRetryableFailedTurn` and `botLastTurnEnd` (v0.75.0, #1204) | A routine's report that comes after a failed turn takes away Retry and the failed face, because only the very last entry is looked at | fixed: a report says nothing of how the chat's own turn ended |
 | main/services/bot-runtime/bot-execution.ts `remember` with spending-dispatch-ledger.ts:198 (v0.75.0) | After a Stop in the middle of a model request the request stays pending, also for a model on this computer, so the Bot asks to review a charge that can't exist before it does anything else | fixed: a stopped request to a provider that costs nothing is settled at once |
 | renderer/main/bots/bot-event-routines.tsx:447-466 (v0.75.0) | New event routine: the three choices of "Starts when" stand in one narrow line, so the radio buttons are squeezed to slivers and the words break | fixed: one below the other |
+| main/services/bot-runtime/bot-session-service.ts (`pause` and `send`) | A routine whose message is on its way when the person pauses the Bot can still start its turn just after the pause: the pause holds only the chat's lane | fixed: the pause waits for the routine messages that are being handed over, up to 2 s, and those are refused |
+| main/services/bot-runtime/bot-error-summary.ts:11-52 with provider-failure.ts (v0.75.0) | A model that refuses with only "413" or "prompt is too long" counts as an unknown failure of a hosted model: the Bot pauses for a cost decision instead of shortening its chat | fixed: it is read as a full context window and the chat is shortened |
+| main/services/bot-application-service.ts:903-905, 1053 (v0.75.0) | One Bot whose folder or saved model is gone, or a catalog that can't be read at the start (the skill key), stops every Bot: the list shows an error | fixed: the Bot says what is wrong with it and the others work (`application_service/startup.rs`) |
+| main/services/bot-capability-bindings.ts:291-304 | A local server that names its model by a path (`/models/llama`) can't be a Bot's model | fixed: it can be chosen; it is saved as `path:/models/llama`, which Electron reads as a model that is not there |
+| main/services/bot-runtime/tool-adapter.ts:12 | A Bot's command that is stopped or cut off by a crash becomes "interrupted" without what it had printed, so the Bot can't say how far it got | fixed: the last 16 KiB stay in the result, for the person and the model |
 
 ## Scheduled tasks and triggers
 
@@ -117,6 +122,7 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | main/services/scheduled-task-triggers.ts:486, 504, 768; packages/cli/src/schedules.ts:757; schedule-store-core.ts | What a failed run or check says (a script's stderr, a provider's or a connector's answer) is cut and stored as it came: in the run history, the task's last error, the trigger file, `aiden schedule runs` and a card that the model reads | fixed: credentials are masked before the cut, for tasks, triggers and Bot routine watches (`aiden-schedule/src/failure_text.rs`); a provider's refusal of a run by `aiden serve` or `aiden schedule run` is stored only as its kind and HTTP status |
 | main/services/aiden-remote-schedules.ts:723 | A phone's create of a script task reads the body, and its script choice, before the recorded request. The choice lives in memory for ten minutes, so a retry after a restart or later than that is told "expired" although the task was made, and the person makes it twice | fixed: the body is read inside the recorded request, so the retry gets the task it made; a new request still needs a current choice |
 | renderer/lib/goal-notification.ts and main/services/schedule-notification-gate.ts (v0.75.0, #1197) | A goal's reason and the digest's lines are cut before credentials are looked for, so the first part of a key at the cut is shown in the banner | fixed: the whole text goes through the rule, which cuts last |
+| renderer/components/scheduled-task-editor.tsx (Find sources) | A connector that does not answer keeps "Finding…" until it gives up; it can't be left | fixed: the button reads "Stop finding" meanwhile |
 
 ## Voice, Live and sounds
 
@@ -160,6 +166,8 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | renderer/lib/peer-connections.ts (`peerHostFreezeNotice`) | The time of another computer's pause is compared with this computer's clock. One whose clock is ahead counts an old pause as recent, one behind never tells a new one | fixed: the time the other computer says it has is taken into account (`aiden-peer` `registry/grants.rs` `note_clock`) |
 | packages/cli/src/sessions.ts:50-75 | A chat exported by `aiden export` has a PDF as a picture called `Image`, as the session keeps no file names | fixed: it is called after the chat, the second one with `(2)` (`S/serve_parity/sessions_usage_cache/transfer.rs`) |
 | packages/cli/src/usage-ledger.ts:41-44 | `aiden serve` counts every cache refresh as a failed request: it asks for one token, so a good one ends with `length` (the desktop's own ledger knows this) | fixed: a refresh that ends there is completed (`S/daemon_turns/usage.rs`) |
+| renderer/main/remote-new-chat-view.tsx:228 with main/handlers/attachments.ts (after v0.75.0, #1270) | A new chat on a paired computer whose model can't see: a pasted, dropped or picked picture is attached as a path on this computer, which means nothing on the other one | fixed: such a picture is left out and the notice says so |
+| main/services/aiden-remote-chats.ts:3825 (v0.75.0) | A phone's turn gets `stream_<random UUID>` unchecked. About 1 in 330 reads as hidden text, and every helper and workflow stage of that turn is refused ("Invalid subagent V2 authority identity.") | fixed: the id is drawn until it is safe (`crates/aiden-remote-server/src/chats.rs`) |
 
 ## Browser, web and visuals
 
@@ -170,6 +178,7 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | renderer/components/artifacts-panel.tsx, visual-actions-menu.tsx (v0.75.0) | The icons in an artifact's and a visual's menu have no size, so they stand at 24 px beside 14 px words | fixed: 16 px like every other menu |
 | renderer/components/browser-annotation-editor.tsx (v0.75.0) | An annotated element of a page without React names shows "[]" as its source | fixed: its selector is shown |
 | main/services/browser/service.ts:1763-1790 | A page that opens an empty window first and sends it to the sign-in later (`window.open("", …)`, as Auth0 does) gets no window at all: the address check refuses an empty address and `about:blank`, so that sign-in cannot start | fixed: an empty window opens with its opener, and every address it goes to later is checked |
+| main/services/browser/service.ts:514-541, 718-724 (after v0.75.0, #1277) | A choice of "Open chat links in" that can't be written to disk is only logged: Settings shows it as saved, no banner comes, and it is gone after a restart | fixed: the old choice comes back, and the banner of Appearance offers Retry |
 
 ## Connectors (MCP), hooks and Computer Use
 
@@ -197,6 +206,8 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | main/services/mcp-manage-tool.ts:268, 273, 278; provider-manage-tool.ts:95, 99 | The schemas of `aiden_manage_mcp` and `aiden_manage_providers` limit a list with `maxLength`, a keyword for text, so the limit on the number of arguments, secret names and models never applies | fixed in Rust: `maxItems` with the same numbers; it is kept as the one named difference from the published schemas (`tests/e2e/tool_declarations.rs`) |
 | main/services/mcp-oauth-provider-core.ts:282-288 (`assertCanMutate`) | A connector's sign-in is lost when a Stop, the 10-second limit, a disconnect or a quit comes while its tokens are renewed: the authorization server took the old refresh token already, and the new one is thrown away. The person has to sign in again | fixed: the request and the save go on by themselves, the tokens are saved while the sign-in is still the same, and quitting waits for them at most 5 s (`aiden-mcp-oauth` `renewals.rs`, `provider.rs` `save_refreshed`) |
 | main/services/workspace-chat-hooks.ts:379 and hook-aliases.ts `claudeToolInput` with coding-tool-edit.ts:285-341 (v0.75.0) | An edit sent under pi's names (`oldText`/`newText`), or as JSON text where nothing checks the arguments, runs, but a PreToolUse hook that reads `old_string`/`new_string` finds nothing and lets it through | fixed: hooks get every edit under the names of docs/hooks.md, in chats, scripts, Bots and `aiden serve` (`with_declared_edits` in `claude_tool_input`) |
+| main/services/mcp-oauth-provider-core.ts:446-465 with mcp-remote-transport.ts `token` | A token renewed just before it ends has no 401 to say where the connector's metadata is. When it isn't at the usual address, the renewal guesses an authorization server and keeps that guess for the whole connection, so the next 401, which names the right place, can't renew the sign-in either | fixed: a 401 that names another place makes the discovery again (`aiden-mcp-oauth/src/provider.rs` `discovery_state_from`) |
+| main/services/hooks/hook-trust-store.ts:159-162, 266-271 (after v0.75.0, #1277) | "Pause all hooks" or a hook's switch that can't be written to disk still holds until a restart, while the banner says it was not saved | fixed: the old state comes back with the failure |
 
 ## Files, Git and the terminal
 
@@ -250,6 +261,9 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | renderer/components/files-panel.tsx:744-805 (v0.75.0) | Saving a file makes the editor read-only until the check for programs that hold the old file ends (0.2 s, up to 10 s): keys typed meanwhile are lost, and a save whose workspace was left drops its answer, so the next save there says "changed on disk" | fixed: the editor stays editable, what is typed meanwhile stays unsaved, and the answer lands in the folder the save began in |
 | renderer/components/files-panel.tsx, main/index.ts quit (v0.75.0) | Quitting does not wait for a file being saved: between moving the old file aside and putting the new one in place the project is without it | fixed: quitting waits up to 4 s for it |
 | main/services/workspace-files.ts:118-204 with process-lifetime-lock.ts:154-168 (v0.75.0) | Linux, `aiden serve` or an app without its helper: the /proc scan counts a process that guards its memory (`(sd-pam)` of every login, ssh-agent) as unreadable, so every save keeps its.aiden-recovery file and warns; the helper is also looked for in build/native of the current folder, which may be somebody's project | fixed: a process whose fd folder the kernel gave to root is skipped like other users'; only the installed helper is run |
+| main/services/git-turn-checkpoints.ts (v0.75.0) | Rollback of a turn deletes a file that Git ignores when the turn committed it (`git add -f`), also with what the person wrote into it since | fixed: such a file stays |
+| main/services/git-turn-checkpoints.ts (v0.75.0) | Files hidden from Git (skip-worktree, assume-unchanged) count as changed by the turn or keep it from being recorded, and so does a sparse checkout with a file outside it | fixed: they count as unchanged; a rollback that would touch one refuses |
+| main/services/git-turn-checkpoints.ts with main/index.ts quit (v0.75.0) | Quitting in the middle of a rollback leaves some files put back and some not | fixed: quitting waits up to 11 s for one that writes, and stops one that does not yet |
 
 ## Design, Studio and images
 
@@ -263,6 +277,8 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | main/services/design-canvas/design-md/watcher.ts (`openApp`) | A DESIGN.md that is made or changed between the Styles frame's first read and the opening of its folder's watch is not seen until the next save | fixed: what changed since the watch was asked for is read once it is open |
 | main/services/design-canvas/watch.ts:184-216 (`set`) | A page saved between the call and the moment macOS has opened its folder's watch (seconds, while many programs open watches) keeps its old picture until the next save | fixed: pages changed since the set was asked for are reported once the watch is open |
 | renderer/design/design-canvas.tsx (v0.75.0) | The canvas overview map covers the zoom controls when it is shown | fixed: the map stands above them |
+| renderer/design/use-design-canvas.ts (v0.75.0) | The canvas saves 800 ms after the last edit, and a kept measurement that is found again counts as an edit: a frame whose page reloads itself all the time puts the save off until quitting | fixed: a save waits 10 s at most |
+| renderer/lib/device-event-log.ts (v0.75.0) | One refused connection ends the log of a simulator or emulator with "Logcat disconnected." until its section is opened again | fixed: it is tried three times, a second apart |
 
 ## Models, providers and usage
 
@@ -308,6 +324,7 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | main/services/chat-orchestration/child-chats.ts:727-738 (`startTurn`, v0.75.0) | A chat whose turn ended while its background work goes on loses that ending when the lead's next `send` is refused (`clearHold` runs before the turn starts): the lead never hears that the chat finished | fixed: a failed start puts the ending back |
 | main/services/advisor-runtime.ts:818 (v0.75.0, #1202) | A reviewer that sees pictures is sent the PDF as a picture, also over an API without PDFs, which refuses the whole request; its data is not checked for secrets | fixed: a reviewer gets its text, checked like all other text |
 | renderer/components/follow-through-chips.tsx:229-238, 254-262 (v0.75.0) | Stop on a background job shows nothing while the job ends, which can take seconds, and can be pressed again and again | fixed: the button reads "Stopping…" and is off until the job has ended |
+| main/services/llm-client.ts:2609-2618 with chat-turn-tool-policy.ts:477-494 (v0.75.0) | No helper can start in a keep-going goal round: the round's `subagent` tool has no `execution` field (a call with it fails its schema), and the round's rule refuses a call without it and asks for `execution: "foreground"` | fixed: the round's tool takes `execution: "foreground"` (`crates/aiden-subagents/src/subagent_tool.rs`) |
 
 ## Chat window, composer and settings
 
@@ -330,6 +347,9 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | renderer/quick-chat/floating-chat-app.tsx:160-183 (v0.75.0) | Quick Chat starts on another provider when the saved one does not work | fixed: it keeps the choice and does not send; only a model of the same provider stands in for a hidden one |
 | renderer/lib/markdown-math.ts with remark-math (v0.75.0) | Two prices in a line ("$5 and $6") become a formula, so the words between them stand in italics without spaces | fixed: no formula has a space inside its `$` unless it is TeX, or a digit after it |
 | renderer/lib/markdown-math.ts with remark-math (v0.75.0) | A display formula with TeX beside its `$$` over several lines (`$$\begin{aligned}`... `\end{aligned}$$`) never closes: the rest of the reply becomes one red TeX error | fixed: it is typeset like any other |
+| main/services/attachments.ts:931-933 (after v0.75.0, #1270) | A pasted picture that can't be written in full (disk full) leaves a half-written file in the temporary folder: only finished files are listed for removal | fixed: the file is listed before it is written |
+| renderer/components/activity-feed.tsx with renderer/components/environment-panel.tsx (after v0.75.0, #1273) | In a chat of a paired computer the activity list offers Open file and Show in Finder for files of the other computer, and would look for them in the workspace open on this one | fixed: such a chat offers neither |
+| renderer/components/composer.tsx with main/services (v0.75.0) | Files added to a message that was not sent are gone after a restart; only the words are kept | fixed: they are kept beside the words in `rust-composer-drafts-blobs/` (`apps/aiden-desktop/src/composer/draft_files.rs`) |
 
 ## Everything else
 
@@ -346,3 +366,4 @@ The Rust app's own gaps are in [`rust/KNOWN-GAPS.md`](../../../rust/KNOWN-GAPS.m
 | main/services/coding-tool-edit.ts:376-377 (`replace_all` with an `old_string` of only spaces or line breaks) | `edit_file` folds line ends first, so the blank text matches at the end of every line and the whole file becomes one line | fixed: blank text matches only exactly (`aiden-tools` `coding/edit.rs`) |
 | main/services/coding-tools.ts:1016-1031, 1243-1251 | A text file over 8 MB that mentions `%PDF-` in its first 1024 bytes is taken for a PDF and can't be read, also not in parts | fixed: only a file that starts like a PDF counts as one at that size (`coding/pdf.rs`) |
 | main/services/pi-compaction-core.ts (Pi's `generateSummary`) | A summary answer that ends with a tool call is saved as the summary, though its text only leads up to the call, and it replaces the history | fixed: such an answer is no summary and the history stays (`aiden-compaction` `engine.rs`) |
+| renderer/components/settings/notifications-settings.tsx with main/services/notifications (v0.75.0) | With a damaged `settings.json` banners show no message text, but Settings shows Message previews as on | fixed: Settings asks the same question as the banners |
