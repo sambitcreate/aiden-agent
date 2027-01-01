@@ -641,6 +641,11 @@ enum AidenDemoHosts {
             installation.deviceCapabilities.append(.botHandoffs)
             installation.serverCapabilities?.append(.botHandoffs)
         }
+        if AidenDemoBotWork.isRequested {
+            // Revision 59: the Mac keeps watches, open work and routine models.
+            installation.deviceCapabilities += AidenDemoBotWork.capabilities
+            installation.serverCapabilities? += AidenDemoBotWork.capabilities
+        }
         if AidenDemoInboxPrompts.isRequested {
             AidenDemoInboxPrompts.grant(&installation)
         }
@@ -740,6 +745,9 @@ enum AidenDemoHosts {
                 .map { machine($0.id, $0.name, rows: 0, online: false) }
         }
         if AidenDemoRunOptions.defaultMachineIsOffline, !machines.isEmpty { machines[0].isOnline = false }
+        if AidenDemoBotWork.isRequested {
+            AidenDemoBotWork.forgetDrafts(instanceIds: machines.map(\.installation.instanceId))
+        }
         return makeCoordinator(machines, responder: responder, haptics: haptics, machinePreferences: machinePreferences)
     }
 

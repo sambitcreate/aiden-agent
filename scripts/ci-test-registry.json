@@ -2472,6 +2472,10 @@
       "reason": "Screenshot-capture UI walks for light and dark Bot UX screens; deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenBotWorkUITests",
+      "reason": "Extended walk through a Bot's routines, watches and open work, deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenComputerDetailUITests",
       "reason": "Extended Computer detail and Run-on UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
     },

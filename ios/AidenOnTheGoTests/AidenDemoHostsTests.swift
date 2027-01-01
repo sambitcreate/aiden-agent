@@ -563,6 +563,78 @@ final class AidenDemoHostsTests: XCTestCase {
     /// Usage reads like a real Mac's summary in every range: totals are the
     /// sum of the listed days and of the models, days are sparse, in order and
     /// inside the range, and streaks agree with the active days.
+    func testBotWorkAnswersWithTheRealShapes() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(.full, responder: responder)
+        let installation = try XCTUnwrap(coordinator.installationStore.installations.first { $0.instanceId == "studio" })
+        let routine: [String: Any] = [
+            "id": "routine_brief", "botId": "bot_scout", "name": "Brief", "message": "Brief me.",
+            "schedule": ["kind": "daily", "time": "08:00"], "timezone": "UTC", "label": "Every day at 8:00 AM",
+            "enabled": true, "updatedAt": "2026-12-01T08:00:00.000Z", "revision": "routine_revision_1",
+        ]
+        AidenDemoBotWork.register(
+            instanceId: "studio", botIds: ["bot_scout"], routines: ["bot_scout": [routine]], responder: responder
+        )
+        let client = client(for: installation, responder: responder)
+
+        let created = try await client.createBotRoutine(
+            botId: "bot_scout",
+            request: AidenBotRoutineCreateRequest(name: "Wrap-up", schedule: .weekly(days: [1, 5], time: "18:00"), message: "Wrap up."),
+            idempotencyKey: UUID()
+        )
+        let renamed = try await client.updateBotRoutine(
+            botId: "bot_scout", routineId: created.id, revision: created.revision,
+            request: AidenBotRoutineUpdateRequest(name: "Evening")
+        )
+        XCTAssertEqual(renamed.name, "Evening")
+        XCTAssertEqual(renamed.message, "Wrap up.", "A change keeps what it doesn't name")
+        try await client.deleteBotRoutine(botId: "bot_scout", routineId: created.id, revision: renamed.revision)
+        let routines = try await client.botRoutines(botId: "bot_scout")
+        XCTAssertEqual(routines.map(\.id), ["routine_brief"])
+
+        let directory = try await client.routineModelDirectory(botId: "bot_scout")
+        XCTAssertEqual(directory.routines.count, 3)
+        let settings = try await client.routineModelSettings(botId: "bot_scout", routineId: "routine_brief")
+        let catalog = try await client.routineModelCatalog(botId: "bot_scout", routineId: "routine_brief")
+        let runs = try await client.routineModelRuns(botId: "bot_scout", routineId: "routine_brief")
+        XCTAssertEqual(settings.selection, .inherit)
+        XCTAssertEqual(catalog.providers.count, 3)
+        XCTAssertEqual(runs.count, 3)
+
+        let choices = try await client.discoverBotWatchSources(botId: "bot_scout").choices
+        let mutationId = UUID()
+        let watch = try await client.saveBotWatch(botId: "bot_scout", id: nil, request: AidenBotWatchSaveRequest(
+            name: "Invoices", prompt: "Tell me what is due.", condition: .email(sender: nil, subject: "invoice", unreadOnly: true),
+            everyMinutes: 30, sourceChoiceId: choices.first?.id, expectedRevision: nil, mutationId: mutationId
+        ))
+        let paused = try await client.setBotWatchEnabled(botId: "bot_scout", id: watch.id, request: .init(
+            expectedRevision: watch.revision, mutationId: UUID(), enabled: false
+        ))
+        XCTAssertEqual(paused.state, .paused)
+        let removal = try await client.removeBotWatch(botId: "bot_scout", id: watch.id, request: .init(
+            expectedRevision: paused.revision, mutationId: UUID()
+        ))
+        XCTAssertTrue(removal.removed)
+        let watches = try await client.botWatches(botId: "bot_scout").watches
+        XCTAssertEqual(watches.count, 2)
+
+        let work = try await client.botOpenWork(botId: "bot_scout")
+        let item = try XCTUnwrap(work.items.first)
+        let done = try AidenOpenWorkMutation(action: .edit, expectedRevision: item.revision, id: item.id, patch: .init(state: .done))
+        guard case .accepted(let receipt) = try await client.mutateBotOpenWork(botId: "bot_scout", mutation: done) else {
+            return XCTFail("The change was refused")
+        }
+        XCTAssertEqual(receipt.snapshot.items.first?.state, .done)
+        XCTAssertEqual(receipt.snapshot.undo.count, 1)
+
+        let files = try await client.botConversationFiles(chatId: "chat_bot_scout").entries.filter { $0.kind == .file }
+        let document = try await client.botConversationFile(chatId: "chat_bot_scout", fileId: try XCTUnwrap(files.first).id)
+        let saved = try await client.writeBotConversationFile(
+            chatId: "chat_bot_scout", fileId: document.id, content: "New words", expectedVersion: document.version
+        )
+        XCTAssertEqual(saved.content, "New words")
+    }
+
     func testFullScenarioUsageTotalsAgreeWithItsDaysInEveryRange() async throws {
         let responder = AidenDemoResponder()
         let coordinator = AidenDemoHosts.coordinator(.full, responder: responder)

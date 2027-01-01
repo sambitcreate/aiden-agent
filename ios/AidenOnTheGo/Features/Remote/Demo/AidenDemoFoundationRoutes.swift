@@ -100,6 +100,15 @@ enum AidenDemoFull {
                 responder: responder
             )
         }
+        if AidenDemoBotWork.isRequested {
+            AidenDemoBotWork.register(
+                instanceId: id,
+                botIds: [scoutBotId, host.botId],
+                routines: Dictionary(grouping: routines(host: host, now: now), by: \.botId)
+                    .mapValues { $0.map { $0.object(host: host, now: now) } },
+                responder: responder
+            )
+        }
         responder.reply(instanceId: id, path: "/workspaces", status: 200, json: workspaces(base: baseWorkspaces, now: now))
         let scale = host.scale
         responder.reply(instanceId: id, path: "/usage", status: 200) { url in
