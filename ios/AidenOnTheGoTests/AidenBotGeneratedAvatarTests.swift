@@ -1264,6 +1264,15 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         mac.readFails = false; await model.sessionDidChangeAndRefresh()
         XCTAssertEqual(mac.shown, PhotoMac.revision("a")); XCTAssertNil(model.errorMessage, "The photo loaded and the page still says it couldn't")
     }
+    @MainActor
+    func testAnUploadIsNotUndoneByAReadSentBeforeIt() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        await holding(PhotoMac.botPath, { await model.sessionDidChangeAndRefresh() }) {
+            await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canUseCandidate); await model.useCandidate()
+            XCTAssertEqual(mac.shown, PhotoMac.revision("b"))
+        }
+        XCTAssertEqual(mac.shown, PhotoMac.revision("b"), "The older answer brought the old photo back"); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes, [PhotoMac.revision("b")])
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
