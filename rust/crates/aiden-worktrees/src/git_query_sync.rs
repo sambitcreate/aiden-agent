@@ -12,8 +12,8 @@ use aiden_json::Value;
 /// Working-tree reads refreshed at most this often from agent tool results.
 pub const TOOL_RESULT_REFRESH_MS: i64 = 5_000;
 
-/// `READ_ONLY_BUILT_IN_TOOLS`: tools that never change a file of the workspace. The old short names,
-/// tools that write and unknown ones (connectors) are not here, so they refresh.
+/// `READ_ONLY_BUILT_IN_TOOLS`: built-in tools that never change files in the workspace folder. Legacy
+/// names (`edit`, `write`, `bash`), tools that write, and unknown or MCP tools stay out.
 const READ_ONLY_BUILT_IN_TOOLS: [&str; 33] = [
     "read_file",
     "list_dir",
@@ -175,11 +175,16 @@ pub struct GitQuerySync {
     tool_refresh_armed: bool,
     /// When the armed tool-result refresh fires (`setTimeout(…, wait)` armed at that moment).
     tool_refresh_due: Option<i64>,
-    /// The armed refresh is for every workspace (`pendingRefreshAll`): tool events name none.
-    refresh_all: bool,
-    /// The workspaces it is for otherwise (`pendingRefreshWorkspaces`).
-    refresh_workspaces: BTreeSet<String>,
+    /// What the armed refresh reads again.
+    pending: PendingRefresh,
     stopped: bool,
+}
+
+/// `pendingRefreshAll` and `pendingRefreshWorkspaces`.
+#[derive(Debug, Default)]
+struct PendingRefresh {
+    all: bool,
+    workspaces: BTreeSet<String>,
 }
 
 impl GitQuerySync {
@@ -215,33 +220,40 @@ impl GitQuerySync {
                 if self.tool_refresh_due.is_none() && self.next_tool_refresh(now_ms) == now_ms {
                     self.last_tool_refresh = now_ms;
                     cache.invalidate_queries(&|query| matches_roots(&WORKING_TREE_ROOTS, Some(workspace_id), query));
-                } else {
-                    self.refresh_workspaces.insert(workspace_id.to_owned());
-                    self.arm_tool_refresh(now_ms);
-                }
-            }
-            "chat:tool" => {
-                let text = |key: &str| payload.get(key).and_then(Value::as_str);
-                if !matches!(text("phase"), Some("result" | "error"))
-                    || text("toolName").is_some_and(|name| READ_ONLY_BUILT_IN_TOOLS.contains(&name))
-                {
                     return;
                 }
-                self.refresh_all = true;
-                self.arm_tool_refresh(now_ms);
+                self.pending.workspaces.insert(workspace_id.to_owned());
+                self.schedule_tool_refresh(now_ms);
+            }
+            "chat:tool" => {
+                let phase = payload.get("phase").and_then(Value::as_str);
+                if phase != Some("result") && phase != Some("error") {
+                    return;
+                }
+                let tool = payload.get("toolName").and_then(Value::as_str);
+                if tool.is_some_and(|tool| READ_ONLY_BUILT_IN_TOOLS.contains(&tool)) {
+                    return;
+                }
+                self.pending.all = true;
+                self.schedule_tool_refresh(now_ms);
             }
             _ => {}
         }
     }
 
-    /// The first moment a refresh may follow the last one.
+    /// When a refresh that is asked for at `now_ms` may run.
     fn next_tool_refresh(&self, now_ms: i64) -> i64 {
-        now_ms.max(self.last_tool_refresh.saturating_add(TOOL_RESULT_REFRESH_MS))
+        match self.last_tool_refresh {
+            i64::MIN => now_ms,
+            last => now_ms.max(last.saturating_add(TOOL_RESULT_REFRESH_MS)),
+        }
     }
 
-    fn arm_tool_refresh(&mut self, now_ms: i64) {
-        let due = self.next_tool_refresh(now_ms);
-        self.tool_refresh_due.get_or_insert(due);
+    /// `scheduleToolRefresh`: an armed refresh keeps its time.
+    fn schedule_tool_refresh(&mut self, now_ms: i64) {
+        if self.tool_refresh_due.is_none() {
+            self.tool_refresh_due = Some(self.next_tool_refresh(now_ms));
+        }
     }
 
     /// When the armed tool-result refresh is due, if one is armed.
@@ -249,19 +261,21 @@ impl GitQuerySync {
         self.tool_refresh_due
     }
 
-    /// Fires the armed refresh when it is due at `now_ms`. Tool events carry no workspace, so after
-    /// one every mounted working-tree read refetches. Returns whether it fired.
+    /// Fires the armed refresh when it is due at `now_ms`. Tool events carry no workspace, so every
+    /// mounted working-tree read refetches after one. Returns whether it fired.
     pub fn fire_tool_refresh<Q: GitQueryCache + ?Sized>(&mut self, cache: &mut Q, now_ms: i64) -> bool {
         match self.tool_refresh_due {
             Some(due) if due <= now_ms && !self.stopped => {
                 self.tool_refresh_due = None;
                 self.last_tool_refresh = now_ms;
-                let workspaces = std::mem::take(&mut self.refresh_workspaces);
-                let all = std::mem::take(&mut self.refresh_all);
-                cache.invalidate_queries(&|query| {
-                    matches_roots(&WORKING_TREE_ROOTS, None, query)
-                        && (all || query.workspace_id.is_some_and(|id| workspaces.contains(id)))
-                });
+                let pending = std::mem::take(&mut self.pending);
+                if pending.all {
+                    cache.invalidate_queries(&|query| matches_roots(&WORKING_TREE_ROOTS, None, query));
+                    return true;
+                }
+                for id in &pending.workspaces {
+                    cache.invalidate_queries(&|query| matches_roots(&WORKING_TREE_ROOTS, Some(id), query));
+                }
                 true
             }
             _ => false,
@@ -285,9 +299,8 @@ impl GitQuerySync {
     pub fn stop(&mut self) {
         self.stopped = true;
         self.tool_refresh_due = None;
+        self.pending = PendingRefresh::default();
         self.tool_refresh_armed = false;
-        self.refresh_all = false;
-        self.refresh_workspaces.clear();
     }
 
     /// One channel event; unknown channels are ignored.

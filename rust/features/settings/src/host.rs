@@ -1267,13 +1267,14 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
             ..Default::default()
         }
     }
-    /// `subagents:refinements:suggest`.
+    /// `subagents:refinements:suggest`. `None`: a model is asked, and
+    /// [`crate::subagents::refinement_suggested`] gets its answer.
     fn subagent_refinement_suggest(
         &mut self,
         _agent_name: &str,
         _scope_key: &str,
-    ) -> Result<crate::subagents::SubagentRefinementProposal, String> {
-        Err("Refinement suggestions are unavailable.".to_owned())
+    ) -> Option<Result<crate::subagents::SubagentRefinementProposal, String>> {
+        Some(Err("Refinement suggestions are unavailable.".to_owned()))
     }
     /// `subagents:refinements:apply`.
     fn subagent_refinement_apply(

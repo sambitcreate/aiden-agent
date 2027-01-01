@@ -173,6 +173,21 @@ impl GitQueries {
         self.entries.get_mut(workspace_id).is_some_and(|entry| entry.retry_at.take_if(|due| *due <= now).is_some())
     }
 
+    /// One channel event of a workspace: `git:changed`, `chats:settled` or `workspace:files-touched`.
+    pub fn on_event(&mut self, channel: &str, workspace_id: &str, now: i64) {
+        self.on_payload(channel, &aiden_json::json!({ "workspaceId": workspace_id }), now);
+    }
+
+    /// `chat:tool` with a result or an error of `tool_name`.
+    pub fn tool_ended(&mut self, tool_name: &str, now: i64) {
+        self.on_payload("chat:tool", &aiden_json::json!({ "phase": "result", "toolName": tool_name }), now);
+    }
+
+    fn on_payload(&mut self, channel: &str, payload: &Value, now: i64) {
+        let mut cache = Cache { entries: &mut self.entries, invalidated: &mut self.invalidated, now };
+        self.sync.on_event(channel, payload, &mut cache, now);
+    }
+
     /// When `workspace_id` is read again although nothing said that it changed (`gitSafetyPoll`): a
     /// change the watcher missed shows within a minute. None while another app is in front.
     fn safety_read_at(&self, workspace_id: &str) -> Option<i64> {
@@ -196,23 +211,6 @@ impl GitQueries {
         if let Some(entry) = self.entries.get_mut(workspace_id) {
             entry.stale = true;
         }
-    }
-
-    /// The result of the tool `name` (`chat:tool`): it may have written files.
-    pub fn tool_ended(&mut self, name: &str, now: i64) {
-        self.event("chat:tool", &aiden_json::json!({ "phase": "result", "toolName": name }), now);
-    }
-
-    /// One channel event: `git:changed`, `chats:settled` or `workspace:files-touched`.
-    pub fn on_event(&mut self, channel: &str, workspace_id: Option<&str>, now: i64) {
-        if let Some(workspace_id) = workspace_id {
-            self.event(channel, &aiden_json::json!({ "workspaceId": workspace_id }), now);
-        }
-    }
-
-    fn event(&mut self, channel: &str, payload: &Value, now: i64) {
-        let mut cache = Cache { entries: &mut self.entries, invalidated: &mut self.invalidated, now };
-        self.sync.on_event(channel, payload, &mut cache, now);
     }
 
     /// The window came to the front, or went behind another app's. In front again it restarts the
@@ -475,7 +473,7 @@ impl crate::app::App {
     /// the window shows that workspace, and redraw.
     pub fn git_changed(&mut self, workspace_id: &str) {
         let now = self.now();
-        self.git_queries.on_event("git:changed", Some(workspace_id), now);
+        self.git_queries.on_event("git:changed", workspace_id, now);
         // No reader beside the window's own (the base branches of a pull request) goes back behind it.
         self.services.git.note_outside_change();
         if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
@@ -492,7 +490,7 @@ impl crate::app::App {
     /// again now, whichever window, phone or routine started the turn.
     pub(crate) fn workspace_files_touched(&mut self, workspace_id: &str) {
         let now = self.now();
-        self.git_queries.on_event("workspace:files-touched", Some(workspace_id), now);
+        self.git_queries.on_event("workspace:files-touched", workspace_id, now);
         if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
             self.refresh_workspace_files();
         }
@@ -567,7 +565,9 @@ pub fn turn_settled(s: &mut crate::app::App, chat_id: &str) {
         .flatten()
         .and_then(|meta| meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned));
     let now = s.now();
-    s.git_queries.on_event("chats:settled", workspace_id.as_deref(), now);
+    if let Some(workspace_id) = workspace_id {
+        s.git_queries.on_event("chats:settled", &workspace_id, now);
+    }
 }
 
 #[cfg(test)]

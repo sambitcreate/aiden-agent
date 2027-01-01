@@ -7,6 +7,7 @@ use aiden_acp::antigravity::{ANTIGRAVITY_PROVIDER_ID, project_native_models};
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_fake_provider::FakeProvider;
 use aiden_json::{Value, json};
+use aiden_protocol::AttachmentKind;
 
 use super::account_sign_in::{choose, store};
 use super::lmstudio_chat_attachments::{paste_clipboard_image, safe_png_bytes};
@@ -105,17 +106,17 @@ fn a_public_model_of_the_same_name_says_nothing_about_a_private_server() {
     assert_eq!((plain.vision, plain.reasoning), (Some(false), Some(false)));
     assert!(plain.matched && plain.name.is_some(), "its public name and price are still shown");
 
-    let image = |a: &AppHarness| a.button("Remove Pasted image.png").is_some();
+    let kinds = |a: &AppHarness| a.state().composer.attachments.iter().map(|a| a.kind).collect::<Vec<_>>();
     let paste = |app: &mut AppHarness, model: &str| {
         choose(app, "my-proxy", model);
         app.h.update(|s, _| s.sync());
         paste_clipboard_image(app, &safe_png_bytes(), "");
     };
     paste(&mut app, "openai/gpt-oss-120b");
-    app.wait_until("the refusal", |a| a.has_text_containing("clipboard image was skipped because"));
-    assert!(!image(&app));
+    // Its path goes to a model that can't see it (main/handlers/attachments.ts:213-227).
+    app.wait_until("the picture's path", |a| kinds(a) == [AttachmentKind::Text]);
     paste(&mut app, "gpt-oss-120b");
-    app.wait_until("the image", image);
+    app.wait_until("the image", |a| kinds(a) == [AttachmentKind::Text, AttachmentKind::Image]);
 }
 
 /// Google Antigravity is in no public list: what its own models say counts, for the models shown

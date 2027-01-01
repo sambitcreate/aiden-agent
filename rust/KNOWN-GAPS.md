@@ -87,7 +87,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The context estimate before sending leaves out the skill list and the branch line, so it is a little low. `D/hosts/transcript.rs`
 - It counts tools for a model whose Tool calling is off. `D/hosts/transcript.rs`
 - While a reply runs, the meter counts what tools gave back only once the reply is saved. `D/prompt_cache.rs`
-- Every update of the window prices the open chat's whole history; a chat with megabytes of tool output may make typing heavier (not measured). `D/hosts/transcript.rs`
 - A Stop pressed while Git records a finished turn saves the complete answer as stopped, and the time shown includes the recording. `crates/aiden-chat-orchestration/src/service.rs`
 - A custom model that reads PDFs and allows one image counts a PDF as an image and refuses both together. `D/turns/generation.rs`
 - When the limit of images is full, some older tool pictures are left out of the request that Electron would send. `crates/aiden-agent-runtime/src/media/mod.rs`
@@ -271,14 +270,12 @@ moment; they say so. Most were found by reading the two programs side by side an
 Each is short, and Electron does the same work beside its window.
 
 - Sending in or opening a chat with many pictures, saving a finished reply, forking, moving a chat into a project, "Continue in a new chat", deleting a chat. `D/turns/mod.rs`, `D/turns/fork.rs`, `D/attach_workspace.rs`, `D/chat_application.rs`
-- Exporting a chat, copying a picture, attaching files, reading skills for the message box (every 5 s). `D/chat_copy_export.rs`, `D/attachment_intake.rs`, `D/turns/skills.rs`
-- A steer whose UserPromptSubmit hook is slow. `D/turns/mod.rs`
-- Browser screenshots, recording, Element Grab and Annotate; opening a workspace page in the browser. `D/browser.rs`, `D/browser_screenshot.rs`
+- Browser screenshots, recording, Element Grab and Annotate; opening a workspace page in the browser. `D/browser.rs`
 - Rendering a design capture; the Library's text file with one very long line. `D/design/export_render.rs`, `features/bots/src/bot_panel/library.rs`
-- Closing a terminal tab, Git's remote for the sidebar, Bot computer settings (up to 2 s). `D/terminal.rs`, `D/github_pr.rs`, `D/bot_computers.rs`
 - The start: interrupted pictures, unfinished worktree deletions and left temporary chats are cleared before the first frame. `D/startup_artifacts.rs`, `D/app.rs`
-- "Create Bot" from a chat or the first start with a connector that does not answer (up to 10 s). `D/app_proposals/commit/bots.rs`
-- The list of saved pages; agent settings read recent helper runs in every frame. `D/artifacts_ui.rs`, `features/settings/src/subagents.rs`
+- The list of saved pages. `D/artifacts_ui.rs`
+- Attaching files to a Bot's message. `D/bots/message_files.rs`
+- What Live or another chat adds to a running reply, while a UserPromptSubmit hook is slow. `D/live/chat.rs`, `D/child_chats.rs`
 
 ## Phones, paired computers and Remote Access
 

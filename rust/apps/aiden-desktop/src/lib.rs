@@ -56,6 +56,7 @@ pub mod git_queries;
 pub mod git_review_ui;
 pub mod github_pr;
 pub mod goal_turn_hooks;
+#[macro_use]
 pub mod hosts;
 pub mod html_guests;
 pub mod image_actions;

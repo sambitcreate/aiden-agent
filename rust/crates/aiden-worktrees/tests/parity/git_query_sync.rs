@@ -291,10 +291,10 @@ fn a_burst_of_agent_tool_results_refreshes_working_tree_reads_at_most_once_per_w
 
 /// ts: read-only built-in tools skip working-tree refreshes while unknown/MCP and legacy names stay conservative
 #[test]
-fn read_only_built_in_tools_skip_working_tree_refreshes() {
+fn read_only_built_in_tools_skip_working_tree_refreshes_while_unknown_mcp_and_legacy_names_stay_conservative() {
     let mut h = Harness::new();
     let review = h.mount(&["git-review", "ws-1"]);
-    for name in [
+    let read_only = [
         "read_file",
         "list_dir",
         "list_files",
@@ -306,9 +306,10 @@ fn read_only_built_in_tools_skip_working_tree_refreshes() {
         "tool_search",
         "read_tool_output",
         "vcc_recall",
-    ] {
-        h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": name }));
-        h.emit("chat:tool", json!({ "streamId": "s", "phase": "error", "toolName": name }));
+    ];
+    for tool in read_only {
+        h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": tool }));
+        h.emit("chat:tool", json!({ "streamId": "s", "phase": "error", "toolName": tool }));
     }
     h.tick(TOOL_RESULT_REFRESH_MS);
     assert_eq!(h.reads(review), 1, "read-only built-in tools do not refresh Git queries");
@@ -325,26 +326,32 @@ fn read_only_built_in_tools_skip_working_tree_refreshes() {
 
 /// ts: workspace:files-touched coalesces with pendingToolRefresh so writes do not double-invalidate 750 ms apart
 #[test]
-fn files_touched_right_after_a_tools_result_do_not_refresh_twice() {
+fn workspace_files_touched_coalesces_with_a_pending_tool_refresh_so_writes_do_not_double_invalidate() {
     let mut h = Harness::new();
     let review = h.mount(&["git-review", "ws-1"]);
-    let other = h.mount(&["git-review", "ws-2"]);
+    let other_review = h.mount(&["git-review", "ws-2"]);
 
     h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": "write_file" }));
     h.tick(0);
-    assert_eq!([h.reads(review), h.reads(other)], [2, 2]);
+    assert_eq!([h.reads(review), h.reads(other_review)], [2, 2]);
 
-    // 750 ms later the same write arrives as touched files.
+    // 750 ms later, workspace:files-touched arrives for that same write.
     h.tick(750);
     h.emit("workspace:files-touched", json!({ "workspaceId": "ws-1" }));
     assert_eq!(h.reads(review), 2, "must not invalidate a second time 750 ms after chat:tool");
 
-    // Another write in the same window shares the refresh at its end.
+    // Another write runs inside the same window and shares the pending trailing timer.
     h.emit("chat:tool", json!({ "streamId": "s", "phase": "result", "toolName": "edit_file" }));
     h.tick(TOOL_RESULT_REFRESH_MS - 751);
     assert_eq!(h.reads(review), 2);
     h.tick(1);
-    assert_eq!([h.reads(review), h.reads(other)], [3, 3], "coalesces into the single trailing window refresh");
+    assert_eq!([h.reads(review), h.reads(other_review)], [3, 3], "one trailing refresh for both");
+
+    // Rust-only: a touch alone reads its own workspace again, now or when the window is over.
+    h.tick(1_000);
+    h.emit("workspace:files-touched", json!({ "workspaceId": "ws-1" }));
+    h.tick(TOOL_RESULT_REFRESH_MS);
+    assert_eq!([h.reads(review), h.reads(other_review)], [4, 3]);
 }
 
 /// ts: safety-net polling stops while the window is inactive and resumes when it is activated

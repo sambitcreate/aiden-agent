@@ -1798,32 +1798,43 @@ impl App {
         mode: RunInputMode,
         from_lead_chat: bool,
     ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
+        let request = self.run_input_request(chat_id, text, mode, from_lead_chat);
+        let Some((request, background)) = request.zip(self.services.background.as_ref()) else {
+            return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
+        };
+        let result = background.runtime.block_on(background.service.admit_run_input(request))?;
+        self.run_input_ended(chat_id, &result);
+        Ok(result)
+    }
+
+    /// What [`Self::run_input`] asks for; none when nothing runs in `chat_id`.
+    pub(crate) fn run_input_request(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        mode: RunInputMode,
+        from_lead_chat: bool,
+    ) -> Option<ChatRunInputAdmissionRequest> {
         let input_source = std::mem::take(&mut self.turns.next_input_source);
-        let Some(background) = &self.services.background else {
-            return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
-        };
-        let stream_id = self
-            .turns
-            .live
-            .get(chat_id)
-            .and_then(|l| l.stream_id.clone())
-            .or_else(|| background.service.stream_id_for_chat(chat_id));
-        let Some(stream_id) = stream_id else {
-            return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
-        };
+        let background = self.services.background.as_ref()?;
+        let live = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone());
+        let stream_id = live.or_else(|| background.service.stream_id_for_chat(chat_id))?;
         let admission_mode = match mode {
             RunInputMode::Steer => ChatRunInputMode::Steer,
             RunInputMode::FollowUp => ChatRunInputMode::Queue,
         };
-        let request = ChatRunInputAdmissionRequest {
+        Some(ChatRunInputAdmissionRequest {
             chat_id: Some(chat_id.to_owned()),
             owner_document_id: Some(owner().id),
             from_lead_chat,
             input_source: (input_source.as_deref() == Some("voice"))
                 .then_some(aiden_chat_orchestration::admission::ChatInputSource::Voice),
             ..ChatRunInputAdmissionRequest::new(stream_id, admission_mode, text)
-        };
-        let result = background.runtime.block_on(background.service.admit_run_input(request))?;
+        })
+    }
+
+    /// Shows the input that was saved.
+    pub(crate) fn run_input_ended(&mut self, chat_id: &str, result: &ChatRunInputAdmissionResult) {
         if result.committed {
             self.reload_chats();
             if self.transcript.chat_id == chat_id {
@@ -1831,7 +1842,6 @@ impl App {
             }
             self.sync();
         }
-        Ok(result)
     }
 
     /// Registers an ordinary chat stream on the one `LegacyChatWorkHost` Bot pauses drain,

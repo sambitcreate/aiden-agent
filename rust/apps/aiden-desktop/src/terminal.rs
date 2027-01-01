@@ -96,6 +96,10 @@ pub struct TerminalState {
     /// The context menu's open state and highlighted row.
     pub menu_state: MenuState,
     pub pending_close: Option<PendingClose>,
+    /// The latest click's look at what a close would stop, by its tab and number: only its answer
+    /// counts (`checkingRef`). None once it answered or the drawer went away.
+    close_check: Option<(usize, u64)>,
+    close_checks: u64,
     pub close_dialog_state: DialogState,
     /// Find bar state and text edit buffer.
     pub find: TerminalFindState,
@@ -210,6 +214,8 @@ impl Default for TerminalState {
             context_menu: None,
             menu_state: MenuState::new(),
             pending_close: None,
+            close_check: None,
+            close_checks: 0,
             close_dialog_state: DialogState::new(),
             find: TerminalFindState::default(),
             find_edit: TextEdit::default(),
@@ -694,6 +700,7 @@ pub fn close(s: &mut App, tx: &mut Tx) {
         return;
     }
     s.terminal.context_menu = None;
+    s.terminal.close_check = None;
     s.terminal.hovered_link = None;
     s.terminal.find.close();
     if tx.focus_within(TERMINAL_DRAWER_KEY) {
@@ -997,6 +1004,27 @@ fn paste_clipboard_into(pane_id: usize, tx: &mut Tx) {
     });
 }
 
+impl App {
+    /// The look at what a close would stop is over: a program asks first.
+    fn close_checked(&mut self, asked: (usize, u64), label: String, command: Option<String>) {
+        let terminal = &mut self.terminal;
+        if terminal.close_check.take_if(|latest| *latest == asked).is_none() {
+            return;
+        }
+        let pane_id = asked.0;
+        let Some(command) = command else { return drop(terminal.remove_pane(pane_id)) };
+        if terminal.pane_by_id(pane_id).is_none() {
+            return;
+        }
+        if terminal.pending_close.is_some() {
+            terminal.close_dialog_state.close(&mut self.shell.layers);
+        }
+        terminal.pending_close = Some(PendingClose { pane_id, label, command });
+        terminal.close_dialog_state = DialogState::new();
+        terminal.close_dialog_state.open(&mut self.shell.layers, Some(&format!("terminal-close-tab-{pane_id}")));
+    }
+}
+
 impl TerminalHost for App {
     fn terminal_select_pane(&mut self, pane_id: usize, tx: &mut Tx) {
         if self.terminal.pane_by_id(pane_id).is_some() {
@@ -1023,18 +1051,27 @@ impl TerminalHost for App {
     fn terminal_request_close_pane(&mut self, pane_id: usize, label: String, _tx: &mut Tx) {
         // NOTE V7-6: another click while this tab's question is open neither asks again nor
         // closes the tab under it (its program may have ended since).
-        if self.terminal.pending_close.as_ref().is_some_and(|pending| pending.pane_id == pane_id) {
+        if self.terminal.pending_close.as_ref().is_some_and(|pending| pending.pane_id == pane_id)
+            || self.terminal.close_check.is_some_and(|(id, _)| id == pane_id)
+        {
             return;
         }
-        let fg = self.terminal.pane_by_id_mut(pane_id).and_then(LocalPty::check_foreground_command_now);
-        if let Some(command) = fg {
-            self.terminal.pending_close = Some(PendingClose { pane_id, label, command });
-            self.terminal.close_dialog_state = DialogState::new();
-            self.terminal
-                .close_dialog_state
-                .open(&mut self.shell.layers, Some(&format!("terminal-close-tab-{pane_id}")));
-        } else {
-            drop(self.terminal.remove_pane(pane_id));
+        let Some(check) = self.terminal.pane_by_id_mut(pane_id).and_then(|pane| pane.close_check()) else {
+            return drop(self.terminal.remove_pane(pane_id));
+        };
+        self.terminal.close_checks += 1;
+        let asked = (pane_id, self.terminal.close_checks);
+        self.terminal.close_check = Some(asked);
+        let started = self.run_apart(
+            move || Ok(check()),
+            move |s, command| {
+                s.close_checked(asked, label, command.ok().flatten());
+                s.sync();
+            },
+        );
+        // As when the check fails: there is no program to protect.
+        if started.is_err() {
+            self.close_checked(asked, String::new(), None);
         }
     }
 

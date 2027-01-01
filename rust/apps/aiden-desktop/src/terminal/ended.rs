@@ -28,6 +28,7 @@ impl TerminalState {
         if self.pending_close.as_ref().is_some_and(|pending| pending.pane_id == pane_id) {
             self.pending_close = None;
         }
+        self.close_check.take_if(|(id, _)| *id == pane_id);
         Some(pane)
     }
 }
