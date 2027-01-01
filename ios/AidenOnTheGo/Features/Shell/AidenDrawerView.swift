@@ -92,13 +92,18 @@ struct AidenDrawerView<Compose: View>: View {
                 Text(search.hasQuery ? search.query : String(localized: "Search chats and Bots"))
                     .aidenType(.rowTitle)
                     .foregroundStyle(search.hasQuery ? palette.foreground : palette.secondary)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, AidenSpacing.l)
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? AidenSpacing.s : 0)
             .frame(maxWidth: .infinity, minHeight: AidenDrawerBarMetrics.height, alignment: .leading)
-            .background(AidenSettingsTokens.cardFill(palette), in: Capsule())
-            .contentShape(Capsule())
+            .background(
+                AidenSettingsTokens.cardFill(palette),
+                in: RoundedRectangle(cornerRadius: AidenDrawerBarMetrics.height / 2, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: AidenDrawerBarMetrics.height / 2, style: .continuous))
         }
         .buttonStyle(AidenPressStyle(scale: 0.98))
         .accessibilityLabel("Search chats and Bots")
@@ -297,19 +302,36 @@ struct AidenDrawerView<Compose: View>: View {
 
     /// Floating bottom controls: a solid primary New chat (or Add Computer)
     /// capsule and a Settings text capsule over a soft progressive fade.
+    /// Stacks full-width at accessibility text sizes so neither label truncates.
     private var bottomBar: some View {
-        HStack(spacing: AidenDrawerBarMetrics.spacing) {
-            compose()
-                .labelStyle(.titleOnly)
-                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: AidenSpacing.s) {
+                    compose()
+                        .labelStyle(.titleOnly)
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
 
-            Spacer(minLength: AidenSpacing.s)
+                    Button { onOpen(.settings) } label: {
+                        Text("Settings")
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                    .accessibilityLabel("Settings")
+                }
+            } else {
+                HStack(spacing: AidenDrawerBarMetrics.spacing) {
+                    compose()
+                        .labelStyle(.titleOnly)
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
 
-            Button { onOpen(.settings) } label: {
-                Text("Settings")
+                    Spacer(minLength: AidenSpacing.s)
+
+                    Button { onOpen(.settings) } label: {
+                        Text("Settings")
+                    }
+                    .buttonStyle(AidenChromeTextButtonStyle())
+                    .accessibilityLabel("Settings")
+                }
             }
-            .buttonStyle(AidenChromeTextButtonStyle())
-            .accessibilityLabel("Settings")
         }
         .padding(.horizontal, AidenSpacing.xl)
         .padding(.top, AidenSpacing.s)
