@@ -56,45 +56,169 @@ protocol AidenSpendingTransport: Sendable {
 
 extension AidenRemoteClient: AidenSpendingTransport {}
 
+/// Pure state machine for `AidenSpendingNoticeModel` (`remote-spending-notice`).
+/// Token-fences refreshes and Allow-more mutations against owner changes and
+/// clears stale spending state when switching owners or losing transport.
+struct AidenSpendingNoticeMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    struct State: Equatable, Sendable {
+        var owner: AidenSpendingOwner?
+        var spending: AidenSpending?
+        var refreshToken: Token?
+        var allowToken: Token?
+        var errorMessage: String?
+
+        var isAllowing: Bool { allowToken != nil }
+    }
+
+    enum Event: Equatable, Sendable {
+        case refreshRequested(owner: AidenSpendingOwner, hasTransport: Bool)
+        case refreshSucceeded(owner: AidenSpendingOwner, token: Token, spending: AidenSpending?)
+        case refreshFailed(owner: AidenSpendingOwner, token: Token)
+        case allowMoreRequested(hasTransport: Bool)
+        case allowMoreSucceeded(owner: AidenSpendingOwner, token: Token, spending: AidenSpending?)
+        case allowMoreConflict(owner: AidenSpendingOwner, token: Token)
+        case allowMoreFailed(owner: AidenSpendingOwner, token: Token, message: String)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case load(owner: AidenSpendingOwner, token: Token)
+        case allowMore(owner: AidenSpendingOwner, revision: String, token: Token)
+    }
+
+    private(set) var state = State()
+    private var lastToken: Token = 0
+
+    private mutating func nextToken() -> Token {
+        lastToken += 1
+        return lastToken
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .refreshRequested(let owner, let hasTransport):
+            if state.owner != owner {
+                state.owner = owner
+                state.spending = nil
+                state.allowToken = nil
+                state.errorMessage = nil
+                state.refreshToken = nil
+            }
+            guard hasTransport else {
+                state.spending = nil
+                state.refreshToken = nil
+                return []
+            }
+            let token = nextToken()
+            state.refreshToken = token
+            return [.load(owner: owner, token: token)]
+
+        case .refreshSucceeded(let owner, let token, let spending):
+            guard state.owner == owner, state.refreshToken == token else { return [] }
+            state.refreshToken = nil
+            state.spending = spending
+            return []
+
+        case .refreshFailed(let owner, let token):
+            guard state.owner == owner, state.refreshToken == token else { return [] }
+            state.refreshToken = nil
+            return []
+
+        case .allowMoreRequested(let hasTransport):
+            guard let owner = state.owner, hasTransport, let current = state.spending, state.allowToken == nil else {
+                AidenMachineTrace.refused(event, in: state, by: Self.self)
+                return []
+            }
+            let token = nextToken()
+            state.allowToken = token
+            state.errorMessage = nil
+            return [.allowMore(owner: owner, revision: current.revision, token: token)]
+
+        case .allowMoreSucceeded(let owner, let token, let spending):
+            guard state.owner == owner, state.allowToken == token else { return [] }
+            state.allowToken = nil
+            state.spending = spending
+            return []
+
+        case .allowMoreConflict(let owner, let token):
+            guard state.owner == owner, state.allowToken == token else { return [] }
+            state.allowToken = nil
+            let loadToken = nextToken()
+            state.refreshToken = loadToken
+            return [.load(owner: owner, token: loadToken)]
+
+        case .allowMoreFailed(let owner, let token, let message):
+            guard state.owner == owner, state.allowToken == token else { return [] }
+            state.allowToken = nil
+            state.errorMessage = message
+            return []
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AidenSpendingNoticeModel {
     private(set) var spending: AidenSpending?
     private(set) var isAllowing = false
     private(set) var errorMessage: String?
-    @ObservationIgnored private var owner: AidenSpendingOwner?
+    @ObservationIgnored private var machine = AidenSpendingNoticeMachine()
+
+    private func publish() {
+        if spending != machine.state.spending { spending = machine.state.spending }
+        if isAllowing != machine.state.isAllowing { isAllowing = machine.state.isAllowing }
+        if errorMessage != machine.state.errorMessage { errorMessage = machine.state.errorMessage }
+    }
 
     /// Reads the owner's status again. A Mac without the feature, or a failed
     /// read, shows nothing: the Mac still refuses a send over the limit.
     func refresh(owner: AidenSpendingOwner, transport: AidenSpendingTransport?) async {
-        if self.owner != owner {
-            self.owner = owner
-            spending = nil
-            errorMessage = nil
-        }
-        guard let transport else {
-            spending = nil
-            return
-        }
-        guard let status = try? await transport.spending(owner: owner), self.owner == owner else { return }
-        spending = status.spending
+        let effects = machine.handle(.refreshRequested(owner: owner, hasTransport: transport != nil))
+        publish()
+        await run(effects, transport: transport)
     }
 
     /// Allow more once. A tap that crossed another (a second phone, the Mac)
     /// re-reads the status rather than adding twice.
     func allowMore(transport: AidenSpendingTransport?) async {
-        guard let owner, let transport, let current = spending, !isAllowing else { return }
-        isAllowing = true
-        errorMessage = nil
-        defer { isAllowing = false }
-        do {
-            let status = try await transport.allowMoreSpending(owner: owner, revision: current.revision)
-            if self.owner == owner { spending = status.spending }
-        } catch AidenRemoteClientError.server(let statusCode, let body)
-            where statusCode == 409 || body.code == AidenRemoteErrorCode(rawValue: "revision_conflict") {
-            await refresh(owner: owner, transport: transport)
-        } catch {
-            errorMessage = error.localizedDescription
+        let effects = machine.handle(.allowMoreRequested(hasTransport: transport != nil))
+        publish()
+        await run(effects, transport: transport)
+    }
+
+    private func run(_ effects: [AidenSpendingNoticeMachine.Effect], transport: AidenSpendingTransport?) async {
+        for effect in effects {
+            switch effect {
+            case .load(let owner, let token):
+                guard let transport else { continue }
+                if let status = try? await transport.spending(owner: owner) {
+                    let followUp = machine.handle(.refreshSucceeded(owner: owner, token: token, spending: status.spending))
+                    publish()
+                    await run(followUp, transport: transport)
+                } else {
+                    let followUp = machine.handle(.refreshFailed(owner: owner, token: token))
+                    publish()
+                    await run(followUp, transport: transport)
+                }
+            case .allowMore(let owner, let revision, let token):
+                guard let transport else { continue }
+                do {
+                    let status = try await transport.allowMoreSpending(owner: owner, revision: revision)
+                    let followUp = machine.handle(.allowMoreSucceeded(owner: owner, token: token, spending: status.spending))
+                    publish()
+                    await run(followUp, transport: transport)
+                } catch AidenRemoteClientError.server(let statusCode, let body)
+                    where statusCode == 409 || body.code == AidenRemoteErrorCode(rawValue: "revision_conflict") {
+                    let followUp = machine.handle(.allowMoreConflict(owner: owner, token: token))
+                    publish()
+                    await run(followUp, transport: transport)
+                } catch {
+                    let followUp = machine.handle(.allowMoreFailed(owner: owner, token: token, message: error.localizedDescription))
+                    publish()
+                    await run(followUp, transport: transport)
+                }
+            }
         }
     }
 }

@@ -413,4 +413,99 @@ final class AidenChatViewMachinesTests: XCTestCase {
         XCTAssertEqual(machine.handle(.dismissModal), [])
         XCTAssertNil(machine.filesGrant)
     }
+
+    // MARK: - remote-background-jobs, remote-spending-notice & models-agent-roster-navigation
+
+    func testBackgroundJobsMachineFencesStaleChatsAndEmitsStopHaptics() {
+        var machine = AidenBackgroundJobsMachine()
+        _ = AidenMachineTrace.take(from: AidenBackgroundJobsMachine.self)
+
+        // Illegal stop before a chat is loaded.
+        XCTAssertEqual(machine.handle(.stopRequested(jobId: "j1", hasTransport: true)), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: AidenBackgroundJobsMachine.self).count, 1)
+
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let running = AidenBackgroundJob(
+            id: "j1", label: "Dev server", state: .running,
+            startedAt: start, endedAt: nil, exitCode: nil, endReason: nil, fromCommand: false, ports: [5173]
+        )
+        let stopped = AidenBackgroundJob(
+            id: "j1", label: "Dev server", state: .stopped,
+            startedAt: start, endedAt: start.addingTimeInterval(10), exitCode: nil, endReason: "person", fromCommand: false, ports: []
+        )
+
+        XCTAssertEqual(machine.handle(.refreshRequested(chatId: "chat-1", hasTransport: true)), [.load(chatId: "chat-1", token: 1)])
+        // Stale chat or token ignored.
+        XCTAssertEqual(machine.handle(.refreshSucceeded(chatId: "chat-2", token: 1, jobs: [running])), [])
+        XCTAssertEqual(machine.handle(.refreshSucceeded(chatId: "chat-1", token: 99, jobs: [running])), [])
+        XCTAssertTrue(machine.state.jobs.isEmpty)
+
+        XCTAssertEqual(machine.handle(.refreshSucceeded(chatId: "chat-1", token: 1, jobs: [running])), [])
+        XCTAssertEqual(machine.state.jobs, [running])
+
+        // Stop emits actionStopped on confirmation and error on failure.
+        XCTAssertEqual(machine.handle(.stopRequested(jobId: "j1", hasTransport: true)), [.stop(chatId: "chat-1", jobId: "j1", token: 2)])
+        XCTAssertEqual(
+            machine.handle(.stopSucceeded(chatId: "chat-1", jobId: "j1", token: 2, jobs: [stopped])),
+            [.playHaptic(.actionStopped)]
+        )
+        XCTAssertEqual(machine.state.jobs, [stopped])
+
+        XCTAssertEqual(machine.handle(.stopRequested(jobId: "j1", hasTransport: true)), [.stop(chatId: "chat-1", jobId: "j1", token: 3)])
+        XCTAssertEqual(
+            machine.handle(.stopFailed(chatId: "chat-1", jobId: "j1", token: 3, message: "Offline")),
+            [.playHaptic(.error)]
+        )
+        XCTAssertEqual(machine.state.errorMessage, "Offline")
+    }
+
+    func testSpendingNoticeMachineFencesOwnersAndRefreshesOnConflict() {
+        var machine = AidenSpendingNoticeMachine()
+        _ = AidenMachineTrace.take(from: AidenSpendingNoticeMachine.self)
+
+        // Illegal allowMore without loaded spending.
+        XCTAssertEqual(machine.handle(.allowMoreRequested(hasTransport: true)), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: AidenSpendingNoticeMachine.self).count, 1)
+
+        let owner = AidenSpendingOwner.chat("chat-1")
+        let reached = AidenSpending(
+            period: .chat,
+            state: .reached,
+            limitUsd: 5.0,
+            allowedUsd: 5.0,
+            spentUsd: 5.0,
+            allowMoreUsd: 5.0,
+            periodStart: nil,
+            periodEnd: nil,
+            revision: "rev-1"
+        )
+        XCTAssertEqual(machine.handle(.refreshRequested(owner: owner, hasTransport: true)), [.load(owner: owner, token: 1)])
+        XCTAssertEqual(machine.handle(.refreshSucceeded(owner: owner, token: 1, spending: reached)), [])
+        XCTAssertEqual(machine.state.spending, reached)
+
+        XCTAssertEqual(machine.handle(.allowMoreRequested(hasTransport: true)), [.allowMore(owner: owner, revision: "rev-1", token: 2)])
+        XCTAssertTrue(machine.state.isAllowing)
+        // 409 conflict triggers a fresh reload instead of keeping allowing stuck.
+        XCTAssertEqual(machine.handle(.allowMoreConflict(owner: owner, token: 2)), [.load(owner: owner, token: 3)])
+        XCTAssertFalse(machine.state.isAllowing)
+    }
+
+    func testAgentRosterNavigationDismissesOnConnectionOrReadabilityLoss() {
+        var machine = AidenAgentRosterNavigationMachine()
+        XCTAssertEqual(machine.handle(.pathUpdated(["a1", "a2"])), [])
+        XCTAssertEqual(machine.state.path, ["a1", "a2"])
+
+        XCTAssertEqual(machine.handle(.turnSelected("turn-2")), [])
+        XCTAssertEqual(machine.state.selectedTurnId, "turn-2")
+        XCTAssertTrue(machine.state.path.isEmpty)
+
+        XCTAssertEqual(machine.handle(.pathUpdated(["b1"])), [])
+        XCTAssertEqual(machine.handle(.readabilityChanged(canRead: false, isAgentsSheet: true)), [.dismissSheet])
+        XCTAssertTrue(machine.state.path.isEmpty)
+
+        XCTAssertEqual(machine.handle(.pathUpdated(["c1"])), [])
+        XCTAssertEqual(machine.handle(.connectionIdentityChanged(isAgentsSheet: false)), [])
+        XCTAssertTrue(machine.state.path.isEmpty)
+        XCTAssertEqual(machine.handle(.connectionIdentityChanged(isAgentsSheet: true)), [.dismissSheet])
+    }
 }

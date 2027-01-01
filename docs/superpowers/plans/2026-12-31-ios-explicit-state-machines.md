@@ -120,7 +120,7 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [x] `chat-screen-lifetime`, `chat-detail-presentations` in AidenChatDetailView.swift
 - [x] `chat-browser-recording-card`, `chat-visual-viewer-presentation` in AidenChronologicalTranscript.swift
 - [x] `chat-app-control-panel`, `chat-app-proposal-card` in AidenChatCards.swift
-- [ ] `remote-background-jobs`, `remote-spending-notice`, `models-agent-roster-navigation` in AidenBackgroundJobs.swift, AidenSpendingNotice.swift, AidenChatProgress.swift
+- [x] `remote-background-jobs`, `remote-spending-notice`, `models-agent-roster-navigation` in AidenBackgroundJobs.swift, AidenSpendingNotice.swift, AidenChatProgress.swift
 - [ ] `chat-attachment-picker-overlay`, `chat-attachment-picker-library`, `chat-photo-asset-thumbnail` in AidenAttachmentPicker.swift
 - [x] `bots-home-load`, `bots-home-create-sheet`, `bots-home-preset-start` in AidenBotsHomeView.swift
 - [x] `bots-create-catalog` in AidenBotCreateView.swift. `bots-create-attempt` in AidenBotCreateFlow.swift is left as it is: each pairing's attempt is already one value, stored before it is sent and settled by its own key.

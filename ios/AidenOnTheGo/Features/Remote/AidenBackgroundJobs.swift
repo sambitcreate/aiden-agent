@@ -58,48 +58,174 @@ protocol AidenBackgroundJobTransport: Sendable {
 
 extension AidenRemoteClient: AidenBackgroundJobTransport {}
 
+/// Pure state machine for `AidenBackgroundJobsModel` (`remote-background-jobs`).
+/// Token-fences refreshes and per-job stops against chat switches so stale
+/// responses from an earlier chat cannot overwrite the current chat's jobs.
+struct AidenBackgroundJobsMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    struct State: Equatable, Sendable {
+        var chatId: String?
+        var jobs: [AidenBackgroundJob] = []
+        var stoppingJobIds: [String: Token] = [:]
+        var errorMessage: String?
+        var refreshToken: Token?
+    }
+
+    enum Event: Equatable, Sendable {
+        case refreshRequested(chatId: String, hasTransport: Bool)
+        case refreshSucceeded(chatId: String, token: Token, jobs: [AidenBackgroundJob])
+        case refreshFailed(chatId: String, token: Token)
+        case stopRequested(jobId: String, hasTransport: Bool)
+        case stopSucceeded(chatId: String, jobId: String, token: Token, jobs: [AidenBackgroundJob])
+        case stopNotFound(chatId: String, jobId: String, token: Token)
+        case stopFailed(chatId: String, jobId: String, token: Token, message: String)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case load(chatId: String, token: Token)
+        case stop(chatId: String, jobId: String, token: Token)
+        case playHaptic(AidenHapticEvent)
+    }
+
+    private(set) var state = State()
+    private var lastToken: Token = 0
+
+    private mutating func nextToken() -> Token {
+        lastToken += 1
+        return lastToken
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .refreshRequested(let chatId, let hasTransport):
+            if state.chatId != chatId {
+                state.chatId = chatId
+                state.jobs = []
+                state.stoppingJobIds = [:]
+                state.errorMessage = nil
+                state.refreshToken = nil
+            }
+            guard hasTransport else {
+                state.jobs = []
+                state.refreshToken = nil
+                return []
+            }
+            let token = nextToken()
+            state.refreshToken = token
+            return [.load(chatId: chatId, token: token)]
+
+        case .refreshSucceeded(let chatId, let token, let jobs):
+            guard state.chatId == chatId, state.refreshToken == token else { return [] }
+            state.refreshToken = nil
+            state.jobs = jobs
+            return []
+
+        case .refreshFailed(let chatId, let token):
+            guard state.chatId == chatId, state.refreshToken == token else { return [] }
+            state.refreshToken = nil
+            return []
+
+        case .stopRequested(let jobId, let hasTransport):
+            guard let chatId = state.chatId, hasTransport, state.stoppingJobIds[jobId] == nil else {
+                AidenMachineTrace.refused(event, in: state, by: Self.self)
+                return []
+            }
+            let token = nextToken()
+            state.stoppingJobIds[jobId] = token
+            state.errorMessage = nil
+            return [.stop(chatId: chatId, jobId: jobId, token: token)]
+
+        case .stopSucceeded(let chatId, let jobId, let token, let jobs):
+            guard state.chatId == chatId, state.stoppingJobIds[jobId] == token else { return [] }
+            state.stoppingJobIds.removeValue(forKey: jobId)
+            state.jobs = jobs
+            return [.playHaptic(.actionStopped)]
+
+        case .stopNotFound(let chatId, let jobId, let token):
+            guard state.chatId == chatId, state.stoppingJobIds[jobId] == token else { return [] }
+            state.stoppingJobIds.removeValue(forKey: jobId)
+            let loadToken = nextToken()
+            state.refreshToken = loadToken
+            return [.load(chatId: chatId, token: loadToken)]
+
+        case .stopFailed(let chatId, let jobId, let token, let message):
+            guard state.chatId == chatId, state.stoppingJobIds[jobId] == token else { return [] }
+            state.stoppingJobIds.removeValue(forKey: jobId)
+            state.errorMessage = message
+            return [.playHaptic(.error)]
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AidenBackgroundJobsModel {
     private(set) var jobs: [AidenBackgroundJob] = []
     private(set) var stoppingJobIds: Set<String> = []
     private(set) var errorMessage: String?
-    @ObservationIgnored private var chatId: String?
+    @ObservationIgnored private var machine = AidenBackgroundJobsMachine()
+    @ObservationIgnored var haptics: (any AidenHapticEmitting)?
 
     var runningCount: Int { jobs.filter { $0.state == .running }.count }
+
+    private func publish() {
+        if jobs != machine.state.jobs { jobs = machine.state.jobs }
+        let stopping = Set(machine.state.stoppingJobIds.keys)
+        if stoppingJobIds != stopping { stoppingJobIds = stopping }
+        if errorMessage != machine.state.errorMessage { errorMessage = machine.state.errorMessage }
+    }
 
     /// Reads the chat's jobs again. A Mac without `chat:jobs`, or a failed
     /// read, shows nothing: the list is a convenience, never the only way to
     /// stop a job (the Mac shows it too).
     func refresh(chatId: String, transport: AidenBackgroundJobTransport?) async {
-        if self.chatId != chatId {
-            self.chatId = chatId
-            jobs = []
-            stoppingJobIds = []
-            errorMessage = nil
-        }
-        guard let transport else {
-            jobs = []
-            return
-        }
-        guard let list = try? await transport.backgroundJobs(chatId: chatId), self.chatId == chatId else { return }
-        jobs = list.jobs
+        let effects = machine.handle(.refreshRequested(chatId: chatId, hasTransport: transport != nil))
+        publish()
+        await run(effects, transport: transport)
     }
 
     /// Stops one job; the Mac answers once it has ended. A job the Mac no
     /// longer has (it ended, or the Mac restarted) re-reads the list.
     func stop(_ jobId: String, transport: AidenBackgroundJobTransport?) async {
-        guard let chatId, let transport, !stoppingJobIds.contains(jobId) else { return }
-        stoppingJobIds.insert(jobId)
-        errorMessage = nil
-        defer { stoppingJobIds.remove(jobId) }
-        do {
-            let list = try await transport.stopBackgroundJob(chatId: chatId, jobId: jobId)
-            if self.chatId == chatId { jobs = list.jobs }
-        } catch AidenRemoteClientError.server(let statusCode, _) where statusCode == 404 {
-            await refresh(chatId: chatId, transport: transport)
-        } catch {
-            if self.chatId == chatId { errorMessage = error.localizedDescription }
+        let effects = machine.handle(.stopRequested(jobId: jobId, hasTransport: transport != nil))
+        publish()
+        await run(effects, transport: transport)
+    }
+
+    private func run(_ effects: [AidenBackgroundJobsMachine.Effect], transport: AidenBackgroundJobTransport?) async {
+        for effect in effects {
+            switch effect {
+            case .playHaptic(let event):
+                haptics?.play(event)
+            case .load(let chatId, let token):
+                guard let transport else { continue }
+                if let list = try? await transport.backgroundJobs(chatId: chatId) {
+                    let followUp = machine.handle(.refreshSucceeded(chatId: chatId, token: token, jobs: list.jobs))
+                    publish()
+                    await run(followUp, transport: transport)
+                } else {
+                    let followUp = machine.handle(.refreshFailed(chatId: chatId, token: token))
+                    publish()
+                    await run(followUp, transport: transport)
+                }
+            case .stop(let chatId, let jobId, let token):
+                guard let transport else { continue }
+                do {
+                    let list = try await transport.stopBackgroundJob(chatId: chatId, jobId: jobId)
+                    let followUp = machine.handle(.stopSucceeded(chatId: chatId, jobId: jobId, token: token, jobs: list.jobs))
+                    publish()
+                    await run(followUp, transport: transport)
+                } catch AidenRemoteClientError.server(let statusCode, _) where statusCode == 404 {
+                    let followUp = machine.handle(.stopNotFound(chatId: chatId, jobId: jobId, token: token))
+                    publish()
+                    await run(followUp, transport: transport)
+                } catch {
+                    let followUp = machine.handle(.stopFailed(chatId: chatId, jobId: jobId, token: token, message: error.localizedDescription))
+                    publish()
+                    await run(followUp, transport: transport)
+                }
+            }
         }
     }
 }

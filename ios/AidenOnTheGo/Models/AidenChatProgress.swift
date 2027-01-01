@@ -343,18 +343,86 @@ enum AidenProgressSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+/// Pure navigation state machine for `AidenChatProgressSheet`'s delegated-agent
+/// roster (`models-agent-roster-navigation`). Centralises path reconciliation,
+/// turn switching, and forced sheet dismissal on connection/grant/epoch changes.
+struct AidenAgentRosterNavigationMachine: Equatable, Sendable {
+    struct State: Equatable, Sendable {
+        var selectedTurnId: String?
+        var path: [String] = []
+    }
+
+    enum Event: Equatable, Sendable {
+        case pathUpdated([String])
+        case turnSelected(String?)
+        case rosterUpdated(previous: AidenRemoteChatAgentRoster?, current: AidenRemoteChatAgentRoster?)
+        case connectionIdentityChanged(isAgentsSheet: Bool)
+        case epochChanged
+        case chatChanged
+        case readabilityChanged(canRead: Bool, isAgentsSheet: Bool)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case dismissSheet
+    }
+
+    private(set) var state = State()
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .pathUpdated(let next):
+            state.path = next
+            return []
+        case .turnSelected(let turnId):
+            guard state.selectedTurnId != turnId else { return [] }
+            state.selectedTurnId = turnId
+            state.path = []
+            return []
+        case .rosterUpdated(let previous, let current):
+            state.path = AidenAgentNavigation.reconciledPath(state.path, from: previous, to: current)
+            return []
+        case .connectionIdentityChanged(let isAgentsSheet):
+            state.path = []
+            return isAgentsSheet ? [.dismissSheet] : []
+        case .epochChanged, .chatChanged:
+            state.path = []
+            return []
+        case .readabilityChanged(let canRead, let isAgentsSheet):
+            guard !canRead else { return [] }
+            state.path = []
+            return isAgentsSheet ? [.dismissSheet] : []
+        }
+    }
+}
+
 struct AidenChatProgressSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
 
     let kind: AidenProgressSheet
     let model: AidenChatViewModel
-    @State private var selectedTurnId: String?
-    @State private var agentPath: [String] = []
+    @State private var navigation = AidenAgentRosterNavigationMachine()
     @State private var isScrolledAwayFromTaskLatest = false
 
+    private var selectedTurnId: String? { navigation.state.selectedTurnId }
+
+    private var agentPathBinding: Binding<[String]> {
+        Binding(
+            get: { navigation.state.path },
+            set: { _ = navigation.handle(.pathUpdated($0)) }
+        )
+    }
+
+    private func dispatchNavigation(_ event: AidenAgentRosterNavigationMachine.Event) {
+        for effect in navigation.handle(event) {
+            if case .dismissSheet = effect {
+                dismiss()
+            }
+        }
+    }
+
     var body: some View {
-        NavigationStack(path: $agentPath) {
+        NavigationStack(path: agentPathBinding) {
             Group {
                 switch kind {
                 case .tasks:
@@ -372,16 +440,15 @@ struct AidenChatProgressSheet: View {
             }
         }
         .onChange(of: model.agentRoster(for: selectedTurnId)) { previous, roster in
-            agentPath = AidenAgentNavigation.reconciledPath(agentPath, from: previous, to: roster)
+            dispatchNavigation(.rosterUpdated(previous: previous, current: roster))
         }
         .onChange(of: model.agentNavigationConnectionIdentity) { _, _ in
-            agentPath = []
-            if kind == .agents { dismiss() }
+            dispatchNavigation(.connectionIdentityChanged(isAgentsSheet: kind == .agents))
         }
-        .onChange(of: model.agentRoster?.epoch) { _, _ in agentPath = [] }
-        .onChange(of: model.chat.id) { _, _ in agentPath = [] }
+        .onChange(of: model.agentRoster?.epoch) { _, _ in dispatchNavigation(.epochChanged) }
+        .onChange(of: model.chat.id) { _, _ in dispatchNavigation(.chatChanged) }
         .onChange(of: model.canReadAgentRoster) { _, readable in
-            if !readable { agentPath = []; if kind == .agents { dismiss() } }
+            dispatchNavigation(.readabilityChanged(canRead: readable, isAgentsSheet: kind == .agents))
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -502,8 +569,7 @@ struct AidenChatProgressSheet: View {
                     Picker("Turn", selection: Binding(
                         get: { selectedTurnId ?? model.currentAgentTurnId ?? "" },
                         set: { value in
-                            agentPath = []
-                            selectedTurnId = value.isEmpty ? nil : value
+                            dispatchNavigation(.turnSelected(value.isEmpty ? nil : value))
                             if !value.isEmpty {
                                 Task { await model.loadAgentRoster(turnId: value) }
                             }
@@ -525,7 +591,7 @@ struct AidenChatProgressSheet: View {
                             Section(group.title) {
                                 ForEach(group.agents) { agent in
                                     Button {
-                                        agentPath = AidenAgentNavigation.ancestorPath(for: agent.agentId, in: roster.agents)
+                                        dispatchNavigation(.pathUpdated(AidenAgentNavigation.ancestorPath(for: agent.agentId, in: roster.agents)))
                                     } label: {
                                         AidenAgentRosterRow(agent: agent)
                                     }
@@ -537,7 +603,7 @@ struct AidenChatProgressSheet: View {
                     .navigationDestination(for: String.self) { agentId in
                         if let agent = roster.agents.first(where: { $0.agentId == agentId }) {
                             AidenAgentDetailView(model: model, agent: agent, agents: roster.agents) { id in
-                                agentPath = AidenAgentNavigation.ancestorPath(for: id, in: roster.agents)
+                                dispatchNavigation(.pathUpdated(AidenAgentNavigation.ancestorPath(for: id, in: roster.agents)))
                             }
                         } else {
                             AidenProgressUnavailableView(text: "This agent is no longer in the selected roster.")
