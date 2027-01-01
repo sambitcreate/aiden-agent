@@ -591,6 +591,67 @@ fn a_file_the_person_hid_from_git_is_never_part_of_a_turn() {
     hidden_stay();
 }
 
+/// `git add -f .env` and a commit: main deletes the file with the turn, also when the person had it before.
+#[test]
+fn a_restore_keeps_an_ignored_file_the_turn_committed() {
+    let (repo, service) = demo();
+    repo.write(".gitignore", ".env\n");
+    repo.write("shape", "a file\n");
+    repo.commit_all("Ignore secrets");
+    repo.write(".env", "KEY=value\n");
+    let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "turn", None).unwrap().unwrap();
+    repo.write("README.md", "# Demo\nby the turn\n");
+    repo.write("made.txt", "by the turn\n");
+    repo.git(&["add", "-f", ".env", "README.md", "made.txt"]);
+    repo.git(&["commit", "-qm", "The turn's commit"]);
+    let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "turn", &pre, None).unwrap();
+    assert_eq!(summary.file_count, 3);
+    assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
+    assert_eq!((read(&repo, "README.md"), read(&repo, ".env")), (README.into(), "KEY=value\n".into()));
+    assert!(!repo.path().join("made.txt").exists());
+
+    // It makes no room for a file either.
+    let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "folder", None).unwrap().unwrap();
+    std::fs::remove_file(repo.path().join("shape")).unwrap();
+    repo.write("shape/.env", "SECRET\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["add", "-f", "shape/.env"]);
+    repo.git(&["commit", "-qm", "A folder"]);
+    let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "folder", &pre, None).unwrap();
+    assert_eq!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Diverged);
+    assert_eq!(read(&repo, "shape/.env"), "SECRET\n");
+}
+
+/// Both keep main from recording the turn at all.
+#[test]
+fn a_file_outside_a_sparse_checkout_and_a_hidden_one_with_staged_text_are_no_reason_to_skip_a_turn() {
+    let (repo, service) = demo();
+    repo.write("inside/a.txt", "a\n");
+    repo.write("outside/b.txt", "b\n");
+    repo.commit_all("Two folders");
+    repo.git(&["sparse-checkout", "set", "inside"]);
+    repo.write("outside/own.txt", "mine\n");
+    let summary = turn(&service, &repo, "chat", "sparse", "# Demo\nedited\n");
+    assert_eq!(summary.file_count, 1);
+    assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
+    assert_eq!((read(&repo, "README.md"), read(&repo, "outside/own.txt")), (README.into(), "mine\n".into()));
+    assert!(!repo.path().join("outside/b.txt").exists());
+
+    for bit in ["--skip-worktree", "--assume-unchanged"] {
+        let (repo, service) = demo();
+        repo.write("local.conf", "default\n");
+        repo.commit_all("Settings");
+        repo.write("local.conf", "staged\n");
+        repo.git(&["add", "local.conf"]);
+        repo.git(&["update-index", bit, "local.conf"]);
+        repo.write("local.conf", "MY LOCAL SETTING\n");
+        let summary = turn(&service, &repo, "chat", "hidden", "# Demo\nedited\n");
+        assert_eq!(summary.file_count, 1, "{bit}");
+        assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }), "{bit}");
+        assert_eq!((read(&repo, "README.md"), read(&repo, "local.conf")), (README.into(), "MY LOCAL SETTING\n".into()));
+    }
+}
+
 /// The bit was set after the turn that changed the file: its local copy is the person's now.
 #[test]
 fn a_restore_refuses_to_write_a_file_the_person_hid_from_git() {

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use aiden_design_core::schema::{DesignCanvas, DesignFrame, empty_design_canvas};
 use aiden_feature_design_mode::canvas_shell::design_canvas_state::AppPageTrashReply;
 use aiden_feature_design_mode::canvas_shell::design_canvas_sync::{
-    DESIGN_CANVAS_CLOSED_RETRY_MS, DesignCanvasRuntime, DesignCanvasSaveReply,
+    DESIGN_CANVAS_CLOSED_RETRY_MS, DESIGN_CANVAS_SAVE_LONGEST_WAIT_MS, DesignCanvasRuntime, DesignCanvasSaveReply,
 };
 
 use crate::design_canvas::{app_frame, doc_with_frames, mount_canvas, running_app_backend, toasts_of};
@@ -108,4 +108,26 @@ fn a_trash_that_could_not_be_restored_says_the_file_is_in_the_trash() {
     assert!(!h.state().is_frame_dimmed("a1"));
     let expected = "The page's file is in the Trash, but the canvas couldn't change. Put the file back from the Trash.";
     assert!(toasts_of(&h).iter().any(|t| t.title == expected));
+}
+
+/// A frame whose page moves all the time adds an edit before every save is due.
+#[test]
+fn edits_that_never_stop_do_not_put_the_save_off_for_good() {
+    let ipc = FakeDesignCanvasIpc::new(empty_design_canvas()).shared();
+    let mut canvas = DesignCanvasRuntime::new(ipc.clone());
+    canvas.mount_with_on_moved("workspace-1", "chat-1", None);
+    let edits = DESIGN_CANVAS_SAVE_LONGEST_WAIT_MS / 500;
+    for edit in 0..edits {
+        assert_eq!(ipc.borrow().stored.frames.len(), 0, "edit {edit} waits for the one after it");
+        canvas.change(
+            Rc::new(move |doc: &DesignCanvas| {
+                let mut next = doc.clone();
+                next.frames.push(note(&format!("n{edit}")));
+                next
+            }),
+            false,
+        );
+        canvas.tick(500);
+    }
+    assert_eq!(ipc.borrow().stored.frames.len() as u64, edits, "the oldest edit waited long enough");
 }

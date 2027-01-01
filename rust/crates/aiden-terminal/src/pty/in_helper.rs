@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use aiden_core::Clock;
 
@@ -196,7 +196,7 @@ impl LocalPty {
         self.renew_watch();
         let progress = Arc::<Progress>::default();
         let typist = Arc::<OnceLock<Typist>>::default();
-        let log = Arc::new(Mutex::new(HistoryLog::open(launch.history_path.clone())));
+        let log = HistoryLog::open(launch.history_path.clone());
         let sink = SessionSink {
             ingest: Ingest::new(
                 Arc::clone(&self.shared),

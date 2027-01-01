@@ -149,14 +149,14 @@ fn screenshot_success_requires_a_written_file_and_favicon_failures_keep_the_glob
 
     // Screenshot: only a written file says saved.
     app.click_role("button", "Browser menu");
-    app.wait_until("the Browser menu", |a| a.role("menuitem", "Capture screenshot").is_some());
-    app.click_role("menuitem", "Capture screenshot");
+    app.wait_until("the Browser menu", |a| a.role("menuitem", "Capture screenshot (\u{21e7} to record)").is_some());
+    app.click_role("menuitem", "Capture screenshot (\u{21e7} to record)");
     app.answer_file_dialog(None);
     assert!(!app.has_text("Screenshot saved"));
     let target = app.root().join("favicon-shot.png");
     app.click_role("button", "Browser menu");
-    app.wait_until("the Browser menu", |a| a.role("menuitem", "Capture screenshot").is_some());
-    app.click_role("menuitem", "Capture screenshot");
+    app.wait_until("the Browser menu", |a| a.role("menuitem", "Capture screenshot (\u{21e7} to record)").is_some());
+    app.click_role("menuitem", "Capture screenshot (\u{21e7} to record)");
     app.answer_file_dialog(Some(target.clone()));
     app.wait_until("the saved toast", |a| a.has_text("Screenshot saved"));
     let written = std::fs::read(&target).expect("the screenshot file");

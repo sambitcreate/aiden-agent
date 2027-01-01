@@ -8,13 +8,16 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::TryRecvError;
+use std::time::Duration;
 
 use aiden_chats::ChatStore;
 use aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate;
 use aiden_chats::checkpoint_restore_safety::{RollbackRefusal, RollbackSafetySource, check_turn_rollback_safety};
 use aiden_chats::deletion::ChatDeletionGate;
 use aiden_config::PortableConfigStores;
-use aiden_core::Clock;
+use aiden_core::{Clock, SystemClock};
+use aiden_feature_transcript::TranscriptUi;
 use aiden_feature_transcript::turn_checkpoint::RollbackStep;
 use aiden_git::{
     CancelToken, FileDiff, GitError, GitErrorCode, GitService, RestoreTurnCheckpoint, TurnDiff, TurnDiffInput,
@@ -35,6 +38,8 @@ const NOT_IN_WORKSPACE: &str = "This chat does not belong to the selected worksp
 const FAILED: &str = "Aiden could not roll back this turn.";
 /// The window starts no reply in a chat whose files are being put back.
 pub(crate) const ROLLING_BACK: &str = "Aiden is restoring files for this chat. Try again in a moment.";
+/// How long quitting waits for files that are being put back.
+pub(crate) const ROLLBACK_WAIT: Duration = Duration::from_secs(11);
 const NOT_SAVED: &str = "The files are back as they were before this turn, but Aiden could not save that in this chat.";
 
 /// Where an action on a turn was pressed; its answer shows there.
@@ -130,8 +135,11 @@ impl Rollback {
     }
 
     /// `rollbackChatTurnCheckpoint`.
-    pub(crate) fn run(&self, workspace_id: &str, chat_id: &str, turn_id: &str) -> Result<RollbackEnd, String> {
-        let cancel = &CancelToken::new();
+    pub(crate) fn run(
+        &self,
+        [workspace_id, chat_id, turn_id]: [&str; 3],
+        cancel: &CancelToken,
+    ) -> Result<RollbackEnd, String> {
         self.in_workspace(workspace_id, cancel, |asked| {
             // The chat starts no reply through this gate and stays in its workspace until the end.
             let Some(_held) = self.moves.try_begin(chat_id, false) else {
@@ -282,8 +290,43 @@ impl App {
                 review_turn::set_step(self, step);
                 true
             }
-            TurnPlace::Reply | TurnPlace::Review => false,
+            TurnPlace::Reply => {
+                self.transcript_ui.rollback_ended_off_screen(turn_id, step);
+                false
+            }
+            TurnPlace::Review => false,
         }
+    }
+
+    /// Gives the keyboard back to the button the rollback began with, which was away meanwhile.
+    fn refocus_rollback(&mut self, place: TurnPlace, turn_id: &str) {
+        let key = match place {
+            TurnPlace::Reply => TranscriptUi::rollback_button_key(turn_id),
+            TurnPlace::Review => crate::git_review_ui::TURN_ROLLBACK_KEY.to_owned(),
+        };
+        self.after_window_task(move |_, tx: &mut Tx| {
+            // When its button goes, the keyboard falls to the button beside it or to nothing.
+            if tx.focused().is_none_or(|at| at.starts_with("turn-checkpoint-")) {
+                tx.focus(key, tx.focus_visible());
+            }
+        });
+    }
+
+    /// Before the process ends: a rollback that has begun to write files ends first, and is saved in
+    /// its chat; one that has not writes none.
+    pub(crate) fn rollbacks_on_their_way(&mut self) -> Option<impl FnOnce() + Send + 'static> {
+        let running = std::mem::take(&mut self.turns.rollbacks);
+        (!running.is_empty()).then_some(move || {
+            let clock = SystemClock::new();
+            let until = clock.monotonic() + ROLLBACK_WAIT;
+            for (cancel, _) in &running {
+                cancel.cancel();
+            }
+            for (_, ended) in running {
+                // It ends as the work lets go.
+                _ = ended.recv_timeout(until.saturating_sub(clock.monotonic()));
+            }
+        })
     }
 
     /// Whether files of `chat_id` are being put back now.
@@ -299,11 +342,17 @@ impl App {
         }
         let (rollback, turn_id) = (Rollback::of(self), turn_id.to_owned());
         self.show_rollback_step(place, &chat_id, &turn_id, RollbackStep::RollingBack);
+        let (cancel, (running, ended)) = (CancelToken::new(), std::sync::mpsc::channel::<()>());
+        self.turns.rollbacks.retain(|(_, ended)| ended.try_recv() == Err(TryRecvError::Empty));
+        self.turns.rollbacks.push((cancel.clone(), ended));
         let started = {
             let (workspace_id, chat_id, turn_id) = (workspace_id.clone(), chat_id.clone(), turn_id.clone());
             let work = {
                 let (workspace_id, chat_id, turn_id) = (workspace_id.clone(), chat_id.clone(), turn_id.clone());
-                move || rollback.run(&workspace_id, &chat_id, &turn_id)
+                move || {
+                    let _running = running;
+                    rollback.run([&workspace_id, &chat_id, &turn_id], &cancel)
+                }
             };
             self.run_apart(work, move |s, end| s.rollback_ended(&workspace_id, [&chat_id, &turn_id], place, end))
         };
@@ -343,6 +392,7 @@ impl App {
         {
             self.toast_error_now(&message, None);
         }
+        self.refocus_rollback(place, turn_id);
         if self.open_chat_id() == Some(chat_id) {
             self.reload_transcript();
         }

@@ -127,6 +127,26 @@ fn corrupt_health_state_fails_closed_to_an_empty_database() {
     assert_eq!(health.snapshot(), json!({ "version": 1, "days": [] }));
 }
 
+/// ts: 0-byte or corrupt regular health file recovers without locking out future writes or deletion
+#[test]
+fn an_empty_or_corrupt_health_file_recovers_without_locking_out_writes_or_deletion() {
+    for damaged in [&b""[..], b"not-json", b"\xff\xfe"] {
+        let root = TempRoot::new();
+        let target = root.path().join("diagnostic-health.json");
+        std::fs::write(&target, damaged).unwrap();
+        let health = health(&target);
+        assert!(!health.persistence_failed());
+        assert_eq!(health.snapshot(), json!({ "version": 1, "days": [] }));
+        health.record_event(&failure(at(DAY), Area::App, Level::Error));
+        assert!(health.flush(None));
+        let saved = aiden_json::parse(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(saved, health.snapshot());
+        assert_eq!(saved.get("days").and_then(Value::as_array).map(Vec::len), Some(1));
+        health.delete().expect("the delete succeeds");
+        assert!(!target.exists());
+    }
+}
+
 /// `recordRemoteRequestHealth` (no TS test of its own): statuses and slow requests land on the
 /// remote area of the event's day, never a message.
 #[test]

@@ -192,6 +192,9 @@ impl SettingsHost for App {
     fn app_settings(&self) -> Option<&AppSettings> {
         self.settings.as_ref()
     }
+    fn notification_previews(&self) -> bool {
+        crate::notifications::message_previews(&self.services.stores)
+    }
     fn save_settings(&mut self, patch: &Value) -> Result<(), String> {
         let partial = map_settings_write(self.services.settings.set(patch))?;
         if patch.get("skillsEnabled").is_some()

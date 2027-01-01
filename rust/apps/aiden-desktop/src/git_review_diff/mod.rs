@@ -167,6 +167,13 @@ impl ReviewDiffView {
         self.shown = Some(id);
     }
 
+    /// Another workspace's review: a file of the same name there is another file, with none of the
+    /// lines picked or commented on here.
+    pub(super) fn forget_shown(&mut self) {
+        self.drop_comments("");
+        self.shown = None;
+    }
+
     /// Review is hidden: let one kept parse go, the oldest. `FileDiff` holds `Rc`s, so they
     /// can't drop on another thread; one per poll keeps any single frame from paying for all
     /// eight. The shown diff stays, so reopening Review draws it at once. Once kept parses finish

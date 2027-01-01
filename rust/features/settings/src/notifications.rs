@@ -50,12 +50,6 @@ pub mod copy {
     pub const BOTS_DESC: &str = "Per-Bot quiet hours and daily limits in each Bot's Settings tab";
 }
 
-/// The saved `notificationPreviews`: on unless it was turned off.
-#[must_use]
-pub fn previews_enabled(host: &dyn SettingsHost) -> bool {
-    host.app_settings().and_then(|s| s.extra.get("notificationPreviews")).and_then(|v| v.as_bool()) != Some(false)
-}
-
 fn save_previews(host: &mut dyn SettingsHost, on: bool) {
     let _ =
         save_patch(host, SCOPE, json!({ "notificationPreviews": on }), copy::SAVE_ERROR, SaveOptions::non_optimistic());
@@ -129,14 +123,14 @@ fn link<H: SettingsHost + 'static>(
 
 /// The Notifications page.
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
-    let previews = previews_enabled(host);
+    let previews = host.notification_previews();
     let mut switch = controls::switch(
         PREVIEWS_KEY,
         copy::PREVIEWS_LABEL,
         previews,
         |s: &mut H| {
             if s.app_settings().is_some() {
-                let next = !previews_enabled(s);
+                let next = !s.notification_previews();
                 save_previews(s, next);
             }
         },

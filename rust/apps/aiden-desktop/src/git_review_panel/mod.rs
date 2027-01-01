@@ -151,6 +151,7 @@ fn follow_scope(s: &mut App) -> bool {
         s.git.review = None;
         s.git.review_error = None;
         s.git.last_review_ms = 0;
+        s.git.diff_view.forget_shown();
         s.git.panel.changes = changes_read::ChangesReads::default();
         s.git.panel.forget_request();
     }

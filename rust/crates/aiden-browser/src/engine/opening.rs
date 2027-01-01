@@ -52,10 +52,13 @@ impl BrowserService {
         if let Some(url) = new.url.as_deref() {
             self.crash_recovery.navigation_started(&new.id, url);
         }
+        let begun = self.deleting.begun(&new.profile_id);
         let page = self.in_session(&new.profile_id, || {
             self.engine().create_page(action, workspace_id, &new.id, &new.profile_id, new.url.as_deref())
         })?;
-        let result = self.record_tab(&new, &page, false).inspect_err(|_| drop(self.engine().close_page(&new.id)))?;
+        let result = self
+            .record_tab(&new, &page, false)
+            .inspect_err(|_| self.close_late_page(&new.id, &new.profile_id, begun))?;
         self.commit_preview_consumer(workspace_id, &new.id, &page.url);
         if let Some(preview) = preview {
             preview.release();
@@ -276,6 +279,7 @@ impl BrowserService {
         if opening {
             self.residency.opening(&new.id);
         } else {
+            self.page_opened(&new.id);
             self.note_visit(&mut guard, &new.workspace_id, &new.profile_id, &page.url, &title);
         }
         let state = self.build_state(&guard, &new.workspace_id);
@@ -380,6 +384,7 @@ impl BrowserService {
         if !engine.answers_later() {
             return self.history_tab(workspace_id, tab_id, step).map(|result| result.state);
         }
+        self.give_up_lost_page(tab_id);
         if self.residency.is_hibernated(tab_id) {
             // Opening its address again is the reload, and a closed page has no history.
             self.show_loading(workspace_id, tab_id);

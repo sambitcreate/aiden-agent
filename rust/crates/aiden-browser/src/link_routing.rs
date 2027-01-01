@@ -306,8 +306,13 @@ fn file_route(href: &str, workspace_folder: Option<&str>) -> Option<LinkRoute> {
 /// `resolveLinkOpen`.
 pub fn resolve_link_open(input: &LinkRouteInput<'_>) -> Option<LinkRoute> {
     if starts_with_ci(input.href, "mailto:") {
-        let parsed = Url::parse(input.href).ok()?;
-        return Some(LinkRoute::External { url: parsed.as_str().to_owned() });
+        let url = Url::parse(input.href).ok()?.as_str().to_owned();
+        // Rust-only: a link in someone's PDF says where it goes before the mail app opens.
+        return Some(if input.force_prompt && !input.force_external {
+            LinkRoute::Ask { url, remember: false, in_app: false }
+        } else {
+            LinkRoute::External { url }
+        });
     }
     let Some(url) = web_url(input.href) else {
         return if input.browser_available { file_route(input.href, input.workspace_folder) } else { None };

@@ -276,12 +276,22 @@ impl App {
         }
         self.follow_bot_browser();
         self.sweep_browser_tabs(tx);
-        self.services.browser.fold_background_pages(&self.active_browser_workspace_id());
+        let ws = self.active_browser_workspace_id();
+        self.services.browser.fold_background_pages(&ws);
+        // NOTE O-browser8: a crashed page restores itself (`render-process-gone` recovery timer), a
+        // Bot's too while no browser is on screen.
+        let recovered = self.services.browser.run_crash_recovery(&ws);
+        if self.services.browser.crash_recovery_pending() {
+            tx.wake_after(std::time::Duration::from_millis(300));
+        }
         if self.browser.strip_state.is_none() {
             return false;
         }
         let mut changed = false;
-        let ws = self.active_browser_workspace_id();
+        if let Some(state) = recovered {
+            self.accept_browser_snapshot(state);
+            changed = true;
+        }
         // `browser:event { type: "state" }` from `emitAll()`: profiles, defaults or access changed.
         let epoch = self.services.browser.state_epoch();
         if epoch != self.browser.state_epoch {
@@ -294,11 +304,6 @@ impl App {
             changed = true;
         }
         changed |= self.fold_browser_navigations();
-        // NOTE O-browser8: a crashed page restores itself (`render-process-gone` recovery timer).
-        if let Some(state) = self.services.browser.run_crash_recovery(&ws) {
-            self.accept_browser_snapshot(state);
-            changed = true;
-        }
         changed |= self.pump_browser_frames();
         // NOTE O-browser5a: Element Grab reads the page for a click while a session runs.
         changed |= crate::browser_grab::tick(self, tx);

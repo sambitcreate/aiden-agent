@@ -29,13 +29,15 @@ use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_transcript::TranscriptHost;
 use aiden_feature_transcript::artifacts_panel::{
     ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_dialogs,
-    artifacts_panel_interval, artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
+    artifacts_panel_interval, artifacts_panel_save_due, artifacts_panel_sync, artifacts_panel_view,
+    handle_artifact_page_action,
 };
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
 use aiden_genui_core::aiden_ui::ChatUiVisualV1;
 use aiden_json::Value as AidenValue;
 use aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService;
 use aiden_tools::bounded_shell::agent_run_command_env;
+use aiden_ui::toast::{ToastId, ToastSpec};
 use rune::{El, Tx, col};
 
 use crate::app::{App, UiSender};
@@ -455,23 +457,6 @@ impl DesktopArtifacts {
         self.rt().block_on(self.handlers.restore(workspace_id, artifact_id, revision)).map(|_| ())
     }
 
-    pub fn save_state_sync(
-        &self,
-        workspace_id: &str,
-        artifact_id: &str,
-        revision: u64,
-        state: &BTreeMap<String, serde_json::Value>,
-    ) {
-        let map: serde_json::Map<String, serde_json::Value> =
-            state.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        drop(self.rt().block_on(self.handlers.save_state(
-            workspace_id,
-            artifact_id,
-            revision,
-            &serde_json::Value::Object(map),
-        )));
-    }
-
     pub fn keep_visual_sync(&self, chat_id: &str, message_id: &str, visual_id: &str) -> Result<(), String> {
         self.rt().block_on(self.handlers.keep_visual(chat_id, message_id, visual_id)).map(|_| ())
     }
@@ -531,8 +516,12 @@ pub fn sync_artifacts(app: &mut App) {
     artifacts_panel_sync(app);
 }
 
-/// Refreshes the shown page on its interval, and wakes the window for the next one.
+/// Refreshes the shown page on its interval, and wakes the window for the next one. What the person
+/// changed on it is saved once it rests.
 pub(crate) fn poll_interval(app: &mut App, tx: &mut Tx) {
+    if let Some(left_ms) = artifacts_panel_save_due(app) {
+        tx.wake_after(std::time::Duration::from_millis(left_ms));
+    }
     if let Some(wait_ms) = artifacts_panel_interval(app, tx.window_visible()) {
         // A wait beyond a minute is cut, so a page opened meanwhile is not held up by an older wake.
         let wait = std::time::Duration::from_millis(wait_ms.clamp(16, 60_000));
@@ -550,7 +539,7 @@ impl App {
         let pages = self.services.artifacts.list_sync(workspace_id);
         self.artifacts_tab.apply_list_result(workspace_id, pages);
         if !self.artifacts_tab.is_open() {
-            self.close_environment_tab(EnvironmentTab::Artifacts);
+            self.drop_environment_tab(EnvironmentTab::Artifacts);
         }
     }
 }
@@ -619,6 +608,14 @@ impl ArtifactsPanelHost for App {
         Some("composer-input")
     }
 
+    fn artifacts_toast(&mut self, toast: ToastSpec, before: Option<ToastId>) -> Option<ToastId> {
+        let (now, height) = (self.now() as f64, crate::app::toast_height(toast.description.is_some()));
+        Some(match before {
+            Some(before) => self.toasts.replace(before, toast, height, now),
+            None => self.toasts.push(toast, height, now),
+        })
+    }
+
     fn artifacts_select(&mut self, artifact_id: &str, _tx: &mut Tx) {
         self.artifacts_tab.selected_artifact_id = Some(artifact_id.to_owned());
         artifacts_panel_sync(self);
@@ -677,7 +674,9 @@ impl ArtifactsPanelHost for App {
         revision: u64,
         state: &BTreeMap<String, serde_json::Value>,
     ) {
-        self.services.artifacts.save_state_sync(workspace_id, artifact_id, revision, state);
+        let state = state.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+        let state = serde_json::Value::Object(state);
+        self.save_page_state((workspace_id.to_owned(), artifact_id.to_owned(), revision, state));
     }
 
     /// `exportPage(workspaceId, artifactId)`: the native save dialog ("Export page", an Aiden page

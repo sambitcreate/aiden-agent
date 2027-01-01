@@ -367,3 +367,40 @@ fn a_steer_from_the_phone_ends_the_chats_snooze() {
     reply.finish(false);
     wait_for_the_end(&mut app, &chat_id);
 }
+
+/// `localRenderer: false`: a phone's turn has no canvas tools, so it is not told how to use them.
+/// The window's turns in the same chat are.
+#[test]
+fn a_phones_turn_in_a_design_chat_is_not_told_about_the_canvas() {
+    const SECTION: &str = "## Design mode is on";
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(true, false);
+    app.send("Design the landing page");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    let chat_id = app.state().open_chat_id().expect("the chat is open").to_owned();
+    wait_for_the_end(&mut app, &chat_id);
+    crate::design_app_server::helpers::slash(&mut app, "/design");
+    app.wait_until("design mode", |a| a.state().services.design.is_chat_design_mode_on(&chat_id));
+    let told = |app: &AppHarness, prompt: &str| {
+        let requests = app.provider.requests();
+        let mut bodies = requests.iter().map(|request| aiden_json::to_string(&request.body));
+        bodies.find(|body| body.contains(prompt)).expect("the turn's request").contains(SECTION)
+    };
+
+    let at_the_desk = "Make the headline bigger.";
+    app.send(at_the_desk);
+    app.wait_until("the reply", |a| {
+        a.provider.requests().iter().any(|r| aiden_json::to_string(&r.body).contains(at_the_desk))
+    });
+    wait_for_the_end(&mut app, &chat_id);
+    assert!(told(&app, at_the_desk));
+
+    let on_the_phone = "And the button?";
+    let reply = app.provider.enqueue_streamed_reply(on_the_phone).expect("enqueue the phone's turn");
+    phone_turn(port, &credential, &chat_id, "turn-start-key-design001", on_the_phone);
+    app.wait_until("the phone's run", |a| is_running(a, &chat_id));
+    reply.push("Done.");
+    reply.finish(false);
+    wait_for_the_end(&mut app, &chat_id);
+    assert!(!told(&app, on_the_phone));
+}

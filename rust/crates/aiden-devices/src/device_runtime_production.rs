@@ -629,7 +629,7 @@ impl ProductionSshHost {
     fn run_script(&self, mode: SshDeviceScriptMode, allow_install: bool) -> Result<DeviceCommandResult, String> {
         let script = remote_device_script("aiden", mode, allow_install);
         let args = ssh_script_args(&self.config, &script);
-        self.runner.run(
+        let mut result = self.runner.run(
             "ssh",
             &args,
             &DeviceCommandOptions {
@@ -642,7 +642,11 @@ impl ProductionSshHost {
                 stdin: None,
                 env: None,
             },
-        )
+        )?;
+        if result.code == TIMED_OUT_EXIT {
+            result.stderr.push_str("\nThe SSH command timed out.");
+        }
+        Ok(result)
     }
 
     /// Forwards one remote loopback port and waits until it answers, retrying with a fresh local
@@ -692,7 +696,7 @@ impl SshHostPort for ProductionSshHost {
             .run_script(SshDeviceScriptMode::Start, allow_install)
             .map_err(HostPortError::Failed)?;
         if result.code != 0 {
-            return Err(match classify_ssh_script_failure(result.code, &result.stderr) {
+            return Err(match classify_ssh_script_failure(&self.config.label, result.code, &result.stderr) {
                 crate::ssh_device_host::SshHostError::MissingTool(tool) => HostPortError::ToolsMissing(tool),
                 other => HostPortError::Failed(other.to_string()),
             });
@@ -735,7 +739,7 @@ impl SshHostPort for ProductionSshHost {
             .run_script(SshDeviceScriptMode::AgentStart, allow_install)
             .map_err(HostPortError::Failed)?;
         if result.code != 0 {
-            return Err(match classify_ssh_script_failure(result.code, &result.stderr) {
+            return Err(match classify_ssh_script_failure(&self.config.label, result.code, &result.stderr) {
                 crate::ssh_device_host::SshHostError::MissingTool(tool) => HostPortError::ToolsMissing(tool),
                 other => HostPortError::Failed(other.to_string()),
             });
@@ -762,7 +766,7 @@ impl SshHostPort for ProductionSshHost {
     fn inspect(&self) -> Result<DeviceHostCheck, String> {
         let result = self.run_script(SshDeviceScriptMode::Probe, false)?;
         if result.code != 0 {
-            let error = match classify_ssh_script_failure(result.code, &result.stderr) {
+            let error = match classify_ssh_script_failure(&self.config.label, result.code, &result.stderr) {
                 crate::ssh_device_host::SshHostError::MissingTool(tool) => format!("Missing helper: {tool}"),
                 other => other.to_string(),
             };

@@ -97,8 +97,8 @@ fn png() -> Vec<u8> {
 
 fn capture(app: &mut AppHarness) {
     app.click_role("button", "Browser menu");
-    app.wait_until("the Browser menu", |a| a.role("menuitem", "Capture screenshot").is_some());
-    app.click_role("menuitem", "Capture screenshot");
+    app.wait_until("the Browser menu", |a| a.role("menuitem", "Capture screenshot (\u{21e7} to record)").is_some());
+    app.click_role("menuitem", "Capture screenshot (\u{21e7} to record)");
 }
 
 #[test]
