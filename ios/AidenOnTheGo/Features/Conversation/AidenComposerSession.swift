@@ -160,8 +160,9 @@ struct AidenComposerHoldMachine: Equatable, Sendable {
         case (.startReturned(let id, let mic), .starting(let current, released: true)) where id == current:
             state = .none
             return mic == .listening ? [.stopRecording] : []
-        case (.startReturned(_, let mic), _):
-            return !isDown && mic == .listening ? [.stopRecording] : []
+        case (.startReturned, _):
+            // Its hold is over, so a recording running now is another's.
+            return []
 
         case (.released(.listening), .starting(_, released: false)), (.released(.listening), .held):
             state = .none

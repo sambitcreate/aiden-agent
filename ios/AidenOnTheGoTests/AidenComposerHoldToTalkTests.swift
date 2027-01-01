@@ -212,6 +212,23 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         XCTAssertFalse(session.isRecording)
     }
 
+    func testADroppedHoldsLateStartDoesntEndTheRecordingThatFollowed() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.holdsStart = true
+        let session = AidenComposerSession(voice: voice)
+        let first = Task { await session.beginHoldToTalk() }
+        while !voice.isBusy { await Task.yield() }
+        session.stopVoice()
+
+        voice.holdsStart = false
+        await session.toggleVoice()
+        XCTAssertTrue(session.isRecording)
+        voice.finishStarting()
+        await first.value
+
+        XCTAssertTrue(session.isRecording, "the dropped hold ended a tap's recording")
+    }
+
     // MARK: The hold's own states
 
     func testEveryHoldStateAnswersEveryEvent() {
@@ -265,9 +282,11 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         }
 
         for start in [none, starting, released, held] {
-            var machine = start
-            XCTAssertEqual(machine.handle(.startReturned(99, .idle)), [], "\(start.state) heard another hold's start")
-            XCTAssertEqual(machine, start)
+            for mic in [Machine.Mic.idle, .busy, .listening] {
+                var machine = start
+                XCTAssertEqual(machine.handle(.startReturned(99, mic)), [], "\(start.state) heard another hold's start")
+                XCTAssertEqual(machine, start)
+            }
         }
 
         _ = AidenMachineTrace.take(from: Machine.self)
