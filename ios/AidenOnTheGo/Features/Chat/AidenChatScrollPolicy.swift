@@ -256,6 +256,58 @@ struct AidenScrollFollowGeometry: Equatable {
     var contentHeight: CGFloat
 }
 
+/// Jump to latest shows a moment after the reader leaves the latest, and hides
+/// at once when they are back.
+struct AidenJumpButtonMachine: Equatable, Sendable {
+    typealias RevealID = UInt64
+
+    enum State: Equatable, Sendable {
+        case hidden
+        case revealing(RevealID)
+        case shown
+    }
+
+    enum Event: Equatable, Sendable {
+        case left
+        case returned
+        case delayEnded(RevealID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startDelay(RevealID)
+        case cancelDelay
+    }
+
+    private(set) var state: State = .hidden
+    private var lastReveal: RevealID = 0
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.left, .hidden):
+            lastReveal += 1
+            state = .revealing(lastReveal)
+            return [.startDelay(lastReveal)]
+        // The countdown runs from when the reader first left: further reports
+        // must not postpone it.
+        case (.left, .revealing), (.left, .shown), (.returned, .hidden):
+            return []
+
+        case (.returned, .revealing):
+            state = .hidden
+            return [.cancelDelay]
+        case (.returned, .shown):
+            state = .hidden
+            return []
+
+        case (.delayEnded(let id), .revealing(let current)) where id == current:
+            state = .shown
+            return []
+        case (.delayEnded, _):
+            return []
+        }
+    }
+}
+
 /// The transcript's follow state: the latch, bottom proximity, the debounced
 /// Jump to latest visibility, and the deferred follow scroll. Kept out of the
 /// view so the jump's generation token and timing are testable.
@@ -286,8 +338,8 @@ final class AidenTranscriptFollowController {
     @ObservationIgnored private var transcriptFits = false
     @ObservationIgnored private var followGeneration: UInt64 = 0
     @ObservationIgnored private var bottomArrivalGeneration: UInt64 = 0
-    @ObservationIgnored private var jumpButtonGeneration: UInt64 = 0
-    @ObservationIgnored private var isJumpButtonRevealPending = false
+    @ObservationIgnored private var jumpButton = AidenJumpButtonMachine()
+    @ObservationIgnored private var jumpButtonReveal = AidenTaskSlot<AidenJumpButtonMachine.RevealID>()
 
     init(
         followPause: @escaping @MainActor () async -> Void = {
@@ -448,26 +500,24 @@ final class AidenTranscriptFollowController {
             isStreaming: isStreaming,
             isFollowing: latch.isFollowing
         )
-        if !wanted {
-            if isJumpButtonRevealPending {
-                jumpButtonGeneration &+= 1
-                isJumpButtonRevealPending = false
+        send(wanted ? .left : .returned)
+    }
+
+    private func send(_ event: AidenJumpButtonMachine.Event) {
+        for effect in jumpButton.handle(event) {
+            switch effect {
+            case .startDelay(let id):
+                let delay = jumpButtonDelay
+                jumpButtonReveal.start(id) { [weak self] in
+                    await delay()
+                    self?.send(.delayEnded(id))
+                    self?.jumpButtonReveal.finish(id)
+                }
+            case .cancelDelay:
+                jumpButtonReveal.cancel()
             }
-            if showsJumpButton { showsJumpButton = false }
-            return
         }
-        // Already shown, or the reveal is already counting down from when the
-        // reader first left: further reports must not postpone it.
-        guard !showsJumpButton, !isJumpButtonRevealPending else { return }
-        jumpButtonGeneration &+= 1
-        isJumpButtonRevealPending = true
-        let generation = jumpButtonGeneration
-        let delay = jumpButtonDelay
-        Task { @MainActor [weak self] in
-            await delay()
-            guard let self, generation == self.jumpButtonGeneration else { return }
-            self.isJumpButtonRevealPending = false
-            self.showsJumpButton = true
-        }
+        let shows = jumpButton.state == .shown
+        if showsJumpButton != shows { showsJumpButton = shows }
     }
 }

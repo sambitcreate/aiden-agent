@@ -1,5 +1,85 @@
 import Foundation
 
+/// The title a rename gave one chat, shown over the cached transcript until a
+/// read from the Mac catches up with it. Tokens come from the cache's write
+/// clock; the newest rename and the newest read are the cache's to compare.
+struct AidenRenameReceipt: Equatable, Sendable {
+    struct Title: Equatable, Sendable {
+        var title: String
+        /// The rename's own write.
+        var origin: UInt64
+        /// Only a read asked for after this can have seen the title.
+        var cutoff: UInt64
+    }
+
+    enum State: Equatable, Sendable {
+        /// Nothing known yet. A title may still be on disk.
+        case unread
+        case pending(Title)
+        case retired
+    }
+
+    enum Event: Equatable, Sendable {
+        case foundOnDisk(String)
+        case accepted(Title)
+        /// A list row, which has the newest title but not the transcript.
+        case listed(String, token: UInt64)
+        /// The whole chat. `saved` is false when its file couldn't be written.
+        case fetched(token: UInt64, saved: Bool)
+        case chatRemoved
+    }
+
+    enum Effect: Equatable, Sendable {
+        case saveTitle(String)
+        /// Written over the record rather than unlinking it: a failed unlink
+        /// would bring the title back for the next cache.
+        case saveRetirement
+        /// The fetched chat's own title, for a restart that will still find the
+        /// older transcript on disk.
+        case saveFetchedTitle
+        case deleteRecord
+    }
+
+    private(set) var state: State = .unread
+
+    var pending: Title? {
+        if case .pending(let title) = state { return title }
+        return nil
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.foundOnDisk(let title), .unread):
+            state = .pending(Title(title: title, origin: 0, cutoff: 0))
+            return []
+
+        case (.accepted(let title), .unread), (.accepted(let title), .pending), (.accepted(let title), .retired):
+            state = .pending(title)
+            return [.saveTitle(title.title)]
+
+        case (.listed(let title, let token), .pending(let current)):
+            guard token > current.cutoff else { return [] }
+            state = .pending(Title(title: title, origin: current.origin, cutoff: token))
+            return [.saveTitle(title)]
+
+        case (.fetched(let token, let saved), .pending(let current)):
+            guard token > current.cutoff else { return [] }
+            state = .retired
+            return [saved ? .saveRetirement : .saveFetchedTitle]
+
+        case (.chatRemoved, .unread), (.chatRemoved, .pending), (.chatRemoved, .retired):
+            state = .retired
+            return [.deleteRecord]
+
+        case (.foundOnDisk, .pending), (.foundOnDisk, .retired),
+             (.listed, .unread), (.listed, .retired),
+             (.fetched, .unread), (.fetched, .retired):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 actor AidenChatCache {
     static let shared: AidenChatCache = {
 #if DEBUG
@@ -298,15 +378,9 @@ actor AidenChatCache {
         // Missing on legacy records, where an empty title represented retirement.
         var retired: Bool? = false
     }
-    private struct PendingRename {
-        let value: RenameTitle
-        let origin: UInt64
-        let cutoff: UInt64
-    }
     private var fetchedChatTokens: [String: [String: UInt64]] = [:]
     private var renameOrigins: [String: [String: UInt64]] = [:]
-    private var renameTitles: [String: [String: PendingRename]] = [:]
-    private var retiredRenameTitles: [String: Set<String>] = [:]
+    private var renames: [String: [String: AidenRenameReceipt]] = [:]
     private var workspaceFetchedTitles: [String: [String: [String: String]]] = [:]
     private var workspaceFetchTokens: [String: [String: UInt64]] = [:]
     private var admittedWorkspaceLists: [String: [String: [AidenChat]]] = [:]
@@ -487,12 +561,9 @@ actor AidenChatCache {
             // up; generic detail hydration may still have an older canonical row.
             for row in chats where isAuthoritativeFetch && !isOlderList {
                 if retained.contains(where: { $0.id == row.id }),
-                   let pending = pendingRename(instanceId: instanceId, chatId: row.id), writeToken > pending.cutoff,
+                   pendingRename(instanceId: instanceId, chatId: row.id) != nil,
                    (fetchedChatTokens[instanceId]?[row.id] ?? 0) <= writeToken {
-                    let value = RenameTitle(instanceId: instanceId, chatId: row.id, title: row.title)
-                    renameTitles[instanceId, default: [:]][row.id] = PendingRename(value: value, origin: pending.origin, cutoff: writeToken)
-                    retiredRenameTitles[instanceId]?.remove(row.id)
-                    try? save(value, to: fileURL(kind: "rename-titles", instanceId, row.id))
+                    sendRename(.listed(row.title, token: writeToken), instanceId: instanceId, chatId: row.id)
                 }
             }
         }
@@ -600,18 +671,34 @@ actor AidenChatCache {
         return loadChat(instanceId: instanceId, chatId: chatId)
     }
 
-    private func pendingRename(instanceId: String, chatId: String) -> PendingRename? {
+    private func pendingRename(instanceId: String, chatId: String) -> AidenRenameReceipt.Title? {
         guard !isChatHidden(instanceId: instanceId, chatId: chatId),
               !chatWriteClock.isPending(instanceId: instanceId, chatId: chatId) else { return nil }
-        if let pending = renameTitles[instanceId]?[chatId] { return pending }
-        guard chatPurgeGenerations[instanceId] == nil,
-              retiredRenameTitles[instanceId]?.contains(chatId) != true,
+        let receipt = renames[instanceId]?[chatId] ?? AidenRenameReceipt()
+        guard receipt.state == .unread, chatPurgeGenerations[instanceId] == nil,
               let value: RenameTitle = load(RenameTitle.self, from: fileURL(kind: "rename-titles", instanceId, chatId)),
               value.instanceId == instanceId, value.chatId == chatId,
-              !(value.retired ?? value.title.isEmpty), value.title.unicodeScalars.count <= 1_024 else { return nil }
-        let pending = PendingRename(value: value, origin: 0, cutoff: 0)
-        renameTitles[instanceId, default: [:]][chatId] = pending
-        return pending
+              !(value.retired ?? value.title.isEmpty), value.title.unicodeScalars.count <= 1_024 else { return receipt.pending }
+        sendRename(.foundOnDisk(value.title), instanceId: instanceId, chatId: chatId)
+        return renames[instanceId]?[chatId]?.pending
+    }
+
+    private func sendRename(_ event: AidenRenameReceipt.Event, instanceId: String, chatId: String) {
+        let effects = renames[instanceId, default: [:]][chatId, default: AidenRenameReceipt()].handle(event)
+        let file = fileURL(kind: "rename-titles", instanceId, chatId)
+        for effect in effects {
+            switch effect {
+            case .saveTitle(let title):
+                try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: title), to: file)
+            case .saveRetirement:
+                try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: "", retired: true), to: file)
+            case .saveFetchedTitle:
+                guard let canonical = admittedChats[instanceId]?[chatId] else { continue }
+                try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: canonical.title), to: file)
+            case .deleteRecord:
+                try? fileManager.removeItem(at: file)
+            }
+        }
     }
 
     func needsRenameRefresh(instanceId: String, chatId: String) -> Bool {
@@ -620,7 +707,7 @@ actor AidenChatCache {
 
     func presenting(_ chat: AidenChat, instanceId: String) -> AidenChat {
         var result = chat
-        result.localTitleOverride = pendingRename(instanceId: instanceId, chatId: chat.id)?.value.title
+        result.localTitleOverride = pendingRename(instanceId: instanceId, chatId: chat.id)?.title
         return result
     }
 
@@ -636,10 +723,11 @@ actor AidenChatCache {
         let newerListTitle = listToken > cutoff ? workspaceFetchedTitles[instanceId]?[receipt.workspaceId]?[receipt.id] : nil
         let titleCutoff = newerListTitle == nil ? cutoff : listToken
         if newestReceipt, (fetchedChatTokens[instanceId]?[receipt.id] ?? 0) <= titleCutoff {
-            let value = RenameTitle(instanceId: instanceId, chatId: receipt.id, title: newerListTitle ?? receipt.title)
-            renameTitles[instanceId, default: [:]][receipt.id] = PendingRename(value: value, origin: origin, cutoff: titleCutoff)
-            retiredRenameTitles[instanceId]?.remove(receipt.id)
-            try? save(value, to: fileURL(kind: "rename-titles", instanceId, receipt.id))
+            sendRename(
+                .accepted(.init(title: newerListTitle ?? receipt.title, origin: origin, cutoff: titleCutoff)),
+                instanceId: instanceId,
+                chatId: receipt.id
+            )
         }
         _ = try? await saveChat(receipt, instanceId: instanceId, writeToken: origin)
         guard isChatWriteRetained(origin, instanceId: instanceId, chatId: receipt.id),
@@ -658,31 +746,20 @@ actor AidenChatCache {
             if chatWriteGenerations[instanceId]?[chat.id] == writeToken {
                 fetchedChatTokens[instanceId, default: [:]][chat.id] = max(writeToken, fetchedChatTokens[instanceId]?[chat.id] ?? 0)
             }
-            retireRenameAfterFetch(instanceId: instanceId, chatId: chat.id, writeToken: writeToken, pending: pendingRename(instanceId: instanceId, chatId: chat.id), persisted: false)
+            retireRenameAfterFetch(instanceId: instanceId, chatId: chat.id, writeToken: writeToken, persisted: false)
             throw error
         }
         if accepted {
             fetchedChatTokens[instanceId, default: [:]][chat.id] = max(writeToken, fetchedChatTokens[instanceId]?[chat.id] ?? 0)
-            retireRenameAfterFetch(instanceId: instanceId, chatId: chat.id, writeToken: writeToken, pending: pendingRename(instanceId: instanceId, chatId: chat.id))
+            retireRenameAfterFetch(instanceId: instanceId, chatId: chat.id, writeToken: writeToken, persisted: true)
         }
         return accepted
     }
 
-    private func retireRenameAfterFetch(instanceId: String, chatId: String, writeToken: UInt64, pending: PendingRename?, persisted: Bool = true) {
-        guard let pending, writeToken > pending.cutoff,
-              chatWriteGenerations[instanceId]?[chatId] == writeToken,
-              renameTitles[instanceId]?[chatId]?.cutoff == pending.cutoff else { return }
-        renameTitles[instanceId]?.removeValue(forKey: chatId)
-        retiredRenameTitles[instanceId, default: []].insert(chatId)
-        if persisted {
-            // Persist retirement atomically; a failed unlink cannot resurrect
-            // an older receipt when a new cache actor opens the directory.
-            try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: "", retired: true), to: fileURL(kind: "rename-titles", instanceId, chatId))
-        } else if let canonical = admittedChats[instanceId]?[chatId] {
-            // Keep a separate durable title for restart if the canonical file
-            // could not be updated, without hiding the current memory winner.
-            try? save(RenameTitle(instanceId: instanceId, chatId: chatId, title: canonical.title), to: fileURL(kind: "rename-titles", instanceId, chatId))
-        }
+    private func retireRenameAfterFetch(instanceId: String, chatId: String, writeToken: UInt64, persisted: Bool) {
+        guard pendingRename(instanceId: instanceId, chatId: chatId) != nil,
+              chatWriteGenerations[instanceId]?[chatId] == writeToken else { return }
+        sendRename(.fetched(token: writeToken, saved: persisted), instanceId: instanceId, chatId: chatId)
     }
 
     @discardableResult
@@ -985,9 +1062,7 @@ actor AidenChatCache {
         removedChatIDs[instanceId, default: []].insert(chatId)
         committedChatWrites[instanceId]?.removeValue(forKey: chatId)
         admittedChats[instanceId]?.removeValue(forKey: chatId)
-        renameTitles[instanceId]?.removeValue(forKey: chatId)
-        retiredRenameTitles[instanceId, default: []].insert(chatId)
-        try? fileManager.removeItem(at: fileURL(kind: "rename-titles", instanceId, chatId))
+        sendRename(.chatRemoved, instanceId: instanceId, chatId: chatId)
         for workspace in Array(admittedWorkspaceLists[instanceId]?.keys ?? Dictionary<String, [AidenChat]>().keys) {
             admittedWorkspaceLists[instanceId]?[workspace]?.removeAll { $0.id == chatId }
             workspaceFetchedTitles[instanceId]?[workspace]?.removeValue(forKey: chatId)
@@ -1035,7 +1110,7 @@ actor AidenChatCache {
         chatWriteGenerations.removeValue(forKey: instanceId)
         committedChatWrites.removeValue(forKey: instanceId)
         admittedChats.removeValue(forKey: instanceId)
-        renameTitles.removeValue(forKey: instanceId)
+        renames.removeValue(forKey: instanceId)
         summaryWriteGenerations.removeValue(forKey: instanceId)
         admittedWorkspaceListSnapshots.removeValue(forKey: instanceId)
         purgeNamespace(root, instanceId: instanceId)

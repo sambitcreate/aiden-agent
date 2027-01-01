@@ -66,20 +66,20 @@ After wave 0, in parallel with the foundation kit work and with wave 2, and befo
 - [ ] `shell-new-work-creation` in AidenNewWorkChatFlow.swift
 - [ ] `chat-read-aloud` in AidenReadAloud.swift
 - [ ] `chat-camera-session` in AidenAttachmentCamera.swift
-- [ ] `chat-workspace-chat-list-load` in AidenWorkspaceChatsModel.swift
-- [ ] `chat-jump-button` in AidenChatScrollPolicy.swift
-- [ ] `chat-gallery-save`, `chat-full-size-image-load` in AidenChatImages.swift
+- [x] `chat-workspace-chat-list-load` in AidenWorkspaceChatsModel.swift
+- [x] `chat-jump-button` in AidenChatScrollPolicy.swift
+- [x] `chat-gallery-save`, `chat-full-size-image-load` in AidenChatImages.swift
 - [ ] `bots-peers-visit-and-load`, `bots-peers-draft-review`, `bots-peer-exchange-stop`, `bots-peer-evidence` in AidenBotPeersModel.swift
 - [ ] `bots-open-work-load`, `bots-open-work-evidence`, `bots-open-work-draft-review` in AidenBotOpenWorkModel.swift
 - [ ] `bots-watch-auxiliary`, `bots-watch-draft-review` in AidenBotWatchModel.swift
 - [ ] `bots-routine-models-draft-review` in AidenBotRoutineModelsModel.swift
 - [ ] `bots-resume-consent` in AidenBotResumeModel.swift
 - [ ] `bots-generated-avatar` in AidenBotGeneratedAvatarLifecycle.swift
-- [ ] `models-live-activity-content-phase`, `models-live-activity-run-card` in AgentRunActivityAttributes.swift, AidenRemoteLiveActivityManager.swift
-- [ ] `models-foreground-intent-claim` in AidenAppIntents.swift
+- [x] `models-live-activity-content-phase`, `models-live-activity-run-card` in AgentRunActivityAttributes.swift, AidenRemoteLiveActivityManager.swift
+- [x] `models-foreground-intent-claim` in AidenAppIntents.swift
 - [x] `models-bot-search-run` in AidenSearchModel.swift
-- [ ] `io-chat-rename-receipt` in AidenChatCache.swift
-- [ ] `models-app-control-read`, `models-app-proposal-read` in AidenChat.swift
+- [x] `io-chat-rename-receipt` in AidenChatCache.swift
+- [x] `models-app-control-read`, `models-app-proposal-read` in AidenChat.swift
 
 ### Wave 2A: AidenChatViewModel
 

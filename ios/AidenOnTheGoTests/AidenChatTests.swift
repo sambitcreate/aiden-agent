@@ -918,6 +918,150 @@ final class AidenChatTests: XCTestCase {
         XCTAssertEqual(cache.snapshots[second.id]?.policy, "disabled")
     }
 
+    @MainActor func testControlCardsAreReadUpToTheirLimit() async throws {
+        let cache = AidenAppControlCache()
+        func panel(_ index: Int) -> AidenAppControlPanel {
+            AidenAppControlPanel(version: 1, id: "panel-\(index)", topic: "memory", fallback: "Memory", workspaceId: nil)
+        }
+        let value = AidenAppControlSnapshot(version: 1, title: "Memory", target: "Host", policy: "safe", rows: [])
+        for index in 0..<16 { _ = try await cache.load(panel(index), read: { _ in value }) }
+        do {
+            _ = try await cache.load(panel(16), read: { _ in XCTFail("A card past the limit was read"); return value })
+            XCTFail("A card past the limit loaded")
+        } catch {}
+        _ = try await cache.load(panel(3), read: { _ in value })
+        cache.remove(panel(3))
+        _ = try await cache.load(panel(16), read: { _ in value })
+        XCTAssertEqual(cache.snapshots.count, 16)
+        XCTAssertNil(cache.snapshots["panel-3"])
+    }
+
+    @MainActor func testAControlReadThatFailsTakesItsOldValueAway() async throws {
+        let cache = AidenAppControlCache()
+        let panel = AidenAppControlPanel(version: 1, id: "panel", topic: "memory", fallback: "Memory", workspaceId: nil)
+        let value = AidenAppControlSnapshot(version: 1, title: "Memory", target: "Host", policy: "safe", rows: [])
+        _ = try await cache.load(panel, read: { _ in
+            XCTAssertNil(cache.snapshots[panel.id])
+            return value
+        })
+        _ = try? await cache.load(panel, read: { _ in
+            XCTAssertEqual(cache.snapshots[panel.id], value, "The old value stays while it is read again")
+            throw AidenRemoteClientError.invalidResponse
+        })
+        XCTAssertNil(cache.snapshots[panel.id])
+    }
+
+    /// A disconnect or a refresh drops a load that is out, and its card is
+    /// told so rather than given the older answer.
+    @MainActor func testAControlLoadOvertakenByADisconnectOrARefreshIsCancelled() async throws {
+        let panel = AidenAppControlPanel(version: 1, id: "panel", topic: "memory", fallback: "Memory", workspaceId: nil)
+        func value(_ policy: String) -> AidenAppControlSnapshot {
+            AidenAppControlSnapshot(version: 1, title: "Memory", target: "Host", policy: policy, rows: [])
+        }
+        for refreshes in [false, true] {
+            let cache = AidenAppControlCache()
+            let pause = AidenManualPauses()
+            let load = Task { try await cache.load(panel, read: { _ in await pause.pause(); return value("old") }) }
+            await pause.waitForPending(1)
+            if refreshes { await cache.refresh(read: { _ in value("new") }) } else { cache.clearSnapshots() }
+            pause.releaseAll()
+            guard case .failure(let error) = await load.result else { return XCTFail("The older answer was used") }
+            XCTAssertTrue(error is CancellationError)
+            XCTAssertEqual(cache.snapshots[panel.id]?.policy, refreshes ? "new" : nil)
+        }
+    }
+
+    private func proposalRef(_ id: String) -> AidenAppProposalRef {
+        AidenAppProposalRef(version: 1, id: id, kind: "mcp.save", title: "Add a server", summary: "", fallback: "")
+    }
+
+    private func proposalView(_ id: String, status: String = "pending", title: String = "Add a server") -> AidenAppProposalView {
+        AidenAppProposalView(
+            version: 1, id: id, chatId: "chat", workspaceId: nil, kind: "mcp.save", status: status, title: title,
+            summary: "", details: [], warnings: nil, digest: String(repeating: "a", count: 64), scopeOptions: nil,
+            defaultScopeId: nil, secretFields: nil, oauthServerId: nil, approveLabel: nil, createdAt: 0,
+            settledAt: nil, outcomeMessage: nil, remoteSupported: true
+        )
+    }
+
+    @MainActor func testProposalCardsAreReadUpToTheirLimit() async throws {
+        let cache = AidenAppProposalCache()
+        for index in 0..<24 { _ = try await cache.load(proposalRef("p\(index)"), read: { self.proposalView($0.id) }) }
+        do {
+            _ = try await cache.load(proposalRef("p24"), read: { XCTFail("A card past the limit was read"); return self.proposalView($0.id) })
+            XCTFail("A card past the limit loaded")
+        } catch {}
+        cache.remove(proposalRef("p3"))
+        _ = try await cache.load(proposalRef("p24"), read: { self.proposalView($0.id) })
+        XCTAssertEqual(cache.views.count, 24)
+        XCTAssertNil(cache.views["p3"])
+    }
+
+    @MainActor func testARefreshReadsOnlyProposalsThatCanStillChange() async throws {
+        let cache = AidenAppProposalCache()
+        for id in ["open", "done", "unread"] {
+            _ = try? await cache.load(proposalRef(id), read: { ref in
+                guard ref.id != "unread" else { throw AidenRemoteClientError.invalidResponse }
+                return self.proposalView(ref.id, status: ref.id == "done" ? "approved" : "pending")
+            })
+        }
+        XCTAssertNil(cache.views["unread"])
+        var read: [String] = []
+        let answer: (AidenAppProposalRef) async throws -> AidenAppProposalView = { ref in
+            read.append(ref.id)
+            return self.proposalView(ref.id, title: "Read again")
+        }
+        await cache.refresh(read: answer)
+        XCTAssertEqual(Set(read), ["open", "unread"])
+        XCTAssertEqual(cache.views["open"]?.title, "Read again")
+        XCTAssertEqual(cache.views["done"]?.status, "approved")
+
+        // A card that appears again asks even for a settled one.
+        read = []
+        _ = try await cache.load(proposalRef("done"), read: answer)
+        XCTAssertEqual(read, ["done"])
+
+        cache.clearViews()
+        XCTAssertTrue(cache.views.isEmpty)
+        read = []
+        await cache.refresh(read: answer)
+        XCTAssertEqual(Set(read), ["open", "done", "unread"], "A reconnect reads every card again")
+    }
+
+    @MainActor func testADecidedProposalShowsAtOnceAndOnlyOnACardThatIsUp() async throws {
+        let cache = AidenAppProposalCache()
+        cache.update(proposalView("p", status: "approved"))
+        XCTAssertTrue(cache.views.isEmpty)
+        _ = try await cache.load(proposalRef("p"), read: { self.proposalView($0.id) })
+        cache.update(proposalView("p", status: "approved"))
+        XCTAssertEqual(cache.views["p"]?.status, "approved")
+        cache.remove(proposalRef("p"))
+        XCTAssertTrue(cache.views.isEmpty)
+    }
+
+    /// A card decides while an older read of it is on its way. The read comes
+    /// back with the proposal still pending, or fails.
+    @MainActor func testADecidedProposalIsNotUndoneByAReadFromBeforeIt() async throws {
+        for (fails, refreshes) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cache = AidenAppProposalCache()
+            _ = try await cache.load(proposalRef("p"), read: { self.proposalView($0.id) })
+            let pause = AidenManualPauses()
+            let older: (AidenAppProposalRef) async throws -> AidenAppProposalView = { ref in
+                await pause.pause()
+                if fails { throw AidenRemoteClientError.invalidResponse }
+                return self.proposalView(ref.id)
+            }
+            let read = Task {
+                if refreshes { await cache.refresh(read: older) } else { _ = try? await cache.load(proposalRef("p"), read: older) }
+            }
+            await pause.waitForPending(1)
+            cache.update(proposalView("p", status: "approved"))
+            pause.releaseAll()
+            await read.value
+            XCTAssertEqual(cache.views["p"]?.status, "approved", "fails: \(fails), refreshes: \(refreshes)")
+        }
+    }
+
     func testChatControlsSharedFixtureAndMalformedAdditiveFallback() throws {
         struct Controls: Decodable { let panel: AidenAppControlPanel; let snapshot: AidenAppControlSnapshot; let operation: AidenAppControlOperation; let receipt: AidenAppControlReceipt }
         struct Fixture: Decodable { let appControls: Controls }
@@ -6215,6 +6359,52 @@ final class AidenChatTests: XCTestCase {
             let restored = await reopened.presenting(fresh, instanceId: "orders")
             XCTAssertNil(restored.localTitleOverride)
         }
+    }
+
+    func testRenameTitlesKeepTheirSavedShape() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-rename-shape-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appending(path: "rename-titles", directoryHint: .isDirectory)
+        func saved() throws -> [String: AnyHashable] {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            XCTAssertEqual(files.count, 1)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: files[0])) as? [String: AnyHashable])
+        }
+        let cache = AidenChatCache(root: root)
+        let chat = sampleChat()
+        var receipt = chat
+        receipt.title = "Renamed"
+        _ = await cache.acceptRename(receipt, instanceId: "shape", origin: cache.reserveChatWrite(), cutoff: cache.reserveChatWrite())
+        XCTAssertEqual(try saved(), ["instanceId": "shape", "chatId": chat.id, "title": "Renamed", "retired": false])
+
+        // A record an older build saved has no `retired`.
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        for (title, shown) in [("Older build", "Older build"), ("", nil)] as [(String, String?)] {
+            try Data(#"{"instanceId":"shape","chatId":"\#(chat.id)","title":"\#(title)"}"#.utf8).write(to: file)
+            let presented = await AidenChatCache(root: root).presenting(chat, instanceId: "shape")
+            XCTAssertEqual(presented.localTitleOverride, shown)
+        }
+
+        try await cache.saveFetchedChat(receipt, instanceId: "shape", writeToken: cache.reserveChatWrite())
+        XCTAssertEqual(try saved(), ["instanceId": "shape", "chatId": chat.id, "title": "", "retired": true])
+    }
+
+    func testARemovedChatForgetsItsRename() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-rename-removed-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AidenChatCache(root: root)
+        let chat = sampleChat()
+        var receipt = chat
+        receipt.title = "Renamed"
+        _ = await cache.acceptRename(receipt, instanceId: "removed", origin: cache.reserveChatWrite(), cutoff: cache.reserveChatWrite())
+        await cache.removeChat(instanceId: "removed", chatId: chat.id)
+        let files = try FileManager.default.contentsOfDirectory(at: root.appending(path: "rename-titles"), includingPropertiesForKeys: nil)
+        XCTAssertEqual(files, [])
+
+        // The same id written again later starts with no title laid over it.
+        try await cache.saveChat(chat, instanceId: "removed", writeToken: cache.reserveChatWrite())
+        let pending = await cache.needsRenameRefresh(instanceId: "removed", chatId: chat.id)
+        XCTAssertFalse(pending)
     }
 
     @MainActor
@@ -12539,6 +12729,116 @@ final class AidenChatTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testTheGallerySavesOncePerAskAndCanSaveAgainWhileItsMessageIsUp() async {
+        let toast = AidenManualPauses()
+        let saving = AidenManualPauses()
+        let saver = AidenGallerySaver(toastPause: { await toast.pause() })
+        var endings: [AidenGallerySaver.Ending] = []
+        var asked: [String] = []
+
+        let first = saver.save({ asked.append("first"); await saving.pause(); return 1 }, onEnd: { ending, _, _ in endings.append(ending) })
+        await saving.waitForPending(1)
+        XCTAssertTrue(saver.isSaving)
+        XCTAssertNil(saver.toastMessage)
+        XCTAssertNil(saver.save({ asked.append("second"); return 1 }, onEnd: { ending, _, _ in endings.append(ending) }))
+
+        saving.releaseAll()
+        await toast.waitForPending(1)
+        XCTAssertEqual(asked, ["first"])
+        XCTAssertEqual(endings, [.saved])
+        XCTAssertEqual(saver.toastMessage, "Saved to Photos")
+        XCTAssertFalse(saver.isSaving)
+
+        // The next save takes the message down, and the first one's time
+        // running out says nothing about the second one's.
+        guard let second = saver.save({ await saving.pause(); return 2 }, onEnd: { ending, _, _ in endings.append(ending) }) else {
+            return XCTFail("Save stayed off while the message was up")
+        }
+        await saving.waitForPending(1)
+        XCTAssertTrue(saver.isSaving)
+        XCTAssertNil(saver.toastMessage)
+        saving.releaseAll()
+        await toast.waitForPending(2)
+        toast.releaseFirst()
+        await first?.value
+        XCTAssertEqual(saver.toastMessage, "Saved 2 images to Photos")
+
+        toast.releaseAll()
+        await second.value
+        XCTAssertNil(saver.toastMessage)
+        XCTAssertFalse(saver.isSaving)
+    }
+
+    @MainActor
+    func testEachGallerySaveEndingSaysHowItWent() async {
+        struct Refused: LocalizedError { var errorDescription: String? { "No room" } }
+        let cases: [(Result<Int, Error>, AidenGallerySaver.Ending?, String?)] = [
+            (.success(3), .saved, "Saved 3 images to Photos"),
+            (.failure(AidenPhotoLibrarySavingError.denied), .denied, AidenPhotoLibrarySavingError.denied.localizedDescription),
+            (.failure(Refused()), .failed, "No room"),
+            (.failure(CancellationError()), nil, nil),
+        ]
+        for (result, ending, message) in cases {
+            let toast = AidenManualPauses()
+            let saver = AidenGallerySaver(toastPause: { await toast.pause() })
+            var endings: [AidenGallerySaver.Ending] = []
+            let save = saver.save({ try result.get() }, onEnd: { ending, _, _ in endings.append(ending) })
+            if ending != nil { await toast.waitForPending(1) }
+            XCTAssertEqual(endings, ending.map { [$0] } ?? [])
+            XCTAssertEqual(saver.toastMessage, message)
+            toast.releaseAll()
+            await save?.value
+            XCTAssertNil(saver.toastMessage)
+            XCTAssertFalse(saver.isSaving)
+        }
+    }
+
+    @MainActor
+    func testAFullSizePageOffScreenDropsItsPictureAndReadsItAgain() async {
+        let loader = AidenFullSizeImageLoader()
+        let picture = UIImage()
+        await loader.load(isActive: true) { picture }
+        XCTAssertIdentical(loader.image, picture)
+
+        await loader.load(isActive: false) { XCTFail("A page off screen read its picture"); return nil }
+        XCTAssertNil(loader.image)
+        XCTAssertFalse(loader.failed)
+
+        await loader.load(isActive: true) { picture }
+        XCTAssertIdentical(loader.image, picture)
+    }
+
+    @MainActor
+    func testAFullSizePictureThatFailedIsReadAgainOnRetry() async {
+        let loader = AidenFullSizeImageLoader()
+        await loader.load(isActive: true) { nil }
+        XCTAssertTrue(loader.failed)
+        XCTAssertNil(loader.image)
+        let attempt = loader.attempt
+
+        loader.retry()
+        XCTAssertNotEqual(loader.attempt, attempt, "The view's task restarts on it")
+        let picture = UIImage()
+        await loader.load(isActive: true) { picture }
+        XCTAssertFalse(loader.failed)
+        XCTAssertIdentical(loader.image, picture)
+    }
+
+    /// The page closed while its picture was on the way.
+    @MainActor
+    func testACancelledFullSizeReadIsNotAFailure() async {
+        let loader = AidenFullSizeImageLoader()
+        let pause = AidenManualPauses()
+        let load = Task { await loader.load(isActive: true) { await pause.pause(); return nil } }
+        await pause.waitForPending(1)
+        load.cancel()
+        pause.releaseAll()
+        await load.value
+        XCTAssertFalse(loader.failed)
+        XCTAssertNil(loader.image)
+    }
+
     func testFullscreenAttachmentGalleryOnlyKeepsTheSelectedPageAndNeighborsActive() {
         XCTAssertTrue(AidenAttachmentGalleryWindow.contains(index: 0, selectedIndex: 0, count: 20))
         XCTAssertTrue(AidenAttachmentGalleryWindow.contains(index: 9, selectedIndex: 10, count: 20))
@@ -17410,8 +17710,180 @@ private final class AidenManualPauses {
         released.forEach { $0.resume() }
     }
 
+    func releaseFirst() {
+        waiters.removeFirst().resume()
+    }
+
     func waitForPending(_ count: Int) async {
         for _ in 0..<1_000 where waiters.count < count { await Task.yield() }
+    }
+}
+
+final class AidenGallerySaveMachineTests: XCTestCase {
+    private typealias Machine = AidenGallerySaveMachine
+    private let id = UUID()
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        var saving = Machine()
+        _ = saving.handle(.saveAsked(id))
+        var showing = saving
+        _ = showing.handle(.ended(id, message: "Saved"))
+        return [("idle", Machine()), ("saving", saving), ("showingMessage", showing)]
+    }
+
+    private func results(of id: UUID) -> [(name: String, event: Machine.Event)] {
+        [("ended", .ended(id, message: "Saved")), ("cancelled", .cancelled(id)), ("messageTimedOut", .messageTimedOut(id))]
+    }
+
+    func testAnotherSavesResultChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for (event, result) in results(of: UUID()) {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAResultTheStateDoesNotAllowIsRecordedAndChangesNothing() {
+        let refused = ["saving": ["messageTimedOut"], "showingMessage": ["ended", "cancelled"]]
+        for (name, start) in states() where name != "idle" {
+            for (event, result) in results(of: id) {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                let isRefused = refused[name]?.contains(event) == true
+                XCTAssertEqual(machine == start, isRefused, "\(name) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    isRefused ? [.init(machine: "AidenGallerySaveMachine", state: name, event: event)] : []
+                )
+            }
+        }
+    }
+
+    func testASaveAskedForStartsUnlessOneIsRunning() {
+        let next = UUID()
+        for (name, start) in states() {
+            var machine = start
+            let isRunning = name == "saving"
+            XCTAssertEqual(machine.handle(.saveAsked(next)), isRunning ? [] : [.startSave(next)], name)
+            XCTAssertEqual(machine.state, .saving(isRunning ? id : next), name)
+            XCTAssertEqual(
+                AidenMachineTrace.take(from: Machine.self),
+                isRunning ? [.init(machine: "AidenGallerySaveMachine", state: name, event: "saveAsked")] : []
+            )
+        }
+    }
+}
+
+final class AidenFullSizeImageMachineTests: XCTestCase {
+    private typealias Machine = AidenFullSizeImageMachine
+    private let picture = UIImage()
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            events.forEach { _ = machine.handle($0) }
+            return machine
+        }
+        return [
+            ("unloaded", Machine()),
+            ("loading", machine(after: .taskBegan(isActive: true))),
+            ("loaded", machine(after: .taskBegan(isActive: true), .loaded(1, picture))),
+            ("failed", machine(after: .taskBegan(isActive: true), .failed(1))),
+        ]
+    }
+
+    func testAnEarlierReadsPictureChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.loaded(99, picture), .failed(99)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testOnlyAFailedPictureCanBeRetried() {
+        for (name, start) in states() {
+            var machine = start
+            XCTAssertEqual(machine.handle(.retryAsked), [], name)
+            if name == "failed" {
+                XCTAssertEqual(machine.state, .unloaded)
+                XCTAssertEqual(machine.attempt, start.attempt + 1)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+            } else {
+                XCTAssertEqual(machine, start, name)
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    [.init(machine: "AidenFullSizeImageMachine", state: name, event: "retryAsked")]
+                )
+            }
+        }
+    }
+
+    func testThePageTaskReadsOrUnloadsFromAnyState() {
+        for (name, start) in states() {
+            var shown = start
+            let next = name == "unloaded" ? 1 : 2
+            XCTAssertEqual(shown.handle(.taskBegan(isActive: true)), [.startLoad(next)], name)
+            XCTAssertEqual(shown.state, .loading(next), name)
+            var hidden = start
+            XCTAssertEqual(hidden.handle(.taskBegan(isActive: false)), [], name)
+            XCTAssertEqual(hidden.state, .unloaded, name)
+        }
+    }
+}
+
+final class AidenJumpButtonMachineTests: XCTestCase {
+    private typealias Machine = AidenJumpButtonMachine
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    /// No event is refused: both reports can come in any state, and a delay
+    /// that no longer counts is an old one.
+    func testEachStateTakesEachEvent() {
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let hidden = Machine()
+        let revealing = machine(after: .left)
+        let shown = machine(after: .left, .delayEnded(1))
+        let back = machine(after: .left, .returned)
+        let cases: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (hidden, .left, .revealing(1), [.startDelay(1)]),
+            (hidden, .returned, .hidden, []),
+            (hidden, .delayEnded(1), .hidden, []),
+            (revealing, .left, .revealing(1), []),
+            (revealing, .returned, .hidden, [.cancelDelay]),
+            (revealing, .delayEnded(1), .shown, []),
+            (revealing, .delayEnded(99), .revealing(1), []),
+            (shown, .left, .shown, []),
+            (shown, .returned, .hidden, []),
+            (shown, .delayEnded(1), .shown, []),
+            (back, .left, .revealing(2), [.startDelay(2)]),
+            (machine(after: .left, .returned, .left), .delayEnded(1), .revealing(2), []),
+        ]
+        for (start, event, state, effects) in cases {
+            var machine = start
+            XCTAssertEqual(machine.handle(event), effects, "\(start.state) + \(event)")
+            XCTAssertEqual(machine.state, state, "\(start.state) + \(event)")
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
     }
 }
 
@@ -17612,6 +18084,26 @@ final class AidenTranscriptFollowControllerTests: XCTestCase {
         pauses.releaseAll()
         for _ in 0..<20 { await Task.yield() }
         XCTAssertFalse(controller.showsJumpButton)
+    }
+
+    /// Leaving, coming back and leaving again counts from the second leaving.
+    func testAnAbandonedCountdownDoesNotRevealTheButtonForTheNext() async {
+        let pauses = AidenManualPauses()
+        let controller = AidenTranscriptFollowController(followPause: {}, jumpButtonDelay: { await pauses.pause() })
+        controller.handle(.userScrollBegin)
+        controller.updateMetrics(metrics(400, interacting: true))
+        await pauses.waitForPending(1)
+        controller.updateMetrics(metrics(0, interacting: true))
+        controller.updateMetrics(metrics(400, interacting: true))
+        await pauses.waitForPending(2)
+        XCTAssertEqual(pauses.pending, 2)
+
+        pauses.releaseFirst()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(controller.showsJumpButton)
+        pauses.releaseFirst()
+        for _ in 0..<100 where !controller.showsJumpButton { await Task.yield() }
+        XCTAssertTrue(controller.showsJumpButton)
     }
 
     /// A reader scrolled away, then a gesture-free scroll (hardware keyboard,

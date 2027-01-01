@@ -340,6 +340,75 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    private func laptopChats() throws -> AidenWorkspaceChatsModel {
+        AidenWorkspaceChatsModel(
+            coordinator: coordinator,
+            owner: try coordinator.ownerContext(for: "laptop"),
+            workspaceId: "default",
+            cache: cache
+        )
+    }
+
+    func testAListOnItsWayIsNeitherReadNorEmpty() async throws {
+        serveDefaultWorkspaces()
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        let model = try laptopChats()
+        XCTAssertFalse(model.isLoading)
+
+        let load = Task { await model.load() }
+        try await waitUntil("the chats request to be parked") { self.requests("laptop").contains("GET /chats") }
+        XCTAssertTrue(model.isLoading)
+        XCTAssertFalse(model.hasLoaded)
+        release()
+        await load.value
+
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    /// The page only says a workspace has no chats once the Mac said so.
+    func testAFirstReadThatFailedDoesNotCountAsRead() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+
+        await model.load()
+
+        XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.hasLoaded)
+    }
+
+    func testAReadAfterAFailedOneGetsTheList() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+        await model.load()
+        model.presentedError = nil
+        serveDefaultWorkspaces()
+
+        await model.load()
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    func testARereadThatFailsKeepsTheListAndSaysNothing() async throws {
+        serveDefaultWorkspaces()
+        let model = try laptopChats()
+        await model.load()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+
+        await model.load()
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
     // MARK: Workspace Settings
 
     /// Both machines list a "default" workspace; this is the laptop's, as it read it.
@@ -2507,3 +2576,80 @@ final class AidenOwnerRoutingTests: XCTestCase {
     }
 }
 #endif
+
+final class AidenWorkspaceChatListMachineTests: XCTestCase {
+    private typealias Machine = AidenWorkspaceChatListMachine
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("unread", Machine()),
+            ("preparing", machine(after: .load)),
+            ("asking", machine(after: .load, .asked(1))),
+            ("listed", machine(after: .load, .asked(1), .ended(1, .listed))),
+            ("unanswered", machine(after: .load, .asked(1), .ended(1, .unanswered))),
+            ("gone", machine(after: .load, .ended(1, .gone))),
+        ]
+    }
+
+    func testAnotherReadsResultChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.asked(99), .ended(99, .listed), .ended(99, .gone)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAskingTwiceIsRecordedAndChangesNothing() {
+        let start = machine(after: .load, .asked(1))
+        var machine = start
+        XCTAssertEqual(machine.handle(.asked(1)), [])
+        XCTAssertEqual(machine, start)
+        XCTAssertEqual(
+            AidenMachineTrace.take(from: Machine.self),
+            [.init(machine: "AidenWorkspaceChatListMachine", state: "asking", event: "asked")]
+        )
+    }
+
+    func testALoadStartsOnlyWhenNoReadIsOut() {
+        for (name, start) in states() {
+            var machine = start
+            let isReading = name == "preparing" || name == "asking"
+            XCTAssertEqual(machine.handle(.load), isReading ? [] : [.startRead(name == "unread" ? 1 : 2)], name)
+            XCTAssertEqual(machine.settled, start.settled, name)
+        }
+    }
+
+    func testEachEndingSettlesTheList() {
+        let endings: [(Machine.Ending, over: Machine, Machine.Settled)] = [
+            (.listed, machine(), .listed),
+            (.unanswered, machine(), .unanswered),
+            (.gone, machine(), .gone),
+            (.unanswered, machine(after: .load, .ended(1, .listed)), .listed),
+            (.unanswered, machine(after: .load, .ended(1, .gone)), .unanswered),
+            (.listed, machine(after: .load, .ended(1, .unanswered)), .listed),
+        ]
+        for (ending, before, settled) in endings {
+            var machine = before
+            guard case .startRead(let id)? = machine.handle(.load).first else { return XCTFail("No read") }
+            _ = machine.handle(.asked(id))
+            XCTAssertTrue(machine.isAsking)
+            _ = machine.handle(.ended(id, ending))
+            XCTAssertEqual(machine.state, .settled(settled))
+            XCTAssertEqual(machine.hasAnswer, settled != .unanswered)
+        }
+    }
+}

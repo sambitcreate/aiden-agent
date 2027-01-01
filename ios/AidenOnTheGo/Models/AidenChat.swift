@@ -4591,51 +4591,45 @@ struct AidenAppControlReceipt: Codable, Equatable, Sendable {
 /// Foreground cards share authoritative reads; descriptors are never effects.
 @MainActor @Observable final class AidenAppControlCache {
     private(set) var snapshots: [String: AidenAppControlSnapshot] = [:]
-    @ObservationIgnored private var tracked: [String: AidenAppControlPanel] = [:]
-    @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private var readSerial: UInt64 = 0
-    @ObservationIgnored private var reads: [String: UInt64] = [:]
-    private func beginRead(_ panel: AidenAppControlPanel) -> UInt64 {
-        readSerial &+= 1
-        reads[panel.id] = readSerial
-        return readSerial
+    @ObservationIgnored private var cache = AidenKeyedReadCache<AidenAppControlPanel, AidenAppControlSnapshot>(limit: 16)
+
+    private func publish() {
+        let values = cache.values
+        if snapshots != values { snapshots = values }
     }
-    private func isCurrent(_ panel: AidenAppControlPanel, epoch: UInt64, token: UInt64) -> Bool {
-        epoch == generation && tracked[panel.id] == panel && reads[panel.id] == token
-    }
+
     func load(_ panel: AidenAppControlPanel, read: (AidenAppControlPanel) async throws -> AidenAppControlSnapshot) async throws -> AidenAppControlSnapshot {
-        guard tracked[panel.id] != nil || tracked.count < 16 else { throw AidenRemoteClientError.invalidResponse }
-        tracked[panel.id] = panel
-        let epoch = generation
-        let token = beginRead(panel)
+        guard let token = cache.begin(panel) else { throw AidenRemoteClientError.invalidResponse }
         do {
             let value = try await read(panel)
             try Task.checkCancellation()
-            guard isCurrent(panel, epoch: epoch, token: token) else { throw CancellationError() }
-            snapshots[panel.id] = value
+            guard cache.finish(panel, token, value) else { throw CancellationError() }
+            publish()
             return value
         } catch {
-            if isCurrent(panel, epoch: epoch, token: token) { snapshots.removeValue(forKey: panel.id) }
+            if cache.fail(panel, token) { publish() }
             throw error
         }
     }
-    func remove(_ panel: AidenAppControlPanel) { tracked.removeValue(forKey: panel.id); reads.removeValue(forKey: panel.id); snapshots.removeValue(forKey: panel.id) }
-    func clearSnapshots() { generation &+= 1; snapshots.removeAll() }
+
+    func remove(_ panel: AidenAppControlPanel) {
+        cache.remove(panel)
+        publish()
+    }
+
+    func clearSnapshots() {
+        cache.clearValues()
+        publish()
+    }
+
     func refresh(read: (AidenAppControlPanel) async throws -> AidenAppControlSnapshot) async {
-        generation &+= 1
-        let epoch = generation
-        for panel in Array(tracked.values) {
-            guard epoch == generation, !Task.isCancelled else { return }
-            guard tracked[panel.id] == panel else { continue }
-            let token = beginRead(panel)
-            do {
-                let value = try await read(panel)
-                guard epoch == generation, !Task.isCancelled else { return }
-                if isCurrent(panel, epoch: epoch, token: token) { snapshots[panel.id] = value }
-            } catch {
-                guard epoch == generation, !Task.isCancelled else { return }
-                if isCurrent(panel, epoch: epoch, token: token) { snapshots.removeValue(forKey: panel.id) }
-            }
+        let pass = cache.beginPass()
+        for panel in cache.refs {
+            guard pass == cache.pass, !Task.isCancelled else { return }
+            guard cache.isTracking(panel), let token = cache.begin(panel) else { continue }
+            let value = try? await read(panel)
+            guard pass == cache.pass, !Task.isCancelled else { return }
+            if value.map({ cache.finish(panel, token, $0) }) ?? cache.fail(panel, token) { publish() }
         }
     }
 }
@@ -4795,78 +4789,56 @@ struct AidenAppProposalDecision: Encodable, Equatable, Sendable {
 
 @MainActor @Observable final class AidenAppProposalCache {
     private(set) var views: [String: AidenAppProposalView] = [:]
-    @ObservationIgnored private var tracked: [String: AidenAppProposalRef] = [:]
-    @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private var readSerial: UInt64 = 0
-    @ObservationIgnored private var reads: [String: UInt64] = [:]
+    @ObservationIgnored private var cache = AidenKeyedReadCache<AidenAppProposalRef, AidenAppProposalView>(limit: 24)
 
-    private func beginRead(_ ref: AidenAppProposalRef) -> UInt64 {
-        readSerial &+= 1
-        reads[ref.id] = readSerial
-        return readSerial
-    }
-
-    private func isCurrent(_ ref: AidenAppProposalRef, epoch: UInt64, token: UInt64) -> Bool {
-        epoch == generation && tracked[ref.id] == ref && reads[ref.id] == token
+    private func publish() {
+        let values = cache.values
+        if views != values { views = values }
     }
 
     func load(_ ref: AidenAppProposalRef, read: (AidenAppProposalRef) async throws -> AidenAppProposalView) async throws -> AidenAppProposalView {
-        guard tracked[ref.id] != nil || tracked.count < 24 else { throw AidenRemoteClientError.invalidResponse }
-        tracked[ref.id] = ref
-        let epoch = generation
-        let token = beginRead(ref)
+        guard let token = cache.begin(ref) else { throw AidenRemoteClientError.invalidResponse }
         do {
             let value = try await read(ref)
             try Task.checkCancellation()
-            guard isCurrent(ref, epoch: epoch, token: token) else { throw CancellationError() }
-            if views[ref.id] != value { views[ref.id] = value }
+            guard cache.finish(ref, token, value) else { throw CancellationError() }
+            publish()
             return value
         } catch {
-            if isCurrent(ref, epoch: epoch, token: token) { views.removeValue(forKey: ref.id) }
+            if cache.fail(ref, token) { publish() }
             throw error
         }
     }
 
+    /// The answer to a decision, which is newer than any read that is out.
     func update(_ view: AidenAppProposalView) {
-        if tracked[view.id] != nil && views[view.id] != view {
-            views[view.id] = view
-        }
+        guard let ref = cache.refs.first(where: { $0.id == view.id }), let token = cache.begin(ref) else { return }
+        cache.finish(ref, token, view)
+        publish()
     }
 
     func remove(_ ref: AidenAppProposalRef) {
-        tracked.removeValue(forKey: ref.id)
-        reads.removeValue(forKey: ref.id)
-        views.removeValue(forKey: ref.id)
+        cache.remove(ref)
+        publish()
     }
 
     func clearViews() {
-        generation &+= 1
-        if !views.isEmpty { views.removeAll() }
+        cache.clearValues()
+        publish()
     }
 
     func refresh(read: (AidenAppProposalRef) async throws -> AidenAppProposalView) async {
         // Settled proposals are immutable on the host; only refresh missing or pending cards.
-        let pendingRefs = tracked.values.filter { ref in
-            guard let existing = views[ref.id] else { return true }
-            return existing.status == "pending"
-        }
-        guard !pendingRefs.isEmpty else { return }
-        generation &+= 1
-        let epoch = generation
-        for ref in pendingRefs {
-            guard epoch == generation, !Task.isCancelled else { return }
-            guard tracked[ref.id] == ref else { continue }
-            let token = beginRead(ref)
-            do {
-                let value = try await read(ref)
-                guard epoch == generation, !Task.isCancelled else { return }
-                if isCurrent(ref, epoch: epoch, token: token), views[ref.id] != value {
-                    views[ref.id] = value
-                }
-            } catch {
-                guard epoch == generation, !Task.isCancelled else { return }
-                if isCurrent(ref, epoch: epoch, token: token) { views.removeValue(forKey: ref.id) }
-            }
+        let values = cache.values
+        let due = cache.refs.filter { ref in values[ref.id].map { $0.status == "pending" } ?? true }
+        guard !due.isEmpty else { return }
+        let pass = cache.beginPass()
+        for ref in due {
+            guard pass == cache.pass, !Task.isCancelled else { return }
+            guard cache.isTracking(ref), let token = cache.begin(ref) else { continue }
+            let value = try? await read(ref)
+            guard pass == cache.pass, !Task.isCancelled else { return }
+            if value.map({ cache.finish(ref, token, $0) }) ?? cache.fail(ref, token) { publish() }
         }
     }
 }
