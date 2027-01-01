@@ -129,4 +129,74 @@ final class AidenChatViewMachinesTests: XCTestCase {
         XCTAssertFalse(machine.isPresented)
         XCTAssertEqual(machine.title, "")
     }
+
+    // MARK: - chat-browser-recording-card
+
+    func testBrowserRecordingCardClearsFailureOnDisposeAndRemovesStaleFiles() {
+        var machine = AidenBrowserRecordingCardMachine()
+        _ = AidenMachineTrace.take(from: AidenBrowserRecordingCardMachine.self)
+
+        let firstURL = URL(fileURLWithPath: "/tmp/rec-1.mp4")
+        let staleURL = URL(fileURLWithPath: "/tmp/rec-stale.mp4")
+
+        XCTAssertEqual(machine.handle(.play), [.load(1)])
+        XCTAssertTrue(machine.isLoading)
+
+        // Second play while loading is refused.
+        XCTAssertEqual(machine.handle(.play), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: AidenBrowserRecordingCardMachine.self).count, 1)
+
+        // Stale load result deletes its file without changing state.
+        XCTAssertEqual(machine.handle(.finished(99, .ready(staleURL))), [.removeFile(staleURL)])
+        XCTAssertEqual(machine.state, .loading(1))
+
+        // Failure transitions to failed, then dispose + activate clears the old failure.
+        XCTAssertEqual(machine.handle(.finished(1, .missing)), [])
+        XCTAssertEqual(machine.failure, .missing)
+        XCTAssertEqual(machine.handle(.dispose), [])
+        XCTAssertNil(machine.failure)
+        XCTAssertEqual(machine.handle(.activate), [])
+        XCTAssertEqual(machine.state, .idle)
+        XCTAssertNil(machine.failure)
+
+        // Ready plays and release removes the owned file.
+        XCTAssertEqual(machine.handle(.play), [.load(3)])
+        XCTAssertEqual(machine.handle(.finished(3, .ready(firstURL))), [])
+        XCTAssertEqual(machine.playingURL, firstURL)
+        XCTAssertEqual(machine.handle(.release(firstURL)), [.removeFile(firstURL)])
+        XCTAssertEqual(machine.state, .idle)
+    }
+
+    // MARK: - chat-visual-viewer-presentation
+
+    func testVisualViewerHandsOffToGalleryOnDismissAndRefusesIllegalEvents() {
+        var machine = AidenVisualViewerPresentationMachine()
+        _ = AidenMachineTrace.take(from: AidenVisualViewerPresentationMachine.self)
+
+        // Illegal events while closed.
+        machine.handle(.viewerDismissed)
+        machine.handle(.galleryDismissed)
+        machine.handle(.requestGalleryFromViewer("att-1"))
+        XCTAssertEqual(AidenMachineTrace.take(from: AidenVisualViewerPresentationMachine.self).count, 3)
+
+        // Viewer -> request gallery -> beginViewerDismiss -> viewerDismissed -> gallery -> galleryDismissed -> closed.
+        machine.handle(.openViewer)
+        XCTAssertTrue(machine.isViewerPresented)
+        XCTAssertNil(machine.galleryAttachmentID)
+
+        machine.handle(.requestGalleryFromViewer("att-1"))
+        XCTAssertTrue(machine.isViewerPresented)
+        XCTAssertNil(machine.galleryAttachmentID)
+
+        machine.handle(.beginViewerDismiss)
+        XCTAssertFalse(machine.isViewerPresented)
+        XCTAssertNil(machine.galleryAttachmentID, "Gallery waits for viewer onDismiss")
+
+        machine.handle(.viewerDismissed)
+        XCTAssertFalse(machine.isViewerPresented)
+        XCTAssertEqual(machine.galleryAttachmentID, "att-1")
+
+        machine.handle(.galleryDismissed)
+        XCTAssertEqual(machine.state, .closed)
+    }
 }

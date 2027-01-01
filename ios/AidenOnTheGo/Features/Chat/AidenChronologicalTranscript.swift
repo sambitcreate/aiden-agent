@@ -419,52 +419,52 @@ struct AidenWebExtractRecapView: View {
 /// Owns a Play from before its await through presentation or card removal.
 @MainActor @Observable
 final class AidenBrowserRecordingCardState {
+    @ObservationIgnored private var machine = AidenBrowserRecordingCardMachine()
     private(set) var isLoading = false
     private(set) var failure: AidenBrowserRecordingLoad?
     var playback: AidenBrowserRecordingPlayback?
-    private var ownedFile: URL?
-    private var disposed = false
-    private var generation: UInt64 = 0
 
-    func activate() { disposed = false }
+    func activate() {
+        _ = apply(.activate)
+    }
 
     func play(
         _ recording: AidenBrowserRecordingRecap,
         using load: (AidenBrowserRecordingRecap) async -> AidenBrowserRecordingLoad
     ) async {
-        guard !disposed, !isLoading else { return }
-        let requestGeneration = generation
-        isLoading = true
-        failure = nil
-        let result = await load(recording)
-        guard !disposed, generation == requestGeneration else {
-            if case .ready(let file) = result { AidenBrowserRecordingFile.remove(file) }
-            return
-        }
-        isLoading = false
-        switch result {
-        case .ready(let file):
-            if let previous = ownedFile { release(previous) }
-            // Take ownership before SwiftUI can schedule the player's first frame.
-            ownedFile = file
-            playback = AidenBrowserRecordingPlayback(url: file)
-        case .missing, .failed:
-            failure = result
+        for effect in apply(.play) {
+            if case .load(let token) = effect {
+                let result = await load(recording)
+                _ = apply(.finished(token, result))
+            }
         }
     }
 
     func release(_ file: URL) {
-        guard ownedFile == file else { return }
-        ownedFile = nil
-        if playback?.url == file { playback = nil }
-        AidenBrowserRecordingFile.remove(file)
+        _ = apply(.release(file))
     }
 
     func dispose() {
-        disposed = true
-        generation &+= 1
-        isLoading = false
-        if let file = ownedFile { release(file) }
+        _ = apply(.dispose)
+    }
+
+    @discardableResult
+    private func apply(_ event: AidenBrowserRecordingCardMachine.Event) -> [AidenBrowserRecordingCardMachine.Effect] {
+        let effects = machine.handle(event)
+        for effect in effects {
+            if case .removeFile(let file) = effect {
+                AidenBrowserRecordingFile.remove(file)
+            }
+        }
+        syncPublishedState()
+        return effects
+    }
+
+    private func syncPublishedState() {
+        if isLoading != machine.isLoading { isLoading = machine.isLoading }
+        if failure != machine.failure { failure = machine.failure }
+        let nextPlayback = machine.playingURL.map(AidenBrowserRecordingPlayback.init(url:))
+        if playback != nextPlayback { playback = nextPlayback }
     }
 }
 
@@ -670,10 +670,7 @@ struct AidenVisualRowView: View {
     var loadDocument: ((AidenVisualViewerAppearance) async -> AidenVisualDocumentLoad)? = nil
     var onAddToMessage: ((String) -> Void)? = nil
     @State private var imageAspectRatio: CGFloat?
-    @State private var gallerySelection: AidenAttachmentGallerySelection?
-    @State private var isViewerPresented = false
-    /// The viewer asked for the image viewer; it opens once the viewer is gone.
-    @State private var opensGalleryAfterViewer = false
+    @State private var presentation = AidenVisualViewerPresentationMachine()
     @State private var isDescriptionExpanded = false
     @State private var limitedDescriptionHeight: CGFloat = 0
     @State private var fullDescriptionHeight: CGFloat = 0
@@ -776,19 +773,20 @@ struct AidenVisualRowView: View {
             await runLiveVisual(holdsSlot: holdsLiveSlot, appearance: appearance)
         }
         .aidenOpenLinkConfirmation($pendingLink)
-        .fullScreenCover(isPresented: $isViewerPresented, onDismiss: {
-            guard opensGalleryAfterViewer else { return }
-            opensGalleryAfterViewer = false
-            if let snapshot {
-                gallerySelection = AidenAttachmentGallerySelection(id: snapshot.id)
-            }
+        .fullScreenCover(isPresented: Binding(
+            get: { presentation.isViewerPresented },
+            set: { if !$0 { presentation.handle(.beginViewerDismiss) } }
+        ), onDismiss: {
+            presentation.handle(.viewerDismissed)
         }) {
             if let loadDocument {
                 AidenVisualViewer(
                     title: visual.title,
                     loadDocument: loadDocument,
                     onAddToMessage: onAddToMessage,
-                    onViewImage: snapshot == nil ? nil : { opensGalleryAfterViewer = true }
+                    onViewImage: snapshot.map { snapshot in
+                        { presentation.handle(.requestGalleryFromViewer(snapshot.id)) }
+                    }
                 )
             }
         }
@@ -796,7 +794,7 @@ struct AidenVisualRowView: View {
 
     private var openInteractiveButton: some View {
         Button {
-            isViewerPresented = true
+            presentation.handle(.openViewer)
         } label: {
             Label("Open interactive", systemImage: "hand.tap")
                 .font(.caption.weight(.semibold))
@@ -856,18 +854,18 @@ struct AidenVisualRowView: View {
                 reduceMotion: reduceMotion
             )
             .contentShape(Rectangle())
-            .onTapGesture { isViewerPresented = true }
+            .onTapGesture { presentation.handle(.openViewer) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading \(visual.title)")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { isViewerPresented = true }
+            .accessibilityAction { presentation.handle(.openViewer) }
         }
     }
 
     /// Opens the live visual full screen, where a tall one scrolls.
     private var expandButton: some View {
         Button {
-            isViewerPresented = true
+            presentation.handle(.openViewer)
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.caption.weight(.semibold))
@@ -948,9 +946,9 @@ struct AidenVisualRowView: View {
     private func openSnapshot(_ attachment: AidenMessageAttachment) {
         switch action {
         case .openInteractive:
-            isViewerPresented = true
+            presentation.handle(.openViewer)
         case .viewImage, .textOnly:
-            gallerySelection = AidenAttachmentGallerySelection(id: attachment.id)
+            presentation.handle(.openGallery(attachment.id))
         }
     }
 
@@ -985,13 +983,16 @@ struct AidenVisualRowView: View {
         .accessibilityAction { openSnapshot(attachment) }
         .accessibilityActions {
             if action == .openInteractive {
-                Button("Open interactive") { isViewerPresented = true }
+                Button("Open interactive") { presentation.handle(.openViewer) }
                 Button("View image") {
-                    gallerySelection = AidenAttachmentGallerySelection(id: attachment.id)
+                    presentation.handle(.openGallery(attachment.id))
                 }
             }
         }
-        .fullScreenCover(item: $gallerySelection) { selection in
+        .fullScreenCover(item: Binding(
+            get: { presentation.gallerySelection },
+            set: { if $0 == nil { presentation.handle(.galleryDismissed) } }
+        )) { selection in
             AidenAttachmentGalleryView(
                 attachments: [attachment],
                 initialAttachmentID: selection.id,
