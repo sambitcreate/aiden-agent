@@ -19540,14 +19540,28 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         await eventually("ready") { controller.status == .ready }
     }
 
-    func testPinsThatASwitchHidesAnInterruption() async {
-        let controller = await readyController()
+    func testWorkThatFinishesDuringAnInterruptionLeavesItPaused() async {
+        camera.hold()
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("setting up") { self.camera.log == ["setUp"] }
+        post(AVCaptureSession.wasInterruptedNotification)
+        camera.release()
+        await eventually("it to run") { self.camera.isRunning }
+        await settle()
+        XCTAssertEqual(controller.status, .interrupted)
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
+
         camera.hold()
         controller.switchCamera()
         post(AVCaptureSession.wasInterruptedNotification)
         await eventually("the pause") { controller.status == .interrupted }
         camera.release()
-        await eventually("ready") { controller.status == .ready }
+        await settle()
+        XCTAssertEqual(controller.status, .interrupted)
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready again") { controller.status == .ready }
     }
 
     func testPinsThatAnInterruptionReachesACameraThatIsOff() async {

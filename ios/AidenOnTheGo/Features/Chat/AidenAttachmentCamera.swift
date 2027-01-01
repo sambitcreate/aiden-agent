@@ -141,10 +141,12 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
         case (.permissionAnswered(let id, granted: false), .askingPermission):
             state = .unusable(id, .denied)
             return []
-        case (.setUp(let id), .settingUp), (.setUp(let id), .interrupted), (.setUp(let id), .unusable),
-             (.switched(let id), .switching), (.switched(let id), .interrupted), (.switched(let id), .unusable),
-             (.resumed(let id), _):
+        case (.setUp(let id), .settingUp), (.setUp(let id), .unusable),
+             (.switched(let id), .switching), (.switched(let id), .unusable), (.resumed(let id), _):
             state = .ready(id)
+            return []
+        // Only the end of the interruption gives the camera back.
+        case (.setUp, .interrupted), (.switched, .interrupted):
             return []
         case (.setUpFailed(let id, let status), .settingUp), (.setUpFailed(let id, let status), .interrupted),
              (.setUpFailed(let id, let status), .unusable):
