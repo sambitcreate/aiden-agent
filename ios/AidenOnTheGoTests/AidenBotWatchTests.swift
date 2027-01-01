@@ -857,6 +857,15 @@ final class AidenBotWatchTests: XCTestCase {
         await host.releaseRead(try list([])); await job.value
         XCTAssertNil(model.loadError); XCTAssertFalse(model.isLoading); XCTAssertEqual(model.list?.watches.count, 0)
     }
+    func testNothingOfTheEditorIsLeftAfterItsWatchIsDeletedOrSaved() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let moved = watchObject(["revision": "2"])
+        await host.setList(try list([moved])); await model.load(); XCTAssertNotNil(model.conflict)
+        await host.setRemoval(try decode(AidenBotWatchRemoval.self, ["id": watch.id, "revision": "3", "removed": true])); await host.setList(try list([]))
+        await model.remove(try decode(AidenBotWatch.self, moved))
+        XCTAssertNil(model.draft); XCTAssertNil(model.baseline); XCTAssertNil(model.conflict); XCTAssertFalse(model.wasRemoved)
+    }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "watch-corrupt-\(UUID())")
