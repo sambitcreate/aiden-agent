@@ -841,6 +841,56 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertNil(flow.homePicker.refusalMessage)
     }
 
+    func testTheStatusNamesTheComputerStillStartingAChat() async throws {
+        await connectAll()
+        for machine in ["laptop", "mini"] { replyToNewChat(on: machine, workspaceId: "default") }
+        let releaseLaptop = responder.hold(instanceId: "laptop", path: "/chats")
+        let releaseMini = responder.hold(instanceId: "mini", path: "/chats")
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+
+        pickByHand("laptop", on: home, flow)
+        home.session.text = "First"
+        home.send(using: flow)
+        pickByHand("mini", on: home, flow)
+        home.session.text = "Second"
+        home.send(using: flow)
+        XCTAssertEqual(home.status, "Starting a chat on Mini…")
+
+        releaseMini()
+        await assertSettles { home.pendingSends == 1 }
+        XCTAssertEqual(home.status, "Starting a chat on Laptop…", "Mini's chat has started; Laptop's hasn't")
+        releaseLaptop()
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertNil(home.status)
+    }
+
+    func testAChatStartedElsewhereDoesntHideWhyWordsCameBack() async throws {
+        await connectAll()
+        refuseNewChat(on: "laptop")
+        replyToNewChat(on: "mini", workspaceId: "default")
+        let release = responder.hold(instanceId: "mini", path: "/chats")
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+
+        pickByHand("mini", on: home, flow)
+        home.session.text = "For Mini"
+        home.send(using: flow)
+        pickByHand("laptop", on: home, flow)
+        home.session.text = "For Laptop"
+        home.send(using: flow)
+        await assertSettles { home.pendingSends == 1 }
+        let reason = try XCTUnwrap(home.notice)
+        XCTAssertEqual(home.session.text, "For Laptop")
+
+        release()
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertEqual(home.notice, reason, "The words are still in the field, so the reason stays beside them")
+        XCTAssertNil(home.readyChat)
+    }
+
     func testWithNoComputerSendKeepsTheWordsAndSaysWhatToDo() async throws {
         coordinator = makeCoordinator([])
         let flow = flow(draftStore: temporaryDraftStore())

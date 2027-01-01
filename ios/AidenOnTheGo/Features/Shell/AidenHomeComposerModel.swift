@@ -66,12 +66,7 @@ final class AidenHomeComposerModel {
     @ObservationIgnored private var storeSession: AidenChatDraftStore.Session?
     @ObservationIgnored private var restoring: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
-    @ObservationIgnored private var sends: [UUID: Task<Void, Never>] = [:]
-    /// The words of sends still on their way, oldest first. They stay in the
-    /// saved draft until their chat exists.
-    @ObservationIgnored private var inFlight: [(id: UUID, prompt: String)] = []
-    /// The newest Send: only it may move the person to its chat.
-    @ObservationIgnored private var latestSend: UUID?
+    @ObservationIgnored private var sending = AidenHomeSendMachine()
     /// Bumped by every edit, so a restore that lands late never overwrites
     /// words typed meanwhile.
     @ObservationIgnored private var edits: UInt64 = 0
@@ -127,12 +122,12 @@ final class AidenHomeComposerModel {
     var lastMachine: String? { defaults.string(forKey: Self.lastMachineKey) }
 
     /// How many sends are still on their way.
-    var pendingSends: Int { sends.count }
+    var pendingSends: Int { sending.inFlight.count }
 
     /// What the saved draft holds: the words of sends still on their way,
-    /// then the field.
+    /// which stay until their chat exists, then the field.
     private var durableText: String {
-        inFlight.reversed().reduce(session.text) { current, send in
+        sending.inFlight.reversed().reduce(session.text) { current, send in
             AidenDraftSendReconciliation.failedDraft(submitted: send.prompt, current: current)
         }
     }
@@ -153,10 +148,7 @@ final class AidenHomeComposerModel {
         ownWrite = nil
         guard typed else { return }
         edits &+= 1
-        if !session.text.isEmpty {
-            notice = nil
-            readyChat = nil
-        }
+        if !session.text.isEmpty { tell(.typed) }
         scheduleSave()
     }
 
@@ -221,74 +213,74 @@ final class AidenHomeComposerModel {
         let picker = flow.homePicker
         if picker.target == nil { aim(picker) }
         guard let target = picker.target else {
-            notice = String(localized: "Pair a computer to start a chat.")
+            tell(.foundNoComputer)
             return
         }
-        notice = nil
-        readyChat = nil
-        let name = picker.pickedMachine?.label.name
         // Exactly what the chip shows: a folder the machine no longer lists
         // reads as Just chat there, and goes as one.
         let workspaceId = sendFolder(on: target.instanceId, using: flow)?.id
         let worktree = startsInNewWorktree && flow.homeOffersNewWorktree(in: workspaceId, on: target.instanceId)
         startsInNewWorktree = false
-        let id = UUID()
-        latestSend = id
-        inFlight.append((id, prompt))
+        let send = AidenHomeSendMachine.Send(id: UUID(), prompt: prompt, machine: picker.pickedMachine?.label.name)
+        tell(.sent(send))
         write("")
-        sends[id] = Task { [weak self] in
+        // It outlives this screen: the chat is made wherever the person goes next.
+        Task { [weak self] in
             let outcome = await flow.startChat(sending: prompt, on: target, in: workspaceId, inNewWorktree: worktree)
-            self?.finish(id, prompt: prompt, target: target, outcome: outcome)
+            self?.finish(send.id, on: target, outcome: outcome)
         }
-        updateStatus(machineName: name)
     }
 
     /// Opens the chat a Send made while the person was elsewhere.
     func openReadyChat() {
-        guard let readyChat else { return }
-        self.readyChat = nil
-        notice = nil
-        place.open(readyChat)
+        guard readyChat != nil else { return }
+        tell(.openedReady)
     }
 
-    private func finish(_ id: UUID, prompt: String, target: AidenNewWorkTarget, outcome: AidenHomeSendOutcome) {
-        sends[id] = nil
-        inFlight.removeAll { $0.id == id }
-        let isLatest = latestSend == id
-        if isLatest { latestSend = nil }
+    private func finish(_ id: UUID, on target: AidenNewWorkTarget, outcome: AidenHomeSendOutcome) {
         switch outcome {
         case .started(let chat):
             defaults.set(target.instanceId, forKey: Self.lastMachineKey)
-            scheduleSave(immediately: true)
-            if isLatest, place.isOnHome() {
-                place.open(chat)
-            } else {
-                readyChat = chat
-                notice = String(localized: "Chat started. Tap to open it.")
-            }
+            tell(.started(id, chat, isOnHome: place.isOnHome()))
         case .needsChoice:
-            giveBack(prompt)
-            notice = String(localized: "That computer can’t start a chat on its own yet. Use New chat to choose a workspace.")
+            tell(.refused(id, .needsChoice))
         case .failed(let reason):
-            giveBack(prompt)
-            notice = reason ?? String(localized: "The chat didn’t start. Your words are back in the field.")
+            tell(.refused(id, .failed(reason)))
         }
-        updateStatus(machineName: nil)
     }
 
-    /// The words go back ahead of anything typed since Send.
-    private func giveBack(_ prompt: String) {
-        readyChat = nil
-        write(AidenDraftSendReconciliation.failedDraft(submitted: prompt, current: session.text))
+    private func tell(_ event: AidenHomeSendMachine.Event) {
+        let effects = sending.handle(event)
+        show()
+        for effect in effects {
+            switch effect {
+            case .open(let chat):
+                place.open(chat)
+            case .giveBack(let send):
+                // Ahead of anything typed since Send.
+                write(AidenDraftSendReconciliation.failedDraft(submitted: send.prompt, current: session.text))
+            case .save:
+                scheduleSave(immediately: true)
+            }
+        }
     }
 
-    private func updateStatus(machineName: String?) {
-        if sends.isEmpty {
-            status = nil
-        } else if let machineName {
-            status = String(localized: "Starting a chat on \(machineName)…")
-        } else if status == nil {
-            status = String(localized: "Starting a chat…")
+    private func show() {
+        let status = sending.inFlight.last.map { send in
+            send.machine.map { String(localized: "Starting a chat on \($0)…") } ?? String(localized: "Starting a chat…")
         }
+        let notice: String? = switch sending.state {
+        case .quiet: nil
+        case .noComputer: String(localized: "Pair a computer to start a chat.")
+        case .gaveBack(.needsChoice):
+            String(localized: "That computer can’t start a chat on its own yet. Use New chat to choose a workspace.")
+        case .gaveBack(.failed(let reason)):
+            reason ?? String(localized: "The chat didn’t start. Your words are back in the field.")
+        case .ready: String(localized: "Chat started. Tap to open it.")
+        }
+        let readyChat: AidenHostObjectID? = if case .ready(let chat) = sending.state { chat } else { nil }
+        if status != self.status { self.status = status }
+        if notice != self.notice { self.notice = notice }
+        if readyChat != self.readyChat { self.readyChat = readyChat }
     }
 }

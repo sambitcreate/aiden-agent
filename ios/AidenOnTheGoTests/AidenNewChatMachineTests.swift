@@ -56,5 +56,87 @@ final class AidenNewChatMachineTests: XCTestCase {
             "A choice made on one picker says nothing about another"
         )
     }
+
+    // MARK: Home's Sends
+
+    private typealias Sending = AidenHomeSendMachine
+
+    private func send(_ prompt: String, on machine: String? = nil) -> Sending.Send {
+        Sending.Send(id: UUID(), prompt: prompt, machine: machine)
+    }
+
+    private func chat(_ id: String) -> AidenHostObjectID {
+        AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: id)
+    }
+
+    private func sending(_ events: Sending.Event...) -> Sending {
+        var machine = Sending()
+        for event in events { _ = machine.handle(event) }
+        return machine
+    }
+
+    func testOnlyTheNewestSendOpensItsChatAndOnlyOnHome() {
+        let first = send("one"), second = send("two")
+        var machine = sending(.sent(first), .sent(second))
+        XCTAssertEqual(machine.inFlight, [first, second])
+        XCTAssertEqual(machine.handle(.started(first.id, chat("c1"), isOnHome: true)), [.save])
+        XCTAssertEqual(machine.state, .ready(chat("c1")))
+        XCTAssertEqual(machine.handle(.started(second.id, chat("c2"), isOnHome: true)), [.save, .open(chat("c2"))])
+        XCTAssertEqual(machine.inFlight, [])
+
+        machine = sending(.sent(first))
+        XCTAssertEqual(machine.handle(.started(first.id, chat("c1"), isOnHome: false)), [.save])
+        XCTAssertEqual(machine.state, .ready(chat("c1")))
+        XCTAssertEqual(machine.handle(.openedReady), [.open(chat("c1"))])
+        XCTAssertEqual(machine.state, .quiet)
+    }
+
+    func testARefusedSendGivesItsWordsBackAndKeepsItsReason() {
+        let first = send("one"), second = send("two")
+        for reason in [Sending.Reason.needsChoice, .failed("No."), .failed(nil)] {
+            var machine = sending(.sent(first), .sent(second))
+            XCTAssertEqual(machine.handle(.refused(second.id, reason)), [.giveBack(second)])
+            XCTAssertEqual(machine.state, .gaveBack(reason))
+            XCTAssertEqual(machine.inFlight, [first])
+
+            XCTAssertEqual(machine.handle(.started(first.id, chat("c1"), isOnHome: false)), [.save])
+            XCTAssertEqual(machine.state, .gaveBack(reason), "The words are still in the field")
+            XCTAssertEqual(machine.handle(.typed), [])
+            XCTAssertEqual(machine.state, .quiet)
+        }
+    }
+
+    func testWhatTheLineSaysGivesWayToTheNextThing() {
+        let refused = send("one"), started = send("two")
+        let lines: [(machine: Sending, state: Sending.State)] = [
+            (sending(), .quiet),
+            (sending(.foundNoComputer), .noComputer),
+            (sending(.sent(refused), .refused(refused.id, .needsChoice)), .gaveBack(.needsChoice)),
+            (sending(.sent(started), .started(started.id, chat("c1"), isOnHome: false)), .ready(chat("c1"))),
+        ]
+        for (from, state) in lines {
+            XCTAssertEqual(from.state, state)
+            for (event, next) in [(.foundNoComputer, .noComputer), (.sent(send("x")), .quiet), (.typed, .quiet)]
+                as [(Sending.Event, Sending.State)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [])
+                XCTAssertEqual(machine.state, next, "\(event) from \(state)")
+            }
+        }
+    }
+
+    func testASendThatAlreadyLandedChangesNothing() {
+        let only = send("one")
+        let landed = sending(.sent(only), .refused(only.id, .failed("No.")))
+        for event in [Sending.Event.started(only.id, chat("c1"), isOnHome: true), .refused(only.id, .needsChoice)] {
+            var machine = landed
+            XCTAssertEqual(machine.handle(event), [])
+            XCTAssertEqual(machine, landed)
+        }
+        _ = AidenMachineTrace.take(from: Sending.self)
+        var machine = landed
+        XCTAssertEqual(machine.handle(.openedReady), [], "Nothing is ready to open")
+        XCTAssertEqual(AidenMachineTrace.take(from: Sending.self).map(\.event), ["openedReady"])
+    }
 }
 #endif
