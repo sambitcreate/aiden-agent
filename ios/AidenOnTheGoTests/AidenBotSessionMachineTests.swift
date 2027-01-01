@@ -19,6 +19,7 @@ extension AidenBotWaitingCardMachine: BotSessionMachine {}
 extension AidenBotPlanMachine: BotSessionMachine {}
 extension AidenBotTurnControlMachine: BotSessionMachine {}
 extension AidenBotIssueMachine: BotSessionMachine {}
+extension AidenBotOutboxRestoreMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -424,5 +425,36 @@ final class AidenBotIssueMachineTests: XCTestCase {
         }
         for failure in failures { XCTAssertEqual(try nextKey(try acting().after(.failed(1, failure))) == key, failure.keepsKey, "\(failure)") }
         XCTAssertNotEqual(try nextKey(try acting().after(.landed(1))), key)
+    }
+}
+
+// MARK: - The outbox's restore
+
+final class AidenBotOutboxRestoreMachineTests: XCTestCase {
+    private typealias Machine = AidenBotOutboxRestoreMachine
+
+    private var states: [(name: String, machine: Machine)] {
+        let reading = Machine().after(.needed)
+        return [("unread", Machine()), ("reading", reading), ("done", reading.after(.merged(1))), ("ownerGone", reading.after(.ownerGone(1)))]
+    }
+
+    func testAnOldReadChangesNothingInAnyState() {
+        for (name, machine) in states { expectStale([.merged(99), .ownerGone(99)], in: [name: machine]) }
+        expectStale([.merged(1), .ownerGone(1)], in: ["purged while it read": Machine().after(.needed, .purged)])
+    }
+
+    func testTheFileIsReadOnceWhateverAsksForIt() {
+        for (name, machine) in states {
+            var machine = machine
+            XCTAssertEqual(machine.handle(.needed), name == "unread" ? [.read(1)] : [], name)
+        }
+    }
+
+    func testAPurgeEndsTheWaitForTheFileFromEveryState() {
+        for (name, machine) in states {
+            var machine = machine
+            XCTAssertEqual(machine.handle(.purged), name == "reading" ? [.cancelRead] : [], name)
+            XCTAssertEqual(machine.state, .done, name)
+        }
     }
 }

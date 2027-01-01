@@ -1472,7 +1472,7 @@ final class AidenBotSessionModel {
     @ObservationIgnored private var backoffTask: Task<Void, Never>?
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     /// The previous launch's file has been read and merged; disk writes wait for it.
-    @ObservationIgnored private var outboxRestored = false
+    @ObservationIgnored private var outboxRestore = AidenBotOutboxRestoreMachine()
     /// Bumped by each access-loss purge: a restore that started before one drops what it read.
     @ObservationIgnored private var purgeGeneration = 0
     @ObservationIgnored private var released = false
@@ -2319,7 +2319,7 @@ final class AidenBotSessionModel {
               cache.storeOutbox(outbox, for: cacheKey, owner: ObjectIdentifier(self)) else { return }
         // A write before the restore would replace the previous launch's file. The first change starts the
         // restore, which writes the merged outbox once.
-        guard outboxRestored else { startRestore(); return }
+        guard outboxRestore.state == .done else { startRestore(); return }
         outboxStore?.submit(.save(outbox), for: cacheKey)
     }
 
@@ -2341,22 +2341,27 @@ final class AidenBotSessionModel {
     /// Starts the one restore of this chat's file, unless it has started. Until it has merged the file,
     /// nothing is written to disk.
     private func startRestore() {
-        guard restoreTask == nil, !outboxRestored, let cacheKey, let outboxStore else { return }
-        let generation = purgeGeneration
-        restoreTask = Task { [weak self] in
-            let (stored, unreadable) = await outboxStore.restore(cacheKey)
-            // Access was lost while the file was read: what it held stays purged, in memory and on disk.
-            guard let self, !Task.isCancelled, generation == self.purgeGeneration, self.isOwnerLive() else { return }
-            if unreadable { self.restoreNotice = AidenBotSessionCopy.outboxUnrestorable }
-            let known = Set(self.outbox.map(\.key))
-            let now = self.now()
-            let added = stored.filter { !known.contains($0.key) }.map { Self.adopted($0, now: now) }
-            if !added.isEmpty {
-                // Silent until the restore is marked done below, so this merge is written once.
-                self.outbox = (added + self.outbox).sorted { $0.createdAt < $1.createdAt }
+        guard let cacheKey, let outboxStore else { return }
+        for case let .read(token) in outboxRestore.handle(.needed) {
+            restoreTask = Task { [weak self] in
+                let (stored, unreadable) = await outboxStore.restore(cacheKey)
+                // Access was lost while the file was read: what it held stays purged, in memory and on disk.
+                guard let self, self.outboxRestore.isReading(token) else { return }
+                guard self.isOwnerLive() else {
+                    _ = self.outboxRestore.handle(.ownerGone(token))
+                    return
+                }
+                if unreadable { self.restoreNotice = AidenBotSessionCopy.outboxUnrestorable }
+                let known = Set(self.outbox.map(\.key))
+                let now = self.now()
+                let added = stored.filter { !known.contains($0.key) }.map { Self.adopted($0, now: now) }
+                if !added.isEmpty {
+                    // Silent until the restore is marked done below, so this merge is written once.
+                    self.outbox = (added + self.outbox).sorted { $0.createdAt < $1.createdAt }
+                }
+                _ = self.outboxRestore.handle(.merged(token))
+                self.writeRestoredOutbox(cacheKey)
             }
-            self.outboxRestored = true
-            self.writeRestoredOutbox(cacheKey)
         }
     }
 
@@ -2585,7 +2590,7 @@ final class AidenBotSessionModel {
         pendingAttachments = []
         attachmentImages = [:]
         attachmentStagingStore.resetAll()
-        restoreTask?.cancel()
+        for case .cancelRead in outboxRestore.handle(.purged) { restoreTask?.cancel() }
         outbox = []
         if let cacheKey {
             cache.purge(cacheKey)
@@ -2605,8 +2610,6 @@ final class AidenBotSessionModel {
                 }
             }
         }
-        // Nothing is left on disk to wait for: later messages are written as usual.
-        outboxRestored = true
         if hadUnsent { errorMessage = "That message wasn’t sent. Please try again." }
     }
 
