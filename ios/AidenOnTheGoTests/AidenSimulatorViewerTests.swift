@@ -1836,15 +1836,22 @@ final class AidenSimulatorViewerModelTests: XCTestCase {
         XCTAssertEqual(model.selectedDeviceId, "phone")
     }
 
-    // MARK: Pinned bugs
-
-    func testPinsThatReturningToAShutDownSimulatorStartsItAgain() async throws {
+    func testAShutDownSimulatorStaysOffWhenThePersonComesBack() async throws {
         let model = try await streamingViewer()
         await model.shutDown()
         model.deactivate()
-        XCTAssertEqual(model.phase, .shutDown("iPhone"))
         model.activate()
-        await aidenEventually("the boot nobody asked for") { mac.requests == ["shutdown", "open"] }
+        await settle()
+        XCTAssertEqual(mac.requests, ["shutdown"])
+        XCTAssertEqual(model.phase, .shutDown("iPhone"))
+        model.reload()
+        await aidenEventually("the boot they asked for") { mac.requests == ["shutdown", "open"] }
+
+        await model.shutDown()
+        model.deactivate()
+        model.select("tablet")
+        model.activate()
+        await aidenEventually("the other device's stream") { transport.streams.last?.url.path.contains("/helper/tablet/") == true }
     }
 
     func testAShutdownLeavesTheDeviceChosenMeanwhileAlone() async throws {

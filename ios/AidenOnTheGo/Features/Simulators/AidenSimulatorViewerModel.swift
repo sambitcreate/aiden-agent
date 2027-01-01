@@ -316,13 +316,21 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
         if let id = event.run, id != run { return [] }
         switch (event, state) {
         case (.activate(let target), .away):
+            // Starting it again is the person's to ask.
+            if case .shutDown = phase {
+                state = .still(nil)
+                return []
+            }
             return begin(target)
         case (.activate, .still), (.activate, .booting), (.activate, .live):
             return []
         case (.restart(let target), .still), (.restart(let target), .booting), (.restart(let target), .live):
             return begin(target)
         // It starts on whatever is picked when the viewer comes back.
-        case (.restart, .away), (.deactivate, .away):
+        case (.restart, .away):
+            if case .shutDown = phase { phase = .idle }
+            return []
+        case (.deactivate, .away):
             return []
         case (.deactivate, .still), (.deactivate, .booting):
             state = .away
