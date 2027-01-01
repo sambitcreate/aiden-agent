@@ -14,6 +14,7 @@ import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import { SUBAGENT_READ_TOOL_NAMES } from "./capability-profile.js";
 import { parseSubagentToolRequest } from "./contracts.js";
 import { SUBAGENT_FORK_MODE_V2_FEATURE_FLAG } from "./feature-flag.js";
+import { registerSecretValues, replaceSecretGroup } from "../../shared/redaction.js";
 import {
   MAX_PRUNED_FORK_BYTES,
   SUBAGENT_FORK_OVERFLOW_FILE,
@@ -803,6 +804,126 @@ test("pruned-fork retry writes overflow sidecar for retried runId and cleans up 
       "failed retry initial upsert must remove its written overflow sidecar",
     );
   } finally {
+    await rm(tmpProfile, { recursive: true, force: true });
+  }
+});
+
+test("60-turn pruned fork with 1,051 spilled entries enforces budget, redacts inline/spilled/cross-field secrets, and stays fast", () => {
+  const messages: Record<string, unknown>[] = [];
+  let ts = 1_700_000_000_000;
+  for (let i = 0; i < 60; i += 1) {
+    messages.push({
+      id: `u-${i}`,
+      role: "user",
+      content:
+        `User message ${i}: ` +
+        (i === 5 ? "token sk-proj-user-turn-secret-0123456789abcdef " : "") +
+        "investigation request details ".repeat(67),
+      createdAt: ts++,
+    });
+    const steps = Array.from({ length: 16 }, (_, j) => ({
+      id: `tool-${i}-${j}`,
+      kind: "tool",
+      toolName: j % 2 === 0 ? "read_file" : "grep",
+      status: "completed",
+      // Cross-field Bearer join test on turn 0 step 0
+      target: i === 0 && j === 0 ? "Bearer" : `main/services/module_${i}/file_${j}.ts`,
+      detail: i === 0 && j === 0 ? "cross_field_bearer_secret_123456" : `pattern_search_${i}_${j}`,
+      lineChanges: j % 5 === 0 ? { additions: 12, deletions: 4 } : undefined,
+    }));
+    messages.push({
+      id: `a-${i}`,
+      role: "assistant",
+      content:
+        `Assistant analysis ${i}: ` +
+        (i === 10 ? "api_key=assistant-spilled-secret-9876543210 " : "") +
+        "detailed engineering summary ".repeat(72),
+      createdAt: ts++,
+      timeline: {
+        version: 3,
+        generationId: `gen-${i}`,
+        status: "completed",
+        startedAt: ts,
+        steps,
+      },
+    });
+  }
+
+  const cpuStart = process.cpuUsage();
+  const capture = capturePrunedSubagentContext({
+    id: "chat-60-turn-scale",
+    updatedAt: ts,
+    messages,
+  });
+  const cpuElapsed = process.cpuUsage(cpuStart);
+  const cpuMs = (cpuElapsed.user + cpuElapsed.system) / 1000;
+
+  assert.ok(capture.inlineBytes <= MAX_PRUNED_FORK_BYTES);
+  assert.ok(capture.spilledEntries.length >= 1_000);
+  const serialized = JSON.stringify(capture);
+  assert.doesNotMatch(serialized, /sk-proj-user-turn-secret/u);
+  assert.doesNotMatch(serialized, /assistant-spilled-secret/u);
+  assert.doesNotMatch(serialized, /cross_field_bearer_secret_123456/u);
+  for (const entry of capture.spilledEntries) {
+    assert.equal(entry.sha256, createHash("sha256").update(entry.content, "utf8").digest("hex"));
+    assert.equal(entry.bytes, Buffer.byteLength(entry.content, "utf8"));
+  }
+  assert.ok(cpuMs < 2_500, `expected 60-turn pruned fork < 2500ms CPU, took ${cpuMs.toFixed(1)}ms`);
+});
+
+test("writePrunedForkOverflowSidecar still redacts external unredacted entries and newly registered runtime secrets", async () => {
+  const tmpProfile = await mkdtemp(path.join(tmpdir(), "aiden-fork-sidecar-defense-"));
+  const runtimeSecret = "runtime-registered-fork-secret-99887766";
+  const group = "test:pruned-fork-sidecar-defense";
+  try {
+    const capture = capturePrunedSubagentContext({
+      id: "chat-runtime-secret",
+      updatedAt: 1,
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          content: `${"a".repeat(70_000)} ${runtimeSecret}`,
+          createdAt: 1,
+        },
+      ],
+    });
+    // Register runtime secret AFTER capturePrunedSubagentContext ran.
+    registerSecretValues([runtimeSecret], group);
+
+    await writePrunedForkOverflowSidecar({
+      profileRoot: tmpProfile,
+      chatId: "chat-runtime-secret",
+      runId: "run-runtime-secret",
+      entries: capture.spilledEntries,
+    });
+    const loadedTrusted = await readPrunedForkOverflowSidecar(tmpProfile, "run-runtime-secret");
+    assert.ok(loadedTrusted);
+    assert.doesNotMatch(JSON.stringify(loadedTrusted), new RegExp(runtimeSecret, "u"));
+
+    // Untrusted external caller passing raw unredacted entry directly must still get full redaction.
+    const rawContent = "Inspect /Users/alice/private.pem with OPENAI_API_KEY=raw-external-secret";
+    await writePrunedForkOverflowSidecar({
+      profileRoot: tmpProfile,
+      chatId: "chat-runtime-secret",
+      runId: "run-external-raw",
+      entries: [
+        {
+          kind: "user_text",
+          messageIndex: 0,
+          role: "user",
+          createdAt: 1,
+          sha256: createHash("sha256").update(rawContent, "utf8").digest("hex"),
+          bytes: Buffer.byteLength(rawContent, "utf8"),
+          content: rawContent,
+        },
+      ],
+    });
+    const loadedExternal = await readPrunedForkOverflowSidecar(tmpProfile, "run-external-raw");
+    assert.ok(loadedExternal);
+    assert.doesNotMatch(JSON.stringify(loadedExternal), /Users|alice|raw-external-secret/u);
+  } finally {
+    replaceSecretGroup(group, []);
     await rm(tmpProfile, { recursive: true, force: true });
   }
 });
