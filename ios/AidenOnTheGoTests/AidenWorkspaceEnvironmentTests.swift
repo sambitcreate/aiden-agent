@@ -87,23 +87,6 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
         XCTAssertNil(review.files[1].deletions)
     }
 
-    @MainActor
-    func testCachedDocumentDoesNotDisableLiveTreePaging() {
-        let model = AidenWorkspaceFilesModel(workspace: AidenWorkspace(
-            id: "workspace", name: "Workspace", permission: .ask, hasFolder: true,
-            isManagedWorktree: false, branchName: nil, repositoryName: nil, git: nil,
-            createdAt: .now, updatedAt: .now, revision: "r1"
-        ), owner: AidenRemoteRequestContext(instanceId: "mac", deviceId: "phone", generation: 1, scope: .owner))
-        model.isOfflineIndex = false
-        model.isOfflineDocument = true
-        XCTAssertTrue(model.canLoadPage)
-        XCTAssertFalse(model.canEditDocument)
-        model.isOfflineIndex = true
-        model.isOfflineDocument = false
-        XCTAssertFalse(model.canLoadPage)
-        XCTAssertTrue(model.canEditDocument)
-    }
-
     func testLazyTreeVisibilitySearchAndBoundedPreview() {
         let entries: [AidenWorkspaceFileEntry] = [
             .init(id: "dir", displayPath: "src", name: "src", kind: .directory, size: nil, language: nil),
@@ -518,14 +501,14 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
             let freshSrc = try XCTUnwrap(model.index?.entries.first { $0.displayPath == "src" })
             await model.toggle(freshSrc, coordinator: coordinator)
             XCTAssertTrue(model.expanded.contains("src"))
-            XCTAssertEqual(model.cursors["src"], staleCursor)
+            XCTAssertEqual(model.folders["src"]?.cursor, staleCursor)
 
             // 2. Stale continuation cursor drops stale src/App.swift ID instead of merging duplicate paths, refreshes root once.
             let filesRequestsBeforeCursor = responder.requests(instanceId: "laptop").filter { $0 == "GET /workspaces/ws-1/files" }.count
             responder.reply(instanceId: "laptop", path: "/workspaces/ws-1/files", query: "tree=1&directory=\(freshDirID)&cursor=\(staleCursor)", status: status, json: staleErrorJSON)
             await model.loadPage(directory: freshSrc, coordinator: coordinator)
             XCTAssertEqual(responder.requests(instanceId: "laptop").filter { $0 == "GET /workspaces/ws-1/files" }.count, filesRequestsBeforeCursor + 2)
-            XCTAssertTrue(model.cursors.isEmpty)
+            XCTAssertTrue(model.folders.values.allSatisfy { $0.cursor == nil })
             XCTAssertFalse(model.index?.entries.contains(where: { $0.id == childStaleID }) ?? true)
             XCTAssertEqual(model.errorMessage, AidenWorkspaceFilesModel.staleFolderRecoveryMessage)
 

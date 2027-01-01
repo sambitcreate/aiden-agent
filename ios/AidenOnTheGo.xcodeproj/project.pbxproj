@@ -203,6 +203,9 @@
 		E71DA00000000000000000B2 /* AidenWorkspaceArtifactsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71DA00000000000000000F2 /* AidenWorkspaceArtifactsModel.swift */; };
 		A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */; };
 		C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000005 /* AidenWorkspaceGitView.swift */; };
+		5B4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift */; };
+		5BAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift */; };
+		5B402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift */; };
 		C15A17000000000000000004 /* AidenGitCommitScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000003 /* AidenGitCommitScope.swift */; };
 		C15A17000000000000000002 /* AidenWorkspacesListModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000001 /* AidenWorkspacesListModel.swift */; };
 		DE7A11154FD022F59A274618 /* AidenRunSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A11D8183BA17289721F52 /* AidenRunSummary.swift */; };
@@ -431,6 +434,7 @@
 		FB1D00000000000000000029 /* AidenComponentGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000002A /* AidenComponentGalleryView.swift */; };
 		FB1D0000000000000000002B /* AidenFoundationComponentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000002C /* AidenFoundationComponentsTests.swift */; };
 		C15A1700000000000000000A /* AidenWorkspacesListGitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000009 /* AidenWorkspacesListGitTests.swift */; };
+		5B9D81AAF011459840A62504 /* AidenWorkspaceMachineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9D81AAF011459840A62504 /* AidenWorkspaceMachineTests.swift */; };
 		5B54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift */; };
 		5B11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift */; };
 		A0F300000000000000000001 /* AidenVisualViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F300000000000000000011 /* AidenVisualViewer.swift */; };
@@ -695,6 +699,9 @@
 		DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceAccessModel.swift; sourceTree = "<group>"; };
 		A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDirectoryView.swift; sourceTree = "<group>"; };
 		C15A17000000000000000005 /* AidenWorkspaceGitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitView.swift; sourceTree = "<group>"; };
+		5A4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceTreeMachine.swift; sourceTree = "<group>"; };
+		5AAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceFilesModel.swift; sourceTree = "<group>"; };
+		5A402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDocumentMachine.swift; sourceTree = "<group>"; };
 		C15A17000000000000000003 /* AidenGitCommitScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitCommitScope.swift; sourceTree = "<group>"; };
 		C15A17000000000000000001 /* AidenWorkspacesListModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspacesListModel.swift; sourceTree = "<group>"; };
 		A0D700000000000000000011 /* AidenChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChat.swift; sourceTree = "<group>"; };
@@ -939,6 +946,7 @@
 		4C1E7A000000000000000108 /* AidenLiveVoiceCallModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceCallModelTests.swift; sourceTree = "<group>"; };
 		4C1E7A000000000000000109 /* AidenLiveVoiceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceUITests.swift; sourceTree = "<group>"; };
 		C15A17000000000000000009 /* AidenWorkspacesListGitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspacesListGitTests.swift; sourceTree = "<group>"; };
+		5A9D81AAF011459840A62504 /* AidenWorkspaceMachineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceMachineTests.swift; sourceTree = "<group>"; };
 		5A54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitModelTests.swift; sourceTree = "<group>"; };
 		5A11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceFilesModelTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -1074,6 +1082,7 @@
 				FB1D0000000000000000002C /* AidenFoundationComponentsTests.swift */,
 				71D7E3000000000000000001 /* AidenDemoRevision71Tests.swift */,
 				C15A17000000000000000009 /* AidenWorkspacesListGitTests.swift */,
+				5A9D81AAF011459840A62504 /* AidenWorkspaceMachineTests.swift */,
 				5A54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift */,
 				5A11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift */,
 				A0E200000000000000000013 /* AidenHostConnectionTests.swift */,
@@ -1569,6 +1578,9 @@
 				DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */,
 				A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */,
 				C15A17000000000000000005 /* AidenWorkspaceGitView.swift */,
+				5A4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift */,
+				5AAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift */,
+				5A402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift */,
 				C15A17000000000000000003 /* AidenGitCommitScope.swift */,
 				C15A17000000000000000001 /* AidenWorkspacesListModel.swift */,
 			);
@@ -2083,6 +2095,9 @@
 				DE7A119C7F55C6907C86AE78 /* AidenWorkspaceAccessModel.swift in Sources */,
 				A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */,
 				C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */,
+				5B4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift in Sources */,
+				5BAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift in Sources */,
+				5B402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift in Sources */,
 				C15A17000000000000000004 /* AidenGitCommitScope.swift in Sources */,
 				C15A17000000000000000002 /* AidenWorkspacesListModel.swift in Sources */,
 				A0D700000000000000000001 /* AidenChat.swift in Sources */,
@@ -2219,6 +2234,7 @@
 				FB1D0000000000000000002B /* AidenFoundationComponentsTests.swift in Sources */,
 				71D7E2000000000000000001 /* AidenDemoRevision71Tests.swift in Sources */,
 				C15A1700000000000000000A /* AidenWorkspacesListGitTests.swift in Sources */,
+				5B9D81AAF011459840A62504 /* AidenWorkspaceMachineTests.swift in Sources */,
 				5B54A80711D934644D116D1A /* AidenWorkspaceGitModelTests.swift in Sources */,
 				5B11194D84FD3BC806B35793 /* AidenWorkspaceFilesModelTests.swift in Sources */,
 				A0E200000000000000000003 /* AidenHostConnectionTests.swift in Sources */,

@@ -148,6 +148,48 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
 
     // MARK: The tree
 
+    func testACancelledReadLeavesTheSavedTreeMarkedAsSaved() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        let later = AidenWorkspaceFilesModel(
+            workspace: AidenWorkspace(
+                id: "ws-1", name: "Workspace", permission: .ask, hasFolder: true, isManagedWorktree: false,
+                branchName: nil, repositoryName: nil, git: nil, createdAt: .now, updatedAt: .now, revision: "r1"
+            ),
+            owner: try mac.coordinator.ownerContext(for: Self.host), cache: mac.cache
+        )
+        let release = mac.responder.hold(instanceId: Self.host, path: Self.root, query: "tree=1")
+        let reading = Task { await later.load(coordinator: mac.coordinator) }
+        try await waitUntil("the saved tree shows") { later.index != nil }
+        reading.cancel()
+        await reading.value
+        release()
+
+        XCTAssertEqual(later.index?.entries.count, 3)
+        XCTAssertTrue(later.isOfflineIndex, "A saved tree reads as live")
+        XCTAssertFalse(later.isLoading)
+    }
+
+    func testAFolderCanBeOpenedAgainAfterARefreshFailsDuringItsPage() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        let folder = try entry("src", in: mac.model)
+        let page = "tree=1&directory=\(folderId)"
+        reply(mac.responder, Self.root, query: page, """
+        {"snapshotId":"src-1","entries":[{"id":"file_\(String(repeating: "a", count: 43))","displayPath":"src/App.swift","name":"App.swift","kind":"file"}],
+         "truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":"src"}
+        """)
+        let release = mac.responder.hold(instanceId: Self.host, path: Self.root, query: page)
+        let opening = Task { await mac.model.toggle(folder, coordinator: mac.coordinator) }
+        try await waitUntil("the folder asks") { mac.model.folders["src"]?.isLoading == true }
+        reply(mac.responder, Self.root, query: "tree=1", status: 500, failure("internal_error"))
+        await mac.model.load(coordinator: mac.coordinator)
+        release()
+        await opening.value
+
+        XCTAssertFalse(mac.model.folders["src"]?.isLoading == true, "The folder is still loading, so it can't be tapped")
+    }
+
     func testAFolderThatFailsToOpenClosesAgain() async throws {
         let mac = try await mac()
         await mac.model.load(coordinator: mac.coordinator)
@@ -157,7 +199,7 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
         await mac.model.toggle(folder, coordinator: mac.coordinator)
 
         XCTAssertFalse(mac.model.expanded.contains("src"))
-        XCTAssertTrue(mac.model.loadingFolders.isEmpty)
+        XCTAssertNil(mac.model.folders["src"])
         XCTAssertNotNil(mac.model.errorMessage)
     }
 }

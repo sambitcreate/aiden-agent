@@ -146,11 +146,9 @@ struct AidenWorkspaceHTMLFixtureView: View {
         )
         let path = remoteImage ? "site/remote.html" : truncated ? "site/big.html" : "site/report.html"
         let page = remoteImage ? Self.remoteImagePage : Self.inlinePage
-        model.document = AidenWorkspaceFileDocument(
+        model.showSavedCopy(AidenWorkspaceFileDocument(
             id: path, displayPath: path, content: page, version: "1", truncated: truncated, warning: nil
-        )
-        model.draft = page
-        model.isOfflineDocument = true
+        ))
         _model = State(initialValue: model)
     }
 

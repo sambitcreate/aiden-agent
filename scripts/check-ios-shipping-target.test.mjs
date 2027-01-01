@@ -331,6 +331,9 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsModel.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceGitView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceTreeMachine.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceFilesModel.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceDocumentMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspacesListModel.swift",
   "AidenOnTheGo/Models/AidenInboxSegment.swift",
   "AidenOnTheGo/Models/AidenPendingPrompt.swift",
@@ -514,6 +517,7 @@ const testSources = [
   "AidenWorkspaceArtifactsModelTests.swift",
   "AidenWorkspaceHomeTests.swift",
   "AidenWorkspacesListGitTests.swift",
+  "AidenWorkspaceMachineTests.swift",
   "AidenWorkspaceGitModelTests.swift",
   "AidenWorkspaceFilesModelTests.swift",
 ];
@@ -1299,24 +1303,24 @@ test("Bot catalog requests stay scoped through create, advanced settings, chat, 
 });
 
 test("workspace revision conflicts retain a visible reload action", async () => {
-  const source = await readFile(
-    new URL(
-      "../ios/AidenOnTheGo/Features/Remote/AidenWorkspaceEnvironmentView.swift",
-      import.meta.url,
-    ),
+  const model = await readFile(
+    `${iosRoot}AidenOnTheGo/Features/Workspace/AidenWorkspaceFilesModel.swift`,
     "utf8",
   );
-  const conflictMessage = source.match(
-    /body\.code\.rawValue == "revision_conflict"[\s\S]*?errorMessage = "([^"]+)"/u,
-  )?.[1];
-  const reloadCondition = source.match(
-    /if message\.contains\("([^"]+)"\) \{\s*Button\("Reload from computer"/u,
-  )?.[1];
-  assert.ok(conflictMessage, "revision conflicts must publish a recovery message");
-  assert.ok(reloadCondition, "revision conflicts must offer a reload action");
-  assert.ok(
-    conflictMessage.includes(reloadCondition),
-    "the reload condition must match the actual conflict message",
+  const page = await readFile(
+    `${iosRoot}AidenOnTheGo/Features/Remote/AidenWorkspaceEnvironmentView.swift`,
+    "utf8",
+  );
+  assert.match(model, /body\.code\.rawValue == "revision_conflict"/u);
+  assert.match(
+    model,
+    /failure == \.conflict\s*\? "[^"]*Reload it before saving again\."/u,
+    "revision conflicts must publish a recovery message",
+  );
+  assert.match(
+    page,
+    /if model\.isConflicted \{[\s\S]{0,120}?Button\("Reload from computer"/u,
+    "revision conflicts must offer a reload action",
   );
 });
 
