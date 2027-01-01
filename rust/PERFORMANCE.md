@@ -367,3 +367,38 @@ RUNS=7 LIVE_FRAMES=0 tools/perf-baseline.sh "…/Aiden Agent Trial.app/Contents/
 - The whole app is `567 MB` (`257 MB` as a ZIP): browser engine `265 MB`, program `221 MB`, resources `59 MB`,
   helpers `24 MB`, of which lume is `21 MB`. CuaDriver and the Bot computers' Linux driver are not in it.
 - Not measured: a real window, and start-up from the Dock.
+
+### The next trial package (2027-01-01)
+
+The same Mac and the same commands, load average 4 to 6, commit `833b2bce3f` (the last one of the app's code). Nothing
+else was built or tested on this Mac meanwhile.
+
+| | 2026-12-31 | 2027-01-01 |
+| --- | --- | --- |
+| Start, render, exit (`chat-history`) | `0.49–0.51 s`, median `0.51 s` | `0.51–0.55 s`, median `0.52 s` |
+| CPU time of a run | `0.51–0.53 s` | `0.54–0.58 s` |
+| Max RSS | `260–262 MB` | `235–238 MB` |
+| Peak footprint | `205–207 MB` | `180–182 MB` |
+| Program | `231.6 MB` | `232.6 MB` |
+| `__TEXT,__text` | `155.8 MB` | `156.6 MB` |
+| `__TEXT,__eh_frame` | `0.05 MB` | `0.05 MB` |
+
+The 25 MB less are the smaller shipped model list. The peaks contain the picture that such a run takes at its end.
+
+A chat with a stand-in model on loopback, off screen, in a throwaway profile; `footprint` and `ps` looked at the program
+about three times a second, before the picture is taken. Each reply has twelve list items and a code block, and ended
+before the next question:
+
+| | Footprint | RSS |
+| --- | --- | --- |
+| At rest, an empty chat | `87 MB` | `159 MB` |
+| After one turn | `92 MB` | `185 MB` |
+| After 20 turns | `103 MB` | `196 MB` |
+| After 60 turns | `102 MB` | `204 MB` |
+
+In the run of 60 turns the footprint fell once, from about `99 MB` to `84 MB` after a dozen turns, and then grew by about
+`0.35 MB` a turn. Whether that levels off in a much longer chat was not measured.
+
+- The whole app is `568 MB` (`257 MB` as a ZIP), with the same parts as before: lume is in it, CuaDriver and the Linux
+  driver are not.
+- Not measured: a real window, its memory, start-up from the Dock, and a long day of use.
