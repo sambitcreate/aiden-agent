@@ -102,6 +102,8 @@ final class AidenBotWatchModel {
     private(set) var list: AidenBotWatchList?
     private(set) var sources: AidenBotWatchSources?
     private(set) var isLoading = false
+    /// Finding sources, a test, or a change through the read that follows it.
+    /// One at a time, and no draft begins or ends until it is over.
     private var auxiliaryBusy = false
     private(set) var loadError: String?
     var message: String?
@@ -113,8 +115,7 @@ final class AidenBotWatchModel {
     @ObservationIgnored private var isRestoring = true
     private let draftStore: AidenBotWatchDraftStore?
     private let draftScope: AidenBotWatchDraftStore.Scope?
-    private var loadGeneration = 0
-    private var editorGeneration = 0
+    @ObservationIgnored private var listRead = AidenReadPhase<AidenBotWatchList>()
 
     var isBusy: Bool { auxiliaryBusy || mutation.isInFlight }
     var uncertain: Bool { mutation.isUncertain }
@@ -164,15 +165,13 @@ final class AidenBotWatchModel {
 
     func load() async {
         guard isCurrent() else { return }
-        loadGeneration += 1
-        let generation = loadGeneration
-        isLoading = true
-        defer { if generation == loadGeneration { isLoading = false } }
+        let read = listRead.begin()
+        publishListRead()
+        defer { listRead.cancel(read); publishListRead() }
         do {
             let loaded = try await transport.botWatches(botId: botID)
-            guard generation == loadGeneration, isCurrent(), loaded.watches.allSatisfy({ $0.botId == botID }) else { return }
-            list = loaded
-            loadError = nil
+            guard isCurrent(), loaded.watches.allSatisfy({ $0.botId == botID }), listRead.finish(read, loaded) else { return }
+            publishListRead()
             if let baseline {
                 let current = loaded.watches.first { $0.id == baseline.id }
                 wasRemoved = current == nil
@@ -185,14 +184,19 @@ final class AidenBotWatchModel {
             }
             reconcile(loaded)
         } catch {
-            guard generation == loadGeneration, isCurrent() else { return }
-            loadError = "Watches couldn’t be loaded. Connect to your paired computer and try again."
+            guard isCurrent() else { return }
+            listRead.fail(read, "Watches couldn’t be loaded. Connect to your paired computer and try again.")
         }
+    }
+
+    private func publishListRead() {
+        if list != listRead.value { list = listRead.value }
+        if isLoading != listRead.isLoading { isLoading = listRead.isLoading }
+        if loadError != listRead.failure { loadError = listRead.failure }
     }
 
     func begin(watch: AidenBotWatch? = nil) {
         guard !isBusy, !uncertain else { return }
-        editorGeneration += 1
         baseline = watch
         conflict = nil
         wasRemoved = false
@@ -207,7 +211,6 @@ final class AidenBotWatchModel {
     /// The draft remains in this model when the sheet closes or connectivity changes.
     func discardDraft() {
         guard !isBusy, !uncertain else { return }
-        editorGeneration += 1
         draft = nil
         baseline = nil
         conflict = nil
@@ -236,17 +239,16 @@ final class AidenBotWatchModel {
     func discover() async {
         guard canEditDraft, selectedTemplate?.available == true else { return }
         auxiliaryBusy = true
-        let generation = editorGeneration
         defer { auxiliaryBusy = false }
         do {
             let loaded = try await transport.discoverBotWatchSources(botId: botID)
-            guard isCurrent(), generation == editorGeneration else { return }
+            guard isCurrent() else { return }
             sources = loaded
             if let selected = draft?.sourceChoiceID, !loaded.choices.contains(where: { $0.id == selected && $0.available }) {
                 draft?.sourceChoiceID = nil
             }
         } catch {
-            if isCurrent(), generation == editorGeneration {
+            if isCurrent() {
                 message = "Sources couldn’t be found. Connect the provider or grant access on your computer, then try again."
             }
         }
@@ -290,14 +292,13 @@ final class AidenBotWatchModel {
 
     private func test(_ request: AidenBotWatchTestRequest) async {
         auxiliaryBusy = true
-        let generation = editorGeneration
         defer { auxiliaryBusy = false }
         do {
             let result = try await transport.testBotWatch(botId: botID, request: request)
-            guard isCurrent(), generation == editorGeneration else { return }
+            guard isCurrent() else { return }
             testResult = result
         } catch {
-            guard isCurrent(), generation == editorGeneration else { return }
+            guard isCurrent() else { return }
             message = "The test check couldn’t finish. It didn’t run the Bot or change the saved baseline."
             await load()
         }
@@ -335,7 +336,8 @@ final class AidenBotWatchModel {
         let nonce = command.mutationID
         auxiliaryBusy = true
         // Reject loads begun before the write. A fresh GET follows every outcome.
-        loadGeneration += 1
+        listRead.void()
+        publishListRead()
         defer {
             mutation.abandonInFlightIfUnsettled(matching: nonce)
             auxiliaryBusy = false
