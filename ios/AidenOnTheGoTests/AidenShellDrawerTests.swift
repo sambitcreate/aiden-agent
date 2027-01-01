@@ -11,20 +11,32 @@ final class AidenShellDrawerTests: XCTestCase {
     private var slides: [(open: Bool, stop: () -> Void)] = []
     private var presented: [AidenShellSheet] = []
     private var menuFocuses = 0
+    private var searchFocuses = 0
     private var keyboardPutAway = 0
     private lazy var drawer: AidenShellDrawer = {
         let drawer = AidenShellDrawer(navigation: navigation) { [unowned self] open, stop in
             self.drawer.reveal.progress = open ? 1 : 0
             slides.append((open, stop))
         }
-        drawer.present = { [unowned self] in presented.append($0) }
-        drawer.focusMenuButton = { [unowned self] in menuFocuses += 1 }
+        drawer.go = { [unowned self] in
+            switch $0 {
+            case .sheet(let sheet): presented.append(sheet)
+            case .menuButton: menuFocuses += 1
+            case .searchButton: searchFocuses += 1
+            }
+        }
         drawer.putKeyboardAway = { [unowned self] in keyboardPutAway += 1 }
         drawer.reveal.measure(screen: .init(width: 402, leadingInset: 0))
         return drawer
     }()
 
     private func stopSlide() { slides.last?.stop() }
+
+    /// A drag counts from where it took hold.
+    private func drag(by distance: CGFloat) {
+        drawer.dragged(-12)
+        drawer.dragged(distance - 12)
+    }
 
     private func opened() {
         drawer.open()
@@ -47,7 +59,7 @@ final class AidenShellDrawerTests: XCTestCase {
 
     func testClosingSlidesItShutThenTakesTheCoverAway() {
         opened()
-        drawer.close(refocusingMenu: true)
+        drawer.close(then: .menuButton)
         XCTAssertEqual(slides.last?.open, false)
         XCTAssertTrue(drawer.coverIsUp, "the cover went before the drawer had")
 
@@ -61,7 +73,7 @@ final class AidenShellDrawerTests: XCTestCase {
 
     func testASheetWaitsForTheDrawerToGo() {
         opened()
-        drawer.close(then: .runOn)
+        drawer.close(then: .sheet(.runOn))
         stopSlide()
         XCTAssertEqual(presented, [], "presented over a cover on its way out")
         drawer.coverLeft()
@@ -69,7 +81,7 @@ final class AidenShellDrawerTests: XCTestCase {
         XCTAssertEqual(menuFocuses, 0, "VoiceOver goes to the sheet")
 
         opened()
-        drawer.close(refocusingMenu: true)
+        drawer.close(then: .menuButton)
         stopSlide()
         drawer.coverLeft()
         XCTAssertEqual(presented, [.runOn], "the sheet came back with a later close")
@@ -111,14 +123,132 @@ final class AidenShellDrawerTests: XCTestCase {
 
     func testAFingerDragsTheDrawerShutOrLeavesIt() {
         opened()
-        drawer.dragged(-60)
+        drag(by: -60)
         drawer.dragEnded(velocity: 0)
         XCTAssertEqual(slides.last?.open, true)
-        drawer.dragged(-60)
+        drag(by: -60)
         drawer.dragEnded(velocity: -900)
         XCTAssertEqual(slides.last?.open, false)
         stopSlide()
         XCTAssertFalse(drawer.coverIsUp)
+    }
+
+    // MARK: Caught on its way out
+
+    func testAFingerKeepsTheDrawerItCaught() {
+        opened()
+        drawer.close(then: .menuButton)
+        drawer.reveal.progress = 0.5
+        drag(by: -33)
+        stopSlide()
+        XCTAssertTrue(drawer.coverIsUp, "the drawer went from under the finger")
+        XCTAssertEqual(drawer.reveal.progress, 0.4, accuracy: 0.001)
+    }
+
+    func testASheetAskedForDoesntOutliveADrawerPulledBackOpen() {
+        opened()
+        drawer.close(then: .sheet(.runOn))
+        drag(by: -60)
+        drawer.dragEnded(velocity: 900)
+        stopSlide()
+
+        drawer.close(then: .menuButton)
+        stopSlide()
+        drawer.coverLeft()
+        XCTAssertEqual(presented, [], "Computers came up after an ordinary close")
+    }
+
+    func testADrawerPulledBackOverAChatStillCloses() {
+        opened()
+        navigation.openNewChat(AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: "one"))
+        drawer.navigationClosedIt()
+        drag(by: -60)
+        drawer.dragEnded(velocity: 900)
+        stopSlide()
+        XCTAssertTrue(navigation.drawerIsOpen)
+
+        drawer.close(then: .menuButton)
+        stopSlide()
+        XCTAssertFalse(drawer.coverIsUp, "the drawer stayed up however it was closed")
+    }
+
+    func testADragTheSystemTakesAwaySettlesOnTheNearerSide() {
+        opened()
+        drag(by: -60)
+        drawer.dragEnded(velocity: nil)
+        XCTAssertEqual(slides.last?.open, true)
+        drag(by: -250)
+        drawer.dragEnded(velocity: nil)
+        XCTAssertEqual(slides.last?.open, false)
+    }
+
+    // MARK: Search
+
+    /// A moment longer than Search's own slide.
+    private func searchSlides() async throws { try await Task.sleep(for: .milliseconds(120)) }
+
+    func testSearchCoversTheDrawerAndGoesBackToIt() async throws {
+        drawer.reduceMotion = true
+        opened()
+        drawer.openSearch()
+        XCTAssertTrue(drawer.showsSearch)
+        XCTAssertTrue(drawer.buildsDrawer, "the drawer went before Search was over it")
+        try await searchSlides()
+        XCTAssertFalse(drawer.buildsDrawer)
+
+        drawer.leaveSearch()
+        XCTAssertFalse(drawer.showsSearch)
+        XCTAssertTrue(drawer.buildsDrawer, "Search slid off an empty drawer")
+        XCTAssertEqual(drawer.searchReturns, 1)
+        XCTAssertTrue(drawer.coverIsUp)
+
+        drawer.close(then: .menuButton)
+        stopSlide()
+        drawer.coverLeft()
+        XCTAssertEqual(drawer.searchReturns, 0)
+    }
+
+    func testSearchOpenedFromAScreenGoesBackToTheScreen() async throws {
+        drawer.reduceMotion = true
+        drawer.openSearch()
+        XCTAssertTrue(drawer.coverIsUp)
+        XCTAssertFalse(drawer.showsSearch, "the page would appear without its slide")
+        drawer.coverAppeared()
+        XCTAssertTrue(drawer.showsSearch)
+        XCTAssertTrue(drawer.isSearchAlone)
+        try await searchSlides()
+
+        drawer.leaveSearch()
+        XCTAssertFalse(drawer.showsSearch)
+        XCTAssertTrue(drawer.coverIsUp, "the cover took the page with it")
+        try await searchSlides()
+        XCTAssertFalse(drawer.coverIsUp)
+        drawer.coverLeft()
+        XCTAssertEqual(searchFocuses, 1)
+        XCTAssertEqual(menuFocuses, 0)
+        XCTAssertTrue(slides.isEmpty, "the drawer moved")
+        XCTAssertEqual(drawer.reveal.progress, 0)
+    }
+
+    // MARK: The slide
+
+    func testASlideKnowsWhereItsDrawn() {
+        let start = ContinuousClock.now
+        for reduceMotion in [false, true] {
+            let closing = AidenDrawerSlide(from: 1, to: 0, reduceMotion: reduceMotion, started: start)
+            XCTAssertEqual(closing.progress(at: start), 1, accuracy: 0.001)
+            let mid = closing.progress(at: start + .milliseconds(100))
+            XCTAssertGreaterThan(mid, 0.1)
+            XCTAssertLessThan(mid, 0.9)
+            XCTAssertEqual(closing.progress(at: start + .seconds(2)), 0, accuracy: 0.001)
+        }
+        let flicked = AidenDrawerSlide(from: 0.5, to: 1, velocity: 1200, travel: 330, reduceMotion: false, started: start)
+        let settled = AidenDrawerSlide(from: 0.5, to: 1, reduceMotion: false, started: start)
+        XCTAssertGreaterThan(
+            flicked.progress(at: start + .milliseconds(50)), settled.progress(at: start + .milliseconds(50)),
+            "a flick carries on"
+        )
+        XCTAssertLessThanOrEqual(flicked.progress(at: start + .milliseconds(120)), 1)
     }
 }
 #endif

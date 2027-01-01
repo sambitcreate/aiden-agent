@@ -237,9 +237,6 @@ final class AidenSearchModel {
     /// Which kinds of result show (All, Chats or Bots). Chats asks no machine;
     /// a scope without Bots asks none either.
     var scope: AidenSearchScope = .all
-    /// Whether the drawer's search page is up. The query outlives it, so the
-    /// page opens again where the person left it.
-    var isPresented = false
     /// What the view reads of the Bot search, written only when it changes.
     /// `query` is the one the newest `run()` asked about: for any other (a
     /// keystroke the view hasn't run yet) the rest is stale.

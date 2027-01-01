@@ -26,14 +26,14 @@ struct AidenDockHost: View {
     /// Runs once the recents have gone, so what it presents has a clear screen.
     let onFooter: (AidenDockRecentsList.Footer) -> Void
 
-    @State private var open: AidenDockRecentsList?
+    /// The open list, and what its footer starts.
+    @State private var list = AidenSheetHandoff<AidenDockRecentsList, AidenDockRecentsList.Footer>()
     @State private var memo = Memo()
 
     /// What the host remembers without redrawing for it.
     private final class Memo {
         /// The dock's frame in the window, kept for the copy drawn over the scrim.
         var dockFrame = CGRect.zero
-        var pendingFooter: AidenDockRecentsList.Footer?
     }
 
     var body: some View {
@@ -47,27 +47,26 @@ struct AidenDockHost: View {
         )
         .equatable()
         // The copy over the scrim stands in for it while the recents are open.
-        .accessibilityHidden(open != nil)
+        .accessibilityHidden(list.shown != nil)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [memo] in memo.dockFrame = $0 }
         .padding(.bottom, AidenSpacing.xs)
-        .fullScreenCover(item: $open, onDismiss: runPendingFooter) { list in
+        .fullScreenCover(item: Binding(get: { list.shown }, set: { if $0 == nil { close() } }), onDismiss: {
+            for case .open(let footer) in list.handle(.left) { onFooter(footer) }
+        }) { list in
             AidenDockRecentsCover(
                 list: list,
                 needsYouCount: needsYouCount,
                 dockFrame: memo.dockFrame,
                 scrubCoordinator: scrubCoordinator,
                 onScrubHoverChanged: onScrubHoverChanged,
-                onClose: { open = nil },
+                onClose: { close() },
                 onOpen: { route in
-                    open = nil
+                    close()
                     onOpen(list.tab, route)
                 },
-                onFooter: { footer in
-                    memo.pendingFooter = footer
-                    open = nil
-                },
+                onFooter: { close(then: $0) },
                 onSelect: { tab in
-                    open = nil
+                    close()
                     onSelect(tab)
                 }
             )
@@ -75,10 +74,10 @@ struct AidenDockHost: View {
         }
         // The popover runs its own entrance; the cover comes and goes
         // without the system's slide.
-        .transaction(value: open?.tab) { $0.disablesAnimations = true }
-        .onChange(of: selection) { open = nil }
+        .transaction(value: list.shown?.tab) { $0.disablesAnimations = true }
+        .onChange(of: selection) { close() }
         .onChange(of: isAtRoot) { _, atRoot in
-            if !atRoot { open = nil }
+            if !atRoot { close() }
         }
     }
 
@@ -86,16 +85,15 @@ struct AidenDockHost: View {
     /// filter showing, All or Inbox.
     private func tapped(_ tab: AidenAppTab) {
         if tab == selection.barTab, isAtRoot {
-            open = recents(selection)
+            _ = list.handle(.opened(recents(selection)))
         } else {
             onSelect(tab)
         }
     }
 
-    private func runPendingFooter() {
-        guard let footer = memo.pendingFooter else { return }
-        memo.pendingFooter = nil
-        onFooter(footer)
+    /// Writes only with a list open: every tab change asks for this.
+    private func close(then footer: AidenDockRecentsList.Footer? = nil) {
+        if list.shown != nil { _ = list.handle(.closed(then: footer)) }
     }
 
     static func opensHint(for tab: AidenAppTab) -> String {

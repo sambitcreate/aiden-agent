@@ -86,5 +86,139 @@ final class AidenShellMachineTests: XCTestCase {
             XCTAssertEqual(machine.state, .settled(ready))
         }
     }
+
+    // MARK: What follows a sheet
+
+    func testWhatASheetAskedForWaitsUntilItHasGone() {
+        typealias Handoff = AidenSheetHandoff<String, Int>
+        var machine = Handoff()
+        XCTAssertEqual(machine.handle(.opened("a")), [])
+        XCTAssertEqual(machine.shown, "a")
+        XCTAssertEqual(machine.handle(.left), [], "the sheet before it")
+        XCTAssertEqual(machine.shown, "a")
+
+        XCTAssertEqual(machine.handle(.closed(then: 1)), [])
+        XCTAssertNil(machine.shown)
+        XCTAssertEqual(machine.handle(.closed(then: nil)), [], "SwiftUI says it closed as well")
+        XCTAssertEqual(machine.handle(.left), [.open(1)])
+        XCTAssertEqual(machine.handle(.left), [])
+        XCTAssertEqual(machine.state, .none)
+
+        _ = machine.handle(.opened("a"))
+        _ = machine.handle(.closed(then: 1))
+        _ = machine.handle(.opened("b"))
+        XCTAssertEqual(machine.handle(.left), [], "another sheet took its place")
+        _ = machine.handle(.closed(then: nil))
+        XCTAssertEqual(machine.handle(.left), [])
+
+        XCTAssertEqual(AidenMachineTrace.take(from: Handoff.self), [])
+        _ = machine.handle(.closed(then: 1))
+        XCTAssertEqual(machine.state, .none)
+        XCTAssertEqual(AidenMachineTrace.take(from: Handoff.self).map(\.event), ["closed"])
+    }
+
+    // MARK: The drawer
+
+    private typealias Drawer = AidenDrawerMachine
+
+    private func drawer(_ events: Drawer.Event...) -> Drawer {
+        var machine = Drawer()
+        for event in events { _ = machine.handle(event) }
+        return machine
+    }
+
+    /// Every event in every state: what it turns into, and nothing else. A state
+    /// left out of an event's row stays as it was.
+    func testEveryDrawerEventInEveryState() {
+        let now = UUID(), next = UUID()
+        let states: [String: Drawer] = [
+            "closed": drawer(),
+            "rising": drawer(.menuOpened(slide: now)),
+            "risingSearch": drawer(.searchOpened(slide: now)),
+            "tracking": drawer(.swiped),
+            "opening": drawer(.menuOpened(slide: now), .coverUp(slide: now)),
+            "open": drawer(.menuOpened(slide: now), .coverUp(slide: now), .stopped(now)),
+            "closing": drawer(.swiped, .closed(then: .sheet(.runOn), slide: now)),
+            "searchOverDrawer": drawer(.swiped, .letGo(open: true, slide: now), .searchOpened(slide: now)),
+            "searchOverScreen": drawer(.searchOpened(slide: now), .coverUp(slide: now), .stopped(now)),
+            "searchLeaving": drawer(.searchOpened(slide: now), .coverUp(slide: now), .searchBack(slide: now)),
+            "leaving": drawer(.menuOpened(slide: now), .closed(then: .sheet(.runOn), slide: now)),
+        ]
+        XCTAssertEqual(states["closing"]?.state, .closing(now, then: .sheet(.runOn)))
+        XCTAssertEqual(states["leaving"]?.state, .leaving(then: .sheet(.runOn)))
+        _ = AidenMachineTrace.take(from: Drawer.self)
+
+        typealias Row = (to: Drawer.State, effects: [Drawer.Effect])
+        let slideOpen: Row = (.opening(next), [.slide(open: true, next)])
+        let held: Row = (.tracking, [.follow])
+        let table: [(event: Drawer.Event, moves: [String: Row], refusedIn: Set<String>)] = [
+            (.menuOpened(slide: next), [
+                "closed": (.rising(search: false), [.putKeyboardAway]),
+                "leaving": (.rising(search: false), [.putKeyboardAway]),
+                "closing": (.opening(next), [.putKeyboardAway, .slide(open: true, next)]),
+            ], ["tracking", "searchOverDrawer", "searchOverScreen", "searchLeaving"]),
+            (.searchOpened(slide: next), [
+                "closed": (.rising(search: true), [.putKeyboardAway]),
+                "leaving": (.rising(search: true), [.putKeyboardAway]),
+                "open": (.searching(over: .drawer, arriving: next), [.slideSearch(next)]),
+                "opening": (.searching(over: .drawer, arriving: next), [.slideSearch(next)]),
+            ], ["rising", "risingSearch", "tracking", "closing", "searchLeaving"]),
+            (.coverUp(slide: next), [
+                "rising": slideOpen,
+                "risingSearch": (.searching(over: .screen, arriving: next), [.slideSearch(next)]),
+            ], ["searchOverDrawer", "searchOverScreen", "searchLeaving"]),
+            (.swiped, ["closed": held, "leaving": held], [
+                "rising", "risingSearch", "tracking", "opening", "open", "closing", "searchOverDrawer",
+                "searchOverScreen", "searchLeaving",
+            ]),
+            (.dragged, ["open": held, "opening": held, "closing": held], [
+                "rising", "risingSearch", "searchOverDrawer", "searchOverScreen", "searchLeaving",
+            ]),
+            (.letGo(open: true, slide: next), [
+                "tracking": (.opening(next), [.putKeyboardAway, .slide(open: true, next)]),
+            ], ["rising", "risingSearch", "open", "searchOverDrawer", "searchOverScreen", "searchLeaving"]),
+            (.letGo(open: false, slide: next), [
+                "tracking": (.closing(next, then: .menuButton), [.slide(open: false, next)]),
+            ], ["rising", "risingSearch", "open", "searchOverDrawer", "searchOverScreen", "searchLeaving"]),
+            (.searchBack(slide: next), [
+                "searchOverDrawer": (.open, [.returnFromSearch]),
+                "searchOverScreen": (.searchLeaving(next, then: .searchButton), [.slideSearch(next)]),
+            ], ["closed", "rising", "risingSearch", "tracking", "opening", "open", "leaving"]),
+            (.closed(then: nil, slide: next), [
+                "rising": (.leaving(then: nil), []),
+                "risingSearch": (.leaving(then: nil), []),
+                "tracking": (.closing(next, then: nil), [.slide(open: false, next)]),
+                "opening": (.closing(next, then: nil), [.slide(open: false, next)]),
+                "open": (.closing(next, then: nil), [.slide(open: false, next)]),
+                "searchOverDrawer": (.closing(next, then: nil), [.slide(open: false, next)]),
+                "searchOverScreen": (.searchLeaving(next, then: nil), [.slideSearch(next)]),
+                "closing": (.closing(now, then: nil), []),
+                "searchLeaving": (.searchLeaving(now, then: nil), []),
+            ], []),
+            (.stopped(now), [
+                "opening": (.open, []),
+                "closing": (.leaving(then: .sheet(.runOn)), []),
+                "searchOverDrawer": (.searching(over: .drawer, arriving: nil), []),
+                "searchLeaving": (.leaving(then: .searchButton), []),
+            ], []),
+            (.stopped(next), [:], []),
+            (.coverGone, [
+                "leaving": (.closed, [.go(.sheet(.runOn))]),
+                "opening": (.closed, []), "open": (.closed, []), "closing": (.closed, []),
+                "searchOverDrawer": (.closed, []), "searchOverScreen": (.closed, []), "searchLeaving": (.closed, []),
+            ], []),
+        ]
+        for (event, moves, refusedIn) in table {
+            for (name, start) in states {
+                var machine = start
+                let effects = machine.handle(event)
+                XCTAssertEqual(machine.state, moves[name]?.to ?? start.state, "\(event) in \(name)")
+                XCTAssertEqual(effects, moves[name]?.effects ?? [], "\(event) in \(name)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Drawer.self).count, refusedIn.contains(name) ? 1 : 0, "\(event) in \(name)"
+                )
+            }
+        }
+    }
 }
 #endif

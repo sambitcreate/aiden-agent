@@ -169,7 +169,9 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shell/AidenBotsTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenSearchResultsView.swift",
   "AidenOnTheGo/Features/Shell/AidenDrawerView.swift",
+  "AidenOnTheGo/Features/Shell/AidenDrawerMachine.swift",
   "AidenOnTheGo/Features/Shell/AidenShellDrawer.swift",
+  "AidenOnTheGo/Features/Shell/AidenSheetHandoff.swift",
   "AidenOnTheGo/Features/Shell/AidenDock.swift",
   "AidenOnTheGo/Features/Shell/AidenChatsTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenWorkspacesTabView.swift",
@@ -1008,7 +1010,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   );
   assert.match(shell, /if isArchived \{[\s\S]*?Button\(action: onToggleArchive\)/u);
   assert.match(
-    shell,
+    await readFile(`${iosRoot}AidenOnTheGo/Features/Shell/AidenChatRouteModel.swift`, "utf8"),
     /isArchived\(workspaceID: chat\.workspaceId[\s\S]*?Unarchive it from Workspaces/u,
   );
   assert.doesNotMatch(pairing, /AidenSidebarLogo/u);

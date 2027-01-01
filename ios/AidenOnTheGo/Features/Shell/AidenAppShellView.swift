@@ -215,16 +215,8 @@ struct AidenAppShellView: View {
     @State private var botSummaries: [AidenHostObjectID: AidenBotSummary] = [:]
     /// What Home's ambient background shows, read from the inbox.
     @State private var ambient = AidenAmbientActivityModel()
-    @State private var activeSheet: AidenShellSheet?
-    /// A page a sheet asked for (Run on's Manage computers): pushed once the
-    /// sheet has gone, so the push doesn't land under a closing sheet.
-    @State private var routeAfterSheet: AidenAppRoute?
-    /// The Search page has finished covering the drawer, so the drawer under
-    /// it is neither drawn nor read. It comes back before the page leaves.
-    @State private var drawerIsUnderSearch = false
-    /// How often Search went back to the open drawer, so VoiceOver lands on
-    /// the search entry rather than the drawer's heading. Zero once it closes.
-    @State private var drawerSearchReturns = 0
+    /// The shell's sheet, and the page one asked for (Run on's Manage computers).
+    @State private var sheets = AidenSheetHandoff<AidenShellSheet, AidenAppRoute>()
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -372,8 +364,16 @@ struct AidenAppShellView: View {
         .resolve(besideList: navigation.besideList)
     }
 
+    private func show(_ sheet: AidenShellSheet) {
+        _ = sheets.handle(.opened(sheet))
+    }
+
+    private func closeSheet(then route: AidenAppRoute? = nil) {
+        if sheets.shown != nil { _ = sheets.handle(.closed(then: route)) }
+    }
+
     private func openAddComputer() {
-        activeSheet = .pairing(showsDesktopCheck: hasNoComputers)
+        show(.pairing(showsDesktopCheck: hasNoComputers))
     }
 
     var body: some View {
@@ -387,18 +387,18 @@ struct AidenAppShellView: View {
         .onChange(of: navigationRequest, initial: true) { _, request in
             guard let request else { return }
             navigationRequest = nil
-            closeDrawer(refocusingMenu: false)
+            drawer.close()
             open(request)
         }
         .onChange(of: routeRequest, initial: true) { _, route in
             guard let route else { return }
             routeRequest = nil
-            closeDrawer(refocusingMenu: false)
+            drawer.close()
             navigation.open(route)
         }
         .onChange(of: intents.routes, initial: true) {
             for queued in intents.takeRoutes(openableOn: coordinator) {
-                closeDrawer(refocusingMenu: false)
+                drawer.close()
                 navigation.open(
                     queued.route,
                     startsVoice: queued.startsVoice,
@@ -409,9 +409,9 @@ struct AidenAppShellView: View {
         .onChange(of: tabRequest, initial: true) { _, tab in
             guard let tab else { return }
             tabRequest = nil
-            closeDrawer(refocusingMenu: false)
+            drawer.close()
             // Pairing stays open: leaving it mid-scan would lose the person's place.
-            if case .runningChats? = activeSheet { activeSheet = nil }
+            if sheets.shown == .runningChats { closeSheet() }
             navigation.selectTabRoot(tab)
         }
         .onChange(of: coordinator.defaultInstanceId) { _, _ in
@@ -481,15 +481,8 @@ struct AidenAppShellView: View {
         // it stays open as the display folds. The drawer runs its own slide;
         // the cover comes and goes without the system's.
         .fullScreenCover(
-            isPresented: Binding(get: { drawer.coverIsUp }, set: { if !$0 { closeDrawer() } }),
-            onDismiss: {
-                // Search is the drawer's page; it goes with the drawer. The
-                // drawer's own task can't clear the flag once it's gone.
-                built.search.isPresented = false
-                drawerIsUnderSearch = false
-                drawerSearchReturns = 0
-                drawer.coverLeft()
-            }
+            isPresented: Binding(get: { drawer.coverIsUp }, set: { if !$0 { drawer.close(then: .menuButton) } }),
+            onDismiss: drawer.coverLeft
         ) {
             drawerOverlay
                 .presentationBackground(.clear)
@@ -513,8 +506,7 @@ struct AidenAppShellView: View {
             drawer.reduceMotion = layout.reduceMotion
             drawer.rightToLeft = layout.direction == .rightToLeft
             drawer.putKeyboardAway = putKeyboardAwayForDrawer
-            drawer.present = { activeSheet = $0 }
-            drawer.focusMenuButton = { focusedMenuButton = navigation.tab }
+            drawer.go = openAfterDrawer
         }
         // While the cover is up the drawer presents the flow; the shell can't.
         .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawer.coverIsUp)
@@ -526,23 +518,21 @@ struct AidenAppShellView: View {
             source: { [coordinator] id in AidenWorkspaceSettingsSource.current(for: id, on: coordinator) },
             onRemoved: { [navigation] id in navigation.leave(.workspace(id)) }
         )
-        .sheet(item: $activeSheet, onDismiss: {
-            guard let route = routeAfterSheet else { return }
-            routeAfterSheet = nil
-            navigation.open(route)
+        .sheet(item: Binding(get: { sheets.shown }, set: { if $0 == nil { closeSheet() } }), onDismiss: {
+            for case .open(let route) in sheets.handle(.left) { navigation.open(route) }
         }) { sheet in
             switch sheet {
             case .runningChats:
                 AidenRunningChatsSheet(store: inboxStore) { route in
-                    activeSheet = nil
+                    closeSheet()
                     openRow(route)
                 }
             case .pairing(let showsDesktopCheck):
                 AidenPairingView(
                     coordinator: coordinator,
                     showsDesktopCheck: showsDesktopCheck,
-                    onClose: { activeSheet = nil },
-                    onPaired: { activeSheet = nil }
+                    onClose: { closeSheet() },
+                    onPaired: { closeSheet() }
                 )
             case .runOn:
                 AidenRunOnSheet(
@@ -550,11 +540,8 @@ struct AidenAppShellView: View {
                     inboxStore: inboxStore,
                     // Only Run on itself closes: a late answer can't take
                     // down a sheet that replaced it.
-                    onClose: { if case .runOn? = activeSheet { activeSheet = nil } },
-                    onManage: {
-                        routeAfterSheet = .machines
-                        activeSheet = nil
-                    }
+                    onClose: { if sheets.shown == .runOn { closeSheet() } },
+                    onManage: { closeSheet(then: .machines) }
                 )
             }
         }
@@ -819,12 +806,12 @@ struct AidenAppShellView: View {
             onAddComputer: openAddComputer,
             onOpen: openRow,
             onDelete: deleteChat,
-            onOpenMachines: { activeSheet = .runOn },
+            onOpenMachines: { show(.runOn) },
             onCatchUp: {
                 markViewed(navigation.startCatchUp(in: catchUpQueue))
                 hideOverlaidList(on: .inbox)
             },
-            onShowRunning: { activeSheet = .runningChats },
+            onShowRunning: { show(.runningChats) },
             selection: selection,
             // In a side rail the system lays the outgoing chip over the
             // incoming chat while it pushes, so it goes with the list.
@@ -1035,7 +1022,7 @@ struct AidenAppShellView: View {
             AidenGlassContainer(spacing: AidenSpacing.xs) {
                 VStack(spacing: 0) {
                     if plan.showsRunningAccessory {
-                        AidenRunningAccessoryHost(store: inboxStore, onOpen: openRow) { activeSheet = .runningChats }
+                        AidenRunningAccessoryHost(store: inboxStore, onOpen: openRow) { show(.runningChats) }
                             .padding(.bottom, AidenSpacing.s)
                     }
                     if plan.showsHomeComposer {
@@ -1115,7 +1102,7 @@ struct AidenAppShellView: View {
     /// VoiceOver returns to this menu button as it does to a tab's.
     private func chatsHeaderBar(on filter: AidenAppTab) -> some View {
         HStack(spacing: AidenSpacing.m) {
-            Button(action: openDrawer) {
+            Button(action: drawer.open) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
             .accessibilityFocused($focusedMenuButton, equals: filter)
@@ -1176,7 +1163,7 @@ struct AidenAppShellView: View {
     @ToolbarContentBuilder
     private func menuToolbarItem(on tab: AidenAppTab) -> some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button(action: openDrawer) {
+            Button(action: drawer.open) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
             .accessibilityFocused($focusedMenuButton, equals: tab)
@@ -1191,7 +1178,7 @@ struct AidenAppShellView: View {
     private var allowsDrawerEdge: Bool {
         !drawer.coverIsUp && !navigation.besideList && !showsVerticalBar
             // A sheet or alert up over the tab keeps the edge.
-            && activeSheet == nil && !newWork.isShowingNewChat
+            && sheets.shown == nil && !newWork.isShowingNewChat
             && coordinator.presentedError == nil
     }
 
@@ -1201,32 +1188,15 @@ struct AidenAppShellView: View {
 
     private var drawerOverlay: some View {
         AidenDrawerOverlay(model: drawer, pushesContent: drawerPushesContent) {
-            // Once Search covers it, the drawer isn't built at all: its list
-            // is UIKit's, and neither hiding nor fading it keeps its rows out
-            // of VoiceOver and the accessibility audit.
-            if drawerIsUnderSearch {
-                Color.clear
-            } else {
-                drawerContent
-            }
+            if drawer.buildsDrawer { drawerContent } else { Color.clear }
         }
+        .opacity(drawer.isSearchAlone ? 0 : 1)
         // Search covers the drawer, which stops taking touches or VoiceOver
         // focus as the page slides in.
-        .accessibilityHidden(built.search.isPresented)
-        .allowsHitTesting(!built.search.isPresented)
+        .accessibilityHidden(drawer.showsSearch)
+        .allowsHitTesting(!drawer.showsSearch)
         .overlay { searchPage }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: built.search.isPresented)
-        .task(id: built.search.isPresented) {
-            guard built.search.isPresented else {
-                // Back first shows the drawer, then the page slides off it.
-                drawerIsUnderSearch = false
-                return
-            }
-            // After the page's own slide, so nothing shows through it on the way in.
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 350))
-            guard !Task.isCancelled, built.search.isPresented else { return }
-            drawerIsUnderSearch = true
-        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: drawer.showsSearch)
     }
 
     private var drawerContent: some View {
@@ -1238,24 +1208,25 @@ struct AidenAppShellView: View {
             usageUnavailable: usageUnavailable,
             onOpen: { route in
                 // VoiceOver follows the page it opens, not the menu button.
-                closeDrawer(refocusingMenu: false)
+                drawer.close()
                 navigation.open(route)
             },
             onShowAllChats: {
-                closeDrawer(refocusingMenu: false)
+                drawer.close()
                 navigation.showAllChats()
                 // Beside the list the open chat stays, so an overlaid
                 // list that its pick put away comes back over it.
                 if navigation.besideList { chatsColumns.visibility = .all }
             },
-            onOpenComputers: { drawer.close(then: .runOn) },
-            onClose: closeDrawer,
-            searchReturns: drawerSearchReturns
+            onOpenComputers: { drawer.close(then: .sheet(.runOn)) },
+            onClose: { drawer.close(then: .menuButton) },
+            onSearch: drawer.openSearch,
+            searchReturns: drawer.searchReturns
         ) {
             if hasNoComputers {
                 // Pairing is the shell's sheet, so the drawer goes first.
                 Button {
-                    drawer.close(then: .pairing(showsDesktopCheck: hasNoComputers))
+                    drawer.close(then: .sheet(.pairing(showsDesktopCheck: hasNoComputers)))
                 } label: {
                     Label("Add Computer", systemImage: "plus")
                 }
@@ -1271,20 +1242,16 @@ struct AidenAppShellView: View {
     /// Search, over the whole drawer cover while it's up. Opening a result
     /// puts the page and the drawer away together.
     @ViewBuilder private var searchPage: some View {
-        if built.search.isPresented {
+        if drawer.showsSearch {
             AidenSearchPage(
                 model: built.search,
                 inboxStore: inboxStore,
                 coordinator: coordinator,
                 onOpen: { route in
-                    built.search.isPresented = false
-                    closeDrawer(refocusingMenu: false)
+                    drawer.close()
                     navigation.open(route)
                 },
-                onBack: {
-                    drawerSearchReturns += 1
-                    built.search.isPresented = false
-                }
+                onBack: drawer.leaveSearch
             )
             .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         }
@@ -1295,7 +1262,7 @@ struct AidenAppShellView: View {
     private func errorBinding(whileDrawerIsOpen: Bool) -> Binding<Bool> {
         Binding(
             get: {
-                if case .runOn? = activeSheet { return false }
+                if sheets.shown == .runOn { return false }
                 return coordinator.presentedError != nil && drawer.coverIsUp == whileDrawerIsOpen
             },
             set: { if !$0 { coordinator.presentedError = nil } }
@@ -1315,14 +1282,11 @@ struct AidenAppShellView: View {
         }
     }
 
-    private func openDrawer() { drawer.open() }
-
-    private func closeDrawer() {
-        closeDrawer(refocusingMenu: true)
-    }
-
-    private func closeDrawer(refocusingMenu: Bool) {
-        drawer.close(refocusingMenu: refocusingMenu)
+    private func openAfterDrawer(_ next: AidenDrawerMachine.Next) {
+        switch next {
+        case .sheet(let sheet): show(sheet)
+        case .menuButton, .searchButton: focusedMenuButton = navigation.tab
+        }
     }
 
     /// Resigned before the drawer's cover is presented, so UIKit doesn't stall

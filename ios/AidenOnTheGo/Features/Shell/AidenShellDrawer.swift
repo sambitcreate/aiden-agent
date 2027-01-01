@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 /// A sheet of the shell's own.
-enum AidenShellSheet: Identifiable, Equatable {
+enum AidenShellSheet: Identifiable, Equatable, Sendable {
     case runningChats
     case pairing(showsDesktopCheck: Bool)
     /// Run on (concept 12): every computer, which one new work starts on,
@@ -18,19 +18,30 @@ enum AidenShellSheet: Identifiable, Equatable {
     }
 }
 
-/// The drawer over the tabs: how it's opened, dragged and put away.
+/// The drawer over the tabs: runs what `AidenDrawerMachine` decides.
 @MainActor @Observable
 final class AidenShellDrawer {
     let reveal = AidenDrawerReveal()
-    /// It outlasts `navigation.drawerIsOpen` while the drawer slides shut.
     private(set) var coverIsUp = false
+    private(set) var showsSearch = false
+    private(set) var buildsDrawer = true
+    private(set) var isSearchAlone = false
+    /// How often Search went back to the open drawer, so VoiceOver lands on
+    /// the search entry rather than the drawer's heading. Zero once it closes.
+    private(set) var searchReturns = 0
+
     @ObservationIgnored var reduceMotion = false
     @ObservationIgnored var rightToLeft = false
-    /// Runs before the drawer stands still over the screen.
     @ObservationIgnored var putKeyboardAway: () -> Void = {}
-    @ObservationIgnored var present: (AidenShellSheet) -> Void = { _ in }
-    @ObservationIgnored var focusMenuButton: () -> Void = {}
-    @ObservationIgnored private var sheetAfterwards: AidenShellSheet?
+    /// What opens, or takes VoiceOver, once the drawer has gone.
+    @ObservationIgnored var go: (AidenDrawerMachine.Next) -> Void = { _ in }
+
+    @ObservationIgnored private var machine = AidenDrawerMachine()
+    @ObservationIgnored private var searchSlide = AidenTaskSlot<UUID>()
+    /// Where the drawer and the finger were when it took hold.
+    @ObservationIgnored private var grip: (progress: CGFloat, translation: CGFloat)?
+    /// How fast the finger that just let go was moving, toward open.
+    @ObservationIgnored private var flick: CGFloat = 0
     @ObservationIgnored private let navigation: AidenAppNavigation
     /// Slides the drawer and says when it has stopped. Tests stop it themselves.
     @ObservationIgnored private let slide: ((Bool, @escaping () -> Void) -> Void)?
@@ -40,102 +51,120 @@ final class AidenShellDrawer {
         self.slide = slide
     }
 
-    private func settle(open: Bool, completion: @escaping () -> Void = {}) {
-        if let slide { return slide(open, completion) }
-        reveal.settle(open: open, reduceMotion: reduceMotion, completion: completion)
-    }
+    func open() { send(.menuOpened(slide: UUID())) }
 
-    func open() {
-        putKeyboardAway()
-        reveal.isTracking = false
-        navigation.drawerIsOpen = true
-        if coverIsUp {
-            settle(open: true)
-        } else {
-            coverIsUp = true
-        }
-    }
+    /// Over the drawer when it's up, otherwise over the screen.
+    func openSearch() { send(.searchOpened(slide: UUID())) }
 
-    func coverAppeared() {
-        guard !reveal.isTracking, reveal.progress < 1 else { return }
-        settle(open: true)
-    }
+    func leaveSearch() { send(.searchBack(slide: UUID())) }
 
-    func close(refocusingMenu: Bool) {
-        guard navigation.drawerIsOpen else { return }
-        reveal.isTracking = false
-        settle(open: false) { [self] in
-            navigation.drawerIsOpen = false
-            coverIsUp = false
-            if refocusingMenu { focusMenuButton() }
-        }
-    }
+    func coverAppeared() { send(.coverUp(slide: UUID())) }
 
-    func close(then sheet: AidenShellSheet) {
-        sheetAfterwards = sheet
-        close(refocusingMenu: false)
-    }
+    func close(then next: AidenDrawerMachine.Next? = nil) { send(.closed(then: next, slide: UUID())) }
 
     /// Something the person opened put the drawer away.
     func navigationClosedIt() {
-        guard !navigation.drawerIsOpen, coverIsUp else { return }
-        reveal.isTracking = false
-        guard reveal.progress > 0 else {
-            coverIsUp = false
-            return
-        }
-        settle(open: false) { [self] in coverIsUp = false }
+        if !navigation.drawerIsOpen, machine.isOpen { close() }
     }
 
     func coverLeft() {
-        guard let sheet = sheetAfterwards else { return }
-        sheetAfterwards = nil
-        present(sheet)
+        searchReturns = 0
+        send(.coverGone)
     }
 
+    // MARK: Under a finger
+
     func swipeBegan() {
-        reveal.isTracking = true
-        reveal.progress = 0
-        navigation.drawerIsOpen = true
-        coverIsUp = true
+        send(.swiped)
+        if machine.state == .tracking { grip = (reveal.progress, 0) }
     }
 
     func swiped(_ movement: AidenDrawerEdgeSwipe.Movement) {
-        guard reveal.isTracking else { return }
-        reveal.progress = AidenDrawerGeometry.progress(
-            start: 0, translation: movement.translation, width: reveal.travel, rightToLeft: rightToLeft
-        )
+        follow(movement.translation)
     }
 
     /// Nil when the system cancelled the swipe.
     func swipeEnded(_ movement: AidenDrawerEdgeSwipe.Movement?) {
-        guard reveal.isTracking else { return }
-        reveal.isTracking = false
-        if let movement, settlesOpen(at: movement.velocity) {
-            putKeyboardAway()
-            settle(open: true)
-        } else {
-            close(refocusingMenu: false)
-        }
+        letGo(velocity: movement?.velocity)
     }
 
     func dragged(_ translation: CGFloat) {
-        reveal.progress = AidenDrawerGeometry.progress(
-            start: 1, translation: translation, width: reveal.travel, rightToLeft: rightToLeft
-        )
-    }
-
-    func dragEnded(velocity: CGFloat) {
-        if settlesOpen(at: velocity) {
-            settle(open: true)
-        } else {
-            close(refocusingMenu: true)
+        if machine.state != .tracking {
+            send(.dragged)
+            guard machine.state == .tracking else { return }
+            grip = (reveal.progress, translation)
         }
+        follow(translation)
     }
 
-    private func settlesOpen(at velocity: CGFloat) -> Bool {
-        AidenDrawerGeometry.settlesOpen(
-            progress: reveal.progress, velocity: velocity, width: reveal.travel, rightToLeft: rightToLeft
+    /// Nil when the system took the drag away: it settles on its nearer side.
+    func dragEnded(velocity: CGFloat?) {
+        letGo(velocity: velocity ?? 0)
+    }
+
+    private func follow(_ translation: CGFloat) {
+        guard machine.state == .tracking, let grip else { return }
+        reveal.progress = AidenDrawerGeometry.progress(
+            start: grip.progress, translation: translation - grip.translation,
+            width: reveal.travel, rightToLeft: rightToLeft
         )
+    }
+
+    private func letGo(velocity: CGFloat?) {
+        guard machine.state == .tracking else { return }
+        grip = nil
+        let opens = velocity.map {
+            AidenDrawerGeometry.settlesOpen(
+                progress: reveal.progress, velocity: $0, width: reveal.travel, rightToLeft: rightToLeft
+            )
+        } ?? false
+        flick = (velocity ?? 0) * (rightToLeft ? -1 : 1)
+        send(.letGo(open: opens, slide: UUID()))
+        flick = 0
+    }
+
+    // MARK: Effects
+
+    private func send(_ event: AidenDrawerMachine.Event) {
+        let effects = machine.handle(event)
+        if coverIsUp != machine.coverIsUp { coverIsUp = machine.coverIsUp }
+        if showsSearch != machine.showsSearch { showsSearch = machine.showsSearch }
+        if buildsDrawer != machine.buildsDrawer { buildsDrawer = machine.buildsDrawer }
+        if isSearchAlone != machine.isSearchAlone { isSearchAlone = machine.isSearchAlone }
+        if navigation.drawerIsOpen != machine.isOpen { navigation.drawerIsOpen = machine.isOpen }
+        effects.forEach(run)
+    }
+
+    private func run(_ effect: AidenDrawerMachine.Effect) {
+        switch effect {
+        case .slide(let open, let id):
+            let stopped = { [weak self] in
+                guard let self else { return }
+                self.send(.stopped(id))
+            }
+            if let slide {
+                slide(open, stopped)
+            } else {
+                reveal.settle(open: open, velocity: flick, reduceMotion: reduceMotion, completion: stopped)
+            }
+        case .follow:
+            reveal.hold()
+        case .slideSearch(let id):
+            // The page's own slide, and a little more, so nothing shows through
+            // it on the way in and it's off the screen before its cover goes.
+            searchSlide.start(id) { [weak self, reduceMotion] in
+                try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 350))
+                guard !Task.isCancelled, let self else { return }
+                self.searchSlide.finish(id)
+                self.send(.stopped(id))
+            }
+        case .returnFromSearch:
+            searchSlide.cancel()
+            searchReturns += 1
+        case .putKeyboardAway:
+            putKeyboardAway()
+        case .go(let next):
+            go(next)
+        }
     }
 }
