@@ -21250,3 +21250,61 @@ extension AidenChatTests {
         model.setAllowsMutations(false)
     }
 }
+
+// MARK: - The chat's one alert
+
+extension AidenChatTests {
+    /// A Mac whose chat reads can be made to fail, each with its own reason.
+    private final class OutageMac: Sendable {
+        private let reason = Mutex<String?>(nil)
+        func fail(_ message: String?) { reason.withLock { $0 = message } }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            guard request.url?.path.hasSuffix("/chats/chat-progress-lifecycle") == true else { return nil }
+            guard let message = reason.withLock({ $0 }) else {
+                return (200, "application/json", Data(#"{"id":"chat-progress-lifecycle","workspaceId":"workspace-1","title":"Progress lifecycle","messages":[],"createdAt":"2026-09-14T12:00:00Z","updatedAt":"2026-09-14T12:00:01Z","revision":"revision-1"}"#.utf8))
+            }
+            return (500, "application/json", Data(#"{"error":{"code":"internal_error","message":"\#(message)","requestId":"r","retryable":true}}"#.utf8))
+        }
+    }
+
+    /// What the chat's recovery says while the Mac fails with `reason`.
+    @MainActor
+    private func recoverOnce(_ model: AidenChatViewModel, _ mac: OutageMac, failing reason: String?) async throws {
+        mac.fail(reason)
+        let recovered = await model.reconcileChat(context: try XCTUnwrap(model.liveOwner))
+        XCTAssertEqual(recovered, reason == nil)
+    }
+
+    @MainActor
+    func testARecoveryWarningGoesAwayByItselfAndAnErrorStaysUntilDismissed() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        let warning = try XCTUnwrap(model.presentedError)
+        try await recoverOnce(model, mac, failing: "Still no answer")
+        XCTAssertNotEqual(model.presentedError, warning, "The newest reason shows")
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertNil(model.presentedError)
+
+        model.presentedError = "Stop was not confirmed."
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
+        model.presentedError = "Something newer went wrong."
+        XCTAssertEqual(model.presentedError, "Something newer went wrong.")
+        model.presentedError = nil
+        XCTAssertNil(model.presentedError)
+    }
+
+    @MainActor
+    func testAnErrorThatReplacesARecoveryWarningOutlivesTheOutage() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        model.presentedError = "Stop was not confirmed."
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
+    }
+}
