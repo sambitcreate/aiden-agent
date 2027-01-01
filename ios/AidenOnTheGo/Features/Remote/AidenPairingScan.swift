@@ -359,7 +359,7 @@ struct AidenScanLayout: Equatable, Sendable {
             height: size.height - insets.top - (isCompactHeight ? insets.bottom : insets.bottom + controlsHeight)
         )
         let side = max(min(free.width - 2 * AidenSpacing.xxxl, free.height - 2 * AidenSpacing.xxl, 280), 96)
-        let resting = isCompactHeight ? free.midY : min(size.height * 0.4, free.midY)
+        let resting = isCompactHeight ? free.midY : min(max(size.height * 0.4, free.minY + side / 2), free.midY)
         return CGRect(x: free.midX - side / 2, y: resting - side / 2, width: side, height: side)
     }
 }
