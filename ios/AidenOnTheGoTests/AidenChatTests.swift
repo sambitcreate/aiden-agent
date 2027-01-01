@@ -6063,6 +6063,52 @@ final class AidenChatTests: XCTestCase {
         }
     }
 
+    func testRenameTitlesKeepTheirSavedShape() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-rename-shape-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appending(path: "rename-titles", directoryHint: .isDirectory)
+        func saved() throws -> [String: AnyHashable] {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            XCTAssertEqual(files.count, 1)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: files[0])) as? [String: AnyHashable])
+        }
+        let cache = AidenChatCache(root: root)
+        let chat = sampleChat()
+        var receipt = chat
+        receipt.title = "Renamed"
+        _ = await cache.acceptRename(receipt, instanceId: "shape", origin: cache.reserveChatWrite(), cutoff: cache.reserveChatWrite())
+        XCTAssertEqual(try saved(), ["instanceId": "shape", "chatId": chat.id, "title": "Renamed", "retired": false])
+
+        // A record an older build saved has no `retired`.
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        for (title, shown) in [("Older build", "Older build"), ("", nil)] as [(String, String?)] {
+            try Data(#"{"instanceId":"shape","chatId":"\#(chat.id)","title":"\#(title)"}"#.utf8).write(to: file)
+            let presented = await AidenChatCache(root: root).presenting(chat, instanceId: "shape")
+            XCTAssertEqual(presented.localTitleOverride, shown)
+        }
+
+        try await cache.saveFetchedChat(receipt, instanceId: "shape", writeToken: cache.reserveChatWrite())
+        XCTAssertEqual(try saved(), ["instanceId": "shape", "chatId": chat.id, "title": "", "retired": true])
+    }
+
+    func testARemovedChatForgetsItsRename() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-rename-removed-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AidenChatCache(root: root)
+        let chat = sampleChat()
+        var receipt = chat
+        receipt.title = "Renamed"
+        _ = await cache.acceptRename(receipt, instanceId: "removed", origin: cache.reserveChatWrite(), cutoff: cache.reserveChatWrite())
+        await cache.removeChat(instanceId: "removed", chatId: chat.id)
+        let files = try FileManager.default.contentsOfDirectory(at: root.appending(path: "rename-titles"), includingPropertiesForKeys: nil)
+        XCTAssertEqual(files, [])
+
+        // The same id written again later starts with no title laid over it.
+        try await cache.saveChat(chat, instanceId: "removed", writeToken: cache.reserveChatWrite())
+        let pending = await cache.needsRenameRefresh(instanceId: "removed", chatId: chat.id)
+        XCTAssertFalse(pending)
+    }
+
     @MainActor
     func testWorkspacePurgeRejectsStaleDiskFallbackAndAllowsFreshList() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "aiden-workspace-purge-disk-\(UUID())")
