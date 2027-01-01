@@ -2475,6 +2475,36 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         return store
     }
 
+    /// The pull's read may have been answered before the change, so the change
+    /// is read for once the pull is done.
+    func testAChangeHintedWhileAPullIsOutIsReadForOnceMore() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let hints = HintStreamController()
+        let store = storeListening(coordinator, to: hints)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("the catch-up poll") { polls("studio") == 2 }
+        await untilAsleep(1)
+
+        let release = responder.hold(instanceId: "studio", path: "/chat-summaries")
+        let pull = Task { await store.refreshAll() }
+        await waitUntil("the pull") { polls("studio") == 3 }
+        hints.send(.hint(domains: [.chats]))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(polls("studio"), 3, "It joins the read that is out")
+        release()
+        await pull.value
+        await untilAsleep(1)
+
+        XCTAssertEqual(polls("studio"), 4, "The change waited for the next poll, up to two minutes away")
+        await advance(by: .seconds(60), asleep: 1)
+        XCTAssertEqual(polls("studio"), 4, "One more read is enough")
+        store.stop()
+    }
+
     func testHostWithoutInboxEventsNeverOpensHintStreamAndKeepsStandardPolling() async throws {
         let coordinator = coordinator("studio")
         await connectAll(coordinator)

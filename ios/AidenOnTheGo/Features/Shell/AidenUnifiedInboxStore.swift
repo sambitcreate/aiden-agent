@@ -969,8 +969,11 @@ final class AidenUnifiedInboxStore {
     private func tick(_ poller: Poller, _ instanceId: String, run: UInt64) async {
         guard let connection = hosts.connection(for: instanceId) else { return }
         poller.startCycle(timing: timing, jitter: drawJitter())
-        tell(poller, instanceId, .turnTaken(run))
-        if connection.connectionState == .connected {
+        let isConnected = connection.connectionState == .connected
+        // Joining a read already out isn't the poll that was asked for: that
+        // read may have been answered before the change it was asked about.
+        if !isConnected || fetches[instanceId] == nil { tell(poller, instanceId, .turnTaken(run)) }
+        if isConnected {
             await fetch(poller, instanceId, connection)?.value
         } else if !connection.isConnectInFlight {
             if connection.isKnownOffline { poller.failures += 1 }
