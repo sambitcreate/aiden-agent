@@ -140,8 +140,17 @@ final class AidenNewChatUITests: XCTestCase {
     /// A phone on its side has little height over the keyboard: everything
     /// still shows, and the words survive the turn.
     func testTheOpenComposerFitsOverTheKeyboardOnItsSide() throws {
-        let app = AidenStateMatrix.launch(scenario: .fleet, startingTab: "chats")
-        defer { XCUIDevice.shared.orientation = .portrait }
+        for (name, size) in [("", AidenStateMatrix.ContentSize.large), ("-large", .accessibilityExtraExtraExtraLarge)] {
+            try checkTheOpenComposerOnItsSide(name, size)
+        }
+    }
+
+    private func checkTheOpenComposerOnItsSide(_ name: String, _ size: AidenStateMatrix.ContentSize) throws {
+        let app = AidenStateMatrix.launch(scenario: .fleet, contentSize: size, startingTab: "chats")
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            app.terminate()
+        }
         let field = field(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 15), "No Home field")
         field.tap()
@@ -158,10 +167,10 @@ final class AidenNewChatUITests: XCTestCase {
         let fits = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in send.exists && send.frame.maxY <= keyboard.frame.minY }, object: nil
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [fits], timeout: 5), .completed, "The keyboard covers the composer")
+        XCTAssertEqual(XCTWaiter.wait(for: [fits], timeout: 5), .completed, "The keyboard covers the composer\(name)")
         XCTAssertTrue(app.buttons["home.composer.computer"].firstMatch.isHittable, "No computer pill")
         waitForValue(of: field, containing: "Plan the launch")
-        shoot("home-open-sideways")
+        shoot("home-open-sideways\(name)")
     }
 
     /// The message has gone, so coming back finds Home as it was before it was

@@ -146,6 +146,7 @@ struct AidenNewChatModelPill: View {
     @AidenComposerActionSize private var height
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var level: String? {
         guard let model = chat.selectedModel, model.thinkingLevels?.isEmpty == false else { return nil }
@@ -157,7 +158,7 @@ struct AidenNewChatModelPill: View {
         // "Sonnet 4.5": the family says whose it is, and the level needs the room.
         let shortName = name.hasPrefix("Claude ") ? String(name.dropFirst("Claude ".count)) : name
         Button { isPresented = true } label: {
-            let layout = dynamicTypeSize.isAccessibilitySize
+            let layout = dynamicTypeSize.isAccessibilitySize && verticalSizeClass != .compact
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                 : AnyLayout(HStackLayout(spacing: AidenSpacing.xs + 2))
             layout {

@@ -115,7 +115,10 @@ struct AidenNewChatComposer: View {
                 .padding(.horizontal, AidenSpacing.xs)
                 .transition(.opacity)
             }
-            AidenNewChatCardLayout(isOpen: isOpen, givesModelItsOwnLine: dynamicTypeSize.isAccessibilitySize) {
+            AidenNewChatCardLayout(
+                isOpen: isOpen,
+                givesModelItsOwnLine: dynamicTypeSize.isAccessibilitySize && verticalSizeClass != .compact
+            ) {
                 field
                 add
                     .modifier(AidenOpenOnly(isOpen: isOpen))
