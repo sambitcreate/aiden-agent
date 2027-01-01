@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import AidenOnTheGo
 
@@ -604,11 +605,14 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
     /// row reads it again the next time it shows.
     func testAReadThatFailedIsTriedAgainWhenTheRowShowsAgain() async throws {
         let machine = Machine(access: full)
-        let loader = AidenPendingPromptLoader(source: machine.source, readTimeout: .milliseconds(80), settleDelay: .milliseconds(20))
+        let loader = AidenPendingPromptLoader(
+            source: machine.source, readTimeout: .milliseconds(80), settleDelay: .milliseconds(20), retryDelay: .milliseconds(20)
+        )
         let row = id("chat-1")
         loader.appear(row, key: "v1")
         await eventually("the read to run out of time") { loader.entry(for: row) == .unavailable }
 
+        try await Task.sleep(for: .milliseconds(100))
         loader.appear(row, key: "v1")
         XCTAssertEqual(machine.readCount, 2, "One timeout hid the prompt until the row changed")
         machine.send(try approvalEvent(), to: row)
@@ -621,6 +625,60 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("the run's end") { loader.entry(for: idle) == .unavailable }
         loader.appear(idle, key: "v1")
         XCTAssertEqual(machine.readCount, 3)
+    }
+
+    private struct PromptList: View {
+        let id: AidenHostObjectID
+        let revision: String
+        let loader: AidenPendingPromptLoader
+
+        var body: some View {
+            let now = Date(timeIntervalSince1970: 1_793_000_000)
+            let summary = AidenChatSummary(
+                id: id.objectId, workspaceId: "alpha", title: "Chat", titlePending: false,
+                createdAt: now, updatedAt: now, revision: revision, activity: .active,
+                rowState: .needsApproval, unread: false, lastRunFailed: false, inbox: AidenChatInboxSignals()
+            )
+            let row = AidenUnifiedInboxRow(
+                id: id, content: .chat(summary, .hidden(now)), isOnline: true, isPinned: false, workspaceName: nil,
+                offer: AidenInboxRowOffer(markRead: false, done: false, snooze: false, alsoMarkRead: false)
+            )
+            List {
+                AidenInboxPromptRow(row: row, summary: summary, loader: loader, open: {}) { Text("Plain") }
+            }
+            .environment(AidenHapticCenter())
+        }
+    }
+
+    /// The card gives way to the plain row when its read fails. That is one row
+    /// changing its look, not a row coming back on screen.
+    func testARowThatStaysOnScreenReadsAFailingRunOnce() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let page = UIHostingController(rootView: PromptList(id: row, revision: "r1", loader: loader))
+        window.rootViewController = page
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        await eventually("the read to fail", timeout: 20) { loader.entry(for: row) == .unavailable }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(machine.snapshotRequests.count, 1, "The row kept asking")
+        XCTAssertEqual(loader.entry(for: row), .unavailable)
+
+        // A new version brings the card back.
+        machine.supportsPromptSnapshot = false
+        page.rootView = PromptList(id: row, revision: "r2", loader: loader)
+        await eventually("the new version's read", timeout: 20) { machine.readCount > 0 }
+        try await Task.sleep(for: .milliseconds(500))
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval", timeout: 5) { loader.entry(for: row)?.prompt != nil }
     }
 
     func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
@@ -810,6 +868,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         let idle = machine(), queued = machine(after: .appeared("v1"))
         let reading = machine(after: .appeared("v1"), .turnCame(1))
         let read = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .prompt(nil)))
+        let failed = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .nothing))
         let answering = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .prompt(nil)), .answerSent)
         let answeringThenReads = machine(after: .appeared("v1"), .turnCame(1), .answerSent)
         let unlisted = machine(after: .answerSent, .leftTheList)
@@ -818,6 +877,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertEqual(queued.state, .queued("v1"))
         XCTAssertEqual(reading.state, .reading("v1", 1))
         XCTAssertEqual(read.state, .idle(read: "v1"))
+        XCTAssertEqual(failed.state, .failed("v1", 1))
         XCTAssertEqual(answering.state, .answering(read: "v1", next: nil))
         XCTAssertEqual(answeringThenReads.state, .answering(read: nil, next: "v1"))
         XCTAssertEqual(unlisted.state, .answeringUnlisted(next: nil))
@@ -845,9 +905,15 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             (reading, .unreachable(1), .idle(read: nil), [.stopRead, .hideLoading]),
             (reading, .failedToOpen(1), .idle(read: nil), [.stopRead, .show(nil, version: nil)]),
             (reading, .readEnded(1, .prompt(nil)), .idle(read: "v1"), [.stopRead, .show(nil, version: "v1")]),
-            (reading, .readEnded(1, .nothing), .idle(read: nil), [.stopRead, .show(nil, version: "v1")]),
+            (reading, .readEnded(1, .nothing), .failed("v1", 1), [.stopRead, .show(nil, version: "v1"), .rest(1)]),
             (reading, .readEnded(1, .cancelled), .reading("v1", 1), []),
             (reading, .answerSent, .answering(read: nil, next: "v1"), [.stopRead]),
+            (failed, .appeared("v1"), .failed("v1", 1), []),
+            (failed, .appeared("v2"), .queued("v2"), [.showLoading, .queue]),
+            (failed, .disappeared, .failed("v1", 1), []),
+            (failed, .leftTheList, .idle(read: nil), []),
+            (failed, .rested(1), .idle(read: nil), []),
+            (failed, .answerSent, .answering(read: nil, next: nil), []),
             (answering, .appeared("v1"), .answering(read: "v1", next: nil), []),
             (answering, .appeared("v2"), .answering(read: "v1", next: "v2"), []),
             (answering, .disappeared, .answering(read: "v1", next: nil), []),
@@ -867,8 +933,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         }
 
         _ = AidenMachineTrace.take(from: Machine.self)
-        for from in [idle, read, queued, reading, answering, unlisted] {
-            for event in [Machine.Event.unreachable(9), .failedToOpen(9), .readEnded(9, .nothing)] {
+        for from in [idle, read, queued, reading, failed, answering, unlisted] {
+            for event in [Machine.Event.unreachable(9), .failedToOpen(9), .readEnded(9, .nothing), .rested(9)] {
                 var machine = from
                 XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
                 XCTAssertEqual(machine, from, "A read that was stopped changed \(from.state)")
@@ -879,6 +945,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
 
         let refused: [(Machine, [Machine.Event])] = [
             (idle, [.turnCame(2), .answerEnded]), (queued, [.answerEnded]), (reading, [.turnCame(2), .answerEnded]),
+            (failed, [.turnCame(2), .answerEnded]),
             (answering, [.turnCame(2), .answerSent]), (unlisted, [.turnCame(2), .answerSent]),
         ]
         for (from, events) in refused {

@@ -103,6 +103,11 @@ struct AidenPromptCardMachine: Equatable, Sendable {
         /// Waiting for a read to finish elsewhere.
         case queued(String)
         case reading(String, Token)
+        /// The read failed, which says nothing of the run. The card gives way to
+        /// the plain row, and a list tells that apart from the row leaving and
+        /// coming back by nothing but time, so the version rests before the row
+        /// may ask again.
+        case failed(String, Token)
         /// An answer is out. `next` is a version seen meanwhile, read once it lands.
         case answering(read: String?, next: String?)
         /// As `answering`, for a row that has left the list. It may have come
@@ -119,6 +124,7 @@ struct AidenPromptCardMachine: Equatable, Sendable {
         case unreachable(Token)
         case failedToOpen(Token)
         case readEnded(Token, ReadOutcome)
+        case rested(Token)
         case answerSent
         case answerEnded
     }
@@ -131,6 +137,7 @@ struct AidenPromptCardMachine: Equatable, Sendable {
         case stopRead
         /// Nil when there's nothing this phone can answer.
         case show(AidenPendingPrompt?, version: String?)
+        case rest(Token)
     }
 
     private(set) var state: State = .idle(read: nil)
@@ -138,14 +145,14 @@ struct AidenPromptCardMachine: Equatable, Sendable {
     var isAnswering: Bool {
         switch state {
         case .answering, .answeringUnlisted: true
-        case .idle, .queued, .reading: false
+        case .idle, .queued, .reading, .failed: false
         }
     }
 
     var version: String? {
         switch state {
         case .idle(let read), .answering(let read, _): read
-        case .queued(let version), .reading(let version, _): version
+        case .queued(let version), .reading(let version, _), .failed(let version, _): version
         case .answeringUnlisted: nil
         }
     }
@@ -163,6 +170,9 @@ struct AidenPromptCardMachine: Equatable, Sendable {
         case (.queued(let current), .appeared(let version)), (.reading(let current, _), .appeared(let version)):
             guard version != current else { return [] }
             return [.stopRead] + queue(version)
+        case (.failed(let failed, _), .appeared(let version)):
+            guard version != failed else { return [] }
+            return queue(version)
         case (.answering(let read, _), .appeared(let version)):
             if version != read { state = .answering(read: read, next: version) }
             return []
@@ -173,10 +183,10 @@ struct AidenPromptCardMachine: Equatable, Sendable {
         case (.queued, .disappeared), (.reading, .disappeared):
             state = .idle(read: nil)
             return [.stopRead, .hideLoading]
-        case (.idle, .disappeared), (.answering, .disappeared), (.answeringUnlisted, .disappeared):
+        case (.idle, .disappeared), (.failed, .disappeared), (.answering, .disappeared), (.answeringUnlisted, .disappeared):
             return []
 
-        case (.idle, .leftTheList):
+        case (.idle, .leftTheList), (.failed, .leftTheList):
             state = .idle(read: nil)
             return []
         case (.queued, .leftTheList), (.reading, .leftTheList):
@@ -204,15 +214,23 @@ struct AidenPromptCardMachine: Equatable, Sendable {
                 state = .idle(read: version)
                 return [.stopRead, .show(prompt, version: version)]
             case .nothing, .fallbackToStream:
-                // A read that failed says nothing of the run.
-                state = .idle(read: nil)
-                return [.stopRead, .show(nil, version: version)]
+                state = .failed(version, token)
+                return [.stopRead, .show(nil, version: version), .rest(token)]
             case .cancelled:
                 return []
             }
+        case (.failed(_, let current), .rested(let token)):
+            if token == current { state = .idle(read: nil) }
+            return []
+        // The row has read, answered or left since.
+        case (.idle, .rested), (.queued, .rested), (.reading, .rested), (.answering, .rested), (.answeringUnlisted, .rested):
+            return []
 
         case (.idle(let read), .answerSent):
             state = .answering(read: read, next: nil)
+            return []
+        case (.failed, .answerSent):
+            state = .answering(read: nil, next: nil)
             return []
         case (.queued(let version), .answerSent), (.reading(let version, _), .answerSent):
             // What the read found would be older than the answer, so its
@@ -229,12 +247,13 @@ struct AidenPromptCardMachine: Equatable, Sendable {
         // Every read these could be from was stopped.
         case (.idle, .unreachable), (.idle, .failedToOpen), (.idle, .readEnded),
              (.queued, .unreachable), (.queued, .failedToOpen), (.queued, .readEnded),
+             (.failed, .unreachable), (.failed, .failedToOpen), (.failed, .readEnded),
              (.answering, .unreachable), (.answering, .failedToOpen), (.answering, .readEnded),
              (.answeringUnlisted, .unreachable), (.answeringUnlisted, .failedToOpen), (.answeringUnlisted, .readEnded):
             return []
-        case (.idle, .turnCame), (.reading, .turnCame), (.answering, .turnCame), (.answeringUnlisted, .turnCame),
+        case (.idle, .turnCame), (.reading, .turnCame), (.failed, .turnCame), (.answering, .turnCame), (.answeringUnlisted, .turnCame),
              (.answering, .answerSent), (.answeringUnlisted, .answerSent),
-             (.idle, .answerEnded), (.queued, .answerEnded), (.reading, .answerEnded):
+             (.idle, .answerEnded), (.queued, .answerEnded), (.reading, .answerEnded), (.failed, .answerEnded):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
         }
@@ -289,6 +308,7 @@ final class AidenPendingPromptLoader {
     @ObservationIgnored private let source: AidenPendingPromptSource
     @ObservationIgnored private let readTimeout: Duration
     @ObservationIgnored private let settleDelay: Duration
+    @ObservationIgnored private let retryDelay: Duration
     /// A row that isn't here has nothing out and nothing read.
     @ObservationIgnored private var cards: [AidenHostObjectID: AidenPromptCardMachine] = [:]
     @ObservationIgnored private var reads: [AidenHostObjectID: Task<Void, Never>] = [:]
@@ -297,11 +317,18 @@ final class AidenPendingPromptLoader {
     @ObservationIgnored private var lastToken: AidenPromptCardMachine.Token = 0
 
     /// `settleDelay` is how long a run must go quiet before what it has said
-    /// so far counts as its open prompt.
-    init(source: AidenPendingPromptSource, readTimeout: Duration = .seconds(8), settleDelay: Duration = .milliseconds(250)) {
+    /// so far counts as its open prompt. `retryDelay` is how long a row whose
+    /// read failed waits before it may ask again.
+    init(
+        source: AidenPendingPromptSource,
+        readTimeout: Duration = .seconds(8),
+        settleDelay: Duration = .milliseconds(250),
+        retryDelay: Duration = .seconds(1)
+    ) {
         self.source = source
         self.readTimeout = readTimeout
         self.settleDelay = settleDelay
+        self.retryDelay = retryDelay
     }
 
     /// The version of a row the card was read for: a new turn, prompt or state
@@ -407,6 +434,12 @@ final class AidenPendingPromptLoader {
                 waiting.removeAll { $0 == id }
             case .show(let prompt, let version):
                 show(id, prompt, version: version)
+            case .rest(let token):
+                let delay = retryDelay
+                Task { [weak self] in
+                    try? await Task.sleep(for: delay)
+                    self?.tell(id, .rested(token))
+                }
             }
         }
     }
