@@ -94,12 +94,7 @@ struct AidenBotAdvancedView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @State private var catalog: AidenBotCapabilityCatalog?
-    @State private var baselineBot: AidenBotDetail?
-    @State private var draft: AidenBotEditorDraft?
-    @State private var capturedContext: AidenRemoteRequestContext?
-    @State private var isLoading = true
-    @State private var loadError: String?
+    @State private var settings = AidenBotAdvancedMachine()
     @State private var isConfirmingDiscard = false
     @State private var chatActivityModel: AidenBotChatActivityModel?
     @State private var isShowingChatActivity = false
@@ -110,26 +105,27 @@ struct AidenBotAdvancedView: View {
         AidenBotCustomAccessSessionIdentity(coordinator: coordinator, machine: machine)
     }
 
-    private var isDirty: Bool {
-        aidenBotEditorIsDirty(
-            draft: draft,
-            cleanCreateDraft: nil,
-            baselineBot: baselineBot,
-            catalog: catalog,
-            isCreating: false
-        )
+    private var baselineBot: AidenBotDetail? { settings.editing?.bot }
+    private var isDirty: Bool { settings.editing?.isDirty == true }
+
+    /// The edits so far. Writing it is the person changing something.
+    private var draft: AidenBotEditorDraft? {
+        get { settings.editing?.draft }
+        nonmutating set {
+            if let newValue { run(settings.handle(.edited(newValue))) }
+        }
     }
 
     /// Editing works on the saved details at once, connected or not (R15); Save
     /// waits briefly for the Mac after the page closes.
     private var canWrite: Bool {
-        capturedContext.map(coordinator.holds) == true
+        (settings.editing?.context).map(coordinator.holds) == true
             && coordinator.botInstallation(on: machine)?.canWriteBots == true
     }
 
     private var canSave: Bool {
-        guard canWrite, isDirty, let catalog, let draft, draft.isSaveable(catalog: catalog) else { return false }
-        return true
+        guard canWrite, let editing = settings.editing, editing.isDirty else { return false }
+        return editing.draft.isSaveable(catalog: editing.catalog)
     }
 
     var body: some View {
@@ -150,14 +146,11 @@ struct AidenBotAdvancedView: View {
             }
             // A new pairing starts over; a connection coming up only re-reads, keeping edits.
             .task(id: sessionIdentity.pairing) {
-                let expectedSession = sessionIdentity
-                reset(for: expectedSession)
-                await load(for: expectedSession)
+                await runAll(settings.handle(.started(sessionIdentity.pairing)))
             }
             .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
                 guard connected, baselineBot != nil else { return }
-                let expectedSession = sessionIdentity
-                Task { await load(for: expectedSession) }
+                run(settings.handle(.askedAgain))
             }
             .onAppear { chatActivityReport.appeared(.advanced) }
             .onDisappear {
@@ -181,10 +174,17 @@ struct AidenBotAdvancedView: View {
 
     @ViewBuilder
     private var content: some View {
-        if aidenBotUsesColdLoadingPlaceholder(
-            isLoading: isLoading,
-            hasUsableContent: catalog != nil && draft != nil
-        ) {
+        if let editing = settings.editing {
+            form(editing.catalog)
+        } else if let failure = settings.failure {
+            ContentUnavailableView {
+                Label("Couldn’t Load", systemImage: "exclamationmark.bubble")
+            } description: {
+                Text(failure)
+            } actions: {
+                Button("Try Again") { run(settings.handle(.askedAgain)) }
+            }
+        } else {
             VStack(alignment: .leading, spacing: 16) {
                 AidenBotSkeletonBlock(width: nil, height: 112, radius: 18, reduceMotion: reduceMotion)
                 AidenBotSkeletonBlock(width: nil, height: 126, radius: 18, reduceMotion: reduceMotion)
@@ -194,19 +194,6 @@ struct AidenBotAdvancedView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading")
-        } else if let catalog, draft != nil {
-            form(catalog)
-        } else if let loadError {
-            ContentUnavailableView {
-                Label("Couldn’t Load", systemImage: "exclamationmark.bubble")
-            } description: {
-                Text(loadError)
-            } actions: {
-                Button("Try Again") {
-                    let expectedSession = sessionIdentity
-                    Task { await load(for: expectedSession) }
-                }
-            }
         }
     }
 
@@ -265,13 +252,7 @@ struct AidenBotAdvancedView: View {
            coordinator.botInstallation(on: machine)?.hasNegotiatedAccess(to: .botMessaging) == true,
            bot.botMessaging != nil {
             AidenBotMessagingSection(coordinator: coordinator, machine: machine, bot: bot, locked: isDirty || !canWrite) { saved in
-                if let catalog, let draft, let baselineBot {
-                    if let rebased = try? aidenBotEditorRebasedDraft(
-                        draft, baseline: baselineBot, baselineCatalog: catalog,
-                        authoritative: saved, authoritativeCatalog: catalog
-                    ) { self.draft = rebased }
-                }
-                baselineBot = saved
+                run(settings.handle(.botSaved(saved)))
                 if let context = try? coordinator.botContext(on: machine) { cacheDetail(saved, for: context) }
                 onSaved(saved)
             }
@@ -406,7 +387,7 @@ struct AidenBotAdvancedView: View {
                     guard let context, isCurrent() else { return }
                     // Advanced's own Save, and its summary row, move to the newest revision.
                     // The screens behind hear about it once Advanced closes, or at once after.
-                    baselineBot = saved
+                    run(settings.handle(.botSaved(saved)))
                     cacheDetail(saved, for: context)
                     report.saved(saved, reportBehind: onSaved)
                 },
@@ -546,114 +527,87 @@ struct AidenBotAdvancedView: View {
     }
 
     private var readOnlyMessage: String {
-        if capturedContext == nil { return "Connect to your computer to change this." }
+        if settings.editing == nil { return "Connect to your computer to change this." }
         return "This phone can look but not change Bots."
     }
 
     // MARK: Loading and saving
 
-    @MainActor
-    private func reset(for expectedSession: AidenBotCustomAccessSessionIdentity) {
-        guard sessionIdentity == expectedSession else { return }
-        catalog = nil
-        baselineBot = nil
-        draft = nil
-        capturedContext = nil
-        isLoading = true
-        loadError = nil
-        isConfirmingDiscard = false
-        chatActivityModel = nil
-        isShowingChatActivity = false
-        chatActivityReport = AidenBotChatActivityReport()
+    private func run(_ effects: [AidenBotAdvancedMachine.Effect]) {
+        guard !effects.isEmpty else { return }
+        Task { await runAll(effects) }
     }
 
-    @MainActor
-    private func load(for expectedSession: AidenBotCustomAccessSessionIdentity) async {
-        guard sessionIdentity.pairing == expectedSession.pairing else { return }
-        if draft == nil { isLoading = true }
-        loadError = nil
+    private func runAll(_ effects: [AidenBotAdvancedMachine.Effect]) async {
+        for effect in effects {
+            switch effect {
+            case .startOver:
+                isConfirmingDiscard = false
+                chatActivityModel = nil
+                isShowingChatActivity = false
+                chatActivityReport = AidenBotChatActivityReport()
+            case .read(let token):
+                await read(token)
+            }
+        }
+    }
+
+    private func read(_ token: AidenBotAdvancedMachine.Token) async {
         var requestContext: AidenRemoteRequestContext?
         do {
             let context = try coordinator.botContext(on: machine)
             requestContext = context
-            guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing else { return }
-            if draft == nil, let cached = await AidenBotCache.shared.load(
+            guard mayGoOn(token, context) else { return stop(token) }
+            if settings.editing == nil, let cached = await AidenBotCache.shared.load(
                 instanceId: context.instanceId,
                 deviceId: context.deviceId
             ), let cachedCatalog = cached.catalog(forBotID: botID),
-               let cachedBot = cached.details.first(where: { $0.id == botID }),
-               let cachedDraft = AidenBotEditorDraft(detail: cachedBot, catalog: cachedCatalog) {
-                guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing else { return }
-                catalog = cachedCatalog
-                baselineBot = cachedBot
-                draft = cachedDraft
+               let cachedBot = cached.details.first(where: { $0.id == botID }) {
+                guard mayGoOn(token, context) else { return stop(token) }
                 // The saved settings are editable at once; Save waits for the Mac (R15).
-                capturedContext = context
-                isLoading = false
+                run(settings.handle(.savedCopy(token, cachedBot, cachedCatalog, context)))
             }
             let client = try coordinator.remoteClient(for: context)
             async let catalogRequest = client.botCapabilityCatalog(botId: botID)
             async let detailRequest = client.bot(id: botID)
-            let (loadedCatalog, loadedBot) = try await (catalogRequest, detailRequest)
-            guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing,
-                  !Task.isCancelled else { return }
-            let loadedDraft: AidenBotEditorDraft
-            if isDirty, let draft, let baselineBot, let catalog {
-                // Edits made before the Mac answered stay, on top of what it holds now.
-                loadedDraft = try aidenBotEditorRebasedDraft(
-                    draft,
-                    baseline: baselineBot,
-                    baselineCatalog: catalog,
-                    authoritative: loadedBot,
-                    authoritativeCatalog: loadedCatalog
-                )
-            } else {
-                loadedDraft = try aidenBotEditorResolvedDraft(
-                    mode: .edit(botID: botID),
-                    catalog: loadedCatalog,
-                    bot: loadedBot
-                )
-            }
-            capturedContext = context
-            catalog = loadedCatalog
-            baselineBot = loadedBot
-            draft = loadedDraft
+            let (catalog, bot) = try await (catalogRequest, detailRequest)
+            guard mayGoOn(token, context) else { return stop(token) }
+            run(settings.handle(.loaded(token, bot, catalog, context)))
             _ = await coordinator.withRetainedInstallationData(for: context) {
                 _ = try? await AidenBotCache.shared.mergeAndStore(
-                    AidenBotCacheSegments(catalogsByBotID: [botID: loadedCatalog]),
+                    AidenBotCacheSegments(catalogsByBotID: [botID: catalog]),
                     instanceId: context.instanceId,
                     deviceId: context.deviceId
                 )
                 _ = try? await AidenBotCache.shared.upsertDetailAndStore(
-                    loadedBot,
+                    bot,
                     instanceId: context.instanceId,
                     deviceId: context.deviceId
                 )
             }
-            guard coordinator.holds(context), sessionIdentity.pairing == expectedSession.pairing,
-                  !Task.isCancelled else { return }
-            isLoading = false
-        } catch is CancellationError {
-            return
         } catch {
+            if error is CancellationError || Task.isCancelled { return stop(token) }
             if let context = requestContext,
-               await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard sessionIdentity.pairing == expectedSession.pairing else { return }
-            // Saved settings stay editable offline; with none, there is nothing to edit.
-            if draft == nil {
-                capturedContext = nil
-                loadError = aidenBotFriendlyLoadError(error)
-            }
-            isLoading = false
+               await coordinator.handleCredentialRevocation(error, context: context) { return stop(token) }
+            run(settings.handle(.failed(token, aidenBotFriendlyLoadError(error))))
         }
+    }
+
+    private func stop(_ token: AidenBotAdvancedMachine.Token) {
+        run(settings.handle(.stopped(token)))
+    }
+
+    private func mayGoOn(_ token: AidenBotAdvancedMachine.Token, _ context: AidenRemoteRequestContext) -> Bool {
+        settings.isCurrent(token) && settings.pairing == sessionIdentity.pairing
+            && coordinator.holds(context) && !Task.isCancelled
     }
 
     /// Save closes Advanced at once (R15). The change goes out after, waiting
     /// briefly for the Mac; the screens behind hear the Mac's Bot, or the error.
     @MainActor
     private func save() {
-        guard canSave, let context = capturedContext, coordinator.holds(context),
-              let catalog, let draft, let baselineBot else { return }
+        guard canSave, let editing = settings.editing else { return }
+        let (context, catalog, draft, baselineBot) = (editing.context, editing.catalog, editing.draft, editing.bot)
         let botID = baselineBot.id
         let coordinator = coordinator
         let report = chatActivityReport
@@ -1086,9 +1040,8 @@ final class AidenBotChatActivityModel {
     private(set) var saveFailure: AidenBotChatActivityFailure?
     var errorMessage: String?
 
-    @ObservationIgnored private var saved: AidenBotChatActivity
-    @ObservationIgnored private var pending: AidenBotChatActivity?
-    @ObservationIgnored private var revision: String
+    /// The values above are this machine's, written only when they change.
+    @ObservationIgnored private var machine: AidenBotChatActivityMachine
     @ObservationIgnored private let save: @MainActor (AidenBotChatActivity, String) async throws -> AidenBotDetail
     @ObservationIgnored private let refresh: @MainActor () async throws -> AidenBotDetail
     @ObservationIgnored private let onSaved: @MainActor (AidenBotDetail) -> Void
@@ -1113,8 +1066,7 @@ final class AidenBotChatActivityModel {
     ) {
         let current = bot.chatActivity ?? .standard
         value = current
-        saved = current
-        revision = bot.revision
+        machine = AidenBotChatActivityMachine(held: .init(choice: current, revision: bot.revision))
         self.save = save
         self.refresh = refresh
         self.onSaved = onSaved
@@ -1125,98 +1077,71 @@ final class AidenBotChatActivityModel {
     }
 
     func pick(_ next: AidenBotChatActivity) async {
-        guard next != value else { return }
-        value = next
-        errorMessage = nil
-        saveFailure = nil
-        if isSaving {
-            pending = next
-            return
+        if next != value { errorMessage = nil }
+        var effects = send(.picked(next))
+        while let effect = effects.first {
+            let (choice, revision, token) = switch effect { case let .save(choice, revision, token): (choice, revision, token) }
+            effects = send(await outcome(of: choice, on: revision, token))
         }
-        isSaving = true
-        defer { isSaving = false }
-        var target = next
-        while true {
-            guard await send(target) else { return }
-            guard let following = pending else { break }
-            pending = nil
-            if following == saved { break }
-            target = following
-        }
-        value = saved
     }
 
-    /// One save: true when the Mac holds `target` afterwards. A stale revision, a
-    /// timeout or a transport failure re-reads the Bot first, so a save that landed
-    /// late shows as saved with no error, and anything else returns to what the Mac holds.
-    private func send(_ target: AidenBotChatActivity) async -> Bool {
+    private func send(_ event: AidenBotChatActivityMachine.Event) -> [AidenBotChatActivityMachine.Effect] {
+        let failedBefore = machine.failure != nil
+        let effects = machine.handle(event)
+        if value != machine.shown { value = machine.shown }
+        if isSaving != machine.isSaving { isSaving = machine.isSaving }
+        if saveFailure != machine.failure { saveFailure = machine.failure }
+        // The alert is dismissed on its own; the failure stays until the next pick.
+        if !failedBefore, let failure = machine.failure { errorMessage = AidenBotChatActivityCopy.message(failure) }
+        return effects
+    }
+
+    /// How one save ended. A stale revision, a timeout or a transport failure
+    /// re-reads the Bot first, so a save that landed late counts as saved.
+    private func outcome(
+        of target: AidenBotChatActivity, on revision: String, _ token: AidenBotChatActivityMachine.Token
+    ) async -> AidenBotChatActivityMachine.Event {
         do {
-            guard isCurrent() else { return giveUp() }
+            guard isCurrent() else { return .lapsed(token) }
             if let waitForConnection {
                 let connected = await waitForConnection(connectionHold)
                 // Another pairing came up during the hold: the pick was for the Mac that left.
-                guard isCurrent() else { return giveUp() }
+                guard isCurrent() else { return .lapsed(token) }
                 if !connected { throw AidenBotChatActivityUnreachable() }
             }
             // The closures run on the main actor; the box only carries them across the race.
             let save = AidenBotMainActorCall(save)
-            let sentRevision = revision
-            let detail = try await aidenBotWithin(requestLimit) { try await save.call(target, sentRevision) }
-            guard isCurrent() else { return giveUp() }
-            revision = detail.revision
-            saved = detail.chatActivity ?? target
+            let detail = try await aidenBotWithin(requestLimit) { try await save.call(target, revision) }
+            guard isCurrent() else { return .lapsed(token) }
             onSaved(detail)
-            return true
+            return .accepted(token, .init(choice: detail.chatActivity ?? target, revision: detail.revision))
         } catch {
-            guard isCurrent() else { return giveUp() }
-            if error is CancellationError {
-                pending = nil
-                value = saved
-                return false
-            }
+            guard isCurrent(), !(error is CancellationError) else { return .lapsed(token) }
             let conflict = aidenBotIsRevisionConflict(error)
-            if conflict || aidenBotChatActivityTransportFailure(error),
-               let fresh = await adoptTheMacsChoice(),
-               (fresh.chatActivity ?? .standard) == target {
-                // The Mac holds this pick after all: one made meanwhile goes out next, on the fresh revision.
-                return true
+            let unreachable = aidenBotChatActivityTransportFailure(error)
+            var held: AidenBotChatActivityMachine.Held?
+            if conflict || unreachable {
+                // The Mac may hold something else now, or this pick after all.
+                let refresh = AidenBotMainActorCall(refresh)
+                let fresh = try? await aidenBotWithin(requestLimit, { try await refresh.call() })
+                // The pairing changed during the read: nothing more is said about that Mac's Bot.
+                guard isCurrent() else { return .lapsed(token) }
+                if let fresh {
+                    onSaved(fresh)
+                    let now = AidenBotChatActivityMachine.Held(choice: fresh.chatActivity ?? .standard, revision: fresh.revision)
+                    if now.choice == target { return .accepted(token, now) }
+                    held = now
+                }
             }
-            // The pairing changed during the refresh: nothing more is said about that Mac's Bot.
-            guard isCurrent() else { return giveUp() }
-            pending = nil
-            let failure: AidenBotChatActivityFailure
-            if conflict {
-                failure = .conflict
-            } else if aidenBotChatActivityTransportFailure(error) || error is AidenBotChatActivityUnreachable {
-                failure = .offline
+            let failure: AidenBotChatActivityFailure = if conflict {
+                .conflict
+            } else if unreachable || error is AidenBotChatActivityUnreachable {
+                .offline
             } else {
-                failure = .generic
+                .generic
             }
-            value = saved
-            saveFailure = failure
-            errorMessage = AidenBotChatActivityCopy.message(failure)
-            return false
+            return .refused(token, failure, held: held)
         }
-    }
-
-    /// The pairing changed under the pick: it goes back to what this page last saw, with no error,
-    /// since the person is no longer looking at that Mac's Bot.
-    private func giveUp() -> Bool {
-        pending = nil
-        value = saved
-        return false
-    }
-
-    /// The Mac may hold something else now: take its revision and choice, so the next pick can save.
-    private func adoptTheMacsChoice() async -> AidenBotDetail? {
-        guard isCurrent() else { return nil }
-        let refresh = AidenBotMainActorCall(refresh)
-        guard let fresh = try? await aidenBotWithin(requestLimit, { try await refresh.call() }),
-              isCurrent() else { return nil }
-        revision = fresh.revision
-        saved = fresh.chatActivity ?? .standard
-        onSaved(fresh)
-        return fresh
     }
 }
 
@@ -1445,10 +1370,7 @@ final class AidenBotMessagingModel {
 
     private struct MachineState {
         let pairing: Pairing
-        var settings: AidenBotMessagingSettings?
-        var isSaving = false
-        var generation = 0
-        var error: String?
+        var machine: AidenBotMessagingMachine
     }
 
     /// Keyed by machine, so a new pairing replaces the old one's state.
@@ -1461,34 +1383,43 @@ final class AidenBotMessagingModel {
     }
 
     func value(for context: AidenRemoteRequestContext?) -> AidenBotMessagingSettings? {
-        state(for: context)?.settings
+        state(for: context)?.machine.settings
     }
 
     func isSaving(for context: AidenRemoteRequestContext?) -> Bool {
-        state(for: context)?.isSaving == true
+        state(for: context)?.machine.isSaving == true
     }
 
     func error(for context: AidenRemoteRequestContext?) -> String? {
-        state(for: context)?.error
+        state(for: context)?.machine.error
     }
 
     /// Taken before a read, so a read that started before a save can't replace its result.
     func generation(for context: AidenRemoteRequestContext?) -> Int {
-        state(for: context)?.generation ?? 0
+        state(for: context)?.machine.generation ?? 0
     }
 
     func adopt(_ value: AidenBotMessagingSettings?, context: AidenRemoteRequestContext, generation: Int? = nil) {
-        guard var state = state(for: context) else {
+        guard state(for: context) != nil else {
             // A machine read for the first time, or paired again.
-            let previous = machines[context.instanceId]?.generation ?? 0
+            let previous = machines[context.instanceId]?.machine.generation ?? 0
             if let generation, generation != 0, generation != previous { return }
-            machines[context.instanceId] = MachineState(pairing: Pairing(context), settings: value, generation: previous &+ 1)
+            machines[context.instanceId] = MachineState(
+                pairing: Pairing(context), machine: AidenBotMessagingMachine(settings: value, generation: previous &+ 1)
+            )
             return
         }
-        if let generation, generation != state.generation { return }
-        if state.isSaving { return }
-        state.settings = value
-        machines[context.instanceId] = state
+        send(.read(value, generation), for: context)
+    }
+
+    @discardableResult
+    private func send(_ event: AidenBotMessagingMachine.Event, for context: AidenRemoteRequestContext) -> [AidenBotMessagingMachine.Effect] {
+        // The machine may have been paired again while a save was out.
+        guard let state = state(for: context) else { return [] }
+        var machine = state.machine
+        let effects = machine.handle(event)
+        if machine != state.machine { machines[context.instanceId]?.machine = machine }
+        return effects
     }
 
     func save(
@@ -1498,31 +1429,19 @@ final class AidenBotMessagingModel {
         read: @escaping @MainActor () async throws -> AidenBotMessagingSettings?,
         isCurrent: @MainActor () -> Bool
     ) async {
-        guard var state = state(for: context), let previous = state.settings, !state.isSaving, isCurrent() else { return }
-        state.isSaving = true
-        state.generation &+= 1
-        state.error = nil
-        state.settings = AidenBotMessagingSettings(enabled: enabled)
-        machines[context.instanceId] = state
-        var result: AidenBotMessagingSettings
-        var failure: String?
-        do {
-            let call = AidenBotMainActorCall(send)
-            result = try await aidenBotWithin(.seconds(12)) { try await call.call() }
-        } catch {
-            let call = AidenBotMainActorCall(read)
-            let authoritative = try? await aidenBotWithin(.seconds(12)) { try await call.call() }
-            result = authoritative ?? previous
-            if authoritative?.enabled != enabled { failure = AidenBotIdentitySaver.failedMessage }
+        guard isCurrent(), value(for: context) != nil, !isSaving(for: context) else { return }
+        for case .save(let enabled, let generation) in self.send(.switched(enabled), for: context) {
+            let outcome: AidenBotMessagingMachine.Event
+            do {
+                let call = AidenBotMainActorCall(send)
+                outcome = .saved(generation, try await aidenBotWithin(.seconds(12)) { try await call.call() })
+            } catch {
+                let call = AidenBotMainActorCall(read)
+                let held = try? await aidenBotWithin(.seconds(12)) { try await call.call() }
+                outcome = .failed(generation, held: held ?? nil, message: AidenBotIdentitySaver.failedMessage)
+            }
+            self.send(isCurrent() ? outcome : .lapsed(generation), for: context)
         }
-        // The machine may have been paired again while the save was out.
-        guard var current = self.state(for: context) else { return }
-        current.isSaving = false
-        if isCurrent() {
-            current.settings = result
-            current.error = failure
-        }
-        machines[context.instanceId] = current
     }
 }
 
@@ -1536,9 +1455,7 @@ struct AidenBotMessagingSection: View {
     let bot: AidenBotDetail
     let locked: Bool
     let onSaved: (AidenBotDetail) -> Void
-    @State private var optimistic: AidenBotMessaging?
-    @State private var isSaving = false
-    @State private var saveError: String?
+    @State private var saving = AidenBotMessagingSwitchMachine()
 
     private var enabled: Bool {
         coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine))?.enabled == true
@@ -1546,7 +1463,7 @@ struct AidenBotMessagingSection: View {
 
     var body: some View {
         Section {
-            if let value = optimistic ?? bot.botMessaging {
+            if let value = saving.optimistic ?? bot.botMessaging {
                 if coordinator.botInstallation(on: machine)?.offersBotUX == true {
                     // Revision 61: one switch, as on the Mac. It reads on only when
                     // both stored directions are on, and writes both.
@@ -1565,7 +1482,7 @@ struct AidenBotMessagingSection: View {
                         .aidenSwitchStyle()
                 }
             }
-            if let saveError { Text(saveError).foregroundStyle(.secondary) }
+            if let message = saving.message { Text(message).foregroundStyle(.secondary) }
         } header: {
             Text("Other Bots")
         } footer: {
@@ -1575,7 +1492,7 @@ struct AidenBotMessagingSection: View {
         }
         .disabled(!aidenBotMessagingControlsEnabled(
             settings: coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine)),
-            canWrite: !locked, saving: isSaving || coordinator.botMessaging.isSaving(for: try? coordinator.botContext(on: machine))
+            canWrite: !locked, saving: saving.isSaving || coordinator.botMessaging.isSaving(for: try? coordinator.botContext(on: machine))
         ))
         .task(id: try? coordinator.botContext(on: machine)) {
             guard let context = try? coordinator.botContext(on: machine),
@@ -1585,34 +1502,38 @@ struct AidenBotMessagingSection: View {
                 let list = try await client.bots()
                 guard coordinator.holds(context) else { return }
                 coordinator.botMessaging.adopt(list.messaging, context: context, generation: generation)
-            } catch { saveError = "Couldn’t check Bot messaging. Try again when connected." }
+                _ = saving.handle(.checked)
+            } catch { _ = saving.handle(.checkFailed) }
         }
     }
 
     private func save(receive: Bool? = nil, send: Bool? = nil) {
-        guard !locked, enabled, !isSaving, let previous = bot.botMessaging,
+        guard !locked, enabled, !saving.isSaving, let previous = bot.botMessaging,
               let context = try? coordinator.botContext(on: machine),
               let client = try? coordinator.remoteClient(for: context),
               let patch = try? AidenBotIdentityPatch(botMessaging: AidenBotMessagingPatch(receive: receive, send: send)) else { return }
-        optimistic = patch.botMessaging?.applying(to: previous)
-        isSaving = true
-        saveError = nil
-        Task { @MainActor in
-            let saver = AidenBotIdentitySaver(
-                send: { patch, revision in try await client.updateBotIdentity(id: bot.id, revision: revision, patch: patch) },
-                refresh: { try await client.bot(id: bot.id) }
-            )
-            saver.adopt(bot)
-            let result = await saver.save(patch)
-            guard coordinator.holds(context) else { return }
-            switch result {
-            case .saved(let saved): onSaved(saved)
-            case .failed(let authoritative):
-                if let authoritative { onSaved(authoritative) }
-                saveError = AidenBotIdentitySaver.failedMessage
+        guard let value = patch.botMessaging?.applying(to: previous) else { return }
+        for case .save(let token) in saving.handle(.switched(value)) {
+            Task { @MainActor in
+                let saver = AidenBotIdentitySaver(
+                    send: { patch, revision in try await client.updateBotIdentity(id: bot.id, revision: revision, patch: patch) },
+                    refresh: { try await client.bot(id: bot.id) }
+                )
+                saver.adopt(bot)
+                let result = await saver.save(patch)
+                guard coordinator.holds(context) else {
+                    _ = saving.handle(.lapsed(token))
+                    return
+                }
+                switch result {
+                case .saved(let saved):
+                    onSaved(saved)
+                    _ = saving.handle(.saved(token))
+                case .failed(let authoritative):
+                    if let authoritative { onSaved(authoritative) }
+                    _ = saving.handle(.failed(token))
+                }
             }
-            optimistic = nil
-            isSaving = false
         }
     }
 }
