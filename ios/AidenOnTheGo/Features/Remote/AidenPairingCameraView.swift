@@ -85,7 +85,8 @@ final class AidenPairingScanner: NSObject, AVCaptureMetadataOutputObjectsDelegat
             sessionState = .running
             hardware.run()
             DispatchQueue.main.async { [weak self] in
-                if let device = camera.device { self?.preview?.follow(device) }
+                guard let self, delivery != .dismantled else { return }
+                if let device = camera.device { preview?.follow(device) }
             }
             tell(.scanning)
         }

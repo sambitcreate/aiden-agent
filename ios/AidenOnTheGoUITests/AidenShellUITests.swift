@@ -1512,11 +1512,11 @@ final class AidenShellUITests: XCTestCase {
         let status = app.descendants(matching: .any)["pairing-status"]
         XCTAssertTrue(app.descendants(matching: .any)["pairing-viewfinder"].exists, "The frame is missing")
         XCTAssertTrue(waitForLabel("Connecting to Studio Mac…", on: status), status.exists ? status.label : "status disappeared")
+        XCTAssertTrue(app.buttons["Cancel"].exists, "An attempt can't be taken back")
         if keepsPictures {
-            Thread.sleep(forTimeInterval: 0.4)
+            Thread.sleep(forTimeInterval: 0.3)
             AidenStateMatrix.keepScreenshot("pairing-scan-connecting", in: self)
         }
-        XCTAssertTrue(app.buttons["Cancel"].exists, "An attempt can't be taken back")
         XCTAssertTrue(waitForLabel("Connected to Studio Mac", on: status), status.exists ? status.label : "status disappeared")
         if keepsPictures {
             Thread.sleep(forTimeInterval: 0.35)
