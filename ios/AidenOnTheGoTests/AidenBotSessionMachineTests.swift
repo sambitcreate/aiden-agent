@@ -18,6 +18,7 @@ extension AidenBotApprovalMachine: BotSessionMachine {}
 extension AidenBotWaitingCardMachine: BotSessionMachine {}
 extension AidenBotPlanMachine: BotSessionMachine {}
 extension AidenBotTurnControlMachine: BotSessionMachine {}
+extension AidenBotIssueMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -357,5 +358,71 @@ final class AidenBotTurnControlMachineTests: XCTestCase {
         }
         XCTAssertEqual(resuming.after(.resumeFailed(1)).state.resume, .none)
         XCTAssertEqual(Machine().after(.resumeAnswered(isRunning: false)).state.resume, .none, "no run was resumed")
+    }
+}
+
+// MARK: - "Needs you" cards
+
+final class AidenBotIssueMachineTests: XCTestCase {
+    private typealias Machine = AidenBotIssueMachine
+    private let key = UUID()
+    private let failures: [AidenBotAnswerFailure] = [.gone, .cancelled, .refused, .unknown]
+
+    private func issue(_ id: String, resolved: Bool = false) throws -> AidenRemoteBotIssue {
+        let object: [String: Any] = [
+            "id": id, "kind": "run_stalled", "title": "It stopped", "body": "", "createdAt": "2026-11-01T09:00:00.000Z", "resolved": resolved,
+            "actions": resolved ? [] : [["kind": "open_chat"], ["kind": "stop_run"]],
+        ]
+        return try AidenRemoteJSONDecoder.decode(AidenRemoteBotIssue.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    private func list() throws -> [AidenRemoteBotIssue] { [try issue("a"), try issue("b"), try issue("c")] }
+    private func stop() throws -> AidenBotIssueAction { try AidenBotIssueAction(kind: .stopRun) }
+    private func acting() throws -> Machine {
+        Machine().after(.received(try list()), .acted(try issue("b"), try stop(), newKey: key))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() throws {
+        expectStale([.landed(99)] + failures.map { .failed(99, $0) }, in: [
+            "idle": Machine().after(.received(try list())), "acting": try acting(), "acted": try acting().after(.landed(1)),
+        ])
+    }
+
+    func testAnActionIsRefusedBesideAnotherOnAClearedCardOrWhenTheCardDoesNotOfferIt() throws {
+        let settled = Machine().after(.received([try issue("b", resolved: true)]))
+        expectRefused(.acted(try issue("b"), try stop(), newKey: UUID()), "acted", in: [
+            "idle": Machine(), "idle": settled, "acting": try acting().after(.received(try list())),
+        ])
+        expectRefused(.acted(try issue("b"), try AidenBotIssueAction(kind: .keepWaiting), newKey: UUID()), "acted", in: [
+            "idle": Machine().after(.received(try list())),
+        ])
+    }
+
+    func testAnActionTakesItsCardAndOnlyAFailureNothingInterruptedPutsItBackInPlace() throws {
+        let start = try acting()
+        XCTAssertEqual(start.issues.map(\.id), ["a", "c"])
+        XCTAssertEqual(start.after(.landed(1)).issues.map(\.id), ["a", "c"])
+        for failure in failures {
+            XCTAssertEqual(start.after(.failed(1, failure)).issues, try list(), "\(failure)")
+            for next in [try list(), [try issue("c")], []] {
+                XCTAssertEqual(start.after(.received(next), .failed(1, failure)).issues, next, "the Mac's newer list stands")
+            }
+        }
+    }
+
+    func testOpeningTheChatNeverMovesTheCard() throws {
+        let opening = Machine().after(.received(try list()), .acted(try issue("b"), try AidenBotIssueAction(kind: .openChat), newKey: key))
+        XCTAssertEqual(opening.actingIssue?.id, "b")
+        for event in [Machine.Event.landed(1)] + failures.map({ .failed(1, $0) }) { XCTAssertEqual(opening.after(event).issues, try list()) }
+    }
+
+    func testOnlyAnActionThatMayHaveArrivedGoesAgainUnderItsKey() throws {
+        func nextKey(_ machine: Machine) throws -> UUID? {
+            var machine = machine.after(.received(try list()))
+            guard case let .send(_, _, _, key)? = machine.handle(.acted(try issue("b"), try stop(), newKey: UUID())).first else { return nil }
+            return key
+        }
+        for failure in failures { XCTAssertEqual(try nextKey(try acting().after(.failed(1, failure))) == key, failure.keepsKey, "\(failure)") }
+        XCTAssertNotEqual(try nextKey(try acting().after(.landed(1))), key)
     }
 }

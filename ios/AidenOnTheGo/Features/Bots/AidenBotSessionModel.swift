@@ -1456,9 +1456,7 @@ final class AidenBotSessionModel {
     private(set) var botUXNotice: String?
     @ObservationIgnored private var approvalMachine = AidenBotApprovalMachine()
     @ObservationIgnored private var retainedHandoffOpen: (waitId: String, key: UUID)?
-    /// Revision 42: the request UUID of a card action, kept per card and action
-    /// so a retried tap replays the Mac's receipt instead of running twice.
-    @ObservationIgnored private var retainedIssueActions: [String: (request: AidenBotIssueActRequest, key: UUID)] = [:]
+    @ObservationIgnored private var issueMachine = AidenBotIssueMachine()
     /// Called when a hand-off frame (never a snapshot) names a new wait, so
     /// the chat can alert a person who has left it (G24).
     @ObservationIgnored var onHandoffArrived: ((AidenRemoteBotHandoff) -> Void)?
@@ -1483,7 +1481,6 @@ final class AidenBotSessionModel {
     /// How many times the Mac has written each field, so a failed action rolls
     /// back only what nothing newer replaced (R18).
     @ObservationIgnored private var stateWrites = 0
-    @ObservationIgnored private var issueWrites = 0
 
     private typealias QuestionMachine = AidenBotWaitingCardMachine<AidenRemoteBotQuestion, AidenQuestionRespondRequest>
     private typealias HandoffMachine = AidenBotWaitingCardMachine<AidenRemoteBotHandoff, AidenBotHandoffAnswerRequest>
@@ -2070,8 +2067,7 @@ final class AidenBotSessionModel {
         case let .accessRequest(next):
             handleAccessRequest(.received(next))
         case let .issues(next):
-            issues = next
-            issueWrites += 1
+            handleIssues(.received(next))
         case .closed:
             return .closed
         }
@@ -2155,8 +2151,7 @@ final class AidenBotSessionModel {
         handleHandoff(.received(session.handoff))
         handlePlan(.received(plansSupported ? session.plan : nil))
         handleAccessRequest(.received(session.accessRequest))
-        issues = session.issues
-        issueWrites += 1
+        handleIssues(.received(session.issues))
         if session.handoff?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
         activity = session.activity
         queued = session.queued
@@ -2765,63 +2760,40 @@ final class AidenBotSessionModel {
     /// Returns false when the action was refused or not sent.
     @discardableResult
     func actOnIssue(_ issue: AidenRemoteBotIssue, action: AidenBotIssueAction) async -> Bool {
-        guard canActOnIssue, !issue.resolved,
-              issues.contains(where: { $0.id == issue.id && !$0.resolved }),
-              issue.actions.contains(where: { $0 == action }),
-              let request = try? AidenBotIssueActRequest(action: action) else { return false }
-        let settles = action.kind != .openChat
-        let actionKey = "\(issue.id):\(action.kind.rawValue):\(action.routineId ?? "")"
-        let key: UUID
-        if let retained = retainedIssueActions[actionKey], retained.request == request {
-            key = retained.key
-        } else {
-            key = UUID()
-            retainedIssueActions[actionKey] = (request, key)
-        }
-        let mark = issueWrites
-        let index = issues.firstIndex { $0.id == issue.id }
-        actingIssue = issue
-        inFlight.insert(.actIssue)
-        defer {
-            inFlight.remove(.actIssue)
-            if actingIssue?.id == issue.id { actingIssue = nil }
-        }
-        if settles { issues.removeAll { $0.id == issue.id } }
-        /// Put the card back where it was when the action did not reach the Mac.
-        func restore() {
-            guard settles, issueWrites == mark, !issues.contains(where: { $0.id == issue.id }) else { return }
-            if let index, index <= issues.count {
-                issues.insert(issue, at: index)
-            } else {
-                issues.append(issue)
+        guard canActOnIssue, issueMachine.offers(action, on: issue) else { return false }
+        for case let .send(token, issueID, action, key) in handleIssues(.acted(issue, action, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.actOnBotIssue(
+                        botId: botID,
+                        issueId: issueID,
+                        request: AidenBotIssueActRequest(action: action),
+                        idempotencyKey: key
+                    )
+                }
+                // Done, or nothing waits any more: the card stays gone either way.
+                handleIssues(.landed(token))
+                return true
+            } catch {
+                let failure = AidenBotAnswerFailure(error, goneCodes: ["operation_stale", "invalid_request"])
+                handleIssues(.failed(token, failure))
+                switch failure {
+                case .gone: errorMessage = AidenBotSessionCopy.issueStale
+                case .cancelled: break
+                case .refused, .unknown: errorMessage = AidenBotSessionCopy.issueNotSent
+                }
             }
         }
-        do {
-            let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.actOnBotIssue(
-                    botId: botID,
-                    issueId: issue.id,
-                    request: request,
-                    idempotencyKey: key
-                )
-            }
-            retainedIssueActions[actionKey] = nil
-            // `not_open` means nothing waits any more: the card stays gone.
-            if receipt.result == .notOpen, settles { issueWrites += 1 }
-            return true
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedIssueActions[actionKey] = nil }
-            if case let AidenRemoteClientError.server(_, body) = error,
-               ["operation_stale", "invalid_request"].contains(body.code.rawValue) {
-                restore()
-                errorMessage = AidenBotSessionCopy.issueStale
-                return false
-            }
-            restore()
-            if error is CancellationError { return false }
-            errorMessage = AidenBotSessionCopy.issueNotSent
-            return false
-        }
+        return false
+    }
+
+    @discardableResult
+    private func handleIssues(_ event: AidenBotIssueMachine.Event) -> [AidenBotIssueMachine.Effect] {
+        let effects = issueMachine.handle(event)
+        if issues != issueMachine.issues { issues = issueMachine.issues }
+        if actingIssue != issueMachine.actingIssue { actingIssue = issueMachine.actingIssue }
+        mark(.actIssue, inFlight: issueMachine.actingIssue != nil)
+        return effects
     }
 
     var composerHeldForPlan: Bool { plansSupported && plan?.status == .pending }

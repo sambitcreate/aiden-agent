@@ -495,3 +495,102 @@ struct AidenBotTurnControlMachine: Equatable, Sendable {
         return []
     }
 }
+
+// MARK: - "Needs you" cards
+
+/// The Bot's "Needs you" cards, and the one action on its way for them. An
+/// action that settles its card takes it off the list at once. The Mac sends
+/// the new list; its receipt alone never changes one.
+struct AidenBotIssueMachine: Equatable, Sendable {
+    typealias Token = Int
+
+    enum State: Equatable, Sendable {
+        case idle
+        /// The card goes back to `index` on a failure only while no newer list
+        /// has come. Without one it never left.
+        case acting(Token, AidenRemoteBotIssue, AidenBotIssueAction, index: Int?, isNewest: Bool)
+    }
+
+    enum Event: Equatable, Sendable {
+        case received([AidenRemoteBotIssue])
+        case acted(AidenRemoteBotIssue, AidenBotIssueAction, newKey: UUID)
+        case landed(Token)
+        case failed(Token, AidenBotAnswerFailure)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case send(Token, issueID: String, AidenBotIssueAction, key: UUID)
+    }
+
+    private struct KeyedAction: Hashable, Sendable {
+        let issueID: String
+        let kind: AidenBotIssueActionKind
+        let routineID: String?
+
+        init(_ issue: AidenRemoteBotIssue, _ action: AidenBotIssueAction) {
+            issueID = issue.id
+            kind = action.kind
+            routineID = action.routineId
+        }
+    }
+
+    private(set) var state: State = .idle
+    private(set) var issues: [AidenRemoteBotIssue] = []
+    private var keys: [KeyedAction: UUID] = [:]
+    private var lastToken: Token = 0
+
+    var actingIssue: AidenRemoteBotIssue? {
+        if case .acting(_, let issue, _, _, _) = state { return issue }
+        return nil
+    }
+
+    /// Whether the card is still open and offers this.
+    func offers(_ action: AidenBotIssueAction, on issue: AidenRemoteBotIssue) -> Bool {
+        !issue.resolved && issue.actions.contains(action) && issues.contains { $0.id == issue.id && !$0.resolved }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.received(let next), _):
+            issues = next
+            if case .acting(let token, let issue, let action, let index, _) = state {
+                state = .acting(token, issue, action, index: index, isNewest: false)
+            }
+            return []
+
+        case (.acted(let issue, let action, let newKey), .idle):
+            guard offers(action, on: issue) else { return refuse(event) }
+            lastToken += 1
+            let keyed = KeyedAction(issue, action)
+            let key = keys[keyed] ?? newKey
+            keys[keyed] = key
+            // Opening a chat fixes nothing, so that card stays.
+            let index = action.kind == .openChat ? nil : issues.firstIndex { $0.id == issue.id }
+            if let index { issues.remove(at: index) }
+            state = .acting(lastToken, issue, action, index: index, isNewest: true)
+            return [.send(lastToken, issueID: issue.id, action, key: key)]
+
+        case (.landed(let token), .acting(let current, let issue, let action, _, _)):
+            guard token == current else { return [] }
+            state = .idle
+            keys[KeyedAction(issue, action)] = nil
+            return []
+        case (.failed(let token, let failure), .acting(let current, let issue, let action, let index, let isNewest)):
+            guard token == current else { return [] }
+            state = .idle
+            if !failure.keepsKey { keys[KeyedAction(issue, action)] = nil }
+            if let index, isNewest { issues.insert(issue, at: index) }
+            return []
+        case (.landed, .idle), (.failed, .idle):
+            return []
+
+        case (.acted, .acting):
+            return refuse(event)
+        }
+    }
+
+    private func refuse(_ event: Event) -> [Effect] {
+        AidenMachineTrace.refused(event, in: state, by: Self.self)
+        return []
+    }
+}
