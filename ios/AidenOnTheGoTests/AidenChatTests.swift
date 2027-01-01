@@ -19521,6 +19521,9 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertTrue(after(capturing, .photoFinished(1, failed: true))
             == (.ready(1), [.showMessage("Photo capture failed. Try again."), .handOverPhoto]))
         XCTAssertTrue(after(capturing, .photoFinished(2, failed: false)) == (.capturing(1), []))
+        for state in [asking, settingUp, ready, switching, interrupted] {
+            XCTAssertTrue(after(state, .photoFinished(1, failed: false)).state == everyState[state].state)
+        }
         XCTAssertTrue(after(switching, .switched(1)) == (.ready(1), []))
         XCTAssertTrue(after(interrupted, .interruptionEnded) == (.interrupted(1), [.resume(1)]))
         XCTAssertTrue(after(interrupted, .resumed(1)) == (.ready(1), []))
@@ -19530,13 +19533,17 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
 
     // MARK: Pinned bugs
 
-    func testPinsThatAPhotoHidesAnInterruption() async {
+    func testAPhotoThatArrivesDuringAnInterruptionLeavesItPaused() async {
         let controller = await readyController()
-        controller.capturePhoto { _ in }
+        var photos = 0
+        controller.capturePhoto { _ in photos += 1 }
         await eventually("the shutter") { self.camera.isTakingPhoto }
         post(AVCaptureSession.wasInterruptedNotification)
         await eventually("the pause") { controller.status == .interrupted }
-        camera.develop(.failure(AidenAttachmentCameraError.missingPhotoData))
+        camera.develop(.success(Data([1])))
+        await eventually("the photo") { photos == 1 }
+        XCTAssertEqual(controller.status, .interrupted)
+        post(AVCaptureSession.interruptionEndedNotification)
         await eventually("ready") { controller.status == .ready }
     }
 

@@ -167,7 +167,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
         case (.photoFinished(let id, let failed), _):
             guard id == shot else { return [] }
             shot = nil
-            if let run { state = .ready(run) }
+            if case .capturing(let run) = state { state = .ready(run) }
             return (failed ? [.showMessage("Photo capture failed. Try again.")] : []) + [.handOverPhoto]
 
         case (.interrupted, _):
