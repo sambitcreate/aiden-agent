@@ -57,6 +57,8 @@ pub fn apply_here(host: &Host, change: &Approved, is_current: &IsCurrent) -> Opt
         ProposalKind::WorkspaceRemove => Some(workspaces::remove(host, change, is_current)),
         ProposalKind::WorkspaceWorktreeCreate => Some(workspaces::create_worktree(host, change)),
         ProposalKind::WorkspaceWorktreeRemove => Some(workspaces::remove_worktree(host, change)),
+        ProposalKind::BotCreate => Some(bots::create(host, change, is_current)),
+        ProposalKind::BotMcpGrant => Some(bots::grant(host, change, is_current)),
         ProposalKind::SystemUpdateRestart => system::install_package_update(host, change),
         _ => None,
     }
@@ -74,8 +76,6 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::ProviderSettings => providers::settings(s, change),
         K::WorkspaceAdd => workspaces::add(s, change),
         K::WorkspaceToggleMcp => workspaces::toggle(s, change),
-        K::BotCreate => bots::create(s, change),
-        K::BotMcpGrant => bots::grant(s, change),
         K::SkillPropose => files::skill(s, change),
         K::AgentPropose => files::automation(s, change),
         K::HookPropose => hooks::apply(s, change),
@@ -83,9 +83,11 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::SystemShortcut => system::shortcut(s, change),
         K::SystemWebSearch => system::web_search(s, change),
         K::SystemUpdateRestart => system::restart(s, change),
-        K::WorkspaceRemove | K::WorkspaceWorktreeCreate | K::WorkspaceWorktreeRemove => {
-            Err("Invalid proposal payload.".to_owned())
-        }
+        K::WorkspaceRemove
+        | K::WorkspaceWorktreeCreate
+        | K::WorkspaceWorktreeRemove
+        | K::BotCreate
+        | K::BotMcpGrant => Err("Invalid proposal payload.".to_owned()),
     }
 }
 

@@ -3,6 +3,7 @@
 //! `core::native_ipc`, and `core::transcript_images`) into [`App`].
 
 mod window_asks;
+pub(crate) use window_asks::WritesApart;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};

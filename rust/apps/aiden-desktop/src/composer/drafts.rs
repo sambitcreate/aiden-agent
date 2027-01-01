@@ -538,6 +538,7 @@ impl App {
         self.composer.send_error = None;
         // Files still being picked were for the chat the person left.
         self.composer.attach_op.cancel();
+        self.composer.client_send_blocked_reason = None;
     }
 
     /// The answer to guidance sent from a chat the person has since left. Refused text returns to

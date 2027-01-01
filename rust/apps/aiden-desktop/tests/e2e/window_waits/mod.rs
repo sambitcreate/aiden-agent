@@ -11,7 +11,9 @@ mod background_jobs;
 #[cfg(target_os = "macos")]
 mod computer_use;
 mod dictation;
+mod git_remote;
 mod remote_access;
+mod steer;
 mod workspaces;
 
 /// How long a held answer waits to be let go.

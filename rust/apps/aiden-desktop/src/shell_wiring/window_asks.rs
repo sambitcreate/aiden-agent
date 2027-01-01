@@ -1,12 +1,28 @@
 //! What a chat does to the window itself (`aiden_window`'s port in `llm-client.ts`). The answer comes
 //! at once; the window changes as the same event ends.
 
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use aiden_core::{Clock as _, SystemClock};
 use aiden_json::{Value, json};
+use aiden_kernel::Slot;
 use aiden_shell::window_controls::WindowAction;
 
 use super::WindowStateSnapshot;
 use crate::app::App;
 use crate::app_proposals::{Window, WindowTask};
+
+/// The files being written beside the window. Each channel closes when its file is done.
+static WRITES: Slot<Mutex<Vec<Receiver<()>>>> = Slot::new_untracked_mut();
+
+slot_feature!(
+    /// The owner of the files being written.
+    WritesApart,
+    "writes-apart",
+    [WRITES]
+);
 
 fn shown(state: WindowStateSnapshot) -> Value {
     json!({ "maximized": state.maximized, "fullScreen": state.full_screen })
@@ -76,6 +92,41 @@ impl App {
     /// Runs `step` once the window task that asks for it is done.
     pub(crate) fn after_window_task(&mut self, step: impl FnOnce(&mut App, &mut rune::Tx) + 'static) {
         self.shell_cores.after_window_task.push(Box::new(step));
+    }
+
+    /// [`Self::run_apart`] for a file the person asked for: quitting waits until it is written.
+    pub(crate) fn write_apart<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut App, Result<T, String>) + Send + 'static,
+    ) -> Result<(), String> {
+        let (under_way, written) = std::sync::mpsc::channel::<()>();
+        if let Some(writes) = self.kernel.slots.peek(&WRITES) {
+            let mut writes = writes.lock().unwrap_or_else(PoisonError::into_inner);
+            writes.retain(|write| write.try_recv() == Err(TryRecvError::Empty));
+            writes.push(written);
+        }
+        self.run_apart(
+            move || {
+                // Let go when the work is over, however it ends.
+                let _under_way = under_way;
+                work()
+            },
+            done,
+        )
+    }
+
+    /// Before the process ends: waits for [`Self::write_apart`], for `within` at most.
+    pub(crate) fn writes_on_their_way(&self, within: Duration) -> Option<impl FnOnce() + Send + 'static> {
+        let writes =
+            std::mem::take(&mut *self.kernel.slots.peek(&WRITES)?.lock().unwrap_or_else(PoisonError::into_inner));
+        (!writes.is_empty()).then_some(move || {
+            let clock = SystemClock::new();
+            let until = clock.monotonic() + within;
+            for write in writes {
+                _ = write.recv_timeout(until.saturating_sub(clock.monotonic()));
+            }
+        })
     }
 
     /// Runs `work` on a thread of its own, then `done` on the window with its answer.

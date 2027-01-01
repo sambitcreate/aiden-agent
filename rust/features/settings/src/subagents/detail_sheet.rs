@@ -369,11 +369,12 @@ fn memory_section<H: SettingsHost + 'static>(host: &H, memory: &SubagentMemoryVi
 
 fn refinement_section<H: SettingsHost + 'static>(
     host: &H,
-    (name, scope): (&str, &str),
+    (agent, scope): (&SubagentAgentItem, &str),
     refinement: &SubagentRefinementView,
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
+    let name = agent.name.as_str();
     let ui = &host.settings_ui().subagents;
     let mut rows: Vec<El> = Vec::new();
     if !refinement.enabled {
@@ -389,23 +390,7 @@ fn refinement_section<H: SettingsHost + 'static>(
             look,
         ));
     }
-    let suggest_name = name.to_owned();
-    let suggest_scope = scope.to_owned();
-    let mut ref_actions = row().items_center().gap(8.0).child(
-        Button::new("agent-refinement-suggest", "Suggest refinement from recent runs…")
-            .variant(Variant::Filled)
-            .size(Size::Small)
-            .disabled(!refinement.enabled || refinement.recent_run_count == 0)
-            .on_press(move |h: &mut H, _tx: &mut Tx| {
-                match h.subagent_refinement_suggest(&suggest_name, &suggest_scope) {
-                    Ok(proposal) => h.settings_ui_mut().subagents.refinement_proposal = Some(proposal),
-                    Err(err) => {
-                        h.toast_error(&error_message(&err, "Could not generate a refinement suggestion."), None);
-                    }
-                }
-            })
-            .build(p, t),
-    );
+    let mut ref_actions = row().items_center().gap(8.0).child(suggestion::button(host, agent, refinement, scope, look));
     if refinement.active_text.is_some() || !refinement.readable {
         let clear_name = name.to_owned();
         let clear_scope = scope.to_owned();
@@ -703,7 +688,7 @@ pub(super) fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &Su
     let refinement = host.subagent_refinement_view(&agent.name, &scope);
     let body = col().w_full().gap(24.0).py(8.0).child(memory_section(host, &memory, look)).child(refinement_section(
         host,
-        (&agent.name, &scope),
+        (agent, &scope),
         &refinement,
         look,
     ));
