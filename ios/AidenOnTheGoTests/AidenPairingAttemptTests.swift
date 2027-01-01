@@ -27,6 +27,7 @@ final class AidenPairingAttemptTests: XCTestCase {
                     defer { reason = nil }
                     return reason
                 },
+                returnReason: { [self] in reason = $0 },
                 playHaptic: { [self] event, key in
                     haptics.append(event)
                     hapticKeys.insert(key)
@@ -109,6 +110,33 @@ final class AidenPairingAttemptTests: XCTestCase {
         while pairer.paired == 0, clock.now - start < .seconds(5) { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(pairer.paired, 1)
         XCTAssertGreaterThanOrEqual(clock.now - start, .milliseconds(300))
+    }
+
+    /// The shell shows a reason it finds as an alert, over whatever page is up.
+    /// So none waits there while the frame is still closing onto the code, but
+    /// one for a page that closed meanwhile goes back.
+    func testAReasonIsTheShellsOnlyOnceThePageHasGone() async {
+        for leaves in [false, true] {
+            let pairer = Pairer()
+            let model = pairer.makeModel(pace: .init(reading: .milliseconds(200), connected: .zero))
+            model.scanned("code")
+            await settle("asked") { pairer.isAsked }
+            pairer.reason = "Revoke the pending device."
+            pairer.answer(.failed)
+            await settle("taken at once") { pairer.reason == nil }
+            XCTAssertNil(scanFailure(model), "what was read is still up")
+            if leaves {
+                model.leave()
+                await settle("given back") { pairer.reason == "Revoke the pending device." }
+                XCTAssertEqual(pairer.haptics, [.firm])
+            } else {
+                let clock = ContinuousClock()
+                let start = clock.now
+                while scanFailure(model) == nil, clock.now - start < .seconds(5) { try? await Task.sleep(for: .milliseconds(5)) }
+                XCTAssertEqual(scanFailure(model), "Revoke the pending device.")
+                XCTAssertNil(pairer.reason)
+            }
+        }
     }
 
     func testLeavingWhileConnectedStandsDoesNotCloseThePageTwice() async throws {

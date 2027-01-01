@@ -134,6 +134,7 @@ final class AidenPairingAttemptModel {
     @ObservationIgnored private var machine = AidenPairingAttemptMachine()
     @ObservationIgnored private let pair: (AidenPairingSubmission) async -> AidenPairingAttemptResult
     @ObservationIgnored private let takeReason: () -> String?
+    @ObservationIgnored private let returnReason: (String) -> Void
     @ObservationIgnored private let isBusyElsewhere: () -> Bool
     @ObservationIgnored private let playHaptic: (AidenHapticEvent, String) -> Void
     @ObservationIgnored private let pace: Pace
@@ -146,12 +147,14 @@ final class AidenPairingAttemptModel {
         pace: Pace = Pace(),
         pair: @escaping (AidenPairingSubmission) async -> AidenPairingAttemptResult,
         takeReason: @escaping () -> String?,
+        returnReason: @escaping (String) -> Void = { _ in },
         isBusyElsewhere: @escaping () -> Bool = { false },
         playHaptic: @escaping (AidenHapticEvent, String) -> Void
     ) {
         self.pace = pace
         self.pair = pair
         self.takeReason = takeReason
+        self.returnReason = returnReason
         self.isBusyElsewhere = isBusyElsewhere
         self.playHaptic = playHaptic
     }
@@ -168,6 +171,7 @@ final class AidenPairingAttemptModel {
                 defer { coordinator.presentedError = nil }
                 return coordinator.presentedError
             },
+            returnReason: { [coordinator] in coordinator.presentedError = $0 },
             isBusyElsewhere: { [coordinator] in coordinator.isMutating },
             playHaptic: { [coordinator] event, key in
                 coordinator.haptics.play(event, scope: hapticScope, dedupeKey: key)
@@ -256,17 +260,23 @@ final class AidenPairingAttemptModel {
     private func run(_ attempt: AidenPairingAttemptMachine.Attempt) async {
         let shownUntil = ContinuousClock.now + (attempt.isScan ? pace.reading : .zero)
         let result = await pair(attempt.submission)
+        // The reason of an attempt this page let go is the shell's to show. Any
+        // other is taken at once, or the shell would put it over this page.
+        guard slot.token == attempt.id else { return }
+        let reason = result == .succeeded ? nil : takeReason()
         if result != .cancelled { try? await Task.sleep(until: shownUntil) }
-        // The reason of an attempt this page let go is the shell's to show.
-        guard slot.finish(attempt.id) else { return }
+        guard slot.finish(attempt.id) else {
+            if let reason { returnReason(reason) }
+            return
+        }
         switch result {
         case .succeeded:
             send(.finished(attempt.id, .succeeded))
         case .cancelled:
             // Stopped after the computer had agreed: there is something to undo there.
-            send(.finished(attempt.id, takeReason().map { .failed($0) } ?? .cancelled))
+            send(.finished(attempt.id, reason.map { .failed($0) } ?? .cancelled))
         case .failed:
-            send(.finished(attempt.id, .failed(takeReason() ?? AidenPairingAlertCopy.fallbackMessage)))
+            send(.finished(attempt.id, .failed(reason ?? AidenPairingAlertCopy.fallbackMessage)))
         }
     }
 }
