@@ -2,7 +2,7 @@ import Foundation
 
 /// Home's Sends that are still making a chat, and the one line under the
 /// composer that says how the last of them went.
-struct AidenHomeSendMachine: Equatable, Sendable {
+struct AidenNewChatSendMachine: Equatable, Sendable {
     struct Send: Equatable, Sendable, Identifiable {
         let id: UUID
         let prompt: String

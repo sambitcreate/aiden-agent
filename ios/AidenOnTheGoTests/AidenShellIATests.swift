@@ -728,7 +728,7 @@ final class AidenShellIATests: XCTestCase {
 
         // Re-choosing the already-selected primary folder clears startsInNewWorktree
         // so the user can turn "New worktree" back off from the worktree pill.
-        let composerModel = AidenHomeComposerModel(
+        let composerModel = AidenNewChatComposerModel(
             defaults: AidenDemoHosts.isolatedDefaults(),
             saveDelay: .zero
         )

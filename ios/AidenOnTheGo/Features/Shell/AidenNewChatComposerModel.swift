@@ -3,12 +3,12 @@ import SwiftUI
 /// Where Home's Send can take the person once its chat exists: only while
 /// they are still on Home, so a slow send never pulls them off what they
 /// moved on to.
-struct AidenHomeSendPlace {
+struct AidenNewChatSendPlace {
     /// True while Home's root is on screen.
     var isOnHome: @MainActor () -> Bool
     var open: @MainActor (AidenHostObjectID) -> Void
 
-    static let stays = AidenHomeSendPlace(isOnHome: { false }, open: { _ in })
+    static let stays = AidenNewChatSendPlace(isOnHome: { false }, open: { _ in })
 }
 
 /// What Home's composer holds, kept by the shell so the words survive the
@@ -23,7 +23,7 @@ struct AidenHomeSendPlace {
 /// since, with the reason below the field.
 @MainActor
 @Observable
-final class AidenHomeComposerModel {
+final class AidenNewChatComposerModel {
     /// Where the draft is kept: a reserved place no paired machine or chat
     /// can name.
     static let draftInstanceId = "aiden.home"
@@ -52,7 +52,7 @@ final class AidenHomeComposerModel {
     /// A chat a Send made while the person was elsewhere: the notice opens it.
     private(set) var readyChat: AidenHostObjectID?
     /// Where a finished Send may take the person. Set by the shell.
-    var place: AidenHomeSendPlace = .stays
+    var place: AidenNewChatSendPlace = .stays
     /// The folder chosen on each machine, by machine id; a machine missing
     /// here starts a Just chat. Kept on this device.
     private(set) var folders: [String: String] = [:]
@@ -67,9 +67,9 @@ final class AidenHomeComposerModel {
     @ObservationIgnored private var restoring: Task<Void, Never>?
     @ObservationIgnored private var saving = AidenTaskSlot<UInt64>()
     @ObservationIgnored private var lastSave: UInt64 = 0
-    @ObservationIgnored private var sending = AidenHomeSendMachine()
-    @ObservationIgnored private var drafting = AidenHomeDraftMachine()
-    @ObservationIgnored private var aiming = AidenHomeAimMachine()
+    @ObservationIgnored private var sending = AidenNewChatSendMachine()
+    @ObservationIgnored private var drafting = AidenNewChatDraftMachine()
+    @ObservationIgnored private var aiming = AidenNewChatAimMachine()
 
     init(
         store: AidenChatDraftStore = .shared,
@@ -146,7 +146,7 @@ final class AidenHomeComposerModel {
         tell(.wrote(text, over: previous))
     }
 
-    private func tell(_ event: AidenHomeDraftMachine.Event) {
+    private func tell(_ event: AidenNewChatDraftMachine.Event) {
         for effect in drafting.handle(event) {
             switch effect {
             case .fill(let text): write(text)
@@ -183,7 +183,7 @@ final class AidenHomeComposerModel {
             guard let picker else { throw AidenComposerSession.noComputerToTranscribe }
             return try await picker.transcribeSpeech(pcm16)
         }
-        for effect in aiming.handle(.looked(AidenHomeAimMachine.Look(
+        for effect in aiming.handle(.looked(AidenNewChatAimMachine.Look(
             picker: ObjectIdentifier(picker),
             machine: picker.target?.instanceId,
             last: lastMachine.flatMap { id in picker.machines.first { $0.id == id && $0.canBePicked }?.id },
@@ -218,7 +218,7 @@ final class AidenHomeComposerModel {
         let workspaceId = sendFolder(on: target.instanceId, using: flow)?.id
         let worktree = startsInNewWorktree && flow.homeOffersNewWorktree(in: workspaceId, on: target.instanceId)
         startsInNewWorktree = false
-        let send = AidenHomeSendMachine.Send(id: UUID(), prompt: prompt, machine: picker.pickedMachine?.label.name)
+        let send = AidenNewChatSendMachine.Send(id: UUID(), prompt: prompt, machine: picker.pickedMachine?.label.name)
         tell(.sent(send))
         write("")
         // It outlives this screen: the chat is made wherever the person goes next.
@@ -246,7 +246,7 @@ final class AidenHomeComposerModel {
         }
     }
 
-    private func tell(_ event: AidenHomeSendMachine.Event) {
+    private func tell(_ event: AidenNewChatSendMachine.Event) {
         let effects = sending.handle(event)
         show()
         for effect in effects {

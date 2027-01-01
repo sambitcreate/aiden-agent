@@ -168,7 +168,7 @@ final class AidenAppShellParts {
         let navigation: AidenAppNavigation
         let newWork: AidenNewWorkChatFlow
         let chatScreens: AidenChatScreens
-        let homeComposer: AidenHomeComposerModel
+        let homeComposer: AidenNewChatComposerModel
         let homeFeed: AidenHomeFeedModel
         let search: AidenSearchModel
         let listScroll: AidenListScrollPlaces
@@ -300,7 +300,7 @@ struct AidenAppShellView: View {
 
     /// Each open chat's screen state, kept while its chat is on a tab.
     private var chatScreens: AidenChatScreens { built.chatScreens }
-    private var homeComposer: AidenHomeComposerModel { built.homeComposer }
+    private var homeComposer: AidenNewChatComposerModel { built.homeComposer }
     private var homeFeed: AidenHomeFeedModel { built.homeFeed }
 
     private var built: AidenAppShellParts.Built {
@@ -331,8 +331,8 @@ struct AidenAppShellView: View {
                 }
                 navigation.openNewChat(id)
             }
-            let homeComposer = AidenHomeComposerModel()
-            homeComposer.place = AidenHomeSendPlace(
+            let homeComposer = AidenNewChatComposerModel()
+            homeComposer.place = AidenNewChatSendPlace(
                 isOnHome: { [weak navigation] in
                     guard let navigation else { return false }
                     return navigation.tab == .chats && navigation.chatsPath.isEmpty

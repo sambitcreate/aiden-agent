@@ -498,7 +498,7 @@ private struct AidenHomeDigestRow: View {
 /// the mic beside it, dictates into the field.
 struct AidenHomeComposerSlot: View {
     let flow: AidenNewWorkChatFlow
-    let model: AidenHomeComposerModel
+    let model: AidenNewChatComposerModel
     /// Revision 72: with it, an empty field offers a Live call in Send's place
     /// while the picked computer is connected and offers one.
     var liveVoice: AidenRemoteCoordinator? = nil
@@ -1066,7 +1066,7 @@ struct AidenHomeChipLabel: View {
 /// searchable list of folders (or Just chat), and Git worktree choices.
 struct AidenHomeEnvironmentSheet: View {
     let flow: AidenNewWorkChatFlow
-    let model: AidenHomeComposerModel
+    let model: AidenNewChatComposerModel
     let picker: AidenNewWorkPicker
     @Binding var worktreesByWorkspace: [String: [AidenGitWorktree]]
 

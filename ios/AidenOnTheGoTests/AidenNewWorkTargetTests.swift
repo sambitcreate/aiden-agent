@@ -74,8 +74,8 @@ final class AidenNewWorkTargetTests: XCTestCase {
         )
     }
 
-    private func homeComposer(store: AidenChatDraftStore, defaults: UserDefaults) -> AidenHomeComposerModel {
-        AidenHomeComposerModel(store: store, defaults: defaults, saveDelay: .zero)
+    private func homeComposer(store: AidenChatDraftStore, defaults: UserDefaults) -> AidenNewChatComposerModel {
+        AidenNewChatComposerModel(store: store, defaults: defaults, saveDelay: .zero)
     }
 
     private func refuseNewChat(on instanceId: String) {
@@ -367,7 +367,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         ))
         let voice = HomeMachineDictation()
         let flow = flow(draftStore: temporaryDraftStore())
-        let home = AidenHomeComposerModel(
+        let home = AidenNewChatComposerModel(
             store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: voice
         )
         await home.restored()
@@ -385,7 +385,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
 
     func testHomeDictationWithNoComputerToAskSaysWhy() async throws {
         let voice = HomeMachineDictation()
-        let home = AidenHomeComposerModel(
+        let home = AidenNewChatComposerModel(
             store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: voice
         )
         await home.restored()
@@ -400,7 +400,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
     func testHomesTalkButtonSaysWhatATapDoesAndOffersDictation() async throws {
         await connectAll()
         let flow = flow(draftStore: temporaryDraftStore())
-        let home = AidenHomeComposerModel(
+        let home = AidenNewChatComposerModel(
             store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: HomeMachineDictation()
         )
         await home.restored()
@@ -633,7 +633,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
         await home.restored()
         var opened: [String] = []
-        home.place = AidenHomeSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
+        home.place = AidenNewChatSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
         XCTAssertTrue(flow.homePicker.pick("laptop"))
 
         home.session.text = "Summarise yesterday's PRs"
@@ -720,7 +720,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
         await home.restored()
         var opened: [String] = []
-        home.place = AidenHomeSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
+        home.place = AidenNewChatSendPlace(isOnHome: { true }, open: { opened.append($0.instanceId) })
 
         XCTAssertTrue(flow.homePicker.pick("laptop"))
         home.session.text = "First"
@@ -751,7 +751,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         await home.restored()
         var onHome = true
         var opened: [String] = []
-        home.place = AidenHomeSendPlace(isOnHome: { onHome }, open: { opened.append($0.instanceId) })
+        home.place = AidenNewChatSendPlace(isOnHome: { onHome }, open: { opened.append($0.instanceId) })
         XCTAssertTrue(flow.homePicker.pick("laptop"))
 
         home.session.text = "Summarise"
@@ -772,7 +772,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         replyToNewChat(on: "laptop", workspaceId: "default")
         replyToNewChat(on: "mini", workspaceId: "default")
         let defaults = AidenDemoHosts.isolatedDefaults()
-        defaults.set("mini", forKey: AidenHomeComposerModel.lastMachineKey)
+        defaults.set("mini", forKey: AidenNewChatComposerModel.lastMachineKey)
         let flow = flow(draftStore: temporaryDraftStore())
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
         await home.restored()
@@ -793,7 +793,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
     }
 
     /// The person picks a computer on Home, as its menu does.
-    private func pickByHand(_ instanceId: String, on home: AidenHomeComposerModel, _ flow: AidenNewWorkChatFlow) {
+    private func pickByHand(_ instanceId: String, on home: AidenNewChatComposerModel, _ flow: AidenNewWorkChatFlow) {
         home.pick(instanceId, on: flow.homePicker)
     }
 
@@ -933,8 +933,8 @@ final class AidenNewWorkTargetTests: XCTestCase {
     }
 
     /// A Home composer aimed at Laptop, with its own saved choices.
-    private func homeOnLaptop(_ flow: AidenNewWorkChatFlow, defaults: UserDefaults = AidenDemoHosts.isolatedDefaults()) async -> AidenHomeComposerModel {
-        defaults.set("laptop", forKey: AidenHomeComposerModel.lastMachineKey)
+    private func homeOnLaptop(_ flow: AidenNewWorkChatFlow, defaults: UserDefaults = AidenDemoHosts.isolatedDefaults()) async -> AidenNewChatComposerModel {
+        defaults.set("laptop", forKey: AidenNewChatComposerModel.lastMachineKey)
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
         await home.restored()
         home.aim(flow.homePicker)
@@ -1100,7 +1100,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
     func testHomeStartsOnTheLastMachineItUsed() async throws {
         await connectAll()
         let defaults = AidenDemoHosts.isolatedDefaults()
-        defaults.set("mini", forKey: AidenHomeComposerModel.lastMachineKey)
+        defaults.set("mini", forKey: AidenNewChatComposerModel.lastMachineKey)
         let flow = flow()
         let home = homeComposer(store: temporaryDraftStore(), defaults: defaults)
 

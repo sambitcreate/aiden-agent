@@ -2,7 +2,7 @@ import Foundation
 
 /// Which computer Home's composer starts a chat on, and whose choice that is:
 /// Home's own, or the person's, which Home leaves alone.
-struct AidenHomeAimMachine: Equatable, Sendable {
+struct AidenNewChatAimMachine: Equatable, Sendable {
     enum State: Equatable, Sendable {
         case unaimed
         /// Home keeps the computer on the last one it used, or the default.

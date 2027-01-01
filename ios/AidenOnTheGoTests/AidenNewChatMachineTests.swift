@@ -13,14 +13,14 @@ final class AidenNewChatMachineTests: XCTestCase {
 
     private func look(
         _ machine: String?, last: String? = nil, canStart: Bool = true, in picker: Picker? = nil
-    ) -> AidenHomeAimMachine.Event {
-        .looked(AidenHomeAimMachine.Look(
+    ) -> AidenNewChatAimMachine.Event {
+        .looked(AidenNewChatAimMachine.Look(
             picker: ObjectIdentifier(picker ?? self.picker), machine: machine, last: last, canStart: canStart
         ))
     }
 
     func testHomeAimsAtTheLastComputerItUsedElseTheDefault() {
-        typealias Machine = AidenHomeAimMachine
+        typealias Machine = AidenNewChatAimMachine
         let cases: [(event: Machine.Event, effects: [Machine.Effect])] = [
             (look("studio"), []),
             (look("studio", last: "studio"), []),
@@ -39,7 +39,7 @@ final class AidenNewChatMachineTests: XCTestCase {
     }
 
     func testAPickedComputerHoldsWhileItCanTakeAChat() {
-        var machine = AidenHomeAimMachine()
+        var machine = AidenNewChatAimMachine()
         _ = machine.handle(look("studio", last: "mini"))
         XCTAssertEqual(machine.handle(.pickedByHand(picker: ObjectIdentifier(picker), machine: "studio")), [])
         let picked = machine
@@ -59,7 +59,7 @@ final class AidenNewChatMachineTests: XCTestCase {
 
     // MARK: Home's Sends
 
-    private typealias Sending = AidenHomeSendMachine
+    private typealias Sending = AidenNewChatSendMachine
 
     private func send(_ prompt: String, on machine: String? = nil) -> Sending.Send {
         Sending.Send(id: UUID(), prompt: prompt, machine: machine)
@@ -141,7 +141,7 @@ final class AidenNewChatMachineTests: XCTestCase {
 
     // MARK: Home's saved draft
 
-    private typealias Drafting = AidenHomeDraftMachine
+    private typealias Drafting = AidenNewChatDraftMachine
 
     private func drafting(_ events: Drafting.Event...) -> Drafting {
         var machine = Drafting()

@@ -2,7 +2,7 @@ import Foundation
 
 /// Home's saved draft being read back, then kept in step with the field. The
 /// field's words stay with its owner.
-struct AidenHomeDraftMachine: Equatable, Sendable {
+struct AidenNewChatDraftMachine: Equatable, Sendable {
     enum State: Equatable, Sendable {
         case restoring
         /// The field changed before the saved draft was read: what's in the
