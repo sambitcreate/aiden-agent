@@ -341,8 +341,8 @@ protocol AidenBotRoutineNotificationTransport: Sendable {
 
 extension AidenRemoteClient: AidenBotRoutineNotificationTransport {}
 
-/// The recent routine feed per machine, shared by the notifier and Home's
-/// "From your Bots" card so a refresh asks each machine once. Recording never
+/// The recent routine feed per machine, shared by the notifier and Home,
+/// so a refresh asks each machine once. Recording never
 /// touches the notifier's cursor or delivered ids: Home reading a run never
 /// stops its banner.
 @MainActor
@@ -488,9 +488,8 @@ final class AidenBotRoutineFeedReader {
         var cursor: String?
     }
 
-    /// Hydrates a previously saved routine digest window from disk so Home's
-    /// "From your Bots" card renders immediately on cold launch instead of
-    /// flashing `home.digest.loading`. The hydrated window starts stale so
+    /// Hydrates a previously saved routine digest window from disk so its
+    /// news is there at once on a cold launch. The hydrated window starts stale so
     /// revalidation still runs quietly once the machine connects.
     func hydrateFromDisk(
         instanceId: String,

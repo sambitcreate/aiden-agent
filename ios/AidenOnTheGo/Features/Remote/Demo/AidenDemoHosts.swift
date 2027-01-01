@@ -1015,6 +1015,12 @@ enum AidenDemoHosts {
             responder.reply(instanceId: id, path: "/bots", status: 200, json: AidenDemoContent.emptyBotsJSON())
             responder.reply(instanceId: id, path: "/bot-conversations", status: 200, json: Data(#"{"conversations":[]}"#.utf8))
         }
+        if installation.serverCapabilities != nil {
+            responder.reply(
+                instanceId: id, path: "/bots/routine-notifications", status: 200,
+                json: Data(#"{"notifications":[],"now":"2026-11-05T09:00:00.000Z"}"#.utf8)
+            )
+        }
         if let host = machine.full, machine.hasBot, installation.serverCapabilities != nil {
             AidenDemoFull.register(
                 instanceId: id,

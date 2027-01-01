@@ -1291,7 +1291,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
 
         navigation.open(.chat(id()))
         let route = AidenChatRouteModel(id: id(), cache: cache)
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
 
         guard case .ready(let chat, let owner) = route.state else {
             return XCTFail("The chat didn't open: \(route.state)")
@@ -1900,14 +1900,14 @@ final class AidenOwnerRoutingTests: XCTestCase {
         coordinator.workspaceArchiveStore.archive(workspaceID: "workspace_app", instanceID: "laptop")
         let route = AidenChatRouteModel(id: id(), cache: cache)
 
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
 
         XCTAssertEqual(
             refusal(of: route),
             "That chat belongs to a workspace archived on this device. Unarchive it from Workspaces to open the chat."
         )
         let onStudio = AidenChatRouteModel(id: id(on: "studio"), cache: cache)
-        await onStudio.load(coordinator: coordinator)
+        await onStudio.connectionChanged(coordinator: coordinator)?.value
         guard case .ready = onStudio.state else { return XCTFail("One machine's archive reached the other") }
     }
 
@@ -1918,7 +1918,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         try connection("laptop").adopt(connectionState: .offline(message: "Away"))
         let route = AidenChatRouteModel(id: id(), cache: cache)
 
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
 
         XCTAssertNotNil(refusal(of: route))
     }
@@ -1928,7 +1928,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         let reads = workspaceReads("laptop")
         let route = AidenChatRouteModel(id: id(), cache: cache)
 
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
 
         XCTAssertEqual(refusal(of: route), "The chat's workspace is no longer available.")
         XCTAssertEqual(workspaceReads("laptop"), reads + 1, "The list can be behind, so it's read before refusing")
@@ -1939,7 +1939,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         listWorkspaces([workspaceObject("workspace_hidden", noWorkspace: true)], on: "laptop")
         let route = AidenChatRouteModel(id: id(), cache: cache)
 
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
 
         guard case .ready = route.state else { return XCTFail("Refused a chat its machine lists: \(route.state)") }
     }
@@ -1953,7 +1953,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         try connection("laptop").adopt(connectionState: .offline(message: "Away"))
         let route = AidenChatRouteModel(id: id(), cache: cache)
 
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
 
         guard case .ready = route.state else { return XCTFail("Only the machine can say a workspace is gone: \(route.state)") }
     }
@@ -2064,7 +2064,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
 
     func testARevokedMachinesChatShowsTheNoticeThenPurgesOnLeaving() async throws {
         let route = AidenChatRouteModel(id: id(), cache: cache)
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
         let model = try chatModel()
         model.setViewPresent(true)
         await model.load(observeProgress: false)
@@ -2074,7 +2074,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
 
         XCTAssertEqual(model.revokedMachineNotice?.machineName, "Laptop")
         XCTAssertEqual(model.chat.messages.map(\.text), ["from laptop"], "The chat must not vanish")
-        await route.load(coordinator: coordinator)
+        await route.connectionChanged(coordinator: coordinator)?.value
         guard case .ready = route.state else { return XCTFail("The route gave up on the chat on screen: \(route.state)") }
         XCTAssertNotNil(coordinator.hosts.connection(for: "laptop"), "Purged under the person reading it")
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")

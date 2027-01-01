@@ -33,14 +33,32 @@ struct AidenTabDeckPlan: Equatable {
 enum AidenTabDeckMotion {
     /// How long the chosen tab takes to come up over the one before it.
     static let fade: TimeInterval = 0.16
+    /// Where the fade itself ends, which no eye tells from whole.
+    static let faded = 0.999
 
     /// The chosen tab fades in over the last one, which stays whole under it
     /// until it's covered: the page never dips to the background between
     /// them. Reduce Motion cuts, as the system tab view did.
     static func animation(arriving: Bool, reduceMotion: Bool) -> Animation? {
-        guard !reduceMotion else { return nil }
-        return arriving ? .easeOut(duration: fade) : .linear(duration: 0.01).delay(fade)
+        arriving && !reduceMotion ? .easeOut(duration: fade) : nil
     }
+
+    /// `settled` is the last tab that finished arriving. SwiftUI can lose the
+    /// end of a fade and leave its tab clear (iOS 27), so the last step to
+    /// whole isn't part of the fade, and the tab before goes only with it.
+    static func opacity(of tab: AidenAppTab, showing: AidenAppTab, settled: AidenAppTab) -> Double {
+        if tab == settled { return 1 }
+        return tab == showing ? faded : 0
+    }
+}
+
+/// The deck's own memory of which tab has finished arriving. Only the layers
+/// read it, so settling redraws them and not the lists.
+@MainActor @Observable
+private final class AidenTabDeckArrival {
+    var settled: AidenAppTab
+
+    init(_ tab: AidenAppTab) { settled = tab }
 }
 
 /// Which deck tab a view sits in. The value itself never changes for a tab,
@@ -76,6 +94,14 @@ struct AidenTabDeck<Content: View>: View {
     @ViewBuilder let content: (AidenAppTab) -> Content
 
     @State private var built: Set<AidenAppTab> = []
+    @State private var arrival: AidenTabDeckArrival
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+
+    init(navigation: AidenAppNavigation, @ViewBuilder content: @escaping (AidenAppTab) -> Content) {
+        self.navigation = navigation
+        self.content = content
+        _arrival = State(initialValue: AidenTabDeckArrival(navigation.tab))
+    }
 
     private var plan: AidenTabDeckPlan {
         AidenTabDeckPlan(
@@ -91,7 +117,9 @@ struct AidenTabDeck<Content: View>: View {
         // switch redraws the layers' opacity and the docks, not the lists.
         ZStack {
             ForEach(AidenAppTab.allCases, id: \.self) { tab in
-                AidenTabDeckSlot(tab: tab, isKept: plan.keeps(tab), navigation: navigation, content: content)
+                AidenTabDeckSlot(
+                    tab: tab, isKept: plan.keeps(tab), navigation: navigation, arrival: arrival, content: content
+                )
             }
         }
         .onChange(of: navigation.tab, initial: true) { old, tab in
@@ -99,6 +127,12 @@ struct AidenTabDeck<Content: View>: View {
             // A field in the tab that just hid would keep the keyboard up
             // over this one.
             if old != tab { AidenTabDeckKeyboard.putAway() }
+        }
+        .task(id: navigation.tab) {
+            let tab = navigation.tab
+            if !reduceMotion { try? await Task.sleep(for: .seconds(AidenTabDeckMotion.fade)) }
+            guard !Task.isCancelled else { return }
+            arrival.settled = tab
         }
         .task(id: plan.nextToWarm) { await warm(plan.nextToWarm) }
     }
@@ -121,11 +155,12 @@ private struct AidenTabDeckSlot<Content: View>: View {
     let tab: AidenAppTab
     let isKept: Bool
     let navigation: AidenAppNavigation
+    let arrival: AidenTabDeckArrival
     let content: (AidenAppTab) -> Content
 
     var body: some View {
         if isKept {
-            content(tab).modifier(AidenTabDeckLayer(tab: tab, navigation: navigation))
+            content(tab).modifier(AidenTabDeckLayer(tab: tab, navigation: navigation, arrival: arrival))
         }
     }
 }
@@ -135,15 +170,17 @@ private struct AidenTabDeckSlot<Content: View>: View {
 private struct AidenTabDeckLayer: ViewModifier {
     let tab: AidenAppTab
     let navigation: AidenAppNavigation
+    let arrival: AidenTabDeckArrival
 
     @Environment(\.aidenReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let isShowing = navigation.tab == tab
+        let opacity = AidenTabDeckMotion.opacity(of: tab, showing: navigation.tab, settled: arrival.settled)
         content
             .environment(\.aidenTabPresence, AidenTabPresence(tab: tab, navigation: navigation))
-            .animation(AidenTabDeckMotion.animation(arriving: isShowing, reduceMotion: reduceMotion)) {
-                $0.opacity(isShowing ? 1 : 0)
+            .animation(AidenTabDeckMotion.animation(arriving: opacity == AidenTabDeckMotion.faded, reduceMotion: reduceMotion)) {
+                $0.opacity(opacity)
             }
             .zIndex(isShowing ? 1 : 0)
             .allowsHitTesting(isShowing)

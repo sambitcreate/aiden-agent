@@ -196,10 +196,13 @@ struct ContentView: View {
     @State private var connectScheduler: AidenHostConnectScheduler?
     /// The pairing flow, opened from the recovery banner's Pair again.
     @State private var showsPairAgain = false
+    /// The page showing has its own line for a computer that's out of reach.
+    @State private var pageSaysOutOfReach = false
 
     @ViewBuilder
     private var connectionRecovery: some View {
-        if case .offline = coordinator.connectionState, let issue = coordinator.connectionIssue {
+        if case .offline = coordinator.connectionState, let issue = coordinator.connectionIssue,
+           !(issue.isOutOfReach && pageSaysOutOfReach) {
             // The Machines page reports each machine's own state, and makes
             // another the default or pairs a new one. Pair again opens the
             // pairing flow itself, as Machines' Add does.
@@ -226,7 +229,8 @@ struct ContentView: View {
                 inboxStore: inboxStore,
                 navigationRequest: $navigationRequest,
                 routeRequest: $shellRoute,
-                tabRequest: $shellTab
+                tabRequest: $shellTab,
+                onPageSaysOutOfReach: { pageSaysOutOfReach = $0 }
             )
         }
         .fullScreenCover(isPresented: $showsPairAgain) {

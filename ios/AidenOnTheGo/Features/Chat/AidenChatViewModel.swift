@@ -194,7 +194,14 @@ final class AidenChatViewModel {
     @ObservationIgnored private var composerGeneration: UInt64 = 0
     @ObservationIgnored private var didConsumeVoiceLaunch = false
     @ObservationIgnored private var didConsumeCameraLaunch = false
-    @ObservationIgnored private var launchSend = AidenLaunchSendMachine()
+    /// What a new-chat composer handed this chat to send, until it can.
+    @ObservationIgnored var launchSend: AidenLaunchSend?
+    /// The press that started the chat was already felt.
+    @ObservationIgnored var isDeliveringLaunchSend = false
+    /// Home handed this chat its words to send. They also sit in the stored
+    /// draft (seeded so a launch that ends early keeps them), so the stored
+    /// draft must never come back into the composer over them.
+    @ObservationIgnored private var hasLaunchSend = false
     /// Home's send, held so it is owned rather than detached. Never cancelled:
     /// the send outlives the view that started it.
     @ObservationIgnored private var launchSendTask: Task<Void, Never>?
@@ -805,12 +812,16 @@ final class AidenChatViewModel {
     }
 
     var canSend: Bool {
+        (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) && canTakeTurn
+    }
+
+    /// Everything Send needs besides something to send.
+    private var canTakeTurn: Bool {
         guard !isReadOnlyPresentation, !isRemoved, pendingSend == nil, sendRecoveryError == nil else { return false }
         // The chat keeps one saved send. Guidance for a run that just ended may
         // still be writing its own; once the Mac answers it, this can go out.
         guard !isSubmittingRunInput || lastRunInputAttempt == nil else { return false }
-        return (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) &&
-        isConnected && coordinator.isLive(owner)
+        return isConnected && coordinator.isLive(owner)
             && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments && !isUploadingAttachment && stagingAttachments.isEmpty && !isStreaming && hasTurnModelAuthority
     }
 
@@ -1014,7 +1025,7 @@ final class AidenChatViewModel {
             guard !isRemoved, coordinator.isLive(context) else { return }
             draftSession = session
             await pendingSendCoordinator.load(session: session, deviceId: context.deviceId)
-            if launchSend.state != .none {
+            if hasLaunchSend {
                 // The launch send owns the composer: the stored copy becomes
                 // whatever the composer holds now (empty once it has sent).
                 _ = try? await draftStore.save(draft, session: session)
@@ -1099,6 +1110,12 @@ final class AidenChatViewModel {
         )
         guard isCurrentProgressObservation(observationGeneration, context: context) else { return }
         startProgressObservation(initialSnapshotLoaded: true)
+    }
+
+    /// The model list alone, for a composer whose chat isn't made yet.
+    func loadModelsBeforeChat() async {
+        guard let context = liveOwner else { return }
+        await refreshModelCatalog(context: context)
     }
 
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
@@ -2111,7 +2128,9 @@ final class AidenChatViewModel {
             pendingApproval = nil
             pendingQuestion = nil
             streamState = .queued
-            coordinator.haptics.play(.actionStarted, scope: hapticScope, dedupeKey: "turn-start:\(response.streamId)")
+            if !isDeliveringLaunchSend {
+                coordinator.haptics.play(.actionStarted, scope: hapticScope, dedupeKey: "turn-start:\(response.streamId)")
+            }
             startStreaming(stream, context: context, feedbackPolicy: .localTurn)
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context) else {
@@ -2667,37 +2686,39 @@ final class AidenChatViewModel {
         await start()
     }
 
-    /// Home's Send: `prompt` goes in the composer now and is sent once the
-    /// chat can send (`sendForLaunch()`), with no second press.
+    /// A new-chat composer's Send: its words go in this composer now, and all
+    /// of it is sent once the chat can send (`sendForLaunch()`), with no
+    /// second press.
     func queueLaunchSend(_ launch: AidenLaunchSend) {
-        let prompt = launch.prompt
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        _ = launchSend.handle(.queued(prompt))
-        // Home chose New worktree: the first message makes it, as the chip in
-        // the chat would. Send drops it with a reason if the chat stops
+        guard !launch.isEmpty else { return }
+        launchSend = launch
+        hasLaunchSend = true
+        // That composer chose New worktree: the first message makes it, as the
+        // chip in the chat would. Send drops it with a reason if the chat stops
         // qualifying first.
         if launch.inNewWorktree { startsInNewWorktree = true }
-        if draft.isEmpty, pendingAttachments.isEmpty { draft = prompt }
+        if let model = launch.model {
+            hasExplicitModelSelection = true
+            selectedProviderId = model.providerId
+            selectedModelId = model.modelId
+            selectedThinkingLevel = model.thinkingLevel
+        }
+        if draft.isEmpty, pendingAttachments.isEmpty { draft = launch.prompt }
     }
 
     /// The chat can send and knows its models: a send before the catalog
     /// lands has no Agent Slider, so it would drop the stop Home showed.
     var isReadyForLaunchSend: Bool {
-        canSend && (catalog != nil || hasSettledModelCatalog)
+        canTakeTurn && (canSend || launchSend?.files.isEmpty == false) && (catalog != nil || hasSettledModelCatalog)
     }
 
-    /// Sends Home's prompt the first time the chat can. Consumed then, so a
-    /// remount never sends it twice, and only sent while the composer still
-    /// holds exactly it: words the person changed in the meantime stay theirs.
+    /// Sends what was queued the first time the chat can. Consumed then, so a
+    /// remount never sends it twice.
     func sendForLaunch() {
-        guard isReadyForLaunchSend else { return }
-        for effect in launchSend.handle(.chatCanSend(draft: draft, hasAttachments: !pendingAttachments.isEmpty)) {
-            switch effect {
-            case .send:
-                // Not the composer's task: the send outlives the view that started it.
-                launchSendTask = Task { await self.send() }
-            }
-        }
+        guard let launch = launchSend, isReadyForLaunchSend else { return }
+        launchSend = nil
+        // Not the composer's task: the send outlives the view that started it.
+        launchSendTask = Task { await self.deliver(launch) }
     }
 
     /// One-shot launch admission for opening the in-app camera picker from a

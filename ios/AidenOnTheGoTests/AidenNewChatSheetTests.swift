@@ -98,13 +98,8 @@ final class AidenNewChatSheetTests: XCTestCase {
         let choices = AidenNewChatChoices(listed: [home] + existing, existing: existing)
 
         XCTAssertEqual(choices.recents.map(\.id), ["newest", "recent", "middle"])
-        XCTAssertTrue(choices.hasMore)
         XCTAssertEqual(choices.allWorkspaces.map(\.id), ["newest", "recent", "middle", "old"])
-        XCTAssertEqual(choices.destinations, [
-            .justChat, .workspace(id: "newest"), .workspace(id: "recent"), .workspace(id: "middle"),
-            .newWorkspace, .scratch,
-        ])
-        XCTAssertEqual(choices.defaultDestination, .justChat)
+        XCTAssertEqual(choices.home?.id, "default")
     }
 
     func testAWorkspacePickedFromAllWorkspacesJoinsTheRecents() throws {
@@ -118,31 +113,6 @@ final class AidenNewChatSheetTests: XCTestCase {
         let choices = AidenNewChatChoices(listed: existing, existing: existing, pinned: "d")
 
         XCTAssertEqual(choices.recents.map(\.id), ["a", "b", "c", "d"])
-        XCTAssertEqual(choices.resolving(.workspace(id: "d")), .workspace(id: "d"))
-    }
-
-    func testWithoutAChatsHomeTheSheetStartsOnTheLatestWorkspaceThenScratch() throws {
-        let existing = try [workspace("only")]
-
-        let withWorkspace = AidenNewChatChoices(listed: existing, existing: existing)
-        XCTAssertFalse(withWorkspace.destinations.contains(.justChat))
-        XCTAssertEqual(withWorkspace.defaultDestination, .workspace(id: "only"))
-        XCTAssertFalse(withWorkspace.hasMore)
-
-        let empty = AidenNewChatChoices(listed: [], existing: [])
-        XCTAssertEqual(empty.destinations, [.newWorkspace, .scratch])
-        XCTAssertEqual(empty.defaultDestination, .scratch)
-    }
-
-    func testANewWorkspaceChatStartsOnTheLatestWorkspaceOrNamingOne() throws {
-        let home = try workspace("default", home: true)
-        let existing = try [
-            workspace("older", updated: "2026-08-01T10:00:00.000Z"),
-            workspace("latest", updated: "2026-08-20T10:00:00.000Z"),
-        ]
-
-        XCTAssertEqual(AidenNewChatChoices(listed: [home] + existing, existing: existing).workspaceDestination, .workspace(id: "latest"))
-        XCTAssertEqual(AidenNewChatChoices(listed: [home], existing: []).workspaceDestination, .newWorkspace)
     }
 
     func testTheDocksNewChatsOpenTheNewChatSheet() async throws {
@@ -160,40 +130,6 @@ final class AidenNewChatSheetTests: XCTestCase {
         XCTAssertEqual(newChatWorkspaces(on: "studio"), [], "Opening the sheet starts nothing")
     }
 
-    func testAChoiceTheMachineStopsOfferingFallsBackToTheDefault() throws {
-        let home = try workspace("default", home: true)
-        let choices = AidenNewChatChoices(listed: [home], existing: [])
-
-        XCTAssertEqual(choices.resolving(.workspace(id: "gone")), .justChat)
-        XCTAssertEqual(choices.resolving(nil), .justChat)
-        XCTAssertEqual(choices.resolving(.scratch), .scratch)
-    }
-
-    func testANewWorkspaceNeedsANameAndEverythingElseStartsAtOnce() throws {
-        let existing = try [workspace("one")]
-        let choices = AidenNewChatChoices(listed: existing, existing: existing)
-
-        XCTAssertFalse(choices.canStart(.newWorkspace, workspaceName: "   "))
-        XCTAssertTrue(choices.canStart(.newWorkspace, workspaceName: " Launch "))
-        XCTAssertTrue(choices.canStart(.workspace(id: "one"), workspaceName: ""))
-        XCTAssertTrue(choices.canStart(.scratch, workspaceName: ""))
-        XCTAssertFalse(choices.canStart(.workspace(id: "missing"), workspaceName: ""))
-        XCTAssertFalse(choices.canStart(.justChat, workspaceName: ""), "No Chats home is listed")
-    }
-
-    func testThePermissionChipShowsTheWorkspacesOwnOrWhatANewOneGets() throws {
-        let home = try workspace("default", permission: "none", home: true)
-        let existing = try [workspace("full", permission: "full")]
-        let choices = AidenNewChatChoices(listed: [home] + existing, existing: existing)
-
-        XCTAssertEqual(choices.permission(for: .justChat, newWorkspacePermission: .ask), AidenWorkspacePermission.none)
-        XCTAssertEqual(choices.permission(for: .workspace(id: "full"), newWorkspacePermission: .ask), .full)
-        XCTAssertEqual(choices.permission(for: .scratch, newWorkspacePermission: .ask), .ask)
-        XCTAssertEqual(choices.permission(for: .newWorkspace, newWorkspacePermission: .full), .full)
-        XCTAssertFalse(AidenNewChatChoices.setsPermission(.workspace(id: "full")))
-        XCTAssertTrue(AidenNewChatChoices.setsPermission(.scratch))
-    }
-
     func testTheChoicesFollowThePickedMachine() async throws {
         await connectAll()
         responder.reply(instanceId: "laptop", path: "/workspaces", status: 200, json: Data("""
@@ -202,12 +138,15 @@ final class AidenNewChatSheetTests: XCTestCase {
         await coordinator.hosts.connection(for: "laptop")?.connect()
         let flow = flow()
 
-        XCTAssertEqual(flow.newChatChoices().defaultDestination, .justChat)
-        XCTAssertEqual(flow.newChatChoices().recents.map(\.id), ["workspace_app", "workspace_notes"])
+        XCTAssertNotNil(flow.newChatChoices(on: "studio").home)
+        XCTAssertEqual(flow.newChatChoices(on: "studio").recents.map(\.id), ["workspace_app", "workspace_notes"])
 
+        // No Chats home, so the sheet starts on the latest workspace.
         flow.picker.pick("laptop")
+        flow.sheetComposer.begin(inWorkspace: false, using: flow)
 
-        XCTAssertEqual(flow.newChatChoices().destinations, [.workspace(id: "workspace_laptop"), .newWorkspace, .scratch])
+        XCTAssertNil(flow.newChatChoices(on: "laptop").home)
+        XCTAssertEqual(flow.sheetComposer.folder(on: "laptop"), "workspace_laptop")
     }
 
     // MARK: Start chat
@@ -315,29 +254,12 @@ final class AidenNewChatSheetTests: XCTestCase {
         XCTAssertEqual(newChatWorkspaces(on: "studio"), [])
     }
 
-    // MARK: The agent chip
+    // MARK: The model it starts on
 
-    func testTheAgentChipShowsTheSlidersHomeStopWhereTheMachineOffersIt() async throws {
-        var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
-        studio.deviceCapabilities.append(.chatAgentSlider)
-        studio.serverCapabilities?.append(.chatAgentSlider)
-        coordinator = makeCoordinator([studio, AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop")])
-        await connectAll()
-        responder.reply(instanceId: "studio", path: "/models", status: 200, json: AidenDemoAgentSlider.modelsJSON())
-        let flow = flow()
-
-        let studioLabel = await flow.agentStopLabel(on: AidenNewWorkTarget(instanceId: "studio"))
-        let laptopLabel = await flow.agentStopLabel(on: AidenNewWorkTarget(instanceId: "laptop"))
-
-        XCTAssertEqual(studioLabel, "Balanced")
-        XCTAssertNil(laptopLabel, "The laptop doesn't offer the slider")
-        XCTAssertEqual(requests("GET /models", on: "laptop"), 0, "No catalog read for a chip that isn't shown")
-    }
-
-    /// The chip names where the new chat really starts: the choice this phone
-    /// remembers for the machine wins over the home stop, and a start that is
-    /// no stop says Custom.
-    func testTheAgentChipFollowsTheRememberedChoiceNotTheHomeStop() async throws {
+    /// With the Agent Slider the sheet opens on the stop the chat will really
+    /// start on: the choice this phone remembers for the machine, else the
+    /// Mac's own, and no stop when that is off the slider.
+    func testTheModelSheetOpensOnWhereTheChatReallyStarts() async throws {
         var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
         studio.deviceCapabilities.append(.chatAgentSlider)
         studio.serverCapabilities?.append(.chatAgentSlider)
@@ -346,15 +268,23 @@ final class AidenNewChatSheetTests: XCTestCase {
         responder.reply(instanceId: "studio", path: "/models", status: 200, json: AidenDemoAgentSlider.modelsJSON())
         let remembered = AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults())
         let flow = flow(modelPreferences: remembered)
-        let target = AidenNewWorkTarget(instanceId: "studio")
+        func stop() async -> String? {
+            let agent = flow.newChatAgent()
+            agent.look(at: AidenNewWorkTarget(instanceId: "studio"))
+            await agent.settled()
+            XCTAssertNotNil(agent.chat?.agentSliderState)
+            return agent.chat?.agentSliderState?.currentStop?.label
+        }
 
+        let onTheMacs = await stop()
         remembered.remember(AidenChatModelSelection(providerId: "demo", modelId: "demo-large", thinkingLevel: "high"), for: "studio")
-        let onDeep = await flow.agentStopLabel(on: target)
+        let onDeep = await stop()
         remembered.remember(AidenChatModelSelection(providerId: "demo", modelId: "demo-large", thinkingLevel: "low"), for: "studio")
-        let offTheSlider = await flow.agentStopLabel(on: target)
+        let offTheSlider = await stop()
 
+        XCTAssertEqual(onTheMacs, "Balanced")
         XCTAssertEqual(onDeep, "Deep")
-        XCTAssertEqual(offTheSlider, "Custom")
+        XCTAssertNil(offTheSlider)
     }
 }
 #endif

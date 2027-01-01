@@ -208,15 +208,31 @@ final class AidenAppShellTests: XCTestCase {
         navigation.open(.chat(voice), startsVoice: true)
         XCTAssertEqual(navigation.chatStartingVoice, voice)
 
-        navigation.finishStartingVoice(id("chat_other"))
+        navigation.chatClosed(id("chat_other"))
         XCTAssertEqual(navigation.chatStartingVoice, voice, "Another chat closing ended the voice start")
 
-        navigation.finishStartingVoice(voice)
+        navigation.chatClosed(voice)
         XCTAssertNil(navigation.chatStartingVoice)
 
         navigation.open(.chat(voice), startsVoice: true)
         navigation.open(.chat(id("chat_other")))
         XCTAssertNil(navigation.chatStartingVoice, "A voice start outlived the link that asked for it")
+    }
+
+    /// The chat hasn't been built yet, so no screen is there to say it closed.
+    func testChoosingAnotherTabEndsAVoiceStart() {
+        let navigation = AidenAppNavigation()
+        navigation.open(.chat(id("chat_voice")), startsVoice: true)
+        navigation.selectFromDock(.bots)
+        navigation.selectFromDock(.chats)
+
+        XCTAssertEqual(navigation.openChat, id("chat_voice"))
+        XCTAssertNil(navigation.chatStartingVoice, "Coming back to the chat later opened the microphone")
+
+        navigation.open(.chat(id("chat_camera")), startsCamera: true)
+        navigation.selectChatsFilter(.inbox)
+        navigation.selectChatsFilter(.chats)
+        XCTAssertNil(navigation.chatStartingCamera, "Coming back to the chat later opened the camera")
     }
 
     func testLeavingARouteDropsItAndWhatSitsOnIt() {
@@ -994,7 +1010,7 @@ final class AidenAppShellTests: XCTestCase {
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")
         let model = AidenChatRouteModel(id: id("chat_laptop_1", on: "laptop"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .ready(let chat, let owner) = model.state else {
             return XCTFail("Not ready: \(model.state)")
@@ -1019,7 +1035,7 @@ final class AidenAppShellTests: XCTestCase {
         let asked = responder.requests(instanceId: "laptop").count
         let model = AidenChatRouteModel(id: id("chat_laptop_1", on: "laptop"), cache: cache)
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .ready(let chat, _) = model.state else {
             return XCTFail("Not ready: \(model.state)")
@@ -1033,7 +1049,7 @@ final class AidenAppShellTests: XCTestCase {
         await coordinator.start()
         let model = AidenChatRouteModel(id: id("c1", on: "gone"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
     }
@@ -1047,7 +1063,7 @@ final class AidenAppShellTests: XCTestCase {
             cache: temporaryCache()
         )
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
         XCTAssertFalse(responder.requests(instanceId: "studio").contains("GET /chats/chat_studio_1"))
@@ -1058,7 +1074,7 @@ final class AidenAppShellTests: XCTestCase {
         await coordinator.start()
         let model = AidenChatRouteModel(id: id("chat_deleted"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
     }
@@ -1080,7 +1096,7 @@ final class AidenAppShellTests: XCTestCase {
         )
         let model = AidenChatRouteModel(id: id("chat_laptop_1", on: "laptop"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
     }
@@ -1113,7 +1129,7 @@ final class AidenAppShellTests: XCTestCase {
         responder.reply(instanceId: "studio", path: "/chats/chat_bot", status: 200, json: try botChatJSON())
         let model = AidenChatRouteModel(id: id("chat_bot"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .botChat(let route) = model.state else { return XCTFail("\(model.state)") }
         XCTAssertEqual(route, id("bot_scout"))
@@ -1129,7 +1145,7 @@ final class AidenAppShellTests: XCTestCase {
         responder.reply(instanceId: "studio", path: "/chats/chat_bot", status: 200, json: try botChatJSON())
         let model = AidenChatRouteModel(id: id("chat_bot"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
     }
@@ -1143,7 +1159,7 @@ final class AidenAppShellTests: XCTestCase {
         let asked = responder.requests(instanceId: "studio").count
         let model = AidenChatRouteModel(id: id("chat_studio_1"), cache: temporaryCache(), receipt: receipt)
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .ready(let chat, _) = model.state else { return XCTFail("\(model.state)") }
         XCTAssertEqual(chat.id, "chat_studio_1")
@@ -1162,13 +1178,13 @@ final class AidenAppShellTests: XCTestCase {
             responder.requests(instanceId: "studio").filter { $0 == "GET /chats/chat_studio_1" }.count
         }
 
-        let first = model.startLoading(coordinator: coordinator)
+        let first = model.connectionChanged(coordinator: coordinator)
         try await waitUntil("the first load asks") { asked() == 1 }
-        model.startLoading(coordinator: coordinator)
+        model.connectionChanged(coordinator: coordinator)
         try await waitUntil("the second load asks") { asked() == 2 }
         // The first load has finished, cancelled, while the machine still
         // holds both requests.
-        await first.value
+        await first?.value
         guard case .loading = model.state else { return XCTFail("The cancelled load spoke: \(model.state)") }
 
         release()
@@ -1193,20 +1209,20 @@ final class AidenAppShellTests: XCTestCase {
             responder.requests(instanceId: "studio").filter { $0 == "GET /chats/chat_studio_1" }.count
         }
 
-        let first = model.startLoading(coordinator: coordinator)
+        let first = model.connectionChanged(coordinator: coordinator)
         try await waitUntil("the first load asks") { asked() == 1 }
-        XCTAssertNil(model.loadIfIdle(coordinator: coordinator), "The appearance replaced the load under way")
+        XCTAssertNil(model.appeared(coordinator: coordinator), "The appearance replaced the load under way")
         release()
-        await first.value
+        await first?.value
 
         guard case .ready = model.state else { return XCTFail("\(model.state)") }
         XCTAssertEqual(asked(), 1)
-        XCTAssertNil(model.loadIfIdle(coordinator: coordinator), "An open chat loaded again")
+        XCTAssertNil(model.appeared(coordinator: coordinator), "An open chat loaded again")
 
         let gone = AidenChatRouteModel(id: id("chat_deleted"), cache: temporaryCache())
-        await gone.startLoading(coordinator: coordinator).value
+        await gone.connectionChanged(coordinator: coordinator)?.value
         guard case .unavailable = gone.state else { return XCTFail("\(gone.state)") }
-        let retry = try XCTUnwrap(gone.loadIfIdle(coordinator: coordinator), "Back to a chat that couldn't load didn't try again")
+        let retry = try XCTUnwrap(gone.appeared(coordinator: coordinator), "Back to a chat that couldn't load didn't try again")
         await retry.value
         XCTAssertEqual(responder.requests(instanceId: "studio").filter { $0 == "GET /chats/chat_deleted" }.count, 2)
     }
@@ -1221,9 +1237,58 @@ final class AidenAppShellTests: XCTestCase {
         responder.fail(instanceId: "studio", path: "/chats/chat_studio_1", code: .cancelled)
         let model = AidenChatRouteModel(id: id("chat_studio_1"), cache: temporaryCache())
 
-        await model.load(coordinator: coordinator)
+        await model.connectionChanged(coordinator: coordinator)?.value
 
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
+    }
+
+    /// A load waits on the saved chat while its computer is unpaired and a
+    /// newer load says so. What the first one finds afterwards is out of date.
+    func testAReplacedChatLoadSaysNothingWhenItEnds() async throws {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
+        await coordinator.start()
+        let owner = try coordinator.ownerContext(for: "laptop")
+        let saved = try await coordinator.remoteClient(for: owner).chat(id: "chat_laptop_1")
+        let cache = temporaryCache()
+        _ = try await cache.saveChat(saved, instanceId: "laptop", writeToken: cache.reserveChatWrite())
+        let model = AidenChatRouteModel(id: id("chat_laptop_1", on: "laptop"), cache: cache)
+        let said = Said()
+        said.follow(model)
+
+        let first = model.connectionChanged(coordinator: coordinator)
+        await Task.yield()
+        try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).markRevoked()
+        let second = model.connectionChanged(coordinator: coordinator)
+        await first?.value
+        await second?.value
+
+        XCTAssertEqual(
+            Set(said.messages + [Said.message(of: model)].compactMap { $0 }),
+            ["This computer is no longer paired. Pair it again to open this chat."]
+        )
+    }
+
+    /// Every message a chat's route showed, including ones soon replaced.
+    @MainActor
+    private final class Said {
+        private(set) var messages: [String] = []
+
+        static func message(of model: AidenChatRouteModel) -> String? {
+            if case .unavailable(let message) = model.state { message } else { nil }
+        }
+
+        func follow(_ model: AidenChatRouteModel) {
+            withObservationTracking {
+                _ = model.state
+            } onChange: { [weak self, weak model] in
+                MainActor.assumeIsolated {
+                    guard let self, let model else { return }
+                    // Called just before the change: the one on its way out.
+                    if let message = Self.message(of: model) { self.messages.append(message) }
+                    self.follow(model)
+                }
+            }
+        }
     }
 
     private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
@@ -1714,6 +1779,21 @@ final class AidenAppShellTests: XCTestCase {
 
         XCTAssertEqual(model.state, .noChat(name: "Scout", canStart: true))
         XCTAssertFalse(responder.requests(instanceId: "studio").contains { $0.hasPrefix("POST") })
+    }
+
+    /// The page says a computer is out of reach. An alert is for what the
+    /// person has to know and no page says.
+    func testAComputerOutOfReachRaisesNoAlertAndOneThatCantBeTrustedDoes() async {
+        for (code, alerts) in [
+            (URLError.Code.notConnectedToInternet, false), (.cannotConnectToHost, false), (.serverCertificateUntrusted, true),
+        ] {
+            let responder = AidenDemoResponder()
+            let coordinator = AidenDemoHosts.coordinator(.one, responder: responder)
+            responder.fail(instanceId: "studio", path: "*", code: code)
+            await coordinator.start()
+            XCTAssertNotNil(coordinator.connectionIssue, "\(code)")
+            XCTAssertEqual(coordinator.presentedError != nil, alerts, "\(code)")
+        }
     }
 
     func testAnOfflineBotRouteWithNothingSavedExplainsItself() async throws {

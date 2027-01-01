@@ -1834,6 +1834,26 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    /// Home and the Inbox share the store: one narrowed by machine or by
+    /// words mustn't take chats off the other.
+    func testHomeKeepsEveryChatWhileTheInboxIsNarrowed() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        await connectAll(coordinator)
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+        let whole = store.homeInbox
+
+        store.filter = .machine("studio")
+        XCTAssertFalse(rowIDs(store.homeInbox, on: "laptop").isEmpty)
+        store.filter = .all
+        store.searchText = "nothing is called this"
+
+        XCTAssertTrue(rowIDs(store.inbox, on: "studio").isEmpty)
+        XCTAssertEqual(store.homeInbox, whole)
+        XCTAssertEqual(store.homeListState, .rows)
+        store.stop()
+    }
+
     // MARK: One Home model per machine
 
     func testASwipeOnAMachineThatIsNotSelectedGoesToThatMachine() async throws {

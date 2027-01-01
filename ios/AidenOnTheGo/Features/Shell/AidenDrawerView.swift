@@ -21,7 +21,7 @@ struct AidenDrawerPinButton: View {
 /// edge). At compact width it lies under the screen, which slides aside to show
 /// it; at regular width it lays over the content (`AidenDrawerOverlay`).
 struct AidenDrawerView<Compose: View>: View {
-    /// The shell's. The entry shows its query and opens its page.
+    /// The shell's. The entry shows its query.
     let search: AidenSearchModel
     /// Draws a pinned Bot's avatar as the Bots list does, photo included.
     let coordinator: AidenRemoteCoordinator
@@ -31,9 +31,11 @@ struct AidenDrawerView<Compose: View>: View {
     /// Opens a route and closes the drawer.
     let onOpen: (AidenAppRoute) -> Void
     let onShowAllChats: () -> Void
+    let onShowInbox: () -> Void
     /// The Run on sheet, which the shell presents once the drawer has gone.
     let onOpenComputers: () -> Void
     let onClose: () -> Void
+    let onSearch: () -> Void
     /// Counts the times Search went back to this drawer. Zero lands VoiceOver
     /// on the top item; after Search it lands on the entry the person left from.
     var searchReturns = 0
@@ -81,10 +83,22 @@ struct AidenDrawerView<Compose: View>: View {
 
     // MARK: Top navigation
 
-    /// Scheduled tasks, Usage, and Computers pinned at the top of the drawer,
+    /// Needs you, Scheduled tasks, Usage, and Computers pinned at the top of the drawer,
     /// always reachable without scrolling past Pinned or Recents.
     private var topNavigation: some View {
         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            topNavRow(
+                String(localized: "Needs you"),
+                accessibilityValue: AidenAppTab.chats.accessibilityCount(needsYou: inboxStore.needsYouCount)
+                    ?? String(localized: "Nothing waiting"),
+                systemImage: "tray",
+                count: inboxStore.needsYouCount,
+                action: onShowInbox
+            )
+            .accessibilityHint("Opens the Inbox, with Done chats.")
+            .accessibilityIdentifier("aiden.drawer.inbox")
+            .accessibilityFocused($headingIsFocused)
+
             topNavRow(
                 String(localized: "Scheduled"),
                 accessibilityName: String(localized: "Scheduled tasks"),
@@ -92,7 +106,6 @@ struct AidenDrawerView<Compose: View>: View {
             ) {
                 onOpen(.scheduled)
             }
-            .accessibilityFocused($headingIsFocused)
 
             topNavRow(
                 String(localized: "Usage"),
@@ -117,7 +130,9 @@ struct AidenDrawerView<Compose: View>: View {
     private func topNavRow(
         _ title: String,
         accessibilityName: String? = nil,
+        accessibilityValue: String = "",
         systemImage: String,
+        count: Int = 0,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -132,12 +147,20 @@ struct AidenDrawerView<Compose: View>: View {
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if count > 0 {
+                    Text(count, format: .number)
+                        .aidenType(.rowValue)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.secondary)
+                        .aidenValueTransition()
+                }
             }
             .frame(minHeight: AidenDrawerBarMetrics.topRowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(AidenDrawerRowPressStyle())
         .accessibilityLabel(accessibilityName ?? title)
+        .accessibilityValue(accessibilityValue)
     }
 
     // MARK: Sections
@@ -392,7 +415,7 @@ struct AidenDrawerView<Compose: View>: View {
     }
 
     private var searchButton: some View {
-        Button { search.isPresented = true } label: {
+        Button(action: onSearch) {
             Image(systemName: "magnifyingglass")
                 .font(.title3.weight(.regular))
                 .foregroundStyle(search.hasQuery ? palette.accent : palette.foreground)
@@ -515,20 +538,14 @@ final class AidenDrawerReveal {
     /// doesn't report but the drawer's cover spans, so only this one matches
     /// the column the drawer draws.
     private(set) var drawerSpace: Space?
-    /// A finger on the screen's edge is opening it, so the drawer doesn't run
-    /// its own slide in when it appears.
-    var isTracking = false {
-        didSet { if isTracking { settlingMotion = nil } }
-    }
-    /// Counts each settle, so a close that finishes after the drawer was
-    /// reopened doesn't put it away.
-    @ObservationIgnored private var settleID = 0
     /// The motion of the settle in flight, if any. A settle stores its end
     /// value at once and only the drawn offset moves toward it, so a new
     /// measurement then moves the target under the animation; taking it
     /// with the same motion lets the screen glide to the new target rather
     /// than jump by the difference.
     @ObservationIgnored private(set) var settlingMotion: Animation?
+    /// The slide in flight, to tell where it's drawn now.
+    @ObservationIgnored private var slide: AidenDrawerSlide?
 
     /// How far the pushed screen moves for the whole drawer, and so how far
     /// a finger drags to open or close it.
@@ -564,24 +581,81 @@ final class AidenDrawerReveal {
         progress = min(1, progress * before / after)
     }
 
-    static func motion(reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.32)
-    }
-
-    /// Slides it open or shut, then runs `completion`, unless another settle
-    /// started in the meantime.
-    func settle(open: Bool, reduceMotion: Bool, completion: @escaping () -> Void = {}) {
-        settleID += 1
-        let id = settleID
-        let motion = Self.motion(reduceMotion: reduceMotion)
-        settlingMotion = motion
-        withAnimation(motion) {
-            progress = open ? 1 : 0
+    /// Slides it open or shut from where it is, carrying on at the speed of the
+    /// finger that let it go.
+    func settle(open: Bool, velocity: CGFloat = 0, reduceMotion: Bool, completion: @escaping () -> Void = {}) {
+        let slide = AidenDrawerSlide(
+            from: progress, to: open ? 1 : 0, velocity: velocity, travel: travel, reduceMotion: reduceMotion
+        )
+        self.slide = slide
+        settlingMotion = AidenDrawerSlide.motion(reduceMotion: reduceMotion)
+        withAnimation(slide.animation) {
+            progress = slide.to
         } completion: { [weak self] in
-            guard let self, self.settleID == id else { return }
-            self.settlingMotion = nil
+            if let self, self.slide == slide { self.forgetSlide() }
             completion()
         }
+    }
+
+    /// Stops a slide where it's drawn, for the finger that caught it.
+    func hold() {
+        guard let slide else { return }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { progress = slide.progress(at: .now) }
+        forgetSlide()
+    }
+
+    private func forgetSlide() {
+        slide = nil
+        settlingMotion = nil
+    }
+}
+
+/// One slide of the drawer. A settle stores where it ends at once, and only
+/// what's drawn moves there, so a finger that catches it asks here how far it
+/// had got.
+struct AidenDrawerSlide: Equatable {
+    let from: CGFloat
+    let to: CGFloat
+    /// Toward `to`, as a share of the whole slide each second.
+    let velocity: CGFloat
+    let reduceMotion: Bool
+    let started: ContinuousClock.Instant
+
+    private static let spring = Spring(duration: 0.32, bounce: 0)
+    private static let fade = (curve: UnitCurve.easeInOut, duration: 0.2)
+
+    /// `velocity` is in points a second, toward open.
+    init(
+        from: CGFloat, to: CGFloat, velocity: CGFloat = 0, travel: CGFloat = 1,
+        reduceMotion: Bool, started: ContinuousClock.Instant = .now
+    ) {
+        self.from = from
+        self.to = to
+        let left = (to - from) * travel
+        // A flick over the last few points would otherwise fling it past its end.
+        self.velocity = left == 0 ? 0 : min(max(velocity / left, 0), 12)
+        self.reduceMotion = reduceMotion
+        self.started = started
+    }
+
+    static func motion(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .timingCurve(fade.curve, duration: fade.duration) : .spring(spring)
+    }
+
+    var animation: Animation {
+        reduceMotion || velocity == 0
+            ? Self.motion(reduceMotion: reduceMotion)
+            : .interpolatingSpring(Self.spring, initialVelocity: velocity)
+    }
+
+    func progress(at now: ContinuousClock.Instant) -> CGFloat {
+        let elapsed = max(0, (now - started) / .seconds(1))
+        let share = reduceMotion
+            ? Self.fade.curve.value(at: min(1, elapsed / Self.fade.duration))
+            : Self.spring.value(target: 1.0, initialVelocity: Double(velocity), time: elapsed)
+        return min(1, max(0, from + (to - from) * share))
     }
 }
 
@@ -636,17 +710,20 @@ struct AidenDrawerPush: ViewModifier {
 /// its own slide in when it appears and the shell slides it out before it
 /// takes the cover away (`close`).
 struct AidenDrawerOverlay<Drawer: View>: View {
-    let reveal: AidenDrawerReveal
+    /// The shell's, and not the content below.
+    let model: AidenShellDrawer
     let pushesContent: Bool
-    /// Slides it shut, then takes the cover away.
-    let close: () -> Void
     @ViewBuilder let drawer: () -> Drawer
 
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.layoutDirection) private var layoutDirection
     /// A drag's direction, fixed by its first move: only a sideways drag moves the drawer.
     @State private var dragIsSideways: Bool?
+    /// Resets however the drag ends. `onEnded` never comes for one the system
+    /// takes away, which would leave the drawer part open.
+    @GestureState private var isDragging = false
+
+    private var reveal: AidenDrawerReveal { model.reveal }
 
     /// Whether the screen slides aside, not only the drawer.
     private var slides: Bool { pushesContent && !reduceMotion }
@@ -702,7 +779,7 @@ struct AidenDrawerOverlay<Drawer: View>: View {
                     .ignoresSafeArea()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .simultaneousGesture(dragToClose(travel: travel))
+            .simultaneousGesture(dragToClose)
         }
         // The screen under the cover moves by the same travel as this column.
         .onGeometryChange(for: AidenDrawerReveal.Space.self) { proxy in
@@ -712,9 +789,13 @@ struct AidenDrawerOverlay<Drawer: View>: View {
             reveal.measure(drawer: space)
         }
         .onDisappear { reveal.measure(drawer: nil) }
-        .onAppear {
-            guard !reveal.isTracking, reveal.progress < 1 else { return }
-            reveal.settle(open: true, reduceMotion: reduceMotion)
+        // The cover arrives with animations off, which would take Search's
+        // slide with it, so what it holds moves once it has arrived.
+        .onAppear { Task { model.coverAppeared() } }
+        .onChange(of: isDragging) { _, isDragging in
+            guard !isDragging, let wasSideways = dragIsSideways else { return }
+            dragIsSideways = nil
+            if wasSideways { model.dragEnded(velocity: nil) }
         }
     }
 
@@ -745,7 +826,7 @@ struct AidenDrawerOverlay<Drawer: View>: View {
 
     /// The pushed screen's slice, or the scrim: a tap puts the drawer away.
     private var closeTarget: some View {
-        Button(action: close) {
+        Button { model.close(then: .menuButton) } label: {
             Color.clear.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -765,29 +846,19 @@ struct AidenDrawerOverlay<Drawer: View>: View {
     /// The drawer follows a sideways drag and settles by where it's let go
     /// and how fast. Global coordinates, so the drawer moving under the
     /// finger doesn't change the drag's own measure.
-    private func dragToClose(travel: CGFloat) -> some Gesture {
+    private var dragToClose: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($isDragging) { _, isDragging, _ in isDragging = true }
             .onChanged { value in
                 if dragIsSideways == nil {
                     dragIsSideways = abs(value.translation.width) > abs(value.translation.height)
                 }
                 guard dragIsSideways == true else { return }
-                reveal.progress = AidenDrawerGeometry.progress(
-                    start: 1, translation: value.translation.width, width: travel,
-                    rightToLeft: layoutDirection == .rightToLeft
-                )
+                model.dragged(value.translation.width)
             }
             .onEnded { value in
-                defer { dragIsSideways = nil }
-                guard dragIsSideways == true else { return }
-                if AidenDrawerGeometry.settlesOpen(
-                    progress: reveal.progress, velocity: value.velocity.width, width: travel,
-                    rightToLeft: layoutDirection == .rightToLeft
-                ) {
-                    reveal.settle(open: true, reduceMotion: reduceMotion)
-                } else {
-                    close()
-                }
+                if dragIsSideways == true { model.dragEnded(velocity: value.velocity.width) }
+                dragIsSideways = nil
             }
     }
 }
@@ -804,6 +875,12 @@ struct AidenDrawerEdgeSwipe: UIGestureRecognizerRepresentable {
     struct Movement {
         var translation: CGFloat
         var velocity: CGFloat
+
+        /// Far or fast enough, as it's let go, to have meant Back.
+        func goesBack(_ direction: LayoutDirection) -> Bool {
+            let side: CGFloat = direction == .rightToLeft ? -1 : 1
+            return translation * side > 80 || (translation * side > 0 && velocity * side > 400)
+        }
     }
 
     let isEnabled: Bool

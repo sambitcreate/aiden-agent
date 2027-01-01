@@ -9,6 +9,9 @@ struct AidenConnectionIssue: Equatable {
     /// Offers Pair again, because the computer no longer knows this device
     /// although the saved installation is kept.
     var pairAgain = false
+    /// The computer, or the network, can't be reached for now: nothing to mend
+    /// here, only to try again.
+    var isOutOfReach = false
 
     static func classify(_ error: Error) -> Self {
         let url = error as? URLError
@@ -16,7 +19,7 @@ struct AidenConnectionIssue: Equatable {
             return Self(title: "Verify this computer", message: "The saved computer's secure identity could not be verified. Check it in Aiden Agent on that computer and pair again if its identity changed.", canRetry: false)
         }
         if url?.code == .notConnectedToInternet || url?.code == .dataNotAllowed {
-            return Self(title: "Waiting for network", message: "Connect this device to Wi-Fi or cellular data, then retry. Saved conversations remain available.", canRetry: true)
+            return Self(title: "Waiting for network", message: "Connect this device to Wi-Fi or cellular data, then retry. Saved conversations remain available.", canRetry: true, isOutOfReach: true)
         }
         if error is AidenRemoteContractError || error is DecodingError {
             return Self(title: "Update required", message: "The computer returned data this app cannot use. Update Aiden on both devices, then retry.", canRetry: true)
@@ -33,7 +36,7 @@ struct AidenConnectionIssue: Equatable {
             default: break
             }
         }
-        return Self(title: "Computer unavailable", message: "Check that Aiden is running on the computer and that both devices can reach the same network or Tailscale. Retry when it is available.", canRetry: true)
+        return Self(title: "Computer unavailable", message: "Check that Aiden is running on the computer and that both devices can reach the same network or Tailscale. Retry when it is available.", canRetry: true, isOutOfReach: true)
     }
 }
 
@@ -1554,7 +1557,7 @@ final class AidenRemoteCoordinator {
         AidenAppNavigationStore().purge(instanceID: installationId)
         AidenDrawerPinsStore.shared.purge(instanceID: installationId)
         AidenChatForkPrefillHandoff.purge(instanceId: installationId)
-        // Home's "From your Bots" card never shows a forgotten machine's feed.
+        // Home never shows a forgotten machine's feed.
         AidenBotRoutineFeedReader.shared.forget(instanceId: installationId)
         await AidenBotCache.shared.purge(instanceId: installationId)
         await AidenChatDraftStore.shared.purge(instanceId: installationId)

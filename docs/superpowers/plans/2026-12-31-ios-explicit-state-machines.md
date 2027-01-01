@@ -116,7 +116,7 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 
 - [x] `remote-pairing-attempt`, `remote-qr-scanner-session` in AidenPairingView.swift
 - [ ] `models-new-chat-link`, `models-scene-foreground-refresh` in ContentView.swift
-- [ ] `shell-run-on-choice` in AidenRunOnSheet.swift
+- [x] `shell-run-on-choice` in AidenRunOnSheet.swift
 - [ ] `chat-screen-lifetime`, `chat-detail-presentations` in AidenChatDetailView.swift
 - [ ] `chat-browser-recording-card`, `chat-visual-viewer-presentation` in AidenChronologicalTranscript.swift
 - [ ] `chat-app-control-panel`, `chat-app-proposal-card` in AidenChatCards.swift
@@ -145,9 +145,9 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [ ] `shell-machine-forget` in AidenMachinesView.swift
 - [ ] `remote-scheduled-list-load`, `remote-scheduled-enabled-sync`, `remote-scheduled-editor-inventory`, `remote-scheduled-preview`, `remote-scheduled-detail-runs` in AidenScheduledTasksView.swift
 - [ ] `remote-scheduled-assistant-chat-start` in AidenScheduledTasksListView.swift
-- [ ] `shell-home-machine-aim`, `shell-home-send`, `shell-home-draft-restore`, `shell-home-composer-focus` in AidenHomeView.swift
-- [ ] `remote-new-chat-agent-label` in AidenNewChatSheet.swift
-- [ ] `shell-chat-autostart`, `shell-chat-route-load`, `shell-drawer`, `shell-sheet-handoff` in AidenAppShellView.swift, AidenAppNavigation.swift, AidenDrawerView.swift
+- [x] `shell-home-machine-aim`, `shell-home-send`, `shell-home-draft-restore`, `shell-home-composer-focus` in AidenHomeView.swift, now the `AidenNewChat…Machine` files
+- [x] `remote-new-chat-agent-label` in AidenNewChatSheet.swift, now AidenNewChatAgent.swift
+- [x] `shell-chat-autostart`, `shell-chat-route-load`, `shell-drawer`, `shell-sheet-handoff` in AidenAppShellView.swift, AidenAppNavigation.swift, AidenDrawerView.swift, now in their own machine files
 
 ### Wave 4: last and optional
 

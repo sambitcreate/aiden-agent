@@ -43,7 +43,8 @@ struct AidenInboxTabView: View {
     /// The shell's, so a deleted chat's screen closes. Without one, Delete is a row action.
     var onDelete: ((AidenHostObjectID) -> Void)? = nil
     var onReconnect: (String) -> Void = { _ in }
-    var onCatchUp: () -> Void = {}
+    /// Nil where the page's header has Catch up.
+    var onCatchUp: (() -> Void)? = {}
     var onShowRunning: () -> Void = {}
     /// The route the detail beside the list shows, so its row reads as chosen.
     /// Nil on a stack, where the list is never beside a chat.
@@ -91,7 +92,7 @@ struct AidenInboxTabView: View {
             if let segment, showsSegments { segmentRow(segment) }
             if refreshFailed { refreshErrorRow }
             if shownSegment == .all, runningHome == .inboxRow, !inbox.running.isEmpty { runningRow }
-            if shownSegment != .done, catchUpCount > 0 { catchUpRow }
+            if let onCatchUp, shownSegment != .done, catchUpCount > 0 { catchUpRow(onCatchUp) }
             if state == .loading {
                 AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading Inbox")
                     .listRowInsets(EdgeInsets())
@@ -290,7 +291,7 @@ struct AidenInboxTabView: View {
             .listRowBackground(palette.canvas)
     }
 
-    private var catchUpRow: some View {
+    private func catchUpRow(_ onCatchUp: @escaping () -> Void) -> some View {
         let count = catchUpCount
         return Button(action: onCatchUp) {
             HStack(spacing: AidenSpacing.m) {
@@ -503,6 +504,35 @@ struct AidenInboxTabView: View {
     }
 }
 
+/// Catch up, in the Inbox's header while a chat waits on the person. It reads
+/// the counts itself, so they redraw it and not the header's page.
+struct AidenCatchUpButton: View {
+    let store: AidenUnifiedInboxStore
+    let action: () -> Void
+
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+
+    private var count: Int {
+        let answered = store.inbox.answeredRows(store.answeredPrompts)
+        return AidenCatchUpQueue(rows: store.inbox.needsYou.filter { !answered.contains($0.id) }).count
+    }
+
+    var body: some View {
+        let count = count
+        ZStack {
+            if count > 0 {
+                Button("Catch up", action: action)
+                    .buttonStyle(AidenChromeTextButtonStyle())
+                    .accessibilityLabel("Catch up, \(AidenAppTab.chats.accessibilityCount(needsYou: count) ?? "")")
+                    .accessibilityInputLabels(["Catch up"])
+                    .accessibilityIdentifier("aiden.catch-up")
+                    .transition(.opacity)
+            }
+        }
+        .animation(AidenMotion.fade.animation(reduceMotion: reduceMotion), value: count > 0)
+    }
+}
+
 /// The Inbox tab's root: the list, fed by the store, and the banner over it.
 struct AidenInboxTabRootView: View {
     private struct NoticeTiming: Hashable {
@@ -517,7 +547,7 @@ struct AidenInboxTabRootView: View {
     let onOpen: (AidenAppRoute) -> Void
     var onDelete: ((AidenHostObjectID) -> Void)? = nil
     var onOpenMachines: () -> Void = {}
-    var onCatchUp: () -> Void = {}
+    var onCatchUp: (() -> Void)? = {}
     var onShowRunning: () -> Void = {}
     var selection: AidenAppRoute? = nil
     /// The machine count in the toolbar.
@@ -739,6 +769,7 @@ struct AidenChatListSkeleton: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     let rowCount: Int
     var accessibilityText: LocalizedStringKey = "Loading chats"
+    var inset: CGFloat = 12
 
     private static let titleWidths: [CGFloat] = [212, 168, 236, 148, 196, 180]
 
@@ -755,7 +786,7 @@ struct AidenChatListSkeleton: View {
                     Spacer(minLength: 16)
                     AidenBotSkeletonBlock(width: 44, height: 10, radius: 5, reduceMotion: reduceMotion)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, inset)
                 .frame(minHeight: 52)
             }
         }

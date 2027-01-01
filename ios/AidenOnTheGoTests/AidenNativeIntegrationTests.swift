@@ -3158,9 +3158,9 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
         XCTAssertNil(AidenAppNavigation(restoring: saved, installations: [installation]).chatStartingVoice)
 
-        navigation.finishStartingVoice(AidenHostObjectID(instanceId: "laptop", deviceId: installation.deviceId, objectId: "other"))
+        navigation.chatClosed(AidenHostObjectID(instanceId: "laptop", deviceId: installation.deviceId, objectId: "other"))
         XCTAssertEqual(navigation.chatStartingVoice, chat, "Another chat closing ended the voice start")
-        navigation.finishStartingVoice(chat)
+        navigation.chatClosed(chat)
         XCTAssertNil(navigation.chatStartingVoice)
 
         navigation.open(.chat(chat), startsVoice: true)

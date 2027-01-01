@@ -168,9 +168,10 @@ final class AidenAppShellParts {
         let navigation: AidenAppNavigation
         let newWork: AidenNewWorkChatFlow
         let chatScreens: AidenChatScreens
-        let homeComposer: AidenHomeComposerModel
+        let homeComposer: AidenNewChatComposerModel
         let homeFeed: AidenHomeFeedModel
         let search: AidenSearchModel
+        let drawer: AidenShellDrawer
         let listScroll: AidenListScrollPlaces
         let offlineNotices: AidenOfflineNoticeDismissals
         let dockScrub: AidenDockScrubCoordinator
@@ -199,6 +200,8 @@ struct AidenAppShellView: View {
     @Binding private var routeRequest: AidenAppRoute?
     /// A tab root asked for from the Home Screen. Shown at its root, then cleared.
     @Binding private var tabRequest: AidenAppTab?
+    /// Whether the page showing says itself that a computer is out of reach.
+    private let onPageSaysOutOfReach: (Bool) -> Void
     private let inboxStore: AidenUnifiedInboxStore
     private let navigationStore: AidenAppNavigationStore
     private let intents: AidenForegroundIntentRouter
@@ -207,30 +210,6 @@ struct AidenAppShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.aidenPalette) private var palette
-    private enum ShellSheet: Identifiable {
-        case runningChats
-        case pairing(showsDesktopCheck: Bool)
-        /// Run on (concept 12): every computer, which one new work starts on,
-        /// and pairing another.
-        case runOn
-
-        var id: String {
-            switch self {
-            case .runningChats: "running-chats"
-            case .runOn: "run-on"
-            case .pairing(let showsDesktopCheck): "pairing-\(showsDesktopCheck)"
-            }
-        }
-
-        /// Pairing leads with the camera, which takes the whole screen.
-        var coversScreen: Bool {
-            switch self {
-            case .pairing: true
-            case .runningChats, .runOn: false
-            }
-        }
-    }
-
     /// The navigation and compose flow, made on the shell's first draw. `init`
     /// runs on every ContentView render and `State` keeps only its first value,
     /// so building them there read and decoded the saved navigation each time.
@@ -238,20 +217,8 @@ struct AidenAppShellView: View {
     @State private var botSummaries: [AidenHostObjectID: AidenBotSummary] = [:]
     /// What Home's ambient background shows, read from the inbox.
     @State private var ambient = AidenAmbientActivityModel()
-    @State private var activeSheet: ShellSheet?
-    /// A sheet the drawer asked for (Add Computer, Computers): it is the
-    /// shell's, presented once the drawer's cover has gone, not in the same
-    /// update.
-    @State private var sheetAfterDrawer: ShellSheet?
-    /// A page a sheet asked for (Run on's Manage computers): pushed once the
-    /// sheet has gone, so the push doesn't land under a closing sheet.
-    @State private var routeAfterSheet: AidenAppRoute?
-    /// The Search page has finished covering the drawer, so the drawer under
-    /// it is neither drawn nor read. It comes back before the page leaves.
-    @State private var drawerIsUnderSearch = false
-    /// How often Search went back to the open drawer, so VoiceOver lands on
-    /// the search entry rather than the drawer's heading. Zero once it closes.
-    @State private var drawerSearchReturns = 0
+    /// The shell's sheet, and the page one asked for (Run on's Manage computers).
+    @State private var sheets = AidenSheetHandoff<AidenShellSheet, AidenAppRoute>()
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -264,22 +231,11 @@ struct AidenAppShellView: View {
     @State private var window = AidenWindowReader.Window()
     /// Whether the software keyboard is up. The compact dock gives way to it.
     @State private var keyboardIsUp = false
-    /// How far the drawer is open: the tabs slide aside by it at compact width.
-    @State private var drawerReveal = AidenDrawerReveal()
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    /// The drawer over the tabs (`AidenDrawerView`).
-    private var drawerIsOpen: Bool {
-        get { navigation.drawerIsOpen }
-        nonmutating set { navigation.drawerIsOpen = newValue }
-    }
-    /// Whether the drawer's cover is up. It outlasts `drawerIsOpen` while the
-    /// drawer slides shut, so the drawer stays under the returning tabs
-    /// however it was put away.
-    @State private var drawerCoverIsUp = false
     @Environment(\.layoutDirection) private var layoutDirection
     /// VoiceOver goes back to the showing tab's menu button when the drawer
     /// closes. Keyed by tab because every tab's list keeps its own button.
-    @AccessibilityFocusState private var focusedMenuButton: AidenAppTab?
+    @AccessibilityFocusState private var focusedBarButton: BarButton?
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -287,6 +243,7 @@ struct AidenAppShellView: View {
         navigationRequest: Binding<AidenNavigationRequest?> = .constant(nil),
         routeRequest: Binding<AidenAppRoute?> = .constant(nil),
         tabRequest: Binding<AidenAppTab?> = .constant(nil),
+        onPageSaysOutOfReach: @escaping (Bool) -> Void = { _ in },
         navigationStore: AidenAppNavigationStore = AidenAppNavigationStore(),
         intents: AidenForegroundIntentRouter? = nil
     ) {
@@ -295,6 +252,7 @@ struct AidenAppShellView: View {
         _navigationRequest = navigationRequest
         _routeRequest = routeRequest
         _tabRequest = tabRequest
+        self.onPageSaysOutOfReach = onPageSaysOutOfReach
         self.navigationStore = navigationStore
         self.intents = intents ?? .shared
     }
@@ -308,8 +266,9 @@ struct AidenAppShellView: View {
 
     /// Each open chat's screen state, kept while its chat is on a tab.
     private var chatScreens: AidenChatScreens { built.chatScreens }
-    private var homeComposer: AidenHomeComposerModel { built.homeComposer }
+    private var homeComposer: AidenNewChatComposerModel { built.homeComposer }
     private var homeFeed: AidenHomeFeedModel { built.homeFeed }
+    private var drawer: AidenShellDrawer { built.drawer }
 
     private var built: AidenAppShellParts.Built {
         parts.built { [coordinator, inboxStore, navigationStore, horizontalSizeClass, verticalSizeClass] in
@@ -339,13 +298,18 @@ struct AidenAppShellView: View {
                 }
                 navigation.openNewChat(id)
             }
-            let homeComposer = AidenHomeComposerModel()
-            homeComposer.place = AidenHomeSendPlace(
+            newWork.openChat = { [weak navigation] id in navigation?.openNewChat(id) }
+            let homeComposer = AidenNewChatComposerModel()
+            homeComposer.place = AidenNewChatSendPlace(
                 isOnHome: { [weak navigation] in
                     guard let navigation else { return false }
                     return navigation.tab == .chats && navigation.chatsPath.isEmpty
                 },
-                open: { [weak navigation] id in navigation?.open(.chat(id), on: .chats) }
+                open: { [weak navigation] id in
+                    // Still up as the chat covers Home, it would come back with Home.
+                    Self.dismissKeyboard()
+                    navigation?.open(.chat(id), on: .chats)
+                }
             )
             let search = AidenSearchModel(
                 chatInput: { AidenSearchChatInput(store: inboxStore) },
@@ -358,6 +322,7 @@ struct AidenAppShellView: View {
                 homeComposer: homeComposer,
                 homeFeed: AidenHomeFeedModel(),
                 search: search,
+                drawer: AidenShellDrawer(navigation: navigation),
                 listScroll: AidenListScrollPlaces(),
                 offlineNotices: AidenOfflineNoticeDismissals(),
                 dockScrub: AidenDockScrubCoordinator(),
@@ -407,28 +372,36 @@ struct AidenAppShellView: View {
         .resolve(besideList: navigation.besideList)
     }
 
+    private func show(_ sheet: AidenShellSheet) {
+        _ = sheets.handle(.opened(sheet))
+    }
+
+    private func closeSheet(then route: AidenAppRoute? = nil) {
+        if sheets.shown != nil { _ = sheets.handle(.closed(then: route)) }
+    }
+
     /// One state holds both kinds, so only one is ever up. Each closes only
     /// its own: a sheet on its way out can't take a cover that followed it.
-    private func presented(coveringScreen: Bool) -> Binding<ShellSheet?> {
+    private func presented(coveringScreen: Bool) -> Binding<AidenShellSheet?> {
         Binding(
-            get: { activeSheet?.coversScreen == coveringScreen ? activeSheet : nil },
-            set: { if $0 == nil, activeSheet?.coversScreen == coveringScreen { activeSheet = nil } }
+            get: { sheets.shown?.coversScreen == coveringScreen ? sheets.shown : nil },
+            set: { if $0 == nil, sheets.shown?.coversScreen == coveringScreen { closeSheet() } }
         )
     }
 
-    @ViewBuilder private func presentedPage(_ sheet: ShellSheet) -> some View {
+    @ViewBuilder private func presentedPage(_ sheet: AidenShellSheet) -> some View {
         switch sheet {
         case .runningChats:
             AidenRunningChatsSheet(store: inboxStore) { route in
-                activeSheet = nil
+                closeSheet()
                 openRow(route)
             }
         case .pairing(let showsDesktopCheck):
             AidenPairingView(
                 coordinator: coordinator,
                 showsDesktopCheck: showsDesktopCheck,
-                onClose: { activeSheet = nil },
-                onPaired: { activeSheet = nil }
+                onClose: { closeSheet() },
+                onPaired: { closeSheet() }
             )
         case .runOn:
             AidenRunOnSheet(
@@ -436,17 +409,14 @@ struct AidenAppShellView: View {
                 inboxStore: inboxStore,
                 // Only Run on itself closes: a late answer can't take
                 // down a sheet that replaced it.
-                onClose: { if case .runOn? = activeSheet { activeSheet = nil } },
-                onManage: {
-                    routeAfterSheet = .machines
-                    activeSheet = nil
-                }
+                onClose: { if sheets.shown == .runOn { closeSheet() } },
+                onManage: { closeSheet(then: .machines) }
             )
         }
     }
 
     private func openAddComputer() {
-        activeSheet = .pairing(showsDesktopCheck: hasNoComputers)
+        show(.pairing(showsDesktopCheck: hasNoComputers))
     }
 
     var body: some View {
@@ -460,18 +430,18 @@ struct AidenAppShellView: View {
         .onChange(of: navigationRequest, initial: true) { _, request in
             guard let request else { return }
             navigationRequest = nil
-            closeDrawer(refocusingMenu: false)
+            drawer.close()
             open(request)
         }
         .onChange(of: routeRequest, initial: true) { _, route in
             guard let route else { return }
             routeRequest = nil
-            closeDrawer(refocusingMenu: false)
+            drawer.close()
             navigation.open(route)
         }
         .onChange(of: intents.routes, initial: true) {
             for queued in intents.takeRoutes(openableOn: coordinator) {
-                closeDrawer(refocusingMenu: false)
+                drawer.close()
                 navigation.open(
                     queued.route,
                     startsVoice: queued.startsVoice,
@@ -482,9 +452,9 @@ struct AidenAppShellView: View {
         .onChange(of: tabRequest, initial: true) { _, tab in
             guard let tab else { return }
             tabRequest = nil
-            closeDrawer(refocusingMenu: false)
+            drawer.close()
             // Pairing stays open: leaving it mid-scan would lose the person's place.
-            if case .runningChats? = activeSheet { activeSheet = nil }
+            if sheets.shown == .runningChats { closeSheet() }
             navigation.selectTabRoot(tab)
         }
         .onChange(of: coordinator.defaultInstanceId) { _, _ in
@@ -520,7 +490,7 @@ struct AidenAppShellView: View {
                 window: window.frame(in: screen.coordinateSpace) ?? screen.bounds)
             // Ignore keyboard appearances belonging to the modal drawer (e.g.
             // drawer Search) so the pushed screen behind it never jumps.
-            if next && (drawerIsOpen || drawerCoverIsUp) { return }
+            if next && (navigation.drawerIsOpen || drawer.coverIsUp) { return }
             updateKeyboardIsUp(next, from: note)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
@@ -534,17 +504,19 @@ struct AidenAppShellView: View {
         // are the shell's, so the new one opens where the old one was.
         .id(navigation.besideList)
         // At compact width the tabs slide aside to show the drawer under them.
-        .modifier(AidenDrawerPush(reveal: drawerReveal, isEnabled: drawerPushesContent))
+        .modifier(AidenDrawerPush(reveal: drawer.reveal, isEnabled: drawerPushesContent))
         .modifier(DrawerEdge(
             navigation: navigation,
             isAllowed: allowsDrawerEdge,
-            swipe: { atRoot in
+            swipe: { atRoot, goesBack in
                 AidenDrawerEdgeSwipe(
                     isEnabled: atRoot,
                     layoutDirection: layoutDirection,
-                    onBegan: beginDrawerSwipe,
-                    onChanged: trackDrawerSwipe,
-                    onEnded: endDrawerSwipe
+                    onBegan: goesBack ? {} : drawer.swipeBegan,
+                    onChanged: goesBack ? { _ in } : drawer.swiped,
+                    onEnded: goesBack ? { swipe in
+                        if swipe?.goesBack(layoutDirection) == true { navigation.selectChatsFilter(.chats) }
+                    } : drawer.swipeEnded
                 )
             }
         ))
@@ -554,17 +526,8 @@ struct AidenAppShellView: View {
         // it stays open as the display folds. The drawer runs its own slide;
         // the cover comes and goes without the system's.
         .fullScreenCover(
-            isPresented: Binding(get: { drawerCoverIsUp }, set: { if !$0 { closeDrawer() } }),
-            onDismiss: {
-                // Search is the drawer's page; it goes with the drawer. The
-                // drawer's own task can't clear the flag once it's gone.
-                built.search.isPresented = false
-                drawerIsUnderSearch = false
-                drawerSearchReturns = 0
-                guard let sheet = sheetAfterDrawer else { return }
-                sheetAfterDrawer = nil
-                activeSheet = sheet
-            }
+            isPresented: Binding(get: { drawer.coverIsUp }, set: { if !$0 { drawer.close(then: .menuButton) } }),
+            onDismiss: drawer.coverLeft
         ) {
             drawerOverlay
                 .presentationBackground(.clear)
@@ -579,23 +542,20 @@ struct AidenAppShellView: View {
                     Text(coordinator.presentedError ?? "The operation could not be completed.")
                 }
         }
-        .transaction(value: drawerCoverIsUp) { $0.disablesAnimations = true }
+        .transaction(value: drawer.coverIsUp) { $0.disablesAnimations = true }
         // Something other than the drawer's own close put it away (a route
         // the navigation opened): the tabs slide back over it, then the
         // cover goes.
-        .onChange(of: drawerIsOpen) { _, isOpen in
-            guard !isOpen, drawerCoverIsUp else { return }
-            drawerReveal.isTracking = false
-            guard drawerReveal.progress > 0 else {
-                drawerCoverIsUp = false
-                return
-            }
-            drawerReveal.settle(open: false, reduceMotion: reduceMotion) {
-                drawerCoverIsUp = false
-            }
+        .onChange(of: navigation.drawerIsOpen) { drawer.navigationClosedIt() }
+        .onChange(of: navigation.pageSaysOutOfReach, initial: true) { _, says in onPageSaysOutOfReach(says) }
+        .onChange(of: DrawerLayout(reduceMotion: reduceMotion, direction: layoutDirection), initial: true) { _, layout in
+            drawer.reduceMotion = layout.reduceMotion
+            drawer.rightToLeft = layout.direction == .rightToLeft
+            drawer.putKeyboardAway = putKeyboardAwayForDrawer
+            drawer.go = openAfterDrawer
         }
         // While the cover is up the drawer presents the flow; the shell can't.
-        .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawerCoverIsUp)
+        .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawer.coverIsUp)
         // Out here, with its edits, so opening or closing the display or a
         // rename on the computer (which rebuilds the workspace page) keeps it.
         .aidenWorkspaceSettingsPresentation(
@@ -604,11 +564,11 @@ struct AidenAppShellView: View {
             source: { [coordinator] id in AidenWorkspaceSettingsSource.current(for: id, on: coordinator) },
             onRemoved: { [navigation] id in navigation.leave(.workspace(id)) }
         )
-        .fullScreenCover(item: presented(coveringScreen: true), content: presentedPage)
+        .fullScreenCover(item: presented(coveringScreen: true), onDismiss: {
+            for case .open(let route) in sheets.handle(.left) { navigation.open(route) }
+        }, content: presentedPage)
         .sheet(item: presented(coveringScreen: false), onDismiss: {
-            guard let route = routeAfterSheet else { return }
-            routeAfterSheet = nil
-            navigation.open(route)
+            for case .open(let route) in sheets.handle(.left) { navigation.open(route) }
         }, content: presentedPage)
         // On every tab, the accessory and its sheet, so a machine page reached from
         // any of them counts its open chats.
@@ -649,6 +609,11 @@ struct AidenAppShellView: View {
         .task(id: archiveSyncID) {
             coordinator.setDeviceArchivedWorkspaceIDs(archiveSyncID.archivedIDs, for: archiveSyncID.instanceID)
         }
+    }
+
+    private struct DrawerLayout: Equatable {
+        let reduceMotion: Bool
+        let direction: LayoutDirection
     }
 
     /// The tabs at compact width, under Aiden's dock: each stays built at
@@ -729,10 +694,14 @@ struct AidenAppShellView: View {
     private struct DrawerEdge: ViewModifier {
         let navigation: AidenAppNavigation
         let isAllowed: Bool
-        let swipe: (Bool) -> AidenDrawerEdgeSwipe
+        /// The Inbox is a page over Home at this width, so there the same
+        /// swipe means Back.
+        let swipe: (_ atRoot: Bool, _ goesBack: Bool) -> AidenDrawerEdgeSwipe
 
         func body(content: Content) -> some View {
-            content.gesture(swipe(isAllowed && navigation.path(of: navigation.tab).isEmpty))
+            content.gesture(swipe(
+                isAllowed && navigation.path(of: navigation.tab).isEmpty, navigation.tab == .inbox
+            ))
         }
     }
 
@@ -753,15 +722,13 @@ struct AidenAppShellView: View {
 
     /// The bottom chrome under one screen: the dock and, on Home at compact
     /// width, Home's composer and running accessory. It reads the chosen tab,
-    /// the Inbox's counts, and Home's composer expansion itself, so those
-    /// changes redraw this bar and not the shell or the lists it sits under.
+    /// and the Inbox's counts itself, so those changes redraw this bar and not the shell or the lists it sits under.
     private struct DockBar: View {
         let shell: AidenAppShellView
         let tab: AidenAppTab
         let route: AidenAppRoute?
         let keyboardIsUp: Bool
 
-        @State private var isComposerExpanded = false
         @State private var suppressesTabBar = false
 
         var body: some View {
@@ -769,7 +736,6 @@ struct AidenAppShellView: View {
                 for: tab,
                 under: route,
                 keyboardIsUp: keyboardIsUp,
-                isComposerExpanded: $isComposerExpanded,
                 suppressesTabBar: $suppressesTabBar
             )
         }
@@ -824,6 +790,7 @@ struct AidenAppShellView: View {
         AidenListTab(
             tab: tab,
             navigation: navigation,
+            drawer: drawer,
             scrollPlaces: built.listScroll,
             columns: columns,
             window: window,
@@ -866,17 +833,14 @@ struct AidenAppShellView: View {
             onAddComputer: openAddComputer,
             onOpen: openRow,
             onDelete: deleteChat,
-            onOpenMachines: { activeSheet = .runOn },
-            onCatchUp: {
-                markViewed(navigation.startCatchUp(in: catchUpQueue))
-                hideOverlaidList(on: .inbox)
-            },
-            onShowRunning: { activeSheet = .runningChats },
+            onOpenMachines: { show(.runOn) },
+            onCatchUp: tabChrome == .dock ? nil : startCatchUp,
+            onShowRunning: { show(.runningChats) },
             selection: selection,
             // In a side rail the system lays the outgoing chip over the
             // incoming chat while it pushes, so it goes with the list.
-            // At compact width the Inbox shares Home's header, and the
-            // offline computers are rows in the list.
+            // At compact width the Inbox has its own header, and the offline
+            // computers are rows in the list.
             showsMachineStatus: tabChrome == .system
                 && (!showsVerticalBar || navigation.besideList || navigation.inboxPath.isEmpty)
         )
@@ -888,7 +852,7 @@ struct AidenAppShellView: View {
                 // A section's heading pins under this bar on the canvas, so the
                 // canvas carries on up behind it: rows blurred by the soft edge
                 // would otherwise show above the heading and stop at its top.
-                chatsHeaderBar(on: .inbox)
+                inboxHeader
                     .background { palette.canvas.ignoresSafeArea(edges: .top) }
             }
         }
@@ -901,48 +865,27 @@ struct AidenAppShellView: View {
         }
     }
 
-    /// Home's "See all": Catch Up when something waits on the person (the
-    /// digest's hidden rows are among it), else every Bot.
-    private func seeAllFromHome() {
-        if catchUpQueue.first != nil {
-            markViewed(navigation.startCatchUp(in: catchUpQueue))
-            hideOverlaidList(on: .inbox)
-        } else {
-            navigation.selectTabRoot(.bots)
-        }
-    }
-
-    /// The Chats list, which is also Home: the greeting, the Bots and their
-    /// news above every chat, newest first, the ambient background behind
-    /// it, and Home's composer below. Beside an open chat the list is just
-    /// a list: one composer on screen, and no background next to the chat.
+    /// Home, which is also the Chats list, with Home's composer below. Beside
+    /// an open chat the list is just a list: one composer on screen, and no
+    /// background next to the chat.
     private func chatsList(selection: AidenAppRoute?) -> some View {
         let showsHome = !navigation.besideList || selection == nil
-        return AidenChatsTabView(
+        return AidenHomeView(
+            coordinator: coordinator,
             store: inboxStore,
-            hasNoComputers: hasNoComputers,
-            onAddComputer: openAddComputer,
+            feedModel: homeFeed,
             selection: selection,
-            header: AnyView(AidenHomeHeader(
-                coordinator: coordinator,
-                store: inboxStore,
-                feedModel: homeFeed,
-                onOpen: openFromHome,
-                onOpenBots: { navigation.selectTabRoot(.bots) },
-                onSeeAll: seeAllFromHome
-            )),
-            showsAmbientBackground: showsHome,
-            onRefresh: {
-                // A pull reads the Bots' news too, even news read a moment ago.
-                async let lists: Void = inboxStore.refreshAll()
-                async let feed: Void = homeFeed.refresh(
-                    coordinator: coordinator, hiddenMachines: inboxStore.hiddenMachines, force: true
-                )
-                _ = await (lists, feed)
-            }
-        ) { route in
-            openFromHome(route)
-        }
+            showsField: showsHome,
+            actions: AidenHomeActions(
+                open: openFromHome,
+                openBots: { navigation.selectTabRoot(.bots) },
+                openWorkspaces: { navigation.selectTabRoot(.workspaces) },
+                openInbox: navigation.showInbox,
+                openAllChats: navigation.besideList ? nil : { navigation.showAllChats() },
+                showRunning: { show(.runningChats) },
+                addComputer: openAddComputer
+            )
+        )
         // The dock steps aside while the Home field's keyboard is up, and the
         // drawer gives the field its focus back when it closes, so a tap on
         // the list, or a drag down it, puts the keyboard away and brings the
@@ -950,20 +893,24 @@ struct AidenAppShellView: View {
         // It sits under the composer's inset: a tap on the composer keeps the
         // keyboard. A UIKit tap, as in a chat: a SwiftUI one on a scroll view
         // never fires on iOS 26, and this one lets the tapped row still open.
-        .scrollDismissesKeyboard(.immediately)
-        .gesture(AidenTranscriptTap { homeComposer.session.putAwayKeyboard() })
-        .safeAreaInset(edge: .top, spacing: 0) {
-            AidenConnectionNotice(coordinator: coordinator)
+        // A drag asks the same way. `scrollDismissesKeyboard` drops the keyboard
+        // in one frame, and the open card would jump after it.
+        .scrollDismissesKeyboard(.never)
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { homeComposer.session.putAwayKeyboard() }
         }
-        // Above the connection notice: at compact width Home draws its own
-        // header and hides the navigation bar, keeping the title for Back.
+        .gesture(AidenTranscriptTap { homeComposer.session.putAwayKeyboard() })
+        // At compact width Home draws its own header and hides the navigation
+        // bar, keeping the title for Back.
         .safeAreaBar(edge: .top, spacing: 0) {
-            if tabChrome == .dock { chatsHeaderBar(on: .chats) }
+            if tabChrome == .dock { homeHeader }
         }
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if tabChrome == .system, showsHome, !hasNoComputers {
-                AidenHomeComposerSlot(flow: newWork, model: homeComposer, liveVoice: coordinator)
+                AidenNewChatComposer(
+                    flow: newWork, model: homeComposer, picker: newWork.homePicker, liveVoice: coordinator
+                )
                     .padding(.horizontal, AidenSpacing.m)
                     .padding(.bottom, AidenSpacing.s)
             }
@@ -979,8 +926,13 @@ struct AidenAppShellView: View {
     }
 
     /// A row, Bot or chat chosen on Home (the Chats list).
+    /// On a stack a Bot goes over Home too, so Back returns here.
     private func openFromHome(_ route: AidenAppRoute) {
-        navigation.pick(route, fromListOf: .chats)
+        if navigation.besideList {
+            navigation.pick(route, fromListOf: .chats)
+        } else {
+            navigation.open(route, on: .chats)
+        }
         hideOverlaidList(on: .chats)
     }
 
@@ -1056,7 +1008,6 @@ struct AidenAppShellView: View {
         for tab: AidenAppTab,
         under route: AidenAppRoute?,
         keyboardIsUp: Bool,
-        isComposerExpanded: Binding<Bool>,
         suppressesTabBar: Binding<Bool>
     ) -> some View {
         let plan = AidenBottomChromePlan.resolve(
@@ -1067,7 +1018,6 @@ struct AidenAppShellView: View {
             keyboardIsUp: keyboardIsUp,
             hasNoComputers: hasNoComputers,
             runningHome: runningHome,
-            isComposerExpanded: isComposerExpanded.wrappedValue,
             suppressesTabBar: suppressesTabBar.wrappedValue
         )
         if plan.showsTabBar || plan.showsHomeComposer || plan.showsRunningAccessory {
@@ -1075,16 +1025,16 @@ struct AidenAppShellView: View {
             AidenGlassContainer(spacing: AidenSpacing.xs) {
                 VStack(spacing: 0) {
                     if plan.showsRunningAccessory {
-                        AidenRunningAccessoryHost(store: inboxStore, onOpen: openRow) { activeSheet = .runningChats }
+                        AidenRunningAccessoryHost(store: inboxStore, onOpen: openRow) { show(.runningChats) }
                             .padding(.bottom, AidenSpacing.s)
                     }
                     if plan.showsHomeComposer {
-                        AidenHomeComposerSlot(
+                        AidenNewChatComposer(
                             flow: newWork,
                             model: homeComposer,
+                            picker: newWork.homePicker,
                             liveVoice: coordinator,
-                            isDrawerOpen: drawerIsOpen || drawerCoverIsUp,
-                            onExpandedChange: { isComposerExpanded.wrappedValue = $0 },
+                            isDrawerOpen: navigation.drawerIsOpen || drawer.coverIsUp,
                             onSuppressTabBarChange: { suppressesTabBar.wrappedValue = $0 }
                         )
                         .padding(.horizontal, AidenSpacing.m)
@@ -1120,10 +1070,8 @@ struct AidenAppShellView: View {
                             },
                             onOpen: { tab, route in
                                 switch tab {
-                                case .chats:
+                                case .chats, .inbox:
                                     openFromHome(route)
-                                case .inbox:
-                                    openRow(route)
                                 case .bots, .workspaces:
                                     navigation.pick(route, fromListOf: tab)
                                     hideOverlaidList(on: tab)
@@ -1148,26 +1096,40 @@ struct AidenAppShellView: View {
         }
     }
 
-    /// The Chats tab's own header at compact width (concept 01), over Home
-    /// and the Inbox alike: the menu and compose as round glass buttons, and
-    /// the All / Inbox filter between them, in place of the navigation bar.
-    /// VoiceOver returns to this menu button as it does to a tab's.
-    private func chatsHeaderBar(on filter: AidenAppTab) -> some View {
-        HStack(spacing: AidenSpacing.m) {
-            Button(action: openDrawer) {
+    /// A button VoiceOver returns to as what it opened goes.
+    private enum BarButton: Hashable {
+        case menu(AidenAppTab), search
+    }
+
+    /// Home's own header at compact width, in place of the navigation bar.
+    private var homeHeader: some View {
+        AidenPageHeader {
+            Button(action: drawer.open) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
-            .accessibilityFocused($focusedMenuButton, equals: filter)
+            .accessibilityFocused($focusedBarButton, equals: .menu(.chats))
             .accessibilityIdentifier("aiden.home.menu")
-            Spacer(minLength: 0)
-            chatsFilterPicker(showing: filter)
-            Spacer(minLength: 0)
-            composeButton
+        } trailing: {
+            Button(action: drawer.openSearch) {
+                Label("Search chats and Bots", systemImage: "magnifyingglass")
+            }
+            .accessibilityFocused($focusedBarButton, equals: .search)
+            .accessibilityIdentifier("aiden.home.search")
         }
-        .buttonStyle(AidenChromeIconButtonStyle())
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.top, AidenSpacing.xs)
-        .padding(.bottom, AidenSpacing.s)
+    }
+
+    /// The Inbox's at compact width, where it's a page over Home.
+    private var inboxHeader: some View {
+        AidenPageHeader(title: "Inbox", backIdentifier: "aiden.inbox.back") {
+            navigation.selectChatsFilter(.chats)
+        } trailing: {
+            AidenCatchUpButton(store: inboxStore, action: startCatchUp)
+        }
+    }
+
+    private func startCatchUp() {
+        markViewed(navigation.startCatchUp(in: catchUpQueue))
+        hideOverlaidList(on: .inbox)
     }
 
     /// The Chats tab's All / Inbox filter. Each side keeps its own list and
@@ -1215,10 +1177,10 @@ struct AidenAppShellView: View {
     @ToolbarContentBuilder
     private func menuToolbarItem(on tab: AidenAppTab) -> some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button(action: openDrawer) {
+            Button(action: drawer.open) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
-            .accessibilityFocused($focusedMenuButton, equals: tab)
+            .accessibilityFocused($focusedBarButton, equals: .menu(tab))
         }
     }
 
@@ -1228,9 +1190,9 @@ struct AidenAppShellView: View {
     /// The showing tab being at its root is `DrawerEdge`'s to read, so a tab
     /// change doesn't redraw the shell.
     private var allowsDrawerEdge: Bool {
-        !drawerCoverIsUp && !navigation.besideList && !showsVerticalBar
+        !drawer.coverIsUp && !navigation.besideList && !showsVerticalBar
             // A sheet or alert up over the tab keeps the edge.
-            && activeSheet == nil && !newWork.isShowingNewChat
+            && sheets.shown == nil && !newWork.isShowingNewChat
             && coordinator.presentedError == nil
     }
 
@@ -1239,33 +1201,16 @@ struct AidenAppShellView: View {
     private var drawerPushesContent: Bool { !navigation.besideList }
 
     private var drawerOverlay: some View {
-        AidenDrawerOverlay(reveal: drawerReveal, pushesContent: drawerPushesContent, close: closeDrawer) {
-            // Once Search covers it, the drawer isn't built at all: its list
-            // is UIKit's, and neither hiding nor fading it keeps its rows out
-            // of VoiceOver and the accessibility audit.
-            if drawerIsUnderSearch {
-                Color.clear
-            } else {
-                drawerContent
-            }
+        AidenDrawerOverlay(model: drawer, pushesContent: drawerPushesContent) {
+            if drawer.buildsDrawer { drawerContent } else { Color.clear }
         }
+        .opacity(drawer.isSearchAlone ? 0 : 1)
         // Search covers the drawer, which stops taking touches or VoiceOver
         // focus as the page slides in.
-        .accessibilityHidden(built.search.isPresented)
-        .allowsHitTesting(!built.search.isPresented)
+        .accessibilityHidden(drawer.showsSearch)
+        .allowsHitTesting(!drawer.showsSearch)
         .overlay { searchPage }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: built.search.isPresented)
-        .task(id: built.search.isPresented) {
-            guard built.search.isPresented else {
-                // Back first shows the drawer, then the page slides off it.
-                drawerIsUnderSearch = false
-                return
-            }
-            // After the page's own slide, so nothing shows through it on the way in.
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 350))
-            guard !Task.isCancelled, built.search.isPresented else { return }
-            drawerIsUnderSearch = true
-        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: drawer.showsSearch)
     }
 
     private var drawerContent: some View {
@@ -1277,28 +1222,30 @@ struct AidenAppShellView: View {
             usageUnavailable: usageUnavailable,
             onOpen: { route in
                 // VoiceOver follows the page it opens, not the menu button.
-                closeDrawer(refocusingMenu: false)
+                drawer.close()
                 navigation.open(route)
             },
             onShowAllChats: {
-                closeDrawer(refocusingMenu: false)
+                drawer.close()
                 navigation.showAllChats()
                 // Beside the list the open chat stays, so an overlaid
                 // list that its pick put away comes back over it.
                 if navigation.besideList { chatsColumns.visibility = .all }
             },
-            onOpenComputers: {
-                sheetAfterDrawer = .runOn
-                closeDrawer(refocusingMenu: false)
+            onShowInbox: {
+                drawer.close()
+                navigation.showInbox()
+                if navigation.besideList { inboxColumns.visibility = .all }
             },
-            onClose: closeDrawer,
-            searchReturns: drawerSearchReturns
+            onOpenComputers: { drawer.close(then: .sheet(.runOn)) },
+            onClose: { drawer.close(then: .menuButton) },
+            onSearch: drawer.openSearch,
+            searchReturns: drawer.searchReturns
         ) {
             if hasNoComputers {
                 // Pairing is the shell's sheet, so the drawer goes first.
                 Button {
-                    sheetAfterDrawer = .pairing(showsDesktopCheck: hasNoComputers)
-                    closeDrawer(refocusingMenu: false)
+                    drawer.close(then: .sheet(.pairing(showsDesktopCheck: hasNoComputers)))
                 } label: {
                     Label("Add Computer", systemImage: "plus")
                 }
@@ -1314,20 +1261,16 @@ struct AidenAppShellView: View {
     /// Search, over the whole drawer cover while it's up. Opening a result
     /// puts the page and the drawer away together.
     @ViewBuilder private var searchPage: some View {
-        if built.search.isPresented {
+        if drawer.showsSearch {
             AidenSearchPage(
                 model: built.search,
                 inboxStore: inboxStore,
                 coordinator: coordinator,
                 onOpen: { route in
-                    built.search.isPresented = false
-                    closeDrawer(refocusingMenu: false)
+                    drawer.close()
                     navigation.open(route)
                 },
-                onBack: {
-                    drawerSearchReturns += 1
-                    built.search.isPresented = false
-                }
+                onBack: drawer.leaveSearch
             )
             .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         }
@@ -1338,17 +1281,17 @@ struct AidenAppShellView: View {
     private func errorBinding(whileDrawerIsOpen: Bool) -> Binding<Bool> {
         Binding(
             get: {
-                switch activeSheet {
+                switch sheets.shown {
                 case .runOn, .pairing: return false
                 case .runningChats, nil: break
                 }
-                return coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen
+                return coordinator.presentedError != nil && drawer.coverIsUp == whileDrawerIsOpen
             },
             set: { if !$0 { coordinator.presentedError = nil } }
         )
     }
 
-    private func dismissKeyboard() {
+    private static func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -1361,79 +1304,22 @@ struct AidenAppShellView: View {
         }
     }
 
-    private func openDrawer() {
-        // Resign any active composer keyboard synchronously before presenting
-        // the full-screen drawer cover so UIKit doesn't stall mounting the
-        // cover or shift the bottom chrome mid-slide.
-        dismissKeyboard()
+    private func openAfterDrawer(_ next: AidenDrawerMachine.Next) {
+        switch next {
+        case .sheet(let sheet): show(sheet)
+        case .menuButton: focusedBarButton = .menu(navigation.tab)
+        case .searchButton: focusedBarButton = .search
+        }
+    }
+
+    /// Resigned before the drawer's cover is presented, so UIKit doesn't stall
+    /// mounting the cover or shift the bottom chrome mid-slide.
+    private func putKeyboardAwayForDrawer() {
+        Self.dismissKeyboard()
         if keyboardIsUp {
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
                 keyboardIsUp = false
             }
-        }
-        drawerReveal.isTracking = false
-        drawerIsOpen = true
-        if drawerCoverIsUp {
-            // Reopened while it was sliding shut.
-            drawerReveal.settle(open: true, reduceMotion: reduceMotion)
-        } else {
-            // The cover slides the drawer in once it's up.
-            drawerCoverIsUp = true
-        }
-    }
-
-    private func closeDrawer() {
-        closeDrawer(refocusingMenu: true)
-    }
-
-    /// Slides the drawer shut, and the tabs back, then takes its cover away.
-    /// Whatever the person picked opens underneath meanwhile.
-    private func closeDrawer(refocusingMenu: Bool) {
-        guard drawerIsOpen else { return }
-        drawerReveal.isTracking = false
-        drawerReveal.settle(open: false, reduceMotion: reduceMotion) {
-            drawerIsOpen = false
-            drawerCoverIsUp = false
-            if refocusingMenu { focusedMenuButton = navigation.tab }
-        }
-    }
-
-    /// A finger on the leading edge: the drawer comes up shut and follows it.
-    private func beginDrawerSwipe() {
-        drawerReveal.isTracking = true
-        drawerReveal.progress = 0
-        drawerIsOpen = true
-        drawerCoverIsUp = true
-    }
-
-    private func trackDrawerSwipe(_ movement: AidenDrawerEdgeSwipe.Movement) {
-        guard drawerReveal.isTracking else { return }
-        drawerReveal.progress = AidenDrawerGeometry.progress(
-            start: 0, translation: movement.translation, width: drawerReveal.travel,
-            rightToLeft: layoutDirection == .rightToLeft
-        )
-    }
-
-    /// Let go: open or shut by where it is and how fast it was moving.
-    private func endDrawerSwipe(_ movement: AidenDrawerEdgeSwipe.Movement?) {
-        guard drawerReveal.isTracking else { return }
-        drawerReveal.isTracking = false
-        let staysOpen = movement.map {
-            AidenDrawerGeometry.settlesOpen(
-                progress: drawerReveal.progress, velocity: $0.velocity, width: drawerReveal.travel,
-                rightToLeft: layoutDirection == .rightToLeft
-            )
-        } ?? false
-        if staysOpen {
-            dismissKeyboard()
-            if keyboardIsUp {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
-                    keyboardIsUp = false
-                }
-            }
-            drawerReveal.settle(open: true, reduceMotion: reduceMotion)
-        } else {
-            closeDrawer(refocusingMenu: false)
         }
     }
 
@@ -1479,8 +1365,7 @@ struct AidenAppShellView: View {
             // view's state, so the old chat would stay on screen.
             .id(id)
             .onDisappear {
-                navigation.finishStartingVoice(id)
-                navigation.finishStartingCamera(id)
+                navigation.chatClosed(id)
                 newWork.forgetReceipt(id)
             }
         case .bot(let id):
@@ -1502,6 +1387,8 @@ struct AidenAppShellView: View {
                 onChatRemoved: { inboxStore.homeModel(for: id.instanceId)?.removeChat(id: $0) },
                 onOpenChat: { chatID in navigation.push(.chat(chatID), over: route) }
             )
+        case .allChats:
+            AidenAllChatsView(store: inboxStore, onOpen: openFromHome) { composeButton }
         case .machines:
             AidenMachinesRouteView(coordinator: coordinator)
         case .machine(let instanceId):
@@ -1574,148 +1461,6 @@ struct AidenAppShellView: View {
         } else {
             coordinator.presentedError = coordinator.noLongerPairedMessage(for: request.instanceId)
         }
-    }
-}
-
-/// Finds what a chat route points at. It reads the route's own machine through
-/// an owner context, so opening a chat never moves the selection.
-@MainActor @Observable
-final class AidenChatRouteModel {
-    enum State {
-        case loading
-        case ready(AidenChat, owner: AidenRemoteRequestContext)
-        /// A Bot's chat. Sending needs the Bot's own health check, so it belongs
-        /// on a `.bot` route for this Bot.
-        case botChat(AidenHostObjectID)
-        case unavailable(String)
-    }
-
-    let id: AidenHostObjectID
-    private(set) var state = State.loading
-    @ObservationIgnored private let cache: AidenChatCache
-    @ObservationIgnored private let receipt: AidenChat?
-    @ObservationIgnored private var loading: Task<Void, Never>?
-    /// Counts loads started, so only the newest one clears `isLoading`.
-    @ObservationIgnored private var loadsStarted = 0
-    /// A load is under way.
-    @ObservationIgnored private(set) var isLoading = false
-
-    /// `receipt` is the chat as the machine just created it, when there is one.
-    init(id: AidenHostObjectID, cache: AidenChatCache = .shared, receipt: AidenChat? = nil) {
-        self.id = id
-        self.cache = cache
-        self.receipt = receipt
-    }
-
-    /// Loads again, in place of any load under way: the screen appeared, or
-    /// its machine's connection changed. The load is the model's, not the
-    /// view's, so it isn't cancelled when SwiftUI reports the screen gone. A
-    /// chat a link chose on a tab that wasn't showing appeared and disappeared
-    /// in one update as the tab came forward, and never appeared again, so a
-    /// view task's load was cancelled and the chat spun for good. Returns
-    /// the load, for tests.
-    @discardableResult
-    func startLoading(coordinator: AidenRemoteCoordinator) -> Task<Void, Never> {
-        loading?.cancel()
-        loadsStarted += 1
-        let started = loadsStarted
-        isLoading = true
-        let load = Task<Void, Never> { [weak self] in
-            await self?.load(coordinator: coordinator)
-            guard let self, self.loadsStarted == started else { return }
-            self.isLoading = false
-        }
-        loading = load
-        return load
-    }
-
-    /// Loads again only when the chat isn't open and no load is under way: the
-    /// screen appeared. The first appearance comes right after the connection
-    /// handler started the first load, and replacing that load would ask the
-    /// machine for the chat twice. Returns the load it started, for tests.
-    @discardableResult
-    func loadIfIdle(coordinator: AidenRemoteCoordinator) -> Task<Void, Never>? {
-        if case .ready = state { return nil }
-        guard !isLoading else { return nil }
-        return startLoading(coordinator: coordinator)
-    }
-
-    func load(coordinator: AidenRemoteCoordinator) async {
-        if case .ready = state { return }
-        guard let owner = try? coordinator.ownerContext(for: id.instanceId), owner.deviceId == id.deviceId else {
-            state = .unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat."))
-            return
-        }
-        if let receipt {
-            await present(receipt, owner: owner, coordinator: coordinator)
-            return
-        }
-        // Saved transcript first: the chat opens at once and refreshes itself.
-        if let saved = await cache.admittedChat(instanceId: id.instanceId, chatId: id.objectId) {
-            await present(await cache.presenting(saved, instanceId: id.instanceId), owner: owner, coordinator: coordinator)
-            return
-        }
-        do {
-            let chat = try await coordinator.remoteClient(for: owner).chat(id: id.objectId)
-            await present(chat, owner: owner, coordinator: coordinator)
-        } catch where Task.isCancelled || error is CancellationError {
-            // A newer load is under way. A request the machine's pin refused
-            // also reports itself cancelled (URLError.cancelled), but nothing
-            // loads again after that, so it says so below.
-            return
-        } catch {
-            if await coordinator.handleCredentialRevocation(error, context: owner) {
-                state = .unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat."))
-                return
-            }
-            // The view loads again once the machine settles.
-            if coordinator.hosts.connection(for: id.instanceId)?.connectionState == .connecting { return }
-            state = .unavailable(error.localizedDescription)
-        }
-    }
-
-    private func present(_ chat: AidenChat, owner: AidenRemoteRequestContext, coordinator: AidenRemoteCoordinator) async {
-        guard coordinator.isLive(owner), chat.id == id.objectId else {
-            state = .unavailable(String(localized: "This chat is no longer available."))
-            return
-        }
-        if let botId = chat.botId {
-            let installation = coordinator.installationStore.installations.first { $0.id == id.instanceId }
-            if let explanation = AidenBotsAvailability.resolve(installation).tabExplanation {
-                state = .unavailable(explanation)
-            } else {
-                state = .botChat(AidenHostObjectID(instanceId: id.instanceId, deviceId: id.deviceId, objectId: botId))
-            }
-            return
-        } else if let refusal = await workspaceRefusal(of: chat, coordinator: coordinator) {
-            state = .unavailable(refusal)
-            return
-        }
-        // Cancelled: a newer load is under way, and that load decides.
-        guard !Task.isCancelled else { return }
-        state = coordinator.isLive(owner)
-            ? .ready(chat, owner: owner)
-            : .unavailable(String(localized: "This chat is no longer available."))
-    }
-
-    /// Why this chat's workspace rules it out. Only a machine that's answering
-    /// can say a workspace is gone, so a saved chat stays readable while it's away.
-    private func workspaceRefusal(of chat: AidenChat, coordinator: AidenRemoteCoordinator) async -> String? {
-        if coordinator.workspaceArchiveStore.isArchived(workspaceID: chat.workspaceId, instanceID: id.instanceId) {
-            return String(localized: "That chat belongs to a workspace archived on this device. Unarchive it from Workspaces to open the chat.")
-        }
-        guard let connection = coordinator.hosts.connection(for: id.instanceId),
-              connection.connectionState == .connected else { return nil }
-        func isListed() -> Bool { connection.workspaces.contains { $0.id == chat.workspaceId } }
-        guard !isListed() else { return nil }
-        // A chat started without a workspace can sit in a hidden folder made
-        // after the phone last read the machine's workspaces.
-        do {
-            try await connection.refreshWorkspacesForPoll()
-        } catch {
-            return nil
-        }
-        return isListed() ? nil : String(localized: "The chat's workspace is no longer available.")
     }
 }
 
@@ -1794,11 +1539,10 @@ private struct AidenChatRouteView: View {
             isConfirmingNext: $isConfirmingNext
         )
         .onChange(of: coordinator.hosts.connection(for: model.id.instanceId)?.connectionState, initial: true) {
-            model.startLoading(coordinator: coordinator)
+            model.connectionChanged(coordinator: coordinator)
         }
-        // Back to a chat that couldn't load tries again.
         .onAppear {
-            model.loadIfIdle(coordinator: coordinator)
+            model.appeared(coordinator: coordinator)
         }
     }
 }
@@ -2008,6 +1752,17 @@ final class AidenSplitColumns {
     }
 }
 
+/// A keyboard raised while the drawer covers a list is the drawer's own, for
+/// Search, so the list and its dock don't ride up with it. Said inside the
+/// stack, whose screens follow the keyboard whatever is said around it.
+private struct StaysPutUnderCover: ViewModifier {
+    let drawer: AidenShellDrawer
+
+    func body(content: Content) -> some View {
+        content.ignoresSafeArea(.keyboard, edges: drawer.coverIsUp ? .bottom : [])
+    }
+}
+
 /// A list tab. Compact, it's one stack: the list at its root and the tab's
 /// path pushed over it, as on any iPhone. Regular, it's a split: the list
 /// beside a stack rooted at the selected row. Opening or closing an iPhone
@@ -2025,6 +1780,7 @@ final class AidenSplitColumns {
 private struct AidenListTab<List: View>: View {
     let tab: AidenAppTab
     let navigation: AidenAppNavigation
+    let drawer: AidenShellDrawer
     let scrollPlaces: AidenListScrollPlaces
     let columns: AidenSplitColumns
     let window: AidenWindowReader.Window
@@ -2077,6 +1833,7 @@ private struct AidenListTab<List: View>: View {
                 .toolbar(.hidden, for: .tabBar)
                 .background { AidenTabDeckBacking() }
                 .safeAreaBar(edge: .bottom, spacing: 0) { dock(nil) }
+                .modifier(StaysPutUnderCover(drawer: drawer))
                 .aidenTabDeckReach()
                 // A soft edge, as under the system bar: the closed iPhone
                 // Duo otherwise cuts the list hard across the screen.

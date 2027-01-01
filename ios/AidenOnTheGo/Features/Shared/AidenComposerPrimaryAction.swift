@@ -153,6 +153,9 @@ struct AidenComposerPrimaryAction: View {
     /// and its hint; the hold is added to the hint.
     var talkLabel: String? = nil
     var talkHint: String? = nil
+    /// How far the target goes past the circle, for a circle drawn smaller
+    /// than a full target.
+    var reach: CGFloat = 0
 
     @AidenComposerActionSize private var actionSize
     @Environment(\.aidenPalette) private var palette
@@ -165,10 +168,10 @@ struct AidenComposerPrimaryAction: View {
             Image(systemName: symbol)
                 .font(.body.weight(.semibold))
                 .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace, options: .speed(1.8)))
                 .frame(width: actionSize, height: actionSize)
         }
-        .buttonStyle(AidenComposerPrimaryActionStyle(state: state, isPressed: $isPressed))
+        .buttonStyle(AidenComposerPrimaryActionStyle(state: state, reach: reach, isPressed: $isPressed))
         .disabled(!state.isEnabled)
         .aidenAnimation(.choose, value: state)
         .onChange(of: state, initial: true) { _, state in
@@ -245,10 +248,13 @@ struct AidenComposerPrimaryAction: View {
 /// Paints the state's fill and reports the press, which the hold timer reads.
 private struct AidenComposerPrimaryActionStyle: ButtonStyle {
     let state: AidenComposerPrimaryActionState
+    let reach: CGFloat
     @Binding var isPressed: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        AidenComposerPrimaryActionBody(label: configuration.label, state: state, isPressed: configuration.isPressed)
+        AidenComposerPrimaryActionBody(
+            label: configuration.label, state: state, reach: reach, isPressed: configuration.isPressed
+        )
             .onChange(of: configuration.isPressed, initial: false) { _, pressed in isPressed = pressed }
     }
 }
@@ -256,6 +262,7 @@ private struct AidenComposerPrimaryActionStyle: ButtonStyle {
 private struct AidenComposerPrimaryActionBody<Label: View>: View {
     let label: Label
     let state: AidenComposerPrimaryActionState
+    let reach: CGFloat
     let isPressed: Bool
 
     @Environment(\.aidenPalette) private var palette
@@ -265,7 +272,7 @@ private struct AidenComposerPrimaryActionBody<Label: View>: View {
     var body: some View {
         label
             .foregroundStyle(foreground)
-            .background(fill, in: Circle())
+            .background(fill, in: Circle().inset(by: reach))
             .contentShape(Circle())
     }
 

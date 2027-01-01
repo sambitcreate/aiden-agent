@@ -183,9 +183,9 @@ final class AidenHomeActionsTests: XCTestCase {
         XCTAssertEqual(navigation.chatStartingCamera, chatID)
         XCTAssertNil(navigation.chatStartingVoice)
 
-        navigation.finishStartingCamera(otherChatID)
+        navigation.chatClosed(otherChatID)
         XCTAssertEqual(navigation.chatStartingCamera, chatID)
-        navigation.finishStartingCamera(chatID)
+        navigation.chatClosed(chatID)
         XCTAssertNil(navigation.chatStartingCamera)
 
         // Relaunch restoration never carries a camera or voice auto-start.

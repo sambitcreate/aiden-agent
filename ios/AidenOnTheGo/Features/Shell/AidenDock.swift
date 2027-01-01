@@ -64,7 +64,6 @@ struct AidenBottomChromePlan: Equatable {
         keyboardIsUp: Bool,
         hasNoComputers: Bool,
         runningHome: AidenRunningHome,
-        isComposerExpanded: Bool,
         suppressesTabBar: Bool = false
     ) -> Self {
         let isDock = AidenTabChrome.resolve(besideList: besideList) == .dock
@@ -80,7 +79,8 @@ struct AidenBottomChromePlan: Equatable {
                 && runningHome == .accessory
                 && !showsConversation
                 && !keyboardIsUp
-                && !(showsHomeComposer && isComposerExpanded)
+                // Home has its own Running section.
+                && !showsHomeComposer
         )
     }
 }
@@ -455,6 +455,8 @@ struct AidenDock: View, Equatable {
             }
         }
         .coordinateSpace(name: Self.trackCoordinateSpace)
+        // The bar rides the keyboard: without this its pill trails the icons.
+        .geometryGroup()
     }
 
     private func tabButton(_ tab: AidenAppTab) -> some View {
@@ -526,20 +528,6 @@ struct AidenDock: View, Equatable {
                 tabGlyph(tab, filled: isSelected)
                     .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
                     .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
-            }
-        }
-        .overlay {
-            if tab == .chats, needsYouCount > 0 {
-                // Kept outside the glyph scale so the unread dot never shows a double edge.
-                Color.clear
-                    .frame(width: iconSize + 2, height: iconSize + 2)
-                    .overlay(alignment: .topTrailing) {
-                        Circle()
-                            .fill(palette.danger)
-                            .frame(width: 8, height: 8)
-                            .offset(x: 3, y: -2)
-                    }
-                    .allowsHitTesting(false)
             }
         }
         .contentShape(Rectangle())
@@ -743,8 +731,7 @@ struct AidenChromeIconButtonStyle: ButtonStyle {
 }
 
 /// The Chats tab's All / Inbox filter: a glass capsule at the top of both
-/// lists, the chosen side in the dock's neutral pill. Inbox carries the same
-/// dot as the dock while chats wait on the person.
+/// lists beside a chat, the chosen side in the dock's neutral pill.
 ///
 /// VoiceOver reads each side as a tab, chosen or not, with the Inbox's count
 /// in its name, as the dock reads Chats.
@@ -776,27 +763,19 @@ struct AidenChatsFilterPicker: View {
         return Button {
             onSelect(filter)
         } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                if filter == .inbox, needsYouCount > 0 {
-                    Circle()
-                        .fill(palette.danger)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
+                .padding(.horizontal, AidenSpacing.l)
+                .frame(minHeight: AidenSettingsTokens.minimumHitSize - 4)
+                .background {
+                    if isSelected {
+                        Capsule().fill(AidenListRowBackground.selectedFill(palette))
+                    }
                 }
-            }
-            .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
-            .padding(.horizontal, AidenSpacing.l)
-            .frame(minHeight: AidenSettingsTokens.minimumHitSize - 4)
-            .background {
-                if isSelected {
-                    Capsule().fill(AidenListRowBackground.selectedFill(palette))
-                }
-            }
-            .contentShape(Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(AidenDockItemButtonStyle())
         .accessibilityShowsLargeContentViewer { Text(title) }

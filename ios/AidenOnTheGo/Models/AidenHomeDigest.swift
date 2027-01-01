@@ -1,10 +1,9 @@
 import Foundation
 
-/// Home's "From your Bots" card: one row per Bot that has something to say,
-/// joined from the roster's attention and the routine-notification feed.
+/// What Home's Bots have to say, one row each, joined from the roster's
+/// attention and the routine-notification feed. Home's sections list them.
 /// Pure, so tests drive it with fixed rosters and feeds.
 struct AidenHomeDigest: Equatable, Sendable {
-    static let limit = 3
     /// News older than this has had its moment; Home leaves it to the Bot.
     static let newsWindow: TimeInterval = 24 * 60 * 60
 
@@ -32,7 +31,7 @@ struct AidenHomeDigest: Equatable, Sendable {
         var id: String { "\(instanceId)\u{1f}\(bot.id)" }
     }
 
-    struct BotEntry: Sendable {
+    struct BotEntry: Equatable, Sendable {
         let instanceId: String
         let bot: AidenBotSummary
     }
@@ -42,16 +41,9 @@ struct AidenHomeDigest: Equatable, Sendable {
         let notification: AidenBotRoutineNotification
     }
 
-    /// At most `limit` rows.
     let rows: [Row]
-    /// How many Bots had something to say before the cap.
-    let total: Int
-    /// When the newest finished run (news or a failure) in any row happened,
-    /// capped or not.
+    /// When the newest finished run (news or a failure) happened.
     var newestNews: Date? = nil
-
-    /// The card offers "See all" when the cap hid a row.
-    var hasMore: Bool { total > rows.count }
 
     /// True when a run finished after `date`: the Bots worked while the
     /// person was away. Always false without a last visit to compare with.
@@ -60,7 +52,7 @@ struct AidenHomeDigest: Equatable, Sendable {
         return newestNews > date
     }
 
-    static let empty = AidenHomeDigest(rows: [], total: 0)
+    static let empty = AidenHomeDigest(rows: [])
 
     /// One row per Bot (a Bot that both needs you and has a fresh routine shows
     /// once, as needing you), ordered needs-you, then failed, then working,
@@ -73,8 +65,7 @@ struct AidenHomeDigest: Equatable, Sendable {
     static func make(
         bots: [BotEntry],
         feed: [FeedEntry],
-        since: Date? = nil,
-        limit: Int = Self.limit
+        since: Date? = nil
     ) -> AidenHomeDigest {
         var latest: [String: AidenBotRoutineNotification] = [:]
         var latestIssue: [String: AidenBotRoutineNotification] = [:]
@@ -106,7 +97,7 @@ struct AidenHomeDigest: Equatable, Sendable {
             return lhs.id < rhs.id
         }
         let news = rows.lazy.filter { $0.status == .update || $0.status == .failed }.map(\.date).max()
-        return AidenHomeDigest(rows: Array(rows.prefix(max(0, limit))), total: rows.count, newestNews: news)
+        return AidenHomeDigest(rows: rows, newestNews: news)
     }
 
     private static func row(
@@ -188,67 +179,6 @@ enum AidenHomeBotsState: Equatable, Sendable {
         if readers.contains(where: \.isOnline) { return .noBots }
         return .offline
     }
-
-    /// True when every machine that can show Bots is known to be offline, so
-    /// the Bots on Home are the ones they last listed.
-    static func isAllOffline(_ machines: [Machine]) -> Bool {
-        let readers = machines.filter { $0.readsBots && !$0.isHidden && !$0.isBlocked }
-        return !readers.isEmpty && readers.allSatisfy(\.isOffline)
-    }
-}
-
-/// What "From your Bots" says when it has no rows. A machine still being read
-/// (or still connecting since launch) holds skeletons; "Nothing new" is said
-/// only once every shown machine was read in full. A machine that is offline,
-/// failed or wasn't asked never counts as quiet: the card says it couldn't
-/// hear from it instead, so it never resolves to an endless skeleton either.
-enum AidenHomeFeedState: Equatable, Sendable {
-    case rows
-    case loading
-    /// No machine could be read, and at least one didn't answer.
-    case failed
-    /// No machine could be read, and they're offline.
-    case offline
-    /// Nothing new from the machines read; others couldn't be.
-    case partial
-    case quiet
-
-    /// A machine whose Bots Home shows.
-    struct Machine: Equatable, Sendable {
-        var id: String
-        /// Connected now, so Home reads it.
-        var isConnected: Bool
-        /// Known offline, so no read is coming.
-        var isOffline: Bool
-    }
-
-    static func make(
-        hasRows: Bool,
-        machines: [Machine],
-        outcomes: [String: AidenBotRoutineFeedReader.Outcome],
-        hasRead: (String) -> Bool
-    ) -> Self {
-        if hasRows { return .rows }
-        var read = 0
-        var failed = 0
-        var offline = 0
-        for machine in machines {
-            if hasRead(machine.id) {
-                read += 1
-            } else if machine.isConnected {
-                // `.read` without a full window means it was forgotten since.
-                guard let outcome = outcomes[machine.id], outcome != .read else { return .loading }
-                failed += 1
-            } else if machine.isOffline {
-                offline += 1
-            } else {
-                return .loading
-            }
-        }
-        if failed == 0, offline == 0 { return .quiet }
-        if read > 0 { return .partial }
-        return failed > 0 ? .failed : .offline
-    }
 }
 
 /// The Bots Home shows as sprites: needs-you first, then working, then the
@@ -268,6 +198,15 @@ enum AidenHomeBotRoster {
             return (lhs.instanceId, lhs.bot.id) < (rhs.instanceId, rhs.bot.id)
         }
         return Array(sorted.prefix(max(0, limit)))
+    }
+
+    /// A Bot's name, then its computer's when another Bot beside it has the
+    /// same name.
+    static func words(
+        for entry: AidenHomeDigest.BotEntry, among bots: [AidenHomeDigest.BotEntry], computers: [String: String]
+    ) -> [String] {
+        let isShared = bots.filter { $0.bot.name == entry.bot.name }.count > 1
+        return [entry.bot.name, isShared ? computers[entry.instanceId] : nil].compactMap { $0 }
     }
 }
 

@@ -9,6 +9,7 @@ import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 import Synchronization
+import os
 import XCTest
 @testable import AidenOnTheGo
 
@@ -3512,6 +3513,44 @@ final class AidenChatTests: XCTestCase {
         await model.load(observeProgress: false)
         XCTAssertTrue(model.hasSettledModelCatalog)
         XCTAssertEqual(model.isReadyForLaunchSend, model.canSend)
+    }
+
+    /// What came with a new chat's first message goes up before the message
+    /// does, and a file that can't go holds the words back with it.
+    @MainActor
+    func testALaunchSendUploadsItsFilesBeforeItsWords() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let file = AidenNewChatFile(id: UUID(), upload: .text(name: "a.txt", mimeType: "text/plain", text: "Words"), preview: nil)
+        for uploads in [true, false] {
+            let drafts = FileManager.default.temporaryDirectory.appending(path: "launch-\(UUID().uuidString)", directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: drafts) }
+            let order = OSAllocatedUnfairLock(initialState: [String]())
+            let model = try await makeProgressLifecycleModel(mode: .denied, draftStore: AidenChatDraftStore(root: drafts), responseOverride: { request in
+                guard request.httpMethod == "POST", let path = request.url?.path else { return nil }
+                order.withLock { $0.append(path.hasSuffix("/attachments") ? "file" : "words") }
+                guard path.hasSuffix("/attachments") else { return nil }
+                guard uploads else {
+                    return (400, "application/json", Data(#"{"error":{"code":"invalid_request","message":"No.","requestId":"r","retryable":false}}"#.utf8))
+                }
+                return (201, "application/json", try! JSONSerialization.data(withJSONObject: [
+                    "id": "att_" + String(repeating: "p", count: 43), "name": "a.txt", "mimeType": "text/plain",
+                    "kind": "text", "size": 5, "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(3_600)),
+                ]))
+            })
+            await model.load(observeProgress: false)
+            let launch = AidenLaunchSend(prompt: "Read this", files: [file])
+            model.queueLaunchSend(launch)
+            XCTAssertTrue(model.isReadyForLaunchSend)
+
+            await model.deliver(launch)
+
+            XCTAssertEqual(order.withLock { $0 }, uploads ? ["file", "words"] : ["file"])
+            if !uploads {
+                XCTAssertEqual(model.draft, "Read this", "The words wait in the chat")
+                XCTAssertNotNil(model.presentedError)
+            }
+            model.setAllowsMutations(false)
+        }
     }
 
     /// Revision 70: with the Agent Slider a new chat starts on the Mac's last

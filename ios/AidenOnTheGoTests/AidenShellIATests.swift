@@ -177,7 +177,79 @@ final class AidenShellIATests: XCTestCase {
         stack.tab = .bots
         stack.showAllChats()
         XCTAssertEqual(stack.tab, .chats)
-        XCTAssertEqual(stack.chatsPath, [])
+        XCTAssertEqual(stack.chatsPath, [.allChats])
+        XCTAssertTrue(stack.showsChatList)
+    }
+
+    /// At compact width All chats is a page over Home, with its chats over it.
+    /// As the display opens, the list beside the chat is every chat already.
+    func testAllChatsIsAPageOnAStackAndTheListItselfBesideTheDetail() {
+        let navigation = AidenAppNavigation()
+        navigation.showAllChats()
+        navigation.open(.chat(id("c1")), on: .chats)
+        XCTAssertEqual(navigation.chatsPath, [.allChats, .chat(id("c1"))], "Back from the chat lost All chats")
+
+        navigation.besideList = true
+        XCTAssertEqual(navigation.chatsPath, [.chat(id("c1"))])
+
+        let onItself = AidenAppNavigation()
+        onItself.showAllChats()
+        onItself.besideList = true
+        XCTAssertEqual(onItself.chatsPath, [], "All chats stood beside itself")
+    }
+
+    /// Home and the drawer's Needs you lead to the Inbox's list, not to a chat
+    /// left open over it.
+    func testOnlyAPageWithItsOwnOfflineLineStandsInForTheBanner() {
+        let navigation = AidenAppNavigation()
+        XCTAssertTrue(navigation.pageSaysOutOfReach, "Home says it")
+        navigation.showAllChats()
+        XCTAssertTrue(navigation.pageSaysOutOfReach, "All chats says it")
+        navigation.open(.chat(id("c1")), on: .chats)
+        XCTAssertFalse(navigation.pageSaysOutOfReach, "A chat doesn't")
+        navigation.tab = .bots
+        XCTAssertFalse(navigation.pageSaysOutOfReach)
+        navigation.showInbox()
+        XCTAssertTrue(navigation.pageSaysOutOfReach, "The Inbox says it")
+        navigation.besideList = true
+        XCTAssertFalse(navigation.pageSaysOutOfReach, "Beside a list the banner covers both columns")
+    }
+
+    func testNeedsYouLeadsToTheInboxsList() {
+        let stack = AidenAppNavigation()
+        stack.openInboxRow(.chat(id("c1")))
+        stack.tab = .bots
+        stack.showInbox()
+        XCTAssertEqual(stack.tab, .inbox)
+        XCTAssertEqual(stack.inboxPath, [])
+
+        let split = AidenAppNavigation()
+        split.besideList = true
+        split.openInboxRow(.chat(id("c1")))
+        split.tab = .bots
+        split.showInbox()
+        XCTAssertEqual(split.inboxPath, [.chat(id("c1"))], "The row selected beside the list stays")
+    }
+
+    /// At compact width the Inbox is a page over Home, so the Chats tab leads
+    /// back from it, one step at a time.
+    func testTheChatsTabLeadsBackFromTheInboxToHome() {
+        let navigation = AidenAppNavigation()
+        navigation.openInboxRow(.chat(id("c1")))
+        navigation.selectFromDock(.chats)
+        XCTAssertEqual(navigation.tab, .inbox)
+        XCTAssertEqual(navigation.inboxPath, [])
+        navigation.selectFromDock(.chats)
+        XCTAssertEqual(navigation.tab, .chats)
+    }
+
+    func testAnEdgeSwipeMeansBackOnlyWhenItGoesFarOrFastEnough() {
+        typealias Movement = AidenDrawerEdgeSwipe.Movement
+        XCTAssertTrue(Movement(translation: 120, velocity: 0).goesBack(.leftToRight))
+        XCTAssertTrue(Movement(translation: 30, velocity: 900).goesBack(.leftToRight))
+        XCTAssertFalse(Movement(translation: 30, velocity: 0).goesBack(.leftToRight))
+        XCTAssertFalse(Movement(translation: 120, velocity: 0).goesBack(.rightToLeft))
+        XCTAssertTrue(Movement(translation: -120, velocity: 0).goesBack(.rightToLeft))
     }
 
     /// Chats, the Inbox and the open drawer each show a list of chats, which
@@ -312,8 +384,7 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(navigation.tab, .chats, "Coming back to Chats switched to the Inbox")
     }
 
-    /// The Chats tab's dot says nothing to VoiceOver, so the tab tells how many
-    /// chats wait on the person; no other tab, and no count of none, adds a value.
+    /// The Chats tab tells VoiceOver how many chats wait on the person; no other tab, and no count of none, adds a value.
     func testTheChatsTabTellsVoiceOverHowManyChatsNeedThePerson() {
         XCTAssertNil(AidenAppTab.chats.accessibilityCount(needsYou: 0))
         XCTAssertEqual(AidenAppTab.chats.accessibilityCount(needsYou: 1), "1 chat needs you")
@@ -353,11 +424,10 @@ final class AidenShellIATests: XCTestCase {
     }
 
     /// On compact Chats root, the unified bottom chrome coordinates the tab bar,
-    /// Home composer, and running accessory across keyboard and composer states:
-    /// Home's composer stays mounted while the keyboard is up, and stale
-    /// `isComposerExpanded` never hides the running accessory when Home's
-    /// composer isn't actually shown.
-    func testBottomChromePlanCoordinatesCompactChatsRootAcrossKeyboardAndComposerStates() {
+    /// Home composer, and running accessory across keyboard states: Home's
+    /// composer stays mounted while the keyboard is up, and Home, which lists
+    /// what's running itself, never has the accessory too.
+    func testBottomChromePlanCoordinatesCompactChatsRootAcrossKeyboardStates() {
         let idle = AidenBottomChromePlan.resolve(
             besideList: false,
             tab: .chats,
@@ -365,12 +435,11 @@ final class AidenShellIATests: XCTestCase {
             isAtRoot: true,
             keyboardIsUp: false,
             hasNoComputers: false,
-            runningHome: .accessory,
-            isComposerExpanded: false
+            runningHome: .accessory
         )
         XCTAssertTrue(idle.showsTabBar)
         XCTAssertTrue(idle.showsHomeComposer)
-        XCTAssertTrue(idle.showsRunningAccessory)
+        XCTAssertFalse(idle.showsRunningAccessory, "Home already lists what's running")
 
         let keyboardUp = AidenBottomChromePlan.resolve(
             besideList: false,
@@ -379,40 +448,24 @@ final class AidenShellIATests: XCTestCase {
             isAtRoot: true,
             keyboardIsUp: true,
             hasNoComputers: false,
-            runningHome: .accessory,
-            isComposerExpanded: true
+            runningHome: .accessory
         )
         XCTAssertFalse(keyboardUp.showsTabBar, "The tab bar stayed up while the keyboard was up")
         XCTAssertTrue(keyboardUp.showsHomeComposer, "Home's composer unmounted when the keyboard rose")
         XCTAssertFalse(keyboardUp.showsRunningAccessory, "The running accessory stayed up over the keyboard")
 
-        let expandedWithoutKeyboard = AidenBottomChromePlan.resolve(
-            besideList: false,
-            tab: .chats,
-            showsConversation: false,
-            isAtRoot: true,
-            keyboardIsUp: false,
-            hasNoComputers: false,
-            runningHome: .accessory,
-            isComposerExpanded: true
-        )
-        XCTAssertTrue(expandedWithoutKeyboard.showsTabBar, "The tab bar didn't return once the keyboard dismissed")
-        XCTAssertTrue(expandedWithoutKeyboard.showsHomeComposer, "Home's composer hid while expanded")
-        XCTAssertFalse(expandedWithoutKeyboard.showsRunningAccessory, "The running accessory crowded the active composer")
-
-        let noComputersWithStaleExpanded = AidenBottomChromePlan.resolve(
+        let noComputers = AidenBottomChromePlan.resolve(
             besideList: false,
             tab: .chats,
             showsConversation: false,
             isAtRoot: true,
             keyboardIsUp: false,
             hasNoComputers: true,
-            runningHome: .accessory,
-            isComposerExpanded: true
+            runningHome: .accessory
         )
-        XCTAssertTrue(noComputersWithStaleExpanded.showsTabBar)
-        XCTAssertFalse(noComputersWithStaleExpanded.showsHomeComposer, "Home's composer showed with no paired computers")
-        XCTAssertTrue(noComputersWithStaleExpanded.showsRunningAccessory, "Stale composer expansion hid the running accessory when no composer was shown")
+        XCTAssertTrue(noComputers.showsTabBar)
+        XCTAssertFalse(noComputers.showsHomeComposer, "Home's composer showed with no paired computers")
+        XCTAssertTrue(noComputers.showsRunningAccessory, "Nothing else says what's running")
     }
 
     /// Home's composer stays on Chats root (Current IA); other compact tabs hide
@@ -427,12 +480,11 @@ final class AidenShellIATests: XCTestCase {
                 isAtRoot: true,
                 keyboardIsUp: false,
                 hasNoComputers: false,
-                runningHome: .accessory,
-                isComposerExpanded: true
+                runningHome: .accessory
             )
             XCTAssertTrue(plan.showsTabBar, "\(tab) hid the tab bar")
             XCTAssertFalse(plan.showsHomeComposer, "\(tab) showed Home's composer")
-            XCTAssertTrue(plan.showsRunningAccessory, "\(tab) let stale composer expansion hide the running accessory")
+            XCTAssertTrue(plan.showsRunningAccessory, "\(tab) doesn't say what's running")
         }
 
         let conversation = AidenBottomChromePlan.resolve(
@@ -442,8 +494,7 @@ final class AidenShellIATests: XCTestCase {
             isAtRoot: false,
             keyboardIsUp: false,
             hasNoComputers: false,
-            runningHome: .accessory,
-            isComposerExpanded: false
+            runningHome: .accessory
         )
         XCTAssertFalse(conversation.showsTabBar)
         XCTAssertFalse(conversation.showsHomeComposer)
@@ -456,8 +507,7 @@ final class AidenShellIATests: XCTestCase {
             isAtRoot: false,
             keyboardIsUp: false,
             hasNoComputers: false,
-            runningHome: .accessory,
-            isComposerExpanded: false
+            runningHome: .accessory
         )
         XCTAssertTrue(pushedNonConversation.showsTabBar)
         XCTAssertFalse(pushedNonConversation.showsHomeComposer, "Home's composer showed under a pushed page")
@@ -471,8 +521,7 @@ final class AidenShellIATests: XCTestCase {
                 isAtRoot: true,
                 keyboardIsUp: false,
                 hasNoComputers: false,
-                runningHome: runningHome,
-                isComposerExpanded: false
+                runningHome: runningHome
             )
             XCTAssertFalse(regular.showsTabBar, "Regular width showed the compact tab bar")
             XCTAssertFalse(regular.showsHomeComposer, "Regular width showed the compact Home composer")
@@ -698,7 +747,6 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(onMain?.primary?.id, "ws_app")
         XCTAssertEqual(onMain?.existingWorktrees.map(\.id), ["ws_wt"])
         XCTAssertEqual(onMain?.canCreateNewWorktree, true)
-        XCTAssertEqual(onMain?.isHighlighted, false)
 
         // Selecting an existing managed worktree keeps the repo pill and still
         // offers switching back to main or starting a new worktree from main.
@@ -713,9 +761,8 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(onExisting?.pillTitle, "fix/upload-retry")
         XCTAssertEqual(onExisting?.primary?.id, "ws_app")
         XCTAssertEqual(onExisting?.canCreateNewWorktree, true)
-        XCTAssertEqual(onExisting?.isHighlighted, true)
 
-        // Choosing New worktree highlights the pill with its canonical label.
+        // Choosing New worktree names it in the pill.
         let onNew = AidenHomeWorktreeOptions.resolve(
             selected: repo,
             folders: folders,
@@ -724,16 +771,15 @@ final class AidenShellIATests: XCTestCase {
             startsInNewWorktree: true
         )
         XCTAssertEqual(onNew?.pillTitle, AidenNewWorktreeCopy.toggle)
-        XCTAssertEqual(onNew?.isHighlighted, true)
 
         // Re-choosing the already-selected primary folder clears startsInNewWorktree
-        // so the user can turn "New worktree" back off from the worktree pill.
-        let composerModel = AidenHomeComposerModel(
+        // so the user can turn "New worktree" back off from the folder pill.
+        let composerModel = AidenNewChatComposerModel(
             defaults: AidenDemoHosts.isolatedDefaults(),
             saveDelay: .zero
         )
         composerModel.choose(folder: repo.id, on: "studio")
-        composerModel.startsInNewWorktree = true
+        composerModel.chooseNewWorktree(of: repo.id, on: "studio")
         composerModel.choose(folder: repo.id, on: "studio")
         XCTAssertFalse(composerModel.startsInNewWorktree)
 
@@ -747,7 +793,6 @@ final class AidenShellIATests: XCTestCase {
             keyboardIsUp: false,
             hasNoComputers: false,
             runningHome: .accessory,
-            isComposerExpanded: true,
             suppressesTabBar: true
         )
         XCTAssertFalse(sheetRoundTrip.showsTabBar)

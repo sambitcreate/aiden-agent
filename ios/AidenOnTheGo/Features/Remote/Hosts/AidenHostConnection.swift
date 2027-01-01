@@ -739,7 +739,10 @@ final class AidenHostConnection {
                 issue: AidenConnectionIssue.classify(error)
             ) else { return }
         }
-        if route == .interactive {
+        // The page says a computer is out of reach, with Try again. An alert
+        // saying it once more would only be in the way.
+        let pageSaysIt = fromConnectAttempt && AidenConnectionIssue.classify(error).isOutOfReach
+        if route == .interactive, !pageSaysIt {
             delegate?.hostConnection(self, didFailWith: error)
         }
     }
