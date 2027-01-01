@@ -1538,6 +1538,53 @@ final class AidenShellUITests: XCTestCase {
         app.terminate()
     }
 
+    /// The bars over the camera are light on dark. The page to type on goes
+    /// back to the app's own look, whether that is set or follows the phone.
+    func testTheBarsCanBeReadOverTheCameraAndOnThePageAfterIt() throws {
+        XCUIDevice.shared.appearance = .light
+        for mode in ["system", "light"] {
+            let app = launchUnpaired(["-aiden.appearance.mode", mode, "-AidenDemoPairingCamera", "look"])
+            app.buttons["Add Computer"].firstMatch.tap()
+            let installed = app.buttons["Yes, it's installed"]
+            XCTAssertTrue(installed.waitForExistence(timeout: 10))
+            installed.tap()
+            let type = app.buttons["Enter address and code"]
+            XCTAssertTrue(type.waitForExistence(timeout: 10))
+            Thread.sleep(forTimeInterval: 1)
+            let screen = XCUIScreen.main.screenshot().image
+            let clock = CGRect(x: 0, y: 0, width: screen.size.width * 0.3, height: 50)
+            XCTAssertGreaterThan(try XCTUnwrap(lightness(of: screen, in: clock)).upperBound, 0.9, "The clock is dark on the camera: \(mode)")
+
+            type.tap()
+            let title = app.navigationBars["Address and code"].staticTexts["Address and code"]
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertLessThan(try XCTUnwrap(lightness(of: title.screenshot().image)).lowerBound, 0.4, "The title is as light as its page: \(mode)")
+            app.terminate()
+        }
+    }
+
+    /// From its darkest pixel to its lightest: 0 is black, 1 is white. `area` is in points.
+    private func lightness(of image: UIImage, in area: CGRect? = nil) -> ClosedRange<Double>? {
+        guard var picture = image.cgImage else { return nil }
+        if let area {
+            let scale = CGFloat(picture.width) / image.size.width
+            guard let cropped = picture.cropping(to: area.applying(.init(scaleX: scale, y: scale))) else { return nil }
+            picture = cropped
+        }
+        var pixels = [UInt8](repeating: 0, count: picture.width * picture.height)
+        let isDrawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(
+                data: bytes.baseAddress, width: picture.width, height: picture.height, bitsPerComponent: 8,
+                bytesPerRow: picture.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+            return true
+        }
+        guard isDrawn, let darkest = pixels.min(), let lightest = pixels.max() else { return nil }
+        return Double(darkest) / 255...Double(lightest) / 255
+    }
+
     func testACameraTurnedOffGoesStraightToTyping() {
         let app = openScanner(camera: "denied", many: true)
         XCTAssertTrue(app.navigationBars["Address and code"].waitForExistence(timeout: 5))

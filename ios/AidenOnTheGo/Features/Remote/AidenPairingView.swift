@@ -439,8 +439,10 @@ struct AidenPairingView: View {
             }
         }
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
-        // Light status bar and buttons over the camera, whatever the theme.
-        .preferredColorScheme(isOverCamera ? .dark : appearance.mode.colorScheme)
+        // Light bars over the camera. An app that is set to light needs telling
+        // here; one that follows the phone goes by the page's own bar, because
+        // a scheme that was set can't be let go again.
+        .preferredColorScheme(appearance.mode.colorScheme.map { isOverCamera ? .dark : $0 })
         .accessibilityAction(.escape) { onClose?() }
         .onAppear {
             coordinator.haptics.activate(scope: hapticScope)
@@ -463,12 +465,12 @@ struct AidenPairingView: View {
         camera.notice == nil && (path.last == .scan || (path.isEmpty && !showsDesktopCheck))
     }
 
-    private var closeButton: some ToolbarContent {
+    private func closeButton(_ tint: Color) -> some ToolbarContent {
         // One corner on every page, so it never moves under the finger.
         ToolbarItem(placement: .topBarTrailing) {
             if let onClose {
                 Button(role: .close, action: onClose)
-                    .tint(isOverCamera ? appearance.palette(for: .dark).foreground : palette.foreground)
+                    .tint(tint)
             }
         }
     }
@@ -529,7 +531,7 @@ struct AidenPairingView: View {
         .toolbar {
             // The page says it in its own heading.
             ToolbarItem(placement: .principal) { Color.clear.accessibilityHidden(true) }
-            closeButton
+            closeButton(palette.foreground)
         }
     }
 
@@ -577,7 +579,7 @@ struct AidenPairingView: View {
             Button("I have Aiden, continue") { path.append(.scan) }
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
         }
-        .toolbar { closeButton }
+        .toolbar { closeButton(palette.foreground) }
     }
 
     private func downloadRow(_ title: String, detail: String, url: URL) -> some View {
@@ -659,9 +661,10 @@ struct AidenPairingView: View {
             .toolbar {
                 // The line by the frame says what to do.
                 ToolbarItem(placement: .principal) { Color.clear.accessibilityHidden(true) }
-                closeButton
+                closeButton(appearance.palette(for: .dark).foreground)
             }
             .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .onAppear {
                 camera = cameraNow
                 isScanShowing = true
@@ -805,7 +808,7 @@ struct AidenPairingView: View {
             .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
             .disabled(attempt.isBusy || (addressInput.isEmpty && codeInput.isEmpty))
         }
-        .toolbar { closeButton }
+        .toolbar { closeButton(palette.foreground) }
         .task(id: pendingFocus) {
             // The page may still be sliding in; focus once it is laid out.
             guard let field = pendingFocus else { return }
