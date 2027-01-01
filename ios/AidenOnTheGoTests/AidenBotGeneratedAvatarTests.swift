@@ -1036,6 +1036,180 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         XCTAssertNil(model.currentImage)
         XCTAssertNil(model.authoritativeBot)
     }
+    /// A paired Mac with one Bot whose photo the test can hold, lose or refuse.
+    @MainActor
+    private final class PhotoMac {
+        static let botPath = "/api/aiden/v1/bots/bot_fixture_01"
+        static let avatarPath = botPath + "/avatar"
+        enum Reply { case accept, loseAfterSaving, loseBeforeSaving, refuse }
+        nonisolated(unsafe) var detail: [String: Any]
+        nonisolated(unsafe) var photos: [String: Data] = [:]
+        nonisolated(unsafe) var reply = Reply.accept
+        nonisolated(unsafe) var readFails = false
+        nonisolated(unsafe) var putKeys: [String] = []
+        nonisolated(unsafe) var deletes = 0
+        nonisolated(unsafe) var sent: (bytes: Data, asset: [String: Any])
+        nonisolated(unsafe) var changes: [String?] = []
+        let coordinator: AidenRemoteCoordinator
+        let store: AidenInstallationStore
+        let candidate: Data
+        private let cacheRoot = FileManager.default.temporaryDirectory.appending(path: "aiden-avatar-machine-\(UUID().uuidString)", directoryHint: .isDirectory)
+        private(set) var model: AidenBotGeneratedAvatarModel!
+
+        init(current: UIColor? = nil) async throws {
+            let fixture = try AidenBotGeneratedAvatarTests.fixtureObject()
+            let typed = try AidenBotGeneratedAvatarTests.typedFixture()
+            candidate = try Self.photo(.systemTeal)
+            sent = (candidate, AidenBotGeneratedAvatarTests.assetObject(revision: Self.revision("b"), byteSize: candidate.count))
+            detail = try AidenBotGeneratedAvatarTests.detailObject(base: XCTUnwrap(fixture["botDetail"] as? [String: Any]), asset: nil)
+            store = AidenInstallationStore(keychain: AidenAvatarMemoryKeychain())
+            _ = try store.savePairing(typed.pairingExchange, trust: .init(mode: .system), name: "Avatar Mac", validatedServer: typed.server)
+            coordinator = AidenRemoteCoordinator(installationStore: store, clientFactory: { _, credential in
+                AidenRemoteClient(endpoint: typed.pairingExchange.endpoint, credential: credential, session: AidenBotGeneratedAvatarTests.mockSession())
+            })
+            photos[Self.revision("b")] = candidate
+            if let current { try show(current, revision: "a") }
+            AidenAvatarURLProtocol.handler = { [unowned self] request in
+                let path = request.url?.path ?? ""
+                func json(_ status: Int, _ object: Any) throws -> (HTTPURLResponse, Data) { try AidenBotGeneratedAvatarTests.jsonResponse(request, status: status, object: object) }
+                switch (request.httpMethod, path) {
+                case ("GET", "/api/aiden/v1/server"): return try json(200, XCTUnwrap(fixture["server"]))
+                case ("GET", "/api/aiden/v1/workspaces"): return try json(200, ["workspaces": []])
+                case ("GET", Self.botPath):
+                    if readFails { throw URLError(.timedOut) }
+                    return try json(200, detail)
+                case ("PUT", Self.avatarPath), ("DELETE", Self.avatarPath):
+                    let isUpload = request.httpMethod == "PUT"
+                    if isUpload { putKeys.append(request.value(forHTTPHeaderField: "Idempotency-Key") ?? "") } else { deletes += 1 }
+                    if reply == .accept || reply == .loseAfterSaving {
+                        detail = try AidenBotGeneratedAvatarTests.detailObject(base: detail, asset: isUpload ? sent.asset : nil)
+                    }
+                    switch reply {
+                    case .accept: return try json(200, isUpload ? sent.asset : detail)
+                    case .loseAfterSaving, .loseBeforeSaving: throw URLError(.networkConnectionLost)
+                    case .refuse: return try json(403, ["error": ["code": "capability_denied", "message": "Refused.", "requestId": "r1", "retryable": false]])
+                    }
+                default:
+                    if let data = photos[String(path.dropFirst(Self.avatarPath.count + 1))] { return try AidenBotGeneratedAvatarTests.imageResponse(request, data: data) }
+                    return try json(404, ["error": XCTUnwrap(fixture["error"])])
+                }
+            }
+            await coordinator.start()
+            model = AidenBotGeneratedAvatarModel(coordinator: coordinator, machine: nil, botID: "bot_fixture_01", cache: AidenBotCache(root: cacheRoot)) { [unowned self] in
+                changes.append($0.avatar.asset?.assetRevision)
+            }
+        }
+
+        deinit { try? FileManager.default.removeItem(at: cacheRoot) }
+
+        static func revision(_ letter: String) -> String { "avatar_revision_\(String(repeating: letter, count: 32))" }
+        static func photo(_ color: UIColor) throws -> Data {
+            try AidenBotGeneratedAvatarNormalizer.normalize(AidenBotGeneratedAvatarTests.solidImageData(width: 600, height: 600, color: color))
+        }
+        func show(_ color: UIColor, revision letter: String) throws {
+            let data = try Self.photo(color); photos[Self.revision(letter)] = data
+            detail = try AidenBotGeneratedAvatarTests.detailObject(base: detail, asset: AidenBotGeneratedAvatarTests.assetObject(revision: Self.revision(letter), byteSize: data.count))
+        }
+        var shown: String? { model.authoritativeBot?.avatar.asset?.assetRevision }
+    }
+
+    /// Runs `work` up to the response for `path`, then `meanwhile`, then the rest.
+    @MainActor
+    private func holding(_ path: String, _ work: @escaping @MainActor () async -> Void, meanwhile: @MainActor () async throws -> Void) async rethrows {
+        let held = expectation(description: "held \(path)")
+        AidenAvatarURLProtocol.deferNextResponse(path: path) { held.fulfill() }
+        let task = Task { await work() }
+        await fulfillment(of: [held], timeout: 5)
+        try await meanwhile()
+        AidenAvatarURLProtocol.completeDeferredResponse()
+        await task.value
+    }
+
+    @MainActor
+    func testACandidateSurvivesAReloadWhetherOrNotItLoads() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); XCTAssertEqual(model.phase, .idle)
+        await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertEqual(model.phase, .ready); XCTAssertTrue(model.canUseCandidate)
+        await holding(PhotoMac.botPath, { await model.sessionDidChangeAndRefresh() }) {
+            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.canUseCandidate)
+        }
+        XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.candidateImage); XCTAssertTrue(model.canUseCandidate)
+        mac.readFails = true; await model.sessionDidChangeAndRefresh()
+        XCTAssertFalse(model.isBusy); XCTAssertEqual(model.phase, .failed); XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.canUseCandidate, "There is no Bot to save it to until it loads")
+        mac.readFails = false; await model.sessionDidChangeAndRefresh(); XCTAssertTrue(model.canUseCandidate); XCTAssertNotEqual(model.phase, .failed)
+    }
+
+    @MainActor
+    func testARefusedUploadKeepsTheCandidateAndTheNextTryIsANewRequest() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        mac.reply = .refuse; await model.useCandidate()
+        XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
+        mac.reply = .loseBeforeSaving; await model.useCandidate(); await model.useCandidate()
+        mac.reply = .accept; await model.useCandidate()
+        XCTAssertEqual(mac.putKeys.count, 4); XCTAssertNotEqual(mac.putKeys[0], mac.putKeys[1]); XCTAssertEqual(Set(mac.putKeys[1...]).count, 1, "An unanswered request is only ever sent again as itself")
+        XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes, [PhotoMac.revision("b")])
+    }
+
+    @MainActor
+    func testAnUnansweredUploadIsSettledByTheNextRefreshWithoutSendingAgain() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        mac.reply = .loseAfterSaving; let before = mac.detail
+        await holding(PhotoMac.botPath, { await model.useCandidate() }) { mac.readFails = true }
+        XCTAssertNotEqual(before["avatar"] as? NSDictionary, mac.detail["avatar"] as? NSDictionary)
+        XCTAssertTrue(model.hasCandidate); XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
+        mac.readFails = false; await model.sessionDidChangeAndRefresh()
+        XCTAssertEqual(mac.putKeys.count, 1); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(mac.changes, [PhotoMac.revision("b")]); XCTAssertEqual(mac.shown, PhotoMac.revision("b"))
+    }
+
+    @MainActor
+    func testOnlyTheNewestPickIsPreparedAndCancelDropsIt() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        let bad = Task { await model.ingestCopiedCandidate(data: Data("not a photo".utf8)) }
+        while !model.isBusy { await Task.yield() }; XCTAssertEqual(model.phase, .normalizing)
+        await model.ingestCopiedCandidate(data: mac.candidate); await bad.value
+        XCTAssertTrue(model.hasCandidate); XCTAssertNil(model.errorMessage); XCTAssertEqual(model.phase, .ready)
+        let late = Task { await model.ingestCopiedCandidate(data: mac.candidate) }
+        while !model.isBusy { await Task.yield() }; XCTAssertFalse(model.hasCandidate)
+        model.cancelCandidate(); XCTAssertFalse(model.isBusy); await late.value
+        XCTAssertFalse(model.hasCandidate); XCTAssertEqual(model.phase, .idle); XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testCancelDuringAnUploadStaysBusyUntilTheRequestEnds() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        mac.reply = .loseBeforeSaving
+        // Lost requests can't be held, so this one is held where it reads the Bot again.
+        await holding(PhotoMac.botPath, { await model.useCandidate() }) {
+            XCTAssertTrue(model.isBusy); XCTAssertEqual(model.phase, .uploading)
+            model.cancelCandidate()
+            XCTAssertTrue(model.isBusy, "Another photo waits for this request"); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.candidateImage)
+        }
+        XCTAssertFalse(model.isBusy); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.putKeys.count, 0, "Cancelled before it was sent"); XCTAssertEqual(mac.changes.count, 0)
+        mac.reply = .accept; await model.ingestCopiedCandidate(data: mac.candidate); await model.useCandidate(); XCTAssertEqual(mac.changes.count, 1)
+    }
+
+    @MainActor
+    func testRemovingAPhotoClearsACandidateAndAnUnansweredRemovalIsSentAgain() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canRevert)
+        mac.reply = .loseBeforeSaving; await model.revertToSemanticAvatar()
+        XCTAssertFalse(model.isBusy); XCTAssertTrue(model.hasCandidate); XCTAssertNotNil(model.errorMessage); XCTAssertEqual(mac.deletes, 1); XCTAssertEqual(mac.shown, PhotoMac.revision("a"))
+        mac.reply = .accept; await model.revertToSemanticAvatar()
+        XCTAssertEqual(mac.deletes, 2); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.errorMessage); XCTAssertNil(mac.shown); XCTAssertNil(model.currentImage); XCTAssertEqual(mac.changes, [nil])
+    }
+
+    @MainActor
+    func testClosingThePageDuringAnUploadDropsEverything() async throws {
+        let mac = try await PhotoMac(); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        await holding(PhotoMac.avatarPath, { await model.useCandidate() }) { model.clearForDismissal(); XCTAssertFalse(model.isBusy) }
+        XCTAssertFalse(model.isBusy); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.authoritativeBot); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
