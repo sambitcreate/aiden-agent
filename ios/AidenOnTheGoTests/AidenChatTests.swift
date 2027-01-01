@@ -20328,3 +20328,142 @@ extension AidenChatTests {
         XCTAssertNotNil(model.agentRoster)
     }
 }
+
+// MARK: - Approval and question cards
+
+extension AidenChatTests {
+    private static let typedCommandCard = #"{"kind":"mac","mac":"shell","title":"Run on your Mac?","arguments":[{"key":"tool","value":"Run command"}],"body":{"format":"command","text":"npm test"},"buttons":[{"label":"Deny","decision":"deny","answered":"Denied"},{"label":"Allow once","decision":"allow","answered":"Allowed once"}]}"#
+
+    /// A Mac with a run of its own (`run-approval`) that waits on prompts. The
+    /// event stream stays open, and the test says how each answer goes.
+    private final class ForeignPromptMac: @unchecked Sendable {
+        private let lock = NSLock()
+        private let prompts: [String]
+        private let answer: @Sendable (String) -> (Int, String, Data)
+        private var opened = false
+        private var answered: [String] = []
+        var answers: [String] { lock.withLock { answered } }
+
+        init(prompts: [String], answer: @escaping @Sendable (String) -> (Int, String, Data)) {
+            self.prompts = prompts
+            self.answer = answer
+        }
+
+        static func approval(_ id: String) -> String {
+            #"{"approvalId":"\#(id)","summary":"Run the tests?","toolName":"run_command","canAllow":true,"scopes":["once"],"card":\#(AidenChatTests.typedCommandCard)}"#
+        }
+
+        static func question(_ id: String) -> String {
+            #"{"promptId":"\#(id)","toolCallId":"tool-q","questions":\#(AidenChatProgressLifecycleURLProtocol.questionList)}"#
+        }
+
+        static func frame(_ sequence: Int, _ type: String, _ payload: String) -> String {
+            "id: \(sequence)\nevent: \(type)\ndata: {\"protocolVersion\":1,\"streamId\":\"run-approval\",\"sequence\":\(sequence),\"timestamp\":\"2026-10-05T10:00:00Z\",\"type\":\"\(type)\",\"terminal\":\(type == "run.ended"),\"payload\":\(payload)}\n\n"
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url!.path
+            switch path {
+            case "/api/aiden/v1/server":
+                let grants = #"["server:read","workspace:read","chat:read","chat:write","tasks:read","agents:read","approval:respond","questions:respond","runs:observe","runs:control"]"#
+                return (200, "application/json", Data("""
+                {"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Progress Lifecycle Mac","appVersion":"1.0","capabilities":\(grants),"serverCapabilities":\(grants),"features":["phone-run-control-v1","chat-question-prompts-v1"],"connectionMode":"lan","serverTime":"2026-10-05T10:00:00Z"}
+                """.utf8))
+            case "/api/aiden/v1/chats/chat-progress-lifecycle":
+                return (200, "application/json", Data("""
+                {"id":"chat-progress-lifecycle","workspaceId":"workspace-1","title":"Progress lifecycle","messages":[],"createdAt":"2026-09-14T12:00:00Z","updatedAt":"2026-09-14T12:00:01Z","revision":"revision-1"}
+                """.utf8))
+            case "/api/aiden/v1/chats/chat-progress-lifecycle/runs/current/events",
+                 "/api/aiden/v1/runs/run-approval/events":
+                let isFirst = lock.withLock { () -> Bool in
+                    defer { opened = true }
+                    return !opened
+                }
+                guard isFirst else { return (AidenChatProgressLifecycleURLProtocol.openEventStreamStatus, "", Data(": keepalive\n\n".utf8)) }
+                var body = Self.frame(1, "run.started", #"{"runId":"run-approval","chatId":"chat-progress-lifecycle","origin":"renderer"}"#)
+                body += prompts.joined()
+                return (AidenChatProgressLifecycleURLProtocol.openEventStreamStatus, "", Data(body.utf8))
+            default:
+                guard path.hasPrefix("/api/aiden/v1/runs/run-approval/"), path.hasSuffix("/respond") else { return nil }
+                let id = request.url!.pathComponents.dropLast().last!
+                lock.withLock { answered.append(id) }
+                return answer(id)
+            }
+        }
+    }
+
+    @MainActor
+    private func foreignPromptModel(_ mac: ForeignPromptMac) async throws -> AidenChatViewModel {
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied,
+            responseOverride: { mac.response($0) },
+            extraCapabilities: [.questionsRespond, .runsObserve, .runsControl]
+        )
+        await model.load(observeProgress: false)
+        try await waitForCondition("the run's prompt") { model.pendingApproval != nil || model.pendingQuestion != nil }
+        return model
+    }
+
+    /// The approval gates the tool, the question doesn't wait for it. Each is
+    /// answered on its own.
+    @MainActor
+    func testAnsweringOneOfTwoPromptsLeavesTheOtherCard() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-two-prompts-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
+        let cache = AidenChatCache(root: root)
+        let model = try await makeProgressLifecycleModel(mode: .questions, cache: cache, responseOverride: { request in
+            guard request.url?.path == "/api/aiden/v1/server" else { return nil }
+            let grants = #"["server:read","workspace:read","chat:read","chat:write","approval:respond","questions:respond"]"#
+            return (200, "application/json", Data("""
+            {"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Progress Lifecycle Mac","appVersion":"1.0","capabilities":\(grants),"serverCapabilities":\(grants),"features":["chat-question-prompts-v1"],"connectionMode":"lan","serverTime":"2026-10-05T10:00:00Z"}
+            """.utf8))
+        }, extraCapabilities: [.questionsRespond])
+        try await cache.saveActiveStream(.init(deviceId: "device-progress-lifecycle", streamId: "stream-control", turnId: "turn-control", lastSequence: 0), instanceId: "instance-progress-lifecycle", chatId: model.chat.id, chatWriteToken: cache.reserveChatWrite())
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.pendingApproval?.id, "approval-current")
+        XCTAssertEqual(model.pendingQuestion?.id, "question-current")
+
+        let arrived = expectation(description: "question answer held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/questions/question-current/respond") { arrived.fulfill() }
+        let answering = Task {
+            await model.respondToQuestion(.init(cancelled: true, answers: []), promptID: "question-current", idempotencyKey: UUID())
+        }
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertTrue(model.isRespondingToQuestion)
+        XCTAssertFalse(model.isRespondingToApproval)
+        XCTAssertNil(model.pendingQuestion)
+        XCTAssertEqual(model.pendingApproval?.id, "approval-current")
+        XCTAssertEqual(model.streamState, .waitingForApproval, "The approval still holds the run")
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await answering.value
+
+        // The fixture answers no question, so the card comes back from the Mac.
+        XCTAssertFalse(model.isRespondingToQuestion)
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertEqual(model.pendingQuestion?.id, "question-current")
+        XCTAssertEqual(model.pendingApproval?.id, "approval-current")
+    }
+
+    @MainActor
+    func testAnAnsweredLineStandsInForItsCardUntilTheRunEnds() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = ForeignPromptMac(prompts: [ForeignPromptMac.frame(2, "approval_required", ForeignPromptMac.approval("ap-1"))]) {
+            (200, "application/json", Data(#"{"runId":"run-approval","approvalId":"\#($0)","decision":"allow","resolvedAt":"2026-10-05T10:00:05Z"}"#.utf8))
+        }
+        let model = try await foreignPromptModel(mac)
+        let button = try XCTUnwrap(model.pendingApproval?.card?.allowButtons.first)
+        await model.respondToApproval(button: button, approvalID: "ap-other")
+        XCTAssertEqual(mac.answers, [])
+        await model.respondToApproval(button: button, approvalID: "ap-1")
+        XCTAssertEqual(mac.answers, ["ap-1"])
+        XCTAssertNil(model.pendingApproval)
+        XCTAssertEqual(model.approvalAnsweredButton, button)
+        XCTAssertFalse(model.isRespondingToApproval)
+
+        AidenChatProgressLifecycleURLProtocol.pushEvent(
+            ForeignPromptMac.frame(3, "run.ended", #"{"runId":"run-approval","chatId":"chat-progress-lifecycle","state":"done"}"#)
+        )
+        try await waitForCondition("the run to end") { !model.isObservingForeignRun }
+        XCTAssertNil(model.approvalAnsweredButton)
+    }
+}
