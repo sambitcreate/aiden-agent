@@ -927,6 +927,51 @@ final class AidenBotSessionTests: XCTestCase {
         await listener.value
     }
 
+    func testAMessageSentWhileReconnectingGoesOutWhenTheFeedResumesWithNothingMissed() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        // The Mac repeats its state under the number the phone already has.
+        transport.queueStream([event(seq: 1, .state(try AidenBotSessionStateView(state: .idle)))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+        model.wakeForForeground(graceDuration: .zero)
+        try await eventually("Reconnecting") { model.isStreamDown }
+        _ = await model.send("Hi")
+        XCTAssertEqual(transport.sendTexts, [])
+
+        try await eventually("the next connection") { !model.isStreamDown }
+        XCTAssertEqual(transport.streamLastEventIDs.last, "epoch_a:1")
+        try await eventually("the message") { transport.sendTexts == ["Hi"] }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAMessageLostWithTheConnectionGoesAgainWhenTheFeedResumes() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([event(seq: 1, .state(try AidenBotSessionStateView(state: .idle)))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+        transport.holdSend = true
+        transport.failNextSend(with: URLError(.networkConnectionLost))
+        let sending = Task { await model.send("Hi") }
+        try await eventually("the first try") { transport.isHoldingSend }
+        model.wakeForForeground(graceDuration: .zero)
+        try await eventually("Reconnecting") { model.isStreamDown }
+        transport.holdSend = false
+        _ = await sending.value
+        XCTAssertEqual(transport.sendTexts, ["Hi"], "it waits for the connection")
+
+        try await eventually("the second try") { transport.sendTexts.count == 2 }
+        XCTAssertEqual(Set(transport.sendKeys).count, 1)
+        listener.cancel()
+        await listener.value
+    }
+
     func testDiskHydrationReconcilesWithLiveSSESnapshotWithoutDuplicateFetch() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-bot-hydrate-\(UUID().uuidString)", directoryHint: .isDirectory)

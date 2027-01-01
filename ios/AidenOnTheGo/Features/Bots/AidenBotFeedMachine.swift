@@ -39,6 +39,8 @@ struct AidenBotFeedMachine: Equatable, Sendable {
         /// Resuming, the Mac sends only what came after the last frame.
         case connect(Token, resumes: Bool)
         case watchForFirstFrame(Token)
+        /// The connection's first frame came: what waited for the Mac can go.
+        case reached
         case endConnection
         case readSession
         case wait(Token, seconds: Double)
@@ -113,12 +115,13 @@ struct AidenBotFeedMachine: Equatable, Sendable {
         case (.frame(let token), .open(let current, _)):
             guard token == current else { return [] }
             if let resumesAfter, token >= resumesAfter { self.resumesAfter = nil }
-            hasFrame = true
             hasReadSession = false
             failures = 0
+            let isFirst = !hasFrame
+            hasFrame = true
             isDown = false
             grace = nil
-            return []
+            return isFirst ? [.reached] : []
         case (.failed(let token, let mayReadSession), .open(let current, _)):
             guard token == current else { return [] }
             failures += 1

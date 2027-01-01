@@ -763,6 +763,13 @@ final class AidenBotFeedMachineTests: XCTestCase {
         }
     }
 
+    func testOnlyAConnectionsFirstFrameSaysTheMacIsReached() {
+        var machine = open
+        for expected in [[Machine.Effect.reached], []] { XCTAssertEqual(machine.handle(.frame(machine.token)), expected) }
+        machine = machine.after(.ended(machine.token, at: now), .waited(machine.token), due())
+        XCTAssertEqual(machine.handle(.frame(machine.token)), [.reached])
+    }
+
     func testAReopenedFeedStartsFreshOnItsNextConnectionWheneverThatIs() {
         for (name, machine) in states {
             var machine = machine

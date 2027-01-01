@@ -1715,8 +1715,10 @@ final class AidenBotSessionModel {
             do {
                 for try await event in stream {
                     endFirstFrameWatch(token)
-                    handleFeed(.frame(token))
+                    let isReached = handleFeed(.frame(token)).contains(.reached)
                     if await apply(event) == .closed { break }
+                    // A feed that resumes with nothing missed sends no snapshot to do this.
+                    if isReached { wakeOutbox() }
                 }
                 endFirstFrameWatch(token)
             } catch is CancellationError {
