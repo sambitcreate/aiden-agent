@@ -186,145 +186,6 @@ final class AidenBotChatToolsModel {
         catalog = nil
     }
 }
-@MainActor
-@Observable
-final class AidenBotConversationFilesModel {
-    let grant: AidenBotConversationFileGrant
-    var index: AidenWorkspaceFileIndex?
-    var document: AidenWorkspaceFileDocument?
-    var draft = ""
-    var isLoading = false
-    var isSaving = false
-    var errorMessage: String?
-
-    /// The open file changed on its machine since it was read (`revision_conflict`),
-    /// so the editor offers Reload. Cleared whenever the error is.
-    private(set) var offersReload = false
-
-    init(grant: AidenBotConversationFileGrant) { self.grant = grant }
-
-    /// The machine the grant was made on: its own for an owner context.
-    var machine: String? { AidenRemoteCoordinator.botMachine(of: grant.context) }
-
-    func load(coordinator: AidenRemoteCoordinator) async {
-        guard !isLoading, coordinator.holds(grant.context) else { return }
-        isLoading = true
-        errorMessage = nil
-        offersReload = false
-        defer { isLoading = false }
-        do {
-            let client = try coordinator.remoteClient(for: grant.context)
-            async let botRequest = client.bot(id: grant.botID)
-            async let catalogRequest = client.botCapabilityCatalog(botId: grant.botID)
-            async let filesRequest = client.botConversationFiles(chatId: grant.chatID)
-            let (bot, catalog, files) = try await (botRequest, catalogRequest, filesRequest)
-            guard coordinator.holds(grant.context),
-                  bot.id == grant.botID,
-                  bot.access.revision == grant.botPolicyRevision,
-                  catalog.revision == grant.catalogRevision,
-                  AidenBotFilesPresentation.hasFiles(botAccess: bot.access, catalog: catalog) else {
-                throw AidenRemoteClientError.invalidResponse
-            }
-            index = files
-        } catch is CancellationError {
-            return
-        } catch {
-            await handle(error, coordinator: coordinator)
-        }
-    }
-
-    func open(_ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator) async -> Bool {
-        guard entry.kind == .file, coordinator.holds(grant.context) else { return false }
-        errorMessage = nil
-        offersReload = false
-        do {
-            let client = try coordinator.remoteClient(for: grant.context)
-            try await validateAccess(client: client, coordinator: coordinator, requiresWrite: false)
-            let value = try await client.botConversationFile(chatId: grant.chatID, fileId: entry.id)
-            guard coordinator.holds(grant.context), index?.entries.contains(entry) == true else { return false }
-            document = value
-            draft = value.content
-            return true
-        } catch is CancellationError {
-            return false
-        } catch {
-            await handle(error, coordinator: coordinator)
-            return false
-        }
-    }
-
-    func save(coordinator: AidenRemoteCoordinator) async -> Bool {
-        guard grant.allowsWrites, coordinator.botConnectionState(on: machine) == .connected,
-              coordinator.holds(grant.context), !isSaving, let document else { return false }
-        isSaving = true
-        errorMessage = nil
-        offersReload = false
-        defer { isSaving = false }
-        do {
-            let client = try coordinator.remoteClient(for: grant.context)
-            try await validateAccess(client: client, coordinator: coordinator, requiresWrite: true)
-            let saved = try await client.writeBotConversationFile(
-                chatId: grant.chatID,
-                fileId: document.id,
-                content: draft,
-                expectedVersion: document.version
-            )
-            guard coordinator.holds(grant.context), self.document?.version == document.version else { return false }
-            self.document = saved
-            draft = saved.content
-            return true
-        } catch is CancellationError {
-            return false
-        } catch {
-            await handle(error, coordinator: coordinator)
-            return false
-        }
-    }
-
-    func reloadDocument(coordinator: AidenRemoteCoordinator) async {
-        guard let document,
-              let entry = index?.entries.first(where: { $0.id == document.id }) else { return }
-        _ = await open(entry, coordinator: coordinator)
-    }
-
-    private func validateAccess(
-        client: AidenRemoteClient,
-        coordinator: AidenRemoteCoordinator,
-        requiresWrite: Bool
-    ) async throws {
-        async let botRequest = client.bot(id: grant.botID)
-        async let catalogRequest = client.botCapabilityCatalog(botId: grant.botID)
-        let (bot, catalog) = try await (botRequest, catalogRequest)
-        guard coordinator.holds(grant.context),
-              bot.id == grant.botID,
-              bot.access.revision == grant.botPolicyRevision,
-              catalog.revision == grant.catalogRevision,
-              (!requiresWrite || bot.health == .ready),
-              AidenBotFilesPresentation.hasFiles(botAccess: bot.access, catalog: catalog) else {
-            throw AidenRemoteClientError.invalidResponse
-        }
-    }
-
-    private func handle(_ error: Error, coordinator: AidenRemoteCoordinator) async {
-        offersReload = false
-        if await coordinator.handleCredentialRevocation(error, context: grant.context) {
-            index = nil
-            document = nil
-            draft = ""
-            return
-        }
-        guard coordinator.holds(grant.context) else { return }
-        if case AidenRemoteClientError.server(_, let body) = error,
-           body.code.rawValue == "revision_conflict" {
-            errorMessage = "This file changed on your computer. Reload it before saving again."
-            offersReload = true
-        } else if error is AidenRemoteClientError {
-            errorMessage = "Something changed on your computer. Go back to the chat and open Files again."
-        } else {
-            errorMessage = error.localizedDescription
-        }
-    }
-}
 
 private struct AidenBotFilePresentation: Identifiable {
     let id: String
@@ -353,7 +214,7 @@ struct AidenBotConversationFilesView: View {
     private var showsFileError: Binding<Bool> {
         Binding(
             get: { model.errorMessage != nil && selectedFile == nil },
-            set: { if !$0 { model.errorMessage = nil } }
+            set: { if !$0 { model.dismissNotice() } }
         )
     }
 
@@ -368,7 +229,7 @@ struct AidenBotConversationFilesView: View {
                 AidenBotConversationFileEditorView(coordinator: coordinator, model: model)
             }
             .alert("Files", isPresented: showsFileError) {
-                Button("OK", role: .cancel) { model.errorMessage = nil }
+                Button("OK", role: .cancel) { model.dismissNotice() }
             } message: {
                 Text(model.errorMessage ?? "The file operation failed.")
             }

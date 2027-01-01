@@ -6,9 +6,9 @@ import XCTest
     @testable import AidenAgent
 #endif
 
-/// The one entry point every machine here has, so the two promises they share
+/// The one entry point a Bot page's machine has, so the two promises they share
 /// are checked the same way for each.
-private protocol BotPageMachine: Equatable {
+protocol BotPageMachine: Equatable {
     associatedtype Event
     associatedtype Effect: Equatable
     mutating func handle(_ event: Event) -> [Effect]
@@ -27,7 +27,7 @@ extension AidenBotTemplateStartMachine: BotPageMachine {}
 extension AidenBotsHomeSheetMachine: BotPageMachine {}
 extension AidenBotRouteMachine: BotPageMachine {}
 
-private extension XCTestCase {
+extension XCTestCase {
     /// Nothing changes, and it isn't worth a trace.
     func expectIgnored<Machine: BotPageMachine>(
         _ events: [Machine.Event], in states: KeyValuePairs<String, Machine>, file: StaticString = #filePath, line: UInt = #line
@@ -60,7 +60,7 @@ private extension XCTestCase {
     }
 }
 
-private extension BotPageMachine {
+extension BotPageMachine {
     func after(_ events: Event...) -> Self {
         var machine = self
         events.forEach { _ = machine.handle($0) }
@@ -68,7 +68,7 @@ private extension BotPageMachine {
     }
 }
 
-private final class BotPageFixtures {
+final class BotPageFixtures {
     private static func contract() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle(for: BotPageFixtures.self).url(forResource: "contract", withExtension: "json"))
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
