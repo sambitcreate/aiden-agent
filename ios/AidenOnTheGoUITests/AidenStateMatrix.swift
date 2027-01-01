@@ -146,6 +146,13 @@ enum AidenStateMatrix {
         )).firstMatch
     }
 
+    /// Where a page opened from the drawer over the Inbox goes back to: Home at
+    /// compact width, which the Inbox has no menu to skip, or the Inbox
+    /// itself beside the list.
+    static func drawerReturn(in app: XCUIApplication) -> XCUIElement {
+        tabRoot(dock(in: app).waitForExistence(timeout: 5) ? "Chats" : "Inbox", in: app)
+    }
+
     /// The Chats tab shows all chats or its Inbox: the chats that need the
     /// person and what's new. Neither is a tab of its own.
     static func chatsFilterIdentifier(_ title: String) -> String? {

@@ -5,6 +5,12 @@ final class AidenShellUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// A failed test stops before its own `defer`, which would leave every
+    /// test after it held sideways.
+    override func tearDown() {
+        if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
+    }
+
     /// The shell opens against every demo scenario. This is the CI smoke test.
     func testShellLaunchesForEveryScenario() {
         for scenario in AidenStateMatrix.Scenario.allCases {
@@ -327,10 +333,7 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
         let unread = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "Unread")).firstMatch
         XCTAssertTrue(unread.waitForExistence(timeout: 10), "No unread row")
-        // Clear of the running accessory and the tab bar, so the swipe lands on the row.
-        for _ in 0..<4 where unread.frame.maxY > app.frame.height * 0.6 {
-            app.swipeUp(velocity: .slow)
-        }
+        bringClearOfTheBars(unread, in: app)
         // A row's label is "Title, workspace, machine, …, Unread". Demo machines
         // reuse titles, so the row is pinned by its title, workspace and machine.
         let parts = unread.label.components(separatedBy: ", ")
@@ -375,7 +378,7 @@ final class AidenShellUITests: XCTestCase {
             NSPredicate(format: "label BEGINSWITH %@", parts.prefix(2).joined(separator: ", "))
         ).firstMatch
         XCTAssertTrue(readRow.waitForExistence(timeout: 5), "\(title) left the Inbox once read")
-        if readRow.frame.maxY > app.frame.height * 0.6 { app.swipeUp(velocity: .slow) }
+        bringClearOfTheBars(readRow, in: app)
         origin.withOffset(CGVector(dx: max(app.frame.minX + 24, readRow.frame.minX + 8), dy: readRow.frame.midY)).tap()
         XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "A tap at the row's edge did not open it")
         XCTAssertTrue(
@@ -1223,10 +1226,8 @@ final class AidenShellUITests: XCTestCase {
         AidenStateMatrix.capture("tabs-usage", in: self)
         goBack(in: app)
 
-        XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10))
-        let newChat = barButton("New chat", in: app)
-        XCTAssertTrue(newChat.exists, "No New chat in the Inbox's bar")
-        newChat.tap()
+        XCTAssertTrue(AidenStateMatrix.drawerReturn(in: app).waitForExistence(timeout: 10))
+        openCompose(onChatsIn: app)
         XCTAssertTrue(app.buttons["newchat.start"].waitForExistence(timeout: 5), "New chat did not open")
         AidenStateMatrix.capture("tabs-compose", in: self)
         AidenStateMatrix.cancelNewChat(in: app)
@@ -1293,7 +1294,8 @@ final class AidenShellUITests: XCTestCase {
         if failure.waitForExistence(timeout: 5) { failure.tap() }
         Thread.sleep(forTimeInterval: 1)
         AidenStateMatrix.capture("tabs-offline-settings", in: self)
-        for _ in 0..<3 where !AidenStateMatrix.tabRoot("Inbox", in: offline).exists { goBack(in: offline) }
+        for _ in 0..<3 where !AidenStateMatrix.drawerReturn(in: offline).exists { goBack(in: offline) }
+        AidenStateMatrix.openArea("Inbox", in: offline)
         XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: offline).waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
         AidenStateMatrix.capture("tabs-offline-inbox", in: self)
@@ -1321,7 +1323,7 @@ final class AidenShellUITests: XCTestCase {
             item.tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "\(entry) did not open")
             goBack(in: app)
-            XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "\(entry) did not go back")
+            XCTAssertTrue(AidenStateMatrix.drawerReturn(in: app).waitForExistence(timeout: 10), "\(entry) did not go back")
         }
 
         AidenStateMatrix.openArea("Workspaces", in: app)
@@ -1343,11 +1345,15 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(AidenStateMatrix.bottomTabs(in: app).isHittable, "The tab bar stayed over the Bot chat")
         goBack(in: app)
 
-        for area in ["Inbox", "Workspaces"] {
+        for area in ["Chats", "Workspaces"] {
             AidenStateMatrix.openArea(area, in: app)
-            let compose = barButton("New chat", in: app)
-            XCTAssertTrue(compose.waitForExistence(timeout: 10), "No compose button on \(area)")
-            compose.tap()
+            if area == "Chats" {
+                openCompose(onChatsIn: app)
+            } else {
+                let compose = barButton("New chat", in: app)
+                XCTAssertTrue(compose.waitForExistence(timeout: 10), "No compose button on \(area)")
+                compose.tap()
+            }
             XCTAssertTrue(
                 AidenStateMatrix.newChatFolder(in: app).waitForExistence(timeout: 5),
                 "Compose on \(area) doesn't say where the chat starts"
@@ -3334,7 +3340,7 @@ final class AidenShellUITests: XCTestCase {
             try audit("settings")
             // Search is in the drawer, which opens from a tab's root.
             goBack(in: app)
-            XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Settings did not go back")
+            XCTAssertTrue(AidenStateMatrix.drawerReturn(in: app).waitForExistence(timeout: 10), "Settings did not go back")
 
             // Last, because its field stays up: a screen audited after it would
             // need the way back that `testSearchInARegularWidthLeavesAWayBackToTheOtherTabs`
@@ -3562,6 +3568,31 @@ final class AidenShellUITests: XCTestCase {
     private func barButton(_ label: String, in app: XCUIApplication) -> XCUIElement {
         let inNavigationBar = app.navigationBars.buttons[label].firstMatch
         return inNavigationBar.exists ? inNavigationBar : app.buttons[label].firstMatch
+    }
+
+    /// Drags the list until the row sits clear of the header above and the
+    /// running accessory and dock below, so a touch at it lands on it.
+    private func bringClearOfTheBars(_ row: XCUIElement, in app: XCUIApplication) {
+        let height = app.frame.height
+        for _ in 0..<5 {
+            let off = row.frame.midY - height * 0.45
+            guard abs(off) > height * 0.15 else { return }
+            let travel = max(-height * 0.35, min(height * 0.35, -off))
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 - travel / height / 2))
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: travel)),
+                withVelocity: .slow, thenHoldForDuration: 0.3
+            )
+        }
+    }
+
+    /// New chat from the Chats tab: its bar's button beside the list. Home has
+    /// the composer itself, so on a stack it's the drawer's.
+    private func openCompose(onChatsIn app: XCUIApplication) {
+        if AidenStateMatrix.dock(in: app).exists { openDrawer(in: app) }
+        let compose = barButton("New chat", in: app)
+        XCTAssertTrue(compose.waitForExistence(timeout: 10), "No New chat from the Chats tab")
+        compose.tap()
     }
 
     /// Whether a tab's bar items sit in a closed iPhone Duo's side rail. At a

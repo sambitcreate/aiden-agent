@@ -341,8 +341,8 @@ protocol AidenBotRoutineNotificationTransport: Sendable {
 
 extension AidenRemoteClient: AidenBotRoutineNotificationTransport {}
 
-/// The recent routine feed per machine, shared by the notifier and Home's
-/// "From your Bots" card so a refresh asks each machine once. Recording never
+/// The recent routine feed per machine, shared by the notifier and Home,
+/// so a refresh asks each machine once. Recording never
 /// touches the notifier's cursor or delivered ids: Home reading a run never
 /// stops its banner.
 @MainActor
