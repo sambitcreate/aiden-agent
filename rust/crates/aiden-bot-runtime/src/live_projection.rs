@@ -3804,6 +3804,19 @@ pub struct BotLiveSummary {
 /// Sink receiving [`SessionBotLiveEvent`]s (`BotLiveSink`).
 pub trait SessionBotLiveSink: Send + Sync {
     fn send(&self, event: SessionBotLiveEvent) -> Result<(), String>;
+
+    /// What one flush brings, in order. A sink somebody looks at takes it as one change: between a
+    /// reply's entry and the end of its streamed text the reply would stand there twice. `closed` says
+    /// whether the subscriber left meanwhile.
+    fn send_all(&self, events: Vec<SessionBotLiveEvent>, closed: &dyn Fn() -> bool) -> Result<(), String> {
+        for event in events {
+            if closed() {
+                break;
+            }
+            self.send(event)?;
+        }
+        Ok(())
+    }
 }
 
 impl<F> SessionBotLiveSink for F
@@ -4047,6 +4060,8 @@ struct LiveSubscriber {
     pending_bytes: usize,
     overflowed: bool,
     scheduled: bool,
+    /// More of one change is on its way: a flush waits for the rest ([`ProjectionCore::together`]).
+    holds: usize,
     closed: bool,
 }
 
@@ -4242,62 +4257,6 @@ impl ProjectionCore {
         }
     }
 
-    fn schedule_flush(self: &Arc<Self>, sub: Arc<Mutex<LiveSubscriber>>, bot_id: String) {
-        let core = Arc::clone(self);
-        let flush_fn: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
-            let (closed, overflowed, events, sink) = {
-                let mut s = sub.lock().unwrap_or_else(|e| e.into_inner());
-                s.scheduled = false;
-                if s.closed {
-                    return;
-                }
-                let overflowed = s.overflowed;
-                s.overflowed = false;
-                s.pending_bytes = 0;
-                let events = std::mem::take(&mut s.pending);
-                (false, overflowed, events, Arc::clone(&s.sink))
-            };
-            if closed {
-                return;
-            }
-            if overflowed {
-                let maybe_feed = core.feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&bot_id).cloned();
-                if let Some(feed) = maybe_feed {
-                    let snapshot = feed.snapshot();
-                    let ev = SessionBotLiveEvent {
-                        bot_id: bot_id.clone(),
-                        epoch: snapshot.epoch.clone(),
-                        seq: snapshot.seq,
-                        body: SessionBotLiveEventBody::Snapshot { snapshot: Box::new(snapshot) },
-                    };
-                    if let Err(err) = sink.send(ev) {
-                        sub.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-                        core.report(&bot_id, err);
-                    }
-                }
-                return;
-            }
-            for ev in events {
-                if sub.lock().unwrap_or_else(|e| e.into_inner()).closed {
-                    return;
-                }
-                if let Err(err) = sink.send(ev) {
-                    sub.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-                    core.report(&bot_id, err);
-                    return;
-                }
-            }
-        });
-        if let Some(ref sched) = self.deps.schedule {
-            sched(flush_fn);
-        } else {
-            tokio::spawn(async move {
-                tokio::task::yield_now().await;
-                flush_fn();
-            });
-        }
-    }
-
     fn waiting_on(&self, s: &FeedState, bot_id: &str) -> bool {
         s.question.is_some()
             || s.handoff.is_some()
@@ -4433,31 +4392,34 @@ impl ProjectionCore {
         };
 
         let mut unwatched_entry_progress = false;
-        if should_project {
-            if !same_projected_ref {
-                let projected = self.project_frame(&feed, &entries).await;
-                self.apply_entries(&feed, projected);
-                feed.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref = Some(Arc::clone(&entries));
-            }
-        } else if !same_observed_ref {
+        let projected =
+            if should_project && !same_projected_ref { Some(self.project_frame(&feed, &entries).await) } else { None };
+        if !should_project && !same_observed_ref {
             feed.inner.lock().unwrap_or_else(|e| e.into_inner()).observed_entries_ref = Some(Arc::clone(&entries));
             unwatched_entry_progress = true;
         }
-
         let partial = live_partial_text(&docs);
-        let hold = {
-            let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if &partial == s.updates.held_partial().unwrap_or(&s.partial) {
-                None
-            } else {
-                let cleared = partial.as_ref().is_none_or(String::is_empty);
-                Some(s.updates.hold_partial(partial, cleared))
+        // A finished reply takes the place of its streamed text in one change: main sends both before
+        // its flush can run (`main/services/bot-runtime/live-projection.ts:2103, 2530-2543`).
+        self.together(&feed.bot_id, || {
+            if let Some(projected) = projected {
+                self.apply_entries(&feed, projected);
+                feed.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref = Some(Arc::clone(&entries));
             }
-        };
-        if let Some(hold) = hold {
-            unwatched_entry_progress = false;
-            self.after_hold(&feed, hold);
-        }
+            let hold = {
+                let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if &partial == s.updates.held_partial().unwrap_or(&s.partial) {
+                    None
+                } else {
+                    let cleared = partial.as_ref().is_none_or(String::is_empty);
+                    Some(s.updates.hold_partial(partial, cleared))
+                }
+            };
+            if let Some(hold) = hold {
+                unwatched_entry_progress = false;
+                self.after_hold(&feed, hold);
+            }
+        });
 
         let queued = self.queued_for(&feed, &docs).await;
         let queued_changed = {
@@ -5094,6 +5056,7 @@ impl SessionBotLiveProjection {
             pending_bytes: 0,
             overflowed: false,
             scheduled: false,
+            holds: 0,
             closed: false,
         }));
         {

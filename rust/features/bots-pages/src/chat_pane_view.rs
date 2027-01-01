@@ -357,7 +357,9 @@ fn conversation<S: 'static>(
         .items_center()
         .px(GUTTER)
         .py(24.0)
-        .gap(12.0);
+        .gap(12.0)
+        // As in React: the saved reply takes the streamed one's place, and nothing fades in or out.
+        .instant_changes();
     for line in lines {
         transcript = transcript.child(in_column(line));
     }

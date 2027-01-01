@@ -4,7 +4,7 @@
 
 use aiden_feature_approvals::ApprovalsHost;
 use aiden_shell_core::route::Route;
-use rune::{El, Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, Tx};
 
 use crate::app::App;
 
@@ -93,9 +93,4 @@ pub(crate) fn handle_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     target.reserved_surface |= types_elsewhere(tx) || types_beside_the_chat(tx);
     target.overlay_open |= covered(app);
     aiden_feature_approvals::answer_with_key(app, ev, target, tx)
-}
-
-/// The page hears the two keys before a focused control in it does.
-pub(crate) fn heard_first(page: El) -> El {
-    page.on_key_preview(|app: &mut App, ev: &KeyEvent, tx: &mut Tx| handle_key(app, ev, tx))
 }

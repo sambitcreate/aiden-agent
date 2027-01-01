@@ -192,7 +192,11 @@ pub(crate) fn allow(app: &mut AppHarness) {
 pub(crate) fn allow_and_run(app: &mut AppHarness, chat_id: &str) -> String {
     allow(app);
     let id = chat_id.to_owned();
-    wait_long(app, "the app to run", 60_000, move |a| phase(a, &id) == Some(DesignAppPhase::Running));
+    wait_long(app, "the app to run", 60_000, move |a| {
+        let root = root_app(a, &id);
+        assert!(root.as_ref().is_none_or(|r| r.phase != DesignAppPhase::Crashed), "the app stopped: {root:?}");
+        root.is_some_and(|r| r.phase == DesignAppPhase::Running)
+    });
     let origin = root_app(app, chat_id).and_then(|a| a.origin).expect("an origin");
     assert!(port_of(&origin) > 0, "{origin}");
     origin
