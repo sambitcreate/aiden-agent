@@ -714,6 +714,84 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         Mirror(reflecting: event).children.first?.label ?? "\(event)"
     }
 
+    // MARK: - The phone's audio's own states
+
+    private typealias Audio = AidenLiveVoiceAudioMachine
+
+    /// One machine in each state, all on run 1.
+    private var everyAudioState: [Audio] {
+        [[], [.start], [.start, .opened(1)], [.start, .opened(1), .interruptionBegan(1)]].map { (events: [Audio.Event]) in
+            var machine = Audio()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+    }
+
+    private func everyAudioEvent(_ id: Int) -> [Audio.Event] {
+        [
+            .start, .opened(id), .refused(id), .interruptionBegan(id), .interruptionEnded(id),
+            .routeChanged(id), .mediaServicesReset(id), .stop,
+        ]
+    }
+
+    func testEveryAudioStateAnswersTheEventsItAllowsAndRefusesTheRest() {
+        typealias Answer = (Audio.State, [Audio.Effect])
+        let began: Answer = (.interrupted(1), [.silencePlayer, .report(.interruption(began: true))])
+        let ended: Answer = (.running(1), [.reactivateSession, .restartCapture, .report(.interruption(began: false))])
+        func answers(_ machine: Audio) -> [String: Answer] {
+            var all: [String: Answer] = [
+                "start": (.askingPermission((machine.run ?? 0) + 1), [.release]),
+                "stop": (.stopped, [.release]),
+            ]
+            switch machine.state {
+            case .stopped: break
+            case .askingPermission:
+                all["opened"] = (.running(1), [])
+                all["refused"] = (.stopped, [])
+            case .running:
+                all["interruptionBegan"] = began
+                all["interruptionEnded"] = ended
+                all["routeChanged"] = (.running(1), [.restartCapture])
+                all["mediaServicesReset"] = (.running(1), [.report(.failed)])
+            case .interrupted:
+                all["interruptionBegan"] = began
+                all["interruptionEnded"] = ended
+                all["routeChanged"] = (.interrupted(1), [])
+                all["mediaServicesReset"] = (.interrupted(1), [.report(.failed)])
+            }
+            return all
+        }
+        XCTAssertEqual(everyAudioState.map(\.state), [.stopped, .askingPermission(1), .running(1), .interrupted(1)])
+        for start in everyAudioState {
+            let allowed = answers(start)
+            for event in everyAudioEvent(1) {
+                _ = AidenMachineTrace.take(from: Audio.self)
+                var machine = start
+                let effects = machine.handle(event)
+                let name = Mirror(reflecting: event).children.first?.label ?? "\(event)"
+                let (state, expected) = allowed[name] ?? (start.state, [])
+                XCTAssertEqual(machine.state, state, "\(start.state) + \(event)")
+                XCTAssertEqual(effects, expected, "\(start.state) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Audio.self).map(\.event),
+                    allowed[name] == nil && start.run != nil ? [name] : [], "\(start.state) + \(event)"
+                )
+            }
+        }
+    }
+
+    func testAnEarlierRunsNoticesChangeNothing() {
+        _ = AidenMachineTrace.take(from: Audio.self)
+        for start in everyAudioState {
+            for event in everyAudioEvent(99) where event.run != nil {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(start.state) + \(event)")
+                XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Audio.self), [], "a late notice is normal")
+    }
+
     // MARK: - The phone's audio, before the microphone opens
 
     /// Answers each ask for the microphone when the test says so, oldest first.
