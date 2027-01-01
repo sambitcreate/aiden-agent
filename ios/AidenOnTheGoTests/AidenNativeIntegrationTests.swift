@@ -1624,6 +1624,59 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
     }
 
+    /// iOS keeps a card's state across app updates, so the keys written today
+    /// are the ones the next build has to read.
+    func testLiveActivityStateKeepsItsSavedKeys() throws {
+        var state = AgentRunActivityStateReducer.waitingForApproval(
+            state: approvalBase(),
+            target: AgentRunApprovalTarget(approvalID: "a1", runID: "r1"),
+            now: Date(timeIntervalSince1970: 1_001)
+        )
+        state.errorSummary = "No room"
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any])
+        XCTAssertEqual(Set(encoded.keys), [
+            "sessionID", "sessionTitle", "status", "currentActivity", "responseExcerpt", "startedAt", "updatedAt",
+            "isStale", "isFinal", "errorSummary", "toolCallCount", "approval",
+        ])
+        XCTAssertEqual(encoded["status"] as? String, "waitingForApproval")
+        XCTAssertEqual(encoded["approval"] as? [String: String], ["approvalID": "a1", "runID": "r1"])
+        XCTAssertEqual(try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: JSONEncoder().encode(state)), state)
+    }
+
+    func testAFinishedCardStillTakesATitleAndLosesItsExcerpt() {
+        let end = Date(timeIntervalSince1970: 1_010)
+        let finished = AgentRunActivityStateReducer.final(
+            status: .failed,
+            activity: "Response failed",
+            state: AgentRunActivityStateReducer.appendingToken("private", to: approvalBase(), now: end),
+            errorSummary: "No room",
+            now: end
+        )
+        XCTAssertEqual(finished.responseExcerpt, "private")
+        var expected = finished
+        expected.sessionTitle = "Renamed"
+        XCTAssertEqual(AgentRunActivityStateReducer.updatingSessionTitle("Renamed", state: finished), expected)
+        expected.responseExcerpt = ""
+        XCTAssertEqual(
+            AgentRunActivityStateReducer.clearingResponseExcerpt(
+                state: AgentRunActivityStateReducer.updatingSessionTitle("Renamed", state: finished)
+            ),
+            expected
+        )
+    }
+
+    /// Pins today's answer: whatever arrives after the end restarts the run.
+    func testProgressAfterTheEndRestartsAFinishedCard() {
+        let finished = AgentRunActivityStateReducer.final(status: .complete, activity: "Response complete", state: approvalBase())
+        XCTAssertFalse(AgentRunActivityStateReducer.appendingToken("late", to: finished).isFinal)
+        XCTAssertFalse(AgentRunActivityStateReducer.reasoning("", state: finished).isFinal)
+        XCTAssertFalse(AgentRunActivityStateReducer.toolCompleted(state: finished).isFinal)
+        XCTAssertFalse(AgentRunActivityStateReducer.waitingForApproval(state: finished).isFinal)
+        XCTAssertFalse(
+            AgentRunActivityStateReducer.refreshedStatus(.responding, activity: "Writing response", state: finished).isFinal
+        )
+    }
+
     private func approvalBase() -> AgentRunActivityAttributes.ContentState {
         AgentRunActivityStateReducer.initialState(
             sessionID: "chat-1",
