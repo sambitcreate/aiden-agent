@@ -1242,6 +1242,55 @@ final class AidenAppShellTests: XCTestCase {
         guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
     }
 
+    /// A load waits on the saved chat while its computer is unpaired and a
+    /// newer load says so. What the first one finds afterwards is out of date.
+    func testAReplacedChatLoadSaysNothingWhenItEnds() async throws {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: AidenDemoResponder())
+        await coordinator.start()
+        let owner = try coordinator.ownerContext(for: "laptop")
+        let saved = try await coordinator.remoteClient(for: owner).chat(id: "chat_laptop_1")
+        let cache = temporaryCache()
+        _ = try await cache.saveChat(saved, instanceId: "laptop", writeToken: cache.reserveChatWrite())
+        let model = AidenChatRouteModel(id: id("chat_laptop_1", on: "laptop"), cache: cache)
+        let said = Said()
+        said.follow(model)
+
+        let first = model.startLoading(coordinator: coordinator)
+        await Task.yield()
+        try XCTUnwrap(coordinator.hosts.connection(for: "laptop")).markRevoked()
+        let second = model.startLoading(coordinator: coordinator)
+        await first.value
+        await second.value
+
+        XCTAssertEqual(
+            Set(said.messages + [Said.message(of: model)].compactMap { $0 }),
+            ["This computer is no longer paired. Pair it again to open this chat."]
+        )
+    }
+
+    /// Every message a chat's route showed, including ones soon replaced.
+    @MainActor
+    private final class Said {
+        private(set) var messages: [String] = []
+
+        static func message(of model: AidenChatRouteModel) -> String? {
+            if case .unavailable(let message) = model.state { message } else { nil }
+        }
+
+        func follow(_ model: AidenChatRouteModel) {
+            withObservationTracking {
+                _ = model.state
+            } onChange: { [weak self, weak model] in
+                MainActor.assumeIsolated {
+                    guard let self, let model else { return }
+                    // Called just before the change: the one on its way out.
+                    if let message = Self.message(of: model) { self.messages.append(message) }
+                    self.follow(model)
+                }
+            }
+        }
+    }
+
     private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {
