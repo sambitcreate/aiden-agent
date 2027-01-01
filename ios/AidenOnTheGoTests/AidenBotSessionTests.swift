@@ -1164,6 +1164,24 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(confirmed.count, 1); XCTAssertEqual(confirmed.first?.1, "9007199254740993")
     }
 
+    func testAResumeThatStartedNothingIsNotSaidOfTheNextTurn() async throws {
+        for asksForCost in [false, true] {
+            let model = await loadedModel(FakeBotSessionTransport(), try session(seq: 1, state: .interrupted, entries: []))
+            let host = ConsentSessionResumeTransport()
+            await host.setStatus(asksForCost)
+            await host.queueResume(.success(try AidenBotSessionStateView(state: .idle)))
+            model.routineModelsSupported = { true }
+            model.resumeModel = AidenBotResumeModel(botID: botID, transport: host)
+            await model.resume()
+            if asksForCost { await model.confirmUnknownCostResume() }
+            XCTAssertEqual(model.state, .idle)
+
+            _ = await model.apply(event(seq: 2, .state(try AidenBotSessionStateView(state: .running))))
+            XCTAssertTrue(model.isRunning)
+            XCTAssertFalse(model.isResuming, "this turn has nothing to do with the earlier Resume")
+        }
+    }
+
     func testResumeVisitRejectsOldPreflightWhileBackgroundFeedFramesStillApply() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 1, state: .interrupted, entries: []))

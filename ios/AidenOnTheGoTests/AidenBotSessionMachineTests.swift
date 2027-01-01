@@ -356,5 +356,6 @@ final class AidenBotTurnControlMachineTests: XCTestCase {
             XCTAssertEqual(start.after(.runReported(startedAt: 10)).state.resume, .none)
         }
         XCTAssertEqual(resuming.after(.resumeFailed(1)).state.resume, .none)
+        XCTAssertEqual(Machine().after(.resumeAnswered(isRunning: false)).state.resume, .none, "no run was resumed")
     }
 }

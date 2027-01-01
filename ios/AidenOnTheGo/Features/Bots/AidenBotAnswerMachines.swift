@@ -471,8 +471,8 @@ struct AidenBotTurnControlMachine: Equatable, Sendable {
         case .resumeFailed(let token):
             if state.resume == .pressed(token) { state.resume = .none }
             return []
-        case .resumeAnswered:
-            state.resume = .taken
+        case .resumeAnswered(let isRunning):
+            state.resume = isRunning ? .taken : .none
             return []
 
         case .runReported(let startedAt):
