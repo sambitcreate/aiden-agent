@@ -420,6 +420,63 @@ struct AidenAttachmentGalleryView: View {
     }
 }
 
+/// One save at a time from the gallery, and the message that says how it went.
+struct AidenGallerySaveMachine: Equatable, Sendable {
+    /// Also names the save to the haptic center, so it is never reused.
+    typealias SaveID = UUID
+
+    enum State: Equatable, Sendable {
+        case idle
+        case saving(SaveID)
+        case showingMessage(SaveID, String)
+    }
+
+    enum Event: Equatable, Sendable {
+        case saveAsked(SaveID)
+        case ended(SaveID, message: String)
+        /// There is nothing to say about a save that was called off.
+        case cancelled(SaveID)
+        case messageTimedOut(SaveID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startSave(SaveID)
+    }
+
+    private(set) var state: State = .idle
+
+    private var current: SaveID? {
+        switch state {
+        case .idle: nil
+        case .saving(let id), .showingMessage(let id, _): id
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.saveAsked(let id), .idle):
+            state = .saving(id)
+            return [.startSave(id)]
+        case (.saveAsked, .saving), (.saveAsked, .showingMessage):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+
+        case (.ended(let id, let message), .saving(let current)) where id == current:
+            state = .showingMessage(id, message)
+            return []
+
+        case (.cancelled(let id), .saving(let current)) where id == current,
+             (.messageTimedOut(let id), .showingMessage(let current, _)) where id == current:
+            state = .idle
+            return []
+
+        case (.ended(let id, _), _), (.cancelled(let id), _), (.messageTimedOut(let id), _):
+            if id == current { AidenMachineTrace.refused(event, in: state, by: Self.self) }
+            return []
+        }
+    }
+}
+
 /// Saves the gallery's pictures, and says how it went.
 @MainActor
 @Observable
@@ -432,6 +489,8 @@ final class AidenGallerySaver {
 
     private(set) var isSaving = false
     private(set) var toastMessage: String?
+    @ObservationIgnored private var machine = AidenGallerySaveMachine()
+    @ObservationIgnored private var saving = AidenTaskSlot<AidenGallerySaveMachine.SaveID>()
     /// How long the message stays.
     @ObservationIgnored private let toastPause: @MainActor () async -> Void
 
@@ -446,32 +505,46 @@ final class AidenGallerySaver {
         _ work: @escaping @MainActor () async throws -> Int,
         onEnd: @escaping @MainActor (Ending, _ message: String, _ saveID: UUID) -> Void
     ) -> Task<Void, Never>? {
-        guard !isSaving else { return nil }
-        let saveID = UUID()
-        isSaving = true
-        toastMessage = nil
-        return Task {
-            defer { isSaving = false }
+        let asked = UUID()
+        guard case .startSave(let id)? = send(.saveAsked(asked)).first else { return nil }
+        return saving.start(id) { [self] in
+            @MainActor func end(_ ending: Ending, _ message: String) {
+                send(.ended(id, message: message))
+                onEnd(ending, message, id)
+            }
             do {
                 let savedCount = try await work()
-                let message = savedCount == 1
+                end(.saved, savedCount == 1
                     ? String(localized: "Saved to Photos")
-                    : String(localized: "Saved \(savedCount) images to Photos")
-                toastMessage = message
-                onEnd(.saved, message, saveID)
+                    : String(localized: "Saved \(savedCount) images to Photos"))
             } catch AidenPhotoLibrarySavingError.denied {
-                let message = AidenPhotoLibrarySavingError.denied.localizedDescription
-                toastMessage = message
-                onEnd(.denied, message, saveID)
+                end(.denied, AidenPhotoLibrarySavingError.denied.localizedDescription)
             } catch let error where aidenIsCancellation(error) {
+                send(.cancelled(id))
+                saving.finish(id)
                 return
             } catch {
-                toastMessage = error.localizedDescription
-                onEnd(.failed, error.localizedDescription, saveID)
+                end(.failed, error.localizedDescription)
             }
             await toastPause()
-            if !Task.isCancelled { toastMessage = nil }
+            send(.messageTimedOut(id))
+            saving.finish(id)
         }
+    }
+
+    @discardableResult
+    private func send(_ event: AidenGallerySaveMachine.Event) -> [AidenGallerySaveMachine.Effect] {
+        let effects = machine.handle(event)
+        let isBusy: Bool
+        let message: String?
+        switch machine.state {
+        case .idle: (isBusy, message) = (false, nil)
+        case .saving: (isBusy, message) = (true, nil)
+        case .showingMessage(_, let text): (isBusy, message) = (true, text)
+        }
+        if isSaving != isBusy { isSaving = isBusy }
+        if toastMessage != message { toastMessage = message }
+        return effects
     }
 }
 

@@ -17529,6 +17529,67 @@ private final class AidenManualPauses {
     }
 }
 
+final class AidenGallerySaveMachineTests: XCTestCase {
+    private typealias Machine = AidenGallerySaveMachine
+    private let id = UUID()
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        var saving = Machine()
+        _ = saving.handle(.saveAsked(id))
+        var showing = saving
+        _ = showing.handle(.ended(id, message: "Saved"))
+        return [("idle", Machine()), ("saving", saving), ("showingMessage", showing)]
+    }
+
+    private func results(of id: UUID) -> [(name: String, event: Machine.Event)] {
+        [("ended", .ended(id, message: "Saved")), ("cancelled", .cancelled(id)), ("messageTimedOut", .messageTimedOut(id))]
+    }
+
+    func testAnotherSavesResultChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for (event, result) in results(of: UUID()) {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAResultTheStateDoesNotAllowIsRecordedAndChangesNothing() {
+        let refused = ["saving": ["messageTimedOut"], "showingMessage": ["ended", "cancelled"]]
+        for (name, start) in states() where name != "idle" {
+            for (event, result) in results(of: id) {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                let isRefused = refused[name]?.contains(event) == true
+                XCTAssertEqual(machine == start, isRefused, "\(name) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    isRefused ? [.init(machine: "AidenGallerySaveMachine", state: name, event: event)] : []
+                )
+            }
+        }
+    }
+
+    func testASaveAskedForWhileOneIsUpChangesNothing() {
+        for (name, start) in states() where name != "idle" {
+            var machine = start
+            XCTAssertEqual(machine.handle(.saveAsked(UUID())), [], name)
+            XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(
+                AidenMachineTrace.take(from: Machine.self),
+                [.init(machine: "AidenGallerySaveMachine", state: name, event: "saveAsked")]
+            )
+        }
+    }
+}
+
 final class AidenJumpButtonMachineTests: XCTestCase {
     private typealias Machine = AidenJumpButtonMachine
 
