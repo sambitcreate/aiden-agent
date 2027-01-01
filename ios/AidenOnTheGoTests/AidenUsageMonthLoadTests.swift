@@ -250,4 +250,106 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         let english = Locale(identifier: "en_US")
         XCTAssertEqual(rows.map { $0.detail(locale: english) }, ["Studio", "Laptop · Last saved"])
     }
+
+    // MARK: Requests that end early
+
+    private func waitFor(_ condition: () -> Bool, line: UInt = #line) async {
+        for _ in 0..<1_000 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(condition(), "Never settled", line: line)
+    }
+
+    private func usageRequests(on instanceId: String) -> Int {
+        responder.requests(instanceId: instanceId).filter { $0 == "GET /usage" }.count
+    }
+
+    func testARefreshThatFailsKeepsTheFiguresAndSaysSo() async throws {
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        replyToUsage(on: "laptop", requests: 1, cost: 4.9)
+        try replyWithBots(on: "studio", [("relay", "Relay", 17.4, nil)])
+        await connectAll()
+        let model = usageModel()
+        model.select(.machine("studio"))
+        await model.load()
+
+        responder.fail(instanceId: "studio", path: "/usage", code: .timedOut)
+        responder.fail(instanceId: "studio", path: "/spending/bots", code: .timedOut)
+        await model.load(refresh: true)
+
+        XCTAssertEqual(model.readings.map(\.phase), [.failed])
+        XCTAssertEqual(model.readings.first?.summary?.totals.requests, 2)
+        guard case let .rows(rows) = model.botSection else { return XCTFail("\(model.botSection)") }
+        XCTAssertEqual(rows.first?.detail(locale: Locale(identifier: "en_US")), "Last saved")
+    }
+
+    /// A stopped page leaves its computers unasked, and its next load asks them.
+    func testALoadThatIsStoppedIsAskedAgainByTheNext() async throws {
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        try replyWithBots(on: "studio", [("relay", "Relay", 6, nil)])
+        await connectAll()
+        let model = usageModel()
+        model.select(.machine("studio"))
+        let releaseUsage = responder.hold(instanceId: "studio", path: "/usage")
+        let releaseSpend = responder.hold(instanceId: "studio", path: "/spending/bots")
+        let stopped = Task { await model.load() }
+        await waitFor { self.usageRequests(on: "studio") == 1 && self.spendingRequests(on: "studio") == 1 }
+        XCTAssertEqual(model.readings.map(\.phase), [.loading])
+        XCTAssertEqual(model.botSection, .loading)
+
+        stopped.cancel()
+        await stopped.value
+        releaseUsage()
+        releaseSpend()
+        XCTAssertEqual(model.readings.map(\.phase), [.loading], "Unasked, not failed")
+        await model.load()
+
+        XCTAssertEqual(model.readings.map(\.phase), [.answered])
+        guard case .rows = model.botSection else { return XCTFail("\(model.botSection)") }
+    }
+
+    func testFiguresAreAskedForAgainOnceTheirComputerIsBack() async throws {
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        await connectAll()
+        let model = usageModel()
+        model.select(.machine("studio"))
+        let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+        let release = responder.hold(instanceId: "studio", path: "/usage")
+        let dropped = Task { await model.load() }
+        await waitFor { self.usageRequests(on: "studio") == 1 }
+
+        studio.disconnect()
+        release()
+        await dropped.value
+        XCTAssertNil(model.readings.first?.summary, "An answer from before the drop isn't shown")
+        await studio.connect()
+        await model.load()
+
+        XCTAssertEqual(model.readings.map(\.phase), [.answered])
+        XCTAssertEqual(model.overview.totalRequests, 2)
+    }
+
+    /// All computers moves the page to 30 days while the month is on its way.
+    func testAComputersNewestSpanIsTheOneKept() async throws {
+        try answerAsAnOlderMac("laptop")
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        replyToUsage(on: "laptop", requests: 1)
+        await connectAll()
+        let model = usageModel()
+        model.select(.machine("studio"))
+        let release = responder.hold(instanceId: "studio", path: "/usage", query: "range=month")
+        let month = Task { await model.load() }
+        await waitFor { self.usageRequests(on: "studio") == 1 }
+
+        model.select(.all)
+        await model.load()
+        XCTAssertEqual(model.readings.map(\.phase), [.answered, .answered])
+        release()
+        await month.value
+
+        model.select(.machine("studio"))
+        XCTAssertEqual(model.readings.map(\.phase), [.loading])
+        XCTAssertNil(model.readings.first?.summary, "The overtaken month was kept")
+        await model.load()
+        XCTAssertEqual(model.readings.map(\.phase), [.answered])
+        XCTAssertTrue(model.overview.showsCost)
+    }
 }
