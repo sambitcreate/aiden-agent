@@ -1530,5 +1530,34 @@ extension AidenInboxTests {
         XCTAssertFalse(model.isLoading)
         XCTAssertEqual(model.chats.map(\.id), ["row"])
     }
+
+    /// A load that was cancelled says nothing of the list, so a list already
+    /// read can still load its next page.
+    @MainActor
+    func testACancelledLoadLeavesTheListAsItStood() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        let cursor = "cur_next.\(String(repeating: "a", count: 43))"
+        fixture.serve([fixture.row("first", age: 1)], next: cursor, on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        XCTAssertEqual(model.chatListLoadState, .loaded)
+
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries")
+        let load = Task { await model.load(host: studio) }
+        await fixture.waitUntil("the load to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 2 }
+        load.cancel()
+        await load.value
+        release()
+
+        XCTAssertEqual(model.chatListLoadState, .loaded, "The list says it is loading and nothing is reading it")
+        fixture.responder.reply(
+            instanceId: "studio", path: "/chat-summaries", query: "limit=100&cursor=\(cursor)",
+            status: 200, json: fixture.page([fixture.row("second", age: 5)])
+        )
+        await model.loadMoreChats(host: studio)
+        XCTAssertEqual(model.chats.map(\.id), ["first", "second"])
+    }
 }
 #endif

@@ -30,6 +30,8 @@ final class AidenHomeModel {
     var isLoading = false
     var errorMessage: String?
     var chatListLoadState: ChatListLoadState = .unresolved
+    /// What the list was before `.loading`, for a load that ends without an answer.
+    private var chatListStateBeforeLoading: ChatListLoadState = .unresolved
     var paginationState: PaginationState = .idle
     private(set) var nextChatCursor: String?
     private var contentContext: AidenRemoteRequestContext?
@@ -497,11 +499,16 @@ final class AidenHomeModel {
         isLoading = true
         errorMessage = nil
         usageLoadFailed = false
-        if plan.loadsChats { chatListLoadState = .loading }
+        if plan.loadsChats {
+            stopShowingLoading()
+            chatListStateBeforeLoading = chatListLoadState
+            chatListLoadState = .loading
+        }
         defer {
             if loadingAttempt == attempt {
                 loadingAttempt = nil
                 isLoading = false
+                stopShowingLoading()
             }
         }
         do {
@@ -628,6 +635,7 @@ final class AidenHomeModel {
         await enter(context, loadsChats: true, host: host)
         guard latestSummaryRequestToken == writeToken else { return .abandoned }
         loadingAttempt = attempt
+        stopShowingLoading()
         defer {
             if loadingAttempt == attempt {
                 loadingAttempt = nil
@@ -726,6 +734,12 @@ final class AidenHomeModel {
             }
         }
         return (walked, nil)
+    }
+
+    /// A load that was cancelled, or that a poll took over from, says nothing
+    /// of the list.
+    private func stopShowingLoading() {
+        if chatListLoadState == .loading { chatListLoadState = chatListStateBeforeLoading }
     }
 
     /// What a machine this device can't read the chats of shows.
