@@ -220,5 +220,168 @@ final class AidenShellMachineTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Foreground reconnect refresh
+
+    func testForegroundRefreshFencesStaleAttemptsAndKeepsInactiveBounceLive() {
+        typealias Machine = AidenSceneForegroundRefreshMachine
+        var machine = Machine(refreshOnFirstActivation: true)
+        XCTAssertEqual(machine.state, .background)
+        XCTAssertFalse(machine.isRefreshing)
+
+        // First activation starts attempt 1.
+        XCTAssertEqual(
+            machine.handle(.phaseChanged(.active, needsPairing: false)),
+            [.startInbox, .reconnectActive(attempt: 1), .foregroundScheduler]
+        )
+        XCTAssertEqual(machine.state, .refreshing(attempt: 1))
+        XCTAssertTrue(machine.isRefreshing)
+
+        // Backgrounding and returning starts attempt 2; stale attempt 1 finishing cannot end attempt 2.
+        XCTAssertEqual(
+            machine.handle(.phaseChanged(.background, needsPairing: false)),
+            [.suspendInbox, .backgroundScheduler, .invalidateLinks, .markLiveActivitiesStale]
+        )
+        XCTAssertEqual(machine.handle(.refreshFinished(attempt: 1)), [])
+        XCTAssertEqual(
+            machine.handle(.phaseChanged(.active, needsPairing: false)),
+            [.startInbox, .reconnectActive(attempt: 2), .foregroundScheduler]
+        )
+        XCTAssertEqual(machine.handle(.refreshFinished(attempt: 1)), [], "stale reconnect must not end newer refresh")
+        XCTAssertEqual(machine.state, .refreshing(attempt: 2))
+
+        // Transient inactive preserves the in-flight attempt; returning to active waits for it.
+        XCTAssertEqual(machine.handle(.phaseChanged(.inactive, needsPairing: false)), [])
+        XCTAssertEqual(machine.state, .inactive(refreshAttempt: 2))
+        XCTAssertTrue(machine.isRefreshing)
+        XCTAssertEqual(machine.handle(.phaseChanged(.active, needsPairing: false)), [])
+        XCTAssertEqual(machine.state, .refreshing(attempt: 2))
+
+        // Current attempt finishing releases waiting links.
+        XCTAssertEqual(machine.handle(.refreshFinished(attempt: 2)), [.consumeWaitingLinks])
+        XCTAssertEqual(machine.state, .active)
+        XCTAssertFalse(machine.isRefreshing)
+
+        // Inactive -> active while already active does not reconnect, only consumes waiting links.
+        XCTAssertEqual(machine.handle(.phaseChanged(.inactive, needsPairing: false)), [])
+        XCTAssertEqual(machine.handle(.phaseChanged(.active, needsPairing: false)), [.consumeWaitingLinks])
+        XCTAssertEqual(machine.state, .active)
+    }
+
+    func testForegroundRefreshSkipsReconnectWhenPairingIsNeeded() {
+        var machine = AidenSceneForegroundRefreshMachine(refreshOnFirstActivation: true)
+        XCTAssertEqual(
+            machine.handle(.phaseChanged(.active, needsPairing: true)),
+            [.startInbox, .foregroundScheduler]
+        )
+        XCTAssertEqual(machine.state, .active)
+        XCTAssertFalse(machine.isRefreshing)
+    }
+
+    // MARK: External new-chat link
+
+    func testNewChatLinkKeepsConsentWhenAnotherMacDisconnectsAndReportsExpiry() {
+        typealias Machine = AidenNewChatLinkMachine
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let request = AidenNavigationRequest(destination: .newChat, instanceId: "laptop", workspaceId: "ws", startsVoice: false)
+        let entry = AidenExternalNewChatQueue.Entry(
+            request: request, origin: nil, instanceID: "laptop", deviceID: "phone", pairedAt: now
+        )
+        let target = AidenNewChatLinkConsent.Target(
+            instanceID: "laptop", deviceID: "phone", pairedAt: now,
+            installationName: "Laptop", workspaceID: "ws", workspaceName: "App",
+            origin: nil, startsVoice: false, createdAt: now
+        )
+
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(.received(entry)), [])
+        XCTAssertEqual(machine.state, .waiting(entry))
+        // Duplicate delivery while waiting does not reset or emit effects.
+        XCTAssertEqual(machine.handle(.received(entry)), [])
+        XCTAssertEqual(machine.handle(.becameReady(target: target)), [])
+        XCTAssertEqual(machine.state, .asking(target))
+
+        // Another Mac dropping must NOT dismiss Laptop's consent prompt.
+        XCTAssertEqual(machine.handle(.machineDisconnected(instanceID: "studio")), [])
+        XCTAssertEqual(machine.state, .asking(target))
+
+        // Confirming past the 60s window reports expiry instead of failing silently.
+        var expiring = machine
+        XCTAssertEqual(
+            expiring.handle(.confirmed(id: target.id, now: now.addingTimeInterval(60), isValid: true)),
+            [.reportExpired]
+        )
+        XCTAssertEqual(expiring.state, .idle)
+
+        // Dropping Laptop itself dismisses Laptop's consent prompt.
+        var dropping = machine
+        XCTAssertEqual(dropping.handle(.machineDisconnected(instanceID: "laptop")), [])
+        XCTAssertEqual(dropping.state, .idle)
+
+        // Valid confirmation creates once and fences stale finish ids.
+        XCTAssertEqual(
+            machine.handle(.confirmed(id: target.id, now: now.addingTimeInterval(10), isValid: true)),
+            [.createChat(target)]
+        )
+        XCTAssertEqual(machine.state, .creating(target))
+        XCTAssertEqual(machine.handle(.finished(id: UUID(), route: nil, error: "stale")), [])
+        XCTAssertEqual(machine.state, .creating(target))
+        let createdRoute = AidenNavigationRequest(destination: .chat("c1"), instanceId: "laptop", workspaceId: nil, startsVoice: false)
+        XCTAssertEqual(machine.handle(.finished(id: target.id, route: createdRoute, error: nil)), [.open(createdRoute)])
+        XCTAssertEqual(machine.state, .idle)
+
+        // Illegal becameReady in idle is traced.
+        _ = AidenMachineTrace.take(from: Machine.self)
+        XCTAssertEqual(machine.handle(.becameReady(target: target)), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1)
+    }
+
+    // MARK: Delegated-agent roster navigation
+
+    func testAgentRosterNavigationReconcilesAndDismissesOnDrop() throws {
+        typealias Machine = AidenAgentRosterNavigationMachine
+        func makeAgent(_ id: String, parent: String? = nil) throws -> AidenRemoteChatAgent {
+            var payload: [String: Any] = [
+                "agentId": id, "depth": parent == nil ? 1 : 2, "revision": 1,
+                "role": "scout", "label": id, "taskPreview": "work",
+                "state": "running", "startedAt": "2026-11-05T09:00:00Z",
+                "updatedAt": "2026-11-05T09:00:01Z", "modelId": "m1",
+                "turns": 1, "tools": 0, "tokens": 10,
+            ]
+            if let parent { payload["parentAgentId"] = parent }
+            return try JSONDecoder().decode(
+                AidenRemoteChatAgent.self, from: JSONSerialization.data(withJSONObject: payload)
+            )
+        }
+        let root = try makeAgent("root")
+        let child = try makeAgent("child", parent: "root")
+
+        var machine = Machine(isReadable: true)
+        XCTAssertEqual(machine.state, .roster(turnID: nil))
+        XCTAssertEqual(machine.handle(.selectTurn("t1")), [.loadTurn("t1")])
+        XCTAssertEqual(machine.state, .roster(turnID: "t1"))
+
+        XCTAssertEqual(machine.handle(.openAgent("child", agents: [root, child])), [])
+        XCTAssertEqual(machine.state, .detail(turnID: "t1", path: ["root", "child"]))
+        XCTAssertEqual(machine.path, ["root", "child"])
+
+        // Epoch change drops detail back to roster while keeping turn.
+        XCTAssertEqual(machine.handle(.epochChanged), [])
+        XCTAssertEqual(machine.state, .roster(turnID: "t1"))
+
+        // Connection change makes it unavailable and dismisses.
+        XCTAssertEqual(machine.handle(.connectionChanged), [.dismissSheet])
+        XCTAssertEqual(machine.state, .unavailable)
+
+        // Illegal openAgent/selectTurn while unavailable are traced.
+        _ = AidenMachineTrace.take(from: Machine.self)
+        XCTAssertEqual(machine.handle(.selectTurn("t2")), [])
+        XCTAssertEqual(machine.handle(.openAgent("root", agents: [root])), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 2)
+
+        // Regaining readability restores roster.
+        XCTAssertEqual(machine.handle(.readabilityChanged(true)), [])
+        XCTAssertEqual(machine.state, .roster(turnID: nil))
+    }
 }
 #endif
