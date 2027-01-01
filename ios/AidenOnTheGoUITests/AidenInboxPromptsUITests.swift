@@ -64,11 +64,23 @@ final class AidenInboxPromptsUITests: XCTestCase {
         AidenStateMatrix.capture("inbox-answered", in: self)
     }
 
-    func testTheSegmentsNarrowTheInbox() {
+    func testTheSegmentsNarrowTheInbox() throws {
         let app = launch()
+        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 15))
+        if AidenStateMatrix.dock(in: app).exists {
+            // Compact width replaces the segment control with the Needs you page and Put away rows.
+            let doneRow = app.buttons["aiden.inbox.done"].firstMatch
+            for _ in 0..<4 where !doneRow.exists { app.swipeUp() }
+            XCTAssertTrue(doneRow.waitForExistence(timeout: 5), "Compact Inbox has no Put away Done row")
+            doneRow.tap()
+            let done = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Compare two caching strategies")).firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 5), "Put away Done page doesn't list the chat marked Done")
+            AidenStateMatrix.capture("inbox-done", in: self)
+            return
+        }
+
         let needsYou = segment("Needs you", in: app)
         XCTAssertTrue(needsYou.waitForExistence(timeout: 15), "The Inbox has no Needs you segment")
-        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 15))
         XCTAssertTrue(needsYou.label.contains("·"), "Needs you doesn't carry its count: \(needsYou.label)")
 
         needsYou.tap()

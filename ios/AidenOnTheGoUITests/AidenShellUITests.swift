@@ -691,7 +691,13 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Catch Up finished"].waitForExistence(timeout: 10), "No finished state")
         XCTAssertFalse(next.exists, "Next outlived the run")
 
-        app.buttons["Back to Inbox"].firstMatch.tap()
+        if AidenStateMatrix.dock(in: app).exists {
+            app.buttons["Back to Chats"].firstMatch.tap()
+            XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10))
+            AidenStateMatrix.openArea("Inbox", in: app)
+        } else {
+            app.buttons["Back to Inbox"].firstMatch.tap()
+        }
         XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(catchUp.waitForExistence(timeout: 10), "The chats still need the person")
         app.terminate()

@@ -174,9 +174,9 @@ struct AidenMachineStrip: View {
     @State private var fades = Fades()
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     /// Past this a long name truncates, however large the text is.
     @ScaledMetric(relativeTo: .subheadline) private var scaledNameWidth: CGFloat = 160
-    @ScaledMetric(relativeTo: .subheadline) private var dot: CGFloat = 7
     private var nameWidth: CGFloat { min(scaledNameWidth, 240) }
 
     /// The width of the fade at an edge with more chips past it.
@@ -209,16 +209,13 @@ struct AidenMachineStrip: View {
     var body: some View {
         if Self.isShown(for: labels) {
             ScrollView(.horizontal) {
-                HStack(spacing: AidenSpacing.m) {
+                HStack(spacing: AidenSpacing.xs) {
                     button(for: .all, spokenAs: String(localized: "All computers")) {
                         Text("All")
                     }
                     ForEach(labels, id: \.instanceId) { label in
                         let isOffline = offline.contains(label.instanceId)
                         button(for: .machine(label.instanceId), spokenAs: label.name, isOffline: isOffline) {
-                            AidenMachineChip(label: label)
-                                .accessibilityHidden(true)
-                            statusDot(isOffline: isOffline)
                             Text(label.name)
                                 .frame(maxWidth: nameWidth, alignment: .leading)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -256,18 +253,6 @@ struct AidenMachineStrip: View {
         }
     }
 
-    private func statusDot(isOffline: Bool) -> some View {
-        Group {
-            if isOffline {
-                Circle().strokeBorder(palette.secondary, lineWidth: 1.5)
-            } else {
-                Circle().fill(palette.success)
-            }
-        }
-        .frame(width: dot, height: dot)
-        .accessibilityHidden(true)
-    }
-
     private func button(
         for choice: AidenMachineFilter,
         spokenAs name: String,
@@ -276,10 +261,31 @@ struct AidenMachineStrip: View {
     ) -> some View {
         let isSelected = filter == choice
         let label = content()
-        return Button { filter = choice } label: {
-            AidenMachineFilterChoiceLabel(isSelected: isSelected) { label }
+        return Button {
+            guard !isSelected else { return }
+            haptics?.play(.selection)
+            filter = choice
+        } label: {
+            HStack(spacing: AidenSpacing.xs) {
+                label
+                if isOffline {
+                    Text(verbatim: "· offline")
+                        .foregroundStyle(palette.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .aidenType(.control)
+            .fontWeight(isSelected ? .semibold : .regular)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
+            .padding(.horizontal, AidenSpacing.l)
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+            .background(palette.softFill.opacity(isSelected ? 1 : 0), in: Capsule())
+            .contentShape(Capsule())
+            .aidenAnimation(.choose, value: isSelected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenPressStyle())
         .accessibilityLabel(name)
         .accessibilityValue(isOffline ? String(localized: "Offline") : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -350,20 +356,17 @@ struct AidenMachineOfflineRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
             : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
         layout {
-            HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: AidenSpacing.m) {
-                AidenMachineChip(label: label)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.foreground)
-                    // The warning tint behind it takes the quieter colour under 4.5:1.
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(palette.foreground)
-                }
-                // A long name wraps rather than cutting off what the row says.
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .aidenType(.control)
+                    .fontWeight(.medium)
+                    .foregroundStyle(palette.foreground)
+                Text(detail)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
             }
+            // A long name wraps rather than cutting off what the row says.
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(title), \(detail)")
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
@@ -372,11 +375,8 @@ struct AidenMachineOfflineRow: View {
                 if let onDismiss { dismissButton(onDismiss) }
             }
         }
-        .padding(.leading, AidenSpacing.m)
-        .padding(.trailing, AidenSpacing.s)
         .padding(.vertical, AidenSpacing.xs)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .background(palette.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
 

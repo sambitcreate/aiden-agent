@@ -970,4 +970,68 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             }
         }
     }
+
+    func testAnsweringAndRollbackPlayExpectedHaptics() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(10))
+        var played: [(AidenHapticEvent, String?)] = []
+        loader.onHaptic = { event, key in played.append((event, key)) }
+
+        let chatA = id("chat-allow")
+        loader.appear(chatA, key: "v1")
+        await eventually("stream opened") { machine.readCount == 1 }
+        machine.send(try approvalEvent("a1"), to: chatA)
+        await eventually("approval loaded") {
+            if case .loaded(.approval) = loader.entry(for: chatA) { return true }
+            return false
+        }
+        guard case .loaded(.approval(let promptA)) = loader.entry(for: chatA),
+              let allow = promptA.choices.first(where: { $0.decision == .allow }),
+              let deny = promptA.choices.first(where: { $0.decision == .deny }) else {
+            return XCTFail("Missing approval choices")
+        }
+
+        // Allow plays .success, refusal rolls back and plays .error.
+        loader.answer(chatA, choice: allow)
+        XCTAssertEqual(played.map(\.0), [.success])
+        XCTAssertEqual(played.last?.1, "prompt-answer:chat-allow:v1")
+        await eventually("answer in flight") { machine.answersOut == 1 }
+        machine.settleAnswer(with: URLError(.networkConnectionLost))
+        await eventually("rolled back") { loader.failures[chatA] != nil }
+        XCTAssertEqual(played.map(\.0), [.success, .error])
+        XCTAssertEqual(played.last?.1, "prompt-error:chat-allow:v1")
+
+        // Deny plays .soft.
+        loader.answer(chatA, choice: deny)
+        XCTAssertEqual(played.map(\.0), [.success, .error, .soft])
+        await eventually("deny in flight") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("deny settled") {
+            if case .answered = loader.entry(for: chatA) { return true }
+            return false
+        }
+
+        // Question reply plays .soft.
+        let chatQ = id("chat-question")
+        loader.appear(chatQ, key: "vq1")
+        await eventually("question stream opened") { machine.readCount == 2 }
+        machine.send(try questionEvent(), to: chatQ)
+        await eventually("question loaded") {
+            if case .loaded(.question) = loader.entry(for: chatQ) { return true }
+            return false
+        }
+        guard case .loaded(.question(let promptQ)) = loader.entry(for: chatQ),
+              let option = promptQ.replies.first else {
+            return XCTFail("Missing question reply")
+        }
+        loader.reply(chatQ, with: option)
+        XCTAssertEqual(played.map(\.0), [.success, .error, .soft, .soft])
+        XCTAssertEqual(played.last?.1, "prompt-answer:chat-question:vq1")
+        await eventually("reply in flight") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("reply settled") {
+            if case .answered = loader.entry(for: chatQ) { return true }
+            return false
+        }
+    }
 }

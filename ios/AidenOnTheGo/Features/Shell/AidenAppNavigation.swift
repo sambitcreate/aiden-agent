@@ -50,6 +50,9 @@ enum AidenAppRoute: Hashable, Codable {
     case appearance
     /// Where a Catch Up run ends. It means nothing after a relaunch, so it's never saved.
     case catchUpFinished(AidenCatchUpEnding)
+    /// Snoozed or Done pushed from the Inbox's Put away section at compact width.
+    /// Not saved between launches.
+    case putAway(AidenInboxSegment)
 
     /// The tab whose stack holds this route when it's opened on its own.
     /// Nil for a page the drawer opens (Settings, Scheduled tasks, Usage,
@@ -60,7 +63,7 @@ enum AidenAppRoute: Hashable, Codable {
         case .chat, .fork, .allChats: .chats
         case .bot: .bots
         case .workspace: .workspaces
-        case .catchUpFinished: .inbox
+        case .catchUpFinished, .putAway: .inbox
         case .machines, .machine, .settings, .appearance, .scheduled, .usage: nil
         }
     }
@@ -77,7 +80,7 @@ enum AidenAppRoute: Hashable, Codable {
     var isGroupedPage: Bool {
         switch self {
         case .machines, .machine, .settings, .appearance, .scheduled, .usage: true
-        case .chat, .fork, .bot, .workspace, .allChats, .catchUpFinished: false
+        case .chat, .fork, .bot, .workspace, .allChats, .catchUpFinished, .putAway: false
         }
     }
 
@@ -120,7 +123,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId
         case .machine(let instanceId): instanceId
-        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: nil
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished, .putAway: nil
         }
     }
 
@@ -131,7 +134,7 @@ enum AidenAppRoute: Hashable, Codable {
             installations.contains { $0.id == id.instanceId && $0.deviceId == id.deviceId }
         case .machine(let instanceId):
             installations.contains { $0.id == instanceId }
-        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished:
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished, .putAway:
             true
         }
     }
@@ -141,7 +144,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId == instanceId
         case .machine(let id): id == instanceId
-        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: false
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished, .putAway: false
         }
     }
 }
@@ -518,7 +521,12 @@ final class AidenAppNavigation {
         AidenAppNavigationSnapshot(
             tab: tab,
             chatsPath: chatsPath,
-            inboxPath: inboxPath.filter { if case .catchUpFinished = $0 { false } else { true } },
+            inboxPath: inboxPath.filter {
+                switch $0 {
+                case .catchUpFinished, .putAway: false
+                default: true
+                }
+            },
             botsPath: botsPath,
             workspacesPath: workspacesPath,
             savedPaths: savedPaths
@@ -554,7 +562,9 @@ final class AidenAppNavigation {
 
     private var chatListIsOnTop: Bool {
         guard tab == .chats || tab == .inbox else { return false }
-        return besideList || path(of: tab).isEmpty || path(of: tab).last == .allChats
+        if besideList || path(of: tab).isEmpty || path(of: tab).last == .allChats { return true }
+        if case .putAway = path(of: tab).last { return true }
+        return false
     }
 
     /// A chat or a Bot on top of the tab that's showing: either has a composer.

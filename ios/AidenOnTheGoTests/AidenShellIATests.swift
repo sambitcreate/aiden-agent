@@ -1100,5 +1100,18 @@ final class AidenShellIATests: XCTestCase {
 
         XCTAssertEqual(items, [])
     }
+
+    func testPutAwayRouteIsNotSavedInNavigationSnapshot() {
+        let navigation = AidenAppNavigation()
+        navigation.tab = .inbox
+        navigation.open(.putAway(.snoozed))
+        XCTAssertEqual(navigation.inboxPath, [.putAway(.snoozed)])
+        XCTAssertTrue(navigation.snapshot.inboxPath.isEmpty, "Put away pages are transient and must not be restored")
+
+        navigation.inboxPath = []
+        navigation.besideList = false
+        navigation.selectFromDock(.chats)
+        XCTAssertEqual(navigation.tab, .chats, "Dock Chats from compact Inbox root returns to Home")
+    }
 }
 #endif

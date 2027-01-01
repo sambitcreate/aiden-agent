@@ -172,4 +172,46 @@ final class AidenInboxSegmentTests: XCTestCase {
         XCTAssertEqual(doneRows.map(\.id), ["first-earlier"])
         XCTAssertEqual(doneRows.first?.inbox.bucket, AidenInboxBucket.done, "The host would still list it in Earlier")
     }
+
+    func testSnoozedListsFutureSnoozesSoonestFirstAndDoneWins() {
+        func snoozed(_ id: String, aheadMinutes: Double, doneMinutesAgo: Double? = nil) -> AidenChatSummary {
+            chat(id, minutesAgo: 5, inbox: AidenChatInboxSignals(
+                doneAt: doneMinutesAgo.map(ago),
+                snoozedUntil: now.addingTimeInterval(aheadMinutes * 60)
+            ))
+        }
+        let inbox = make([
+            snoozed("later", aheadMinutes: 120),
+            snoozed("soon", aheadMinutes: 15),
+            snoozed("expired", aheadMinutes: -5),
+            snoozed("both", aheadMinutes: 30, doneMinutesAgo: 10),
+        ])
+        XCTAssertEqual(ids(inbox.snoozed), ["soon", "later"])
+        XCTAssertEqual(layout(inbox, .snoozed), ["snoozed:soon,later"])
+        XCTAssertEqual(ids(inbox.done), ["both"], "Done wins over Snoozed")
+        XCTAssertEqual(inbox.segments, [.all, .needsYou, .done, .snoozed])
+    }
+
+    func testSnoozedExcludesHiddenAndBlockedComputers() {
+        let snooze = chat("s1", minutesAgo: 5, inbox: AidenChatInboxSignals(snoozedUntil: now.addingTimeInterval(3600)))
+        let inbox = AidenUnifiedInbox.make(
+            snapshots: [
+                AidenHostInboxSnapshot(
+                    instanceId: "hidden-mac", deviceId: "phone", chats: [snooze],
+                    workspaceNames: ["default": "Project"], isOnline: true, isBlocked: false,
+                    fetchedAt: now, supportsTriage: true
+                ),
+                AidenHostInboxSnapshot(
+                    instanceId: "blocked-mac", deviceId: "phone", chats: [snooze],
+                    workspaceNames: ["default": "Project"], isOnline: true, isBlocked: true,
+                    fetchedAt: now, supportsTriage: true
+                ),
+            ],
+            filter: .all,
+            hiddenMachines: ["hidden-mac"],
+            openChat: nil,
+            now: now
+        )
+        XCTAssertTrue(inbox.snoozed.isEmpty)
+    }
 }

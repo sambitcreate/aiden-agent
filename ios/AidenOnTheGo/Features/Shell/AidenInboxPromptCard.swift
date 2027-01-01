@@ -1,15 +1,21 @@
 import SwiftUI
 
-/// A Needs you row that waits on an approval or a question, as a card that
-/// answers it in place (Figma 07). The prompt is read while the row shows;
-/// until then the card holds its shape with skeleton bars. A run with nothing
-/// this phone can answer falls back to the plain row.
+/// A Needs you row that waits on an approval or a question, drawn straight on
+/// the canvas so it answers in place without a raised card. The prompt is read
+/// while the row shows; until then placeholder bars hold its shape. A run with
+/// nothing this phone can answer falls back to the plain row.
 struct AidenInboxPromptRow<Plain: View>: View {
     let row: AidenUnifiedInboxRow
     let summary: AidenChatSummary
+    var workspaceName: String? = nil
+    /// Named whenever more than one computer is paired, so an approval never
+    /// leaves out which computer the command runs on.
+    var computerName: String? = nil
     let loader: AidenPendingPromptLoader
     let open: () -> Void
     @ViewBuilder let plain: () -> Plain
+
+    @Environment(\.aidenPalette) private var palette
 
     private var key: String { AidenPendingPromptLoader.key(for: summary) }
 
@@ -18,6 +24,8 @@ struct AidenInboxPromptRow<Plain: View>: View {
             if loader.showsCard(for: row.id) {
                 AidenInboxPromptCard(
                     title: summary.title,
+                    workspaceName: workspaceName,
+                    computerName: computerName,
                     asksApproval: summary.displayRowState == .needsApproval,
                     since: AidenInboxPromptCard.waitingSince(summary),
                     entry: loader.entry(for: row.id) ?? .loading,
@@ -29,13 +37,13 @@ struct AidenInboxPromptRow<Plain: View>: View {
                 .accessibilityIdentifier("aiden.inbox-prompt.\(row.id.objectId)")
                 .aidenListScrollRow(row.id)
                 .listRowInsets(EdgeInsets(
-                    top: AidenSpacing.xs,
-                    leading: AidenListRowBackground.cardInset,
-                    bottom: AidenSpacing.xs,
-                    trailing: AidenListRowBackground.cardInset
+                    top: AidenSpacing.m,
+                    leading: AidenSpacing.xl,
+                    bottom: AidenSpacing.m,
+                    trailing: AidenSpacing.xl
                 ))
                 .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
+                .listRowBackground(palette.canvas)
             } else {
                 plain()
             }
@@ -52,7 +60,9 @@ struct AidenInboxPromptRow<Plain: View>: View {
 
 struct AidenInboxPromptCard: View {
     let title: String
-    /// The row's own state, which names the card before its prompt is read.
+    var workspaceName: String? = nil
+    var computerName: String? = nil
+    /// The row's own state, which names the row before its prompt is read.
     let asksApproval: Bool
     let since: Date
     let entry: AidenPendingPromptLoader.Entry
@@ -62,12 +72,8 @@ struct AidenInboxPromptCard: View {
     let reply: (AidenPendingQuestionReply) -> Void
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var scaledMarkSize: CGFloat = 28
-
-    /// The mark grows with the text, up to a size that leaves the title room.
-    private var markSize: CGFloat { min(scaledMarkSize, 40) }
+    @State private var commandIsTruncated = false
 
     private var isApproval: Bool {
         switch entry.prompt {
@@ -77,34 +83,38 @@ struct AidenInboxPromptCard: View {
         }
     }
 
+    private var headerDetail: String? {
+        let parts = [workspaceName, computerName].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: AidenSpacing.m) {
             Button(action: open) {
-                VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                VStack(alignment: .leading, spacing: AidenSpacing.s) {
                     header
                     headline
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AidenPressStyle(scale: 1))
             .accessibilityElement(children: .combine)
             .accessibilityHint("Opens the chat")
             answers(for: entry)
             if let failure {
-                Label(failure, systemImage: "exclamationmark.circle")
-                    .font(.footnote)
+                Text(verbatim: failure)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("aiden.inbox-prompt.failure")
             }
         }
-        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: entry)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: failure)
-        // The answer and a refusal change the card in place, where VoiceOver
+        .aidenAnimation(.change, value: entry)
+        .aidenAnimation(.change, value: failure)
+        // The answer and a refusal change the row in place, where VoiceOver
         // isn't looking, so it hears them.
         .onChange(of: entry) { old, new in
             if let line = Self.announcement(from: old, to: new) {
@@ -118,55 +128,30 @@ struct AidenInboxPromptCard: View {
 
     @ViewBuilder
     private var header: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            // Large text: the title takes the line, the status and the age each
-            // take their own under it, or the widest would push the card past
-            // the screen.
-            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                HStack(alignment: .center, spacing: AidenSpacing.s) {
-                    mark
-                    titleText
-                }
-                status
-                ageText
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: AidenSpacing.m))
+        layout {
+            VStack(alignment: .leading, spacing: stacked ? AidenSpacing.xs : 0) {
+                Text(verbatim: title)
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(stacked ? 3 : 1)
+                AidenStatusText(
+                    isApproval ? "Needs approval" : "Has a question",
+                    tone: .warning,
+                    detail: headerDetail
+                )
             }
-        } else {
-            HStack(alignment: .center, spacing: AidenSpacing.s) {
-                mark
-                titleText
-                Spacer(minLength: AidenSpacing.s)
-                status
-                    .fixedSize()
-                ageText
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ageText
         }
-    }
-
-    private var mark: some View {
-        Image(systemName: isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
-            .font(.system(size: markSize * 0.5, weight: .semibold))
-            .foregroundStyle(palette.warningText)
-            .frame(width: markSize, height: markSize)
-            .background(palette.warning.opacity(0.14), in: Circle())
-            .accessibilityHidden(true)
-    }
-
-    private var titleText: some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(palette.foreground)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
-    }
-
-    /// The same words as the plain row's status.
-    private var status: some View {
-        AidenStatusChip(isApproval ? "Needs approval" : "Has a question", tone: .warning)
     }
 
     private var ageText: some View {
         Text(AidenInboxDuration.text(since: since, now: Date()))
-            .font(.footnote)
+            .aidenType(.footnote)
             .foregroundStyle(palette.secondary)
             .monospacedDigit()
             .fixedSize()
@@ -178,7 +163,7 @@ struct AidenInboxPromptCard: View {
         switch entry {
         case .loaded(let prompt), .answering(let prompt, _):
             Text(prompt.headline)
-                .font(.body)
+                .aidenType(.control)
                 .foregroundStyle(palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
         case .loading:
@@ -208,15 +193,15 @@ struct AidenInboxPromptCard: View {
         case .loaded(.question(let prompt)):
             question(prompt)
         case .answering(_, let line), .answered(let line):
-            // The fill colour marks the glyph; the words take the text-safe tone.
             Label {
                 Text(line).foregroundStyle(Color(aidenHex: palette.successTextHex))
             } icon: {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
+                Image(systemName: "checkmark").foregroundStyle(Color(aidenHex: palette.successTextHex))
             }
-                .font(.subheadline.weight(.semibold))
-                .accessibilityIdentifier("aiden.inbox-prompt.answered")
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+            .aidenType(.control)
+            .fontWeight(.medium)
+            .accessibilityIdentifier("aiden.inbox-prompt.answered")
+            .transition(.opacity)
         case .unavailable:
             EmptyView()
         }
@@ -225,67 +210,102 @@ struct AidenInboxPromptCard: View {
     @ViewBuilder
     private func approval(_ prompt: AidenPendingApprovalPrompt) -> some View {
         if let command = prompt.command {
-            HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
-                Image(systemName: "apple.terminal")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-                Text(command)
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, AidenSpacing.m)
-            .padding(.vertical, AidenSpacing.s + 2)
-            .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Command: \(command)")
-            .accessibilityIdentifier("aiden.inbox-prompt.command")
+            commandView(command)
         }
         if let note = prompt.note {
             Text(note)
-                .font(.footnote)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if !prompt.choices.isEmpty {
-            let layout = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: AidenSpacing.s))
-                : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
-            layout {
-                ForEach(prompt.choices) { choice in
-                    Button(choice.label) { choose(choice) }
-                        .buttonStyle(AidenCapsuleButtonStyle(
-                            kind: choice.id == prompt.primaryChoiceID ? .primary : .soft,
-                            fullWidth: true
-                        ))
-                        .accessibilityLabel(choice.fullLabel ?? choice.label)
-                        .accessibilityHint(choice.detail.map { Text($0) } ?? Text(""))
-                        .accessibilityIdentifier("aiden.inbox-prompt.choice.\(choice.id)")
-                }
-                if !prompt.moreChoices.isEmpty {
-                    Menu {
-                        ForEach(prompt.moreChoices) { choice in
-                            Button { choose(choice) } label: {
-                                if let detail = choice.detail {
-                                    Text(choice.fullLabel ?? choice.label)
-                                    Text(detail)
-                                } else {
-                                    Text(choice.fullLabel ?? choice.label)
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .accessibilityLabel("More answers")
+            if dynamicTypeSize.isAccessibilitySize {
+                stackedChoices(prompt)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) {
+                        choiceButtons(prompt, fullWidth: false)
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
-                    .fixedSize()
+                    stackedChoices(prompt)
                 }
             }
+        }
+    }
+
+    private func commandView(_ command: String) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text(command)
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(palette.foreground)
+                .lineLimit(4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    // Measure whether the full command is taller than its 4-line clamp.
+                    GeometryReader { clamped in
+                        Text(command)
+                            .font(.system(.footnote, design: .monospaced))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: clamped.size.width, alignment: .leading)
+                            .hidden()
+                            .onGeometryChange(for: Bool.self) { full in
+                                full.size.height > clamped.size.height + 1
+                            } action: { truncated in
+                                if commandIsTruncated != truncated { commandIsTruncated = truncated }
+                            }
+                    }
+                }
+                .accessibilityLabel("Command: \(command)")
+                .accessibilityIdentifier("aiden.inbox-prompt.command")
+            if commandIsTruncated || Self.commandExceedsPreviewLines(command) {
+                Button("Show all", action: open)
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.secondary)
+                    .buttonStyle(AidenPressStyle(scale: 1))
+            }
+        }
+    }
+
+    private func stackedChoices(_ prompt: AidenPendingApprovalPrompt) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            choiceButtons(prompt, fullWidth: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func choiceButtons(_ prompt: AidenPendingApprovalPrompt, fullWidth: Bool) -> some View {
+        ForEach(prompt.choices) { choice in
+            Button(choice.label) { choose(choice) }
+                .buttonStyle(AidenCapsuleButtonStyle(
+                    kind: choice.id == prompt.primaryChoiceID ? .primary : .soft,
+                    fullWidth: fullWidth
+                ))
+                .fixedSize(horizontal: !fullWidth, vertical: true)
+                .accessibilityLabel(choice.fullLabel ?? choice.label)
+                .accessibilityHint(choice.detail.map { Text($0) } ?? Text(""))
+                .accessibilityIdentifier("aiden.inbox-prompt.choice.\(choice.id)")
+        }
+        if !prompt.moreChoices.isEmpty {
+            Menu {
+                ForEach(prompt.moreChoices) { choice in
+                    Button { choose(choice) } label: {
+                        if let detail = choice.detail {
+                            Text(choice.fullLabel ?? choice.label)
+                            Text(detail)
+                        } else {
+                            Text(choice.fullLabel ?? choice.label)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .accessibilityLabel("More answers")
+            }
+            .menuStyle(.button)
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: fullWidth))
+            .fixedSize(horizontal: !fullWidth, vertical: true)
         }
     }
 
@@ -305,12 +325,12 @@ struct AidenInboxPromptCard: View {
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
         } else {
             Text("Answer this on your computer.")
-                .font(.footnote)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
         }
     }
 
-    /// One reply to a line, each as wide as the card, so a long reply wraps
+    /// One reply to a line, each as wide as the row, so a long reply wraps
     /// instead of running past the edge.
     private func stackedReplies(_ prompt: AidenPendingQuestionPrompt) -> some View {
         VStack(alignment: .leading, spacing: AidenSpacing.s) { replyButtons(prompt, wraps: true) }
@@ -320,14 +340,12 @@ struct AidenInboxPromptCard: View {
     private func replyButtons(_ prompt: AidenPendingQuestionPrompt, wraps: Bool) -> some View {
         ForEach(prompt.replies) { option in
             Button { reply(option) } label: {
-                HStack(spacing: AidenSpacing.xs) {
-                    Text(option.text)
+                if option.isRecommended {
+                    Text("\(Text(verbatim: option.text))\(Text(verbatim: " · Recommended").foregroundStyle(palette.secondary))")
                         .lineLimit(wraps ? nil : 1)
-                    if option.isRecommended {
-                        Image(systemName: "star.fill")
-                            .font(.caption2)
-                            .accessibilityHidden(true)
-                    }
+                } else {
+                    Text(verbatim: option.text)
+                        .lineLimit(wraps ? nil : 1)
                 }
             }
             .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: wraps))
@@ -338,13 +356,18 @@ struct AidenInboxPromptCard: View {
         }
     }
 
+    /// True when the command explicitly contains more than 4 lines.
+    static func commandExceedsPreviewLines(_ command: String) -> Bool {
+        command.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count > 4
+    }
+
     /// How long the row has waited on the person: the same start the plain
-    /// row counts from, so a card and its row never disagree.
+    /// row counts from, so a prompt row and its plain row never disagree.
     static func waitingSince(_ summary: AidenChatSummary) -> Date {
         summary.inbox.attentionSince ?? summary.inbox.lastAssistantAt ?? summary.updatedAt
     }
 
-    /// What VoiceOver hears when the card changes under it: the answer as it
+    /// What VoiceOver hears when the prompt changes under it: the answer as it
     /// goes out, or whoever else answered first. Nil for any other change.
     static func announcement(
         from old: AidenPendingPromptLoader.Entry,
@@ -364,31 +387,22 @@ struct AidenInboxPromptCard: View {
     }
 }
 
-/// A placeholder bar for a card that is reading its prompt, in the shared
-/// skeleton's fill and pulse. Under Reduce Motion or Low Power it holds still.
+/// A placeholder bar for a prompt row that is reading its prompt. Uses the
+/// shared skeleton pulse and pauses whenever its tab is hidden, under Reduce
+/// Motion, or in Low Power Mode.
 private struct AidenInboxPromptSkeletonBar: View {
     let width: CGFloat?
     let height: CGFloat
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.aidenLowPowerMode) private var lowPowerMode
-    @State private var dimmed = false
+    @Environment(\.aidenTabPresence) private var tabPresence
 
     var body: some View {
-        let still = reduceMotion || lowPowerMode
         Capsule(style: .continuous)
-            .fill(palette.foreground.opacity(0.08))
+            .fill(AidenSkeletonRow.fill(palette))
             .frame(maxWidth: width ?? .infinity)
             .frame(width: width, height: height)
-            .opacity(still ? 1 : (dimmed ? 0.55 : 1))
-            .task(id: still) {
-                guard !still else {
-                    dimmed = false
-                    return
-                }
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
-            }
+            .aidenSkeletonPulse(isActive: tabPresence.isShowing)
             .accessibilityHidden(true)
     }
 }
