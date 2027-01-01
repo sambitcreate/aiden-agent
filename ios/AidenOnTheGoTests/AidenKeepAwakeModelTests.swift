@@ -433,6 +433,48 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertTrue(model.showsRow)
     }
 
+    /// A load can be reading its saved copy back when the page moves on.
+    func testALoadLeftBehindWhileReadingItsSavedCopySaysNothingOfThisComputer() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-left-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AidenKeepAwakeModel(snapshotCache: AidenReadSnapshotCache(root: root))
+        let first = FakeKeepAwakeComputer(enabled: true, revision: "a1")
+        let other = FakeKeepAwakeComputer(enabled: false, revision: "b1")
+        await other.configure(holdsReads: true)
+
+        let left = Task { await model.load(computerId: "mac-a", deviceId: "phone-a", transport: first) }
+        let shown = Task { await model.load(computerId: "mac-b", deviceId: "phone-b", transport: other) }
+        await left.value
+        await waitForHeldCall(on: other)
+
+        XCTAssertNil(model.status, "One computer's setting showed on another's page")
+        XCTAssertTrue(model.isLoading)
+        await other.release()
+        await shown.value
+        XCTAssertEqual(model.status?.revision, "b1")
+    }
+
+    func testALoadLeftBehindWithNoConnectionLeavesThisComputersRow() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-left-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AidenKeepAwakeModel(snapshotCache: AidenReadSnapshotCache(root: root))
+        let other = FakeKeepAwakeComputer(enabled: false, revision: "b1")
+        await other.configure(holdsReads: true)
+
+        let left = Task { await model.load(computerId: "mac-a", deviceId: "phone-a", transport: nil) }
+        let shown = Task { await model.load(computerId: "mac-b", deviceId: "phone-b", transport: other) }
+        await left.value
+        await waitForHeldCall(on: other)
+
+        XCTAssertFalse(model.isUnavailable)
+        XCTAssertTrue(model.showsRow)
+        await other.release()
+        await shown.value
+        XCTAssertEqual(model.isOn, false)
+    }
+
     func testColdOpenHydratesCachedKeepAwakeBeforeLiveReadCompletes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-keep-awake-swr-\(UUID().uuidString)", directoryHint: .isDirectory)

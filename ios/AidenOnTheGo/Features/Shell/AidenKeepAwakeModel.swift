@@ -88,6 +88,9 @@ struct AidenKeepAwakeMachine: Equatable, Sendable {
         }
     }
 
+    /// Whether what was asked at `token` still says something of this computer.
+    func isCurrent(_ token: Token) -> Bool { token > fence }
+
     func isSaving(_ token: Token) -> Bool {
         if case .saving(_, _, token) = state { return true }
         return false
@@ -264,6 +267,8 @@ final class AidenKeepAwakeModel {
            ) {
             tell(.foundSavedCopy(token, cached.payload))
         }
+        // The page moved to another computer, or a save went out, meanwhile.
+        guard machine.isCurrent(token) else { return }
         guard let transport else {
             tell(.outOfReach)
             return
