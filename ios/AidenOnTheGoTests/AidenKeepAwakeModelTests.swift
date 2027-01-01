@@ -315,6 +315,89 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected)
     }
 
+    func testAFirstReadThatIsStoppedLeavesTheRowOutUntilTheNext() async {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        await computer.configure(readFailure: CancellationError())
+        let model = await loaded(computer)
+
+        XCTAssertFalse(model.showsRow)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.isUnavailable, "It was never told the computer has none")
+
+        await computer.configure()
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertEqual(model.isOn, true)
+        XCTAssertTrue(model.showsRow)
+    }
+
+    func testARetryAfterAFailedFirstReadStaysHiddenUntilItAnswers() async {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        await computer.configure(readFailure: URLError(.timedOut))
+        let model = await loaded(computer)
+        XCTAssertFalse(model.showsRow)
+
+        await computer.configure(holdsReads: true)
+        let retry = Task { await model.load(computerId: "mac-a", transport: computer) }
+        await waitForHeldCall(on: computer)
+        XCTAssertFalse(model.showsRow)
+
+        await computer.release()
+        await retry.value
+        XCTAssertTrue(model.showsRow)
+        XCTAssertEqual(model.isOn, true)
+    }
+
+    func testAReadFromBeforeASaveIsDropped() async {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(holdsReads: true)
+        let read = Task { await model.load(computerId: "mac-a", transport: computer) }
+        await waitForHeldCall(on: computer)
+
+        await model.setEnabled(true, transport: computer)?.value
+        await computer.changeOnComputer(enabled: false)
+        await computer.release()
+        await read.value
+
+        XCTAssertEqual(model.status?.revision, "r2")
+        XCTAssertEqual(model.isOn, true)
+    }
+
+    func testAComputerThatDropsKeepsTheSwitchItLastShowed() async {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        let model = await loaded(computer)
+
+        await model.load(computerId: "mac-a", transport: nil)
+        XCTAssertTrue(model.showsRow)
+        XCTAssertEqual(model.isOn, true)
+
+        await computer.configure(readFailure: URLError(.timedOut))
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertTrue(model.showsRow)
+        XCTAssertEqual(model.isOn, true)
+    }
+
+    /// The save goes on over its own computer while the page shows another.
+    func testASaveLeftBehindOnTheLastComputerSaysNothingOfThisOne() async {
+        let first = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(first)
+        await first.configure(holds: true)
+        let save = model.setEnabled(true, transport: first)
+        await waitForHeldCall(on: first)
+
+        let other = FakeKeepAwakeComputer(enabled: false, revision: "b1")
+        await model.load(computerId: "mac-b", transport: other)
+        XCTAssertFalse(model.isSaving)
+        await model.setEnabled(true, transport: other)?.value
+        await first.release()
+        await save?.value
+
+        XCTAssertEqual(model.isOn, true)
+        XCTAssertNil(model.errorMessage)
+        let stored = await first.stored
+        XCTAssertTrue(stored.enabled, "Another computer's page never stops the save")
+    }
+
     func testColdOpenHydratesCachedKeepAwakeBeforeLiveReadCompletes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-keep-awake-swr-\(UUID().uuidString)", directoryHint: .isDirectory)
