@@ -38,7 +38,7 @@ Because both `executing` and `unknown` serialize as `in_flight` with `expiresAt:
 
 ## Phone Bot outbox failure steps
 
-Shared fixture: `protocol/aiden-remote/v1/fixtures/bot-outbox-delivery.json` (`maxConnectionAttempts: 3`). Implementations: `aidenBotOutboxFailureStep` in `ios/AidenOnTheGo/Features/Bots/AidenBotSessionModel.swift` and `android/app/src/main/java/sbtbiswas/AidenOnTheGo/features/bots/AidenBotSessionController.kt`.
+Shared fixture: `protocol/aiden-remote/v1/fixtures/bot-outbox-delivery.json` (`maxConnectionAttempts: 3`). Implementations: `aidenBotOutboxFailureStep` in `ios/AidenOnTheGo/Features/Bots/AidenBotOutboxMachines.swift` and `android/app/src/main/java/sbtbiswas/AidenOnTheGo/features/bots/AidenBotSessionController.kt`.
 
 ### Failure classification
 

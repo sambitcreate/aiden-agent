@@ -100,12 +100,15 @@ Starts with wave 1. One owner, strictly one step after another. Steps 1-2 before
 
 In parallel with 2A, a second single owner, strictly one step after another. Steps 1-2 before bots 3 and chat 4 and 5; step 3 before bots 4; steps 4-6 before bots 7. Step 6 waits for 2A step 7.
 
-- [ ] `bots-approval-answer` in AidenBotSessionModel.swift
-- [ ] `bots-waiting-card-answer`, `bots-plan-response` in AidenBotSessionModel.swift
-- [ ] `bots-turn-control-intent`, `bots-issue-action`, `bots-entry-card-response`, `bots-connection-request` in AidenBotSessionModel.swift
-- [ ] `bots-outbox-restore`, `bots-outgoing-message`, `bots-outbox-flush` in AidenBotSessionModel.swift
-- [ ] `bots-session-feed-connection` in AidenBotSessionModel.swift
-- [ ] `bots-attachment-batch`, `bots-draft-restore` in AidenBotSessionModel.swift
+- [x] `bots-approval-answer` in AidenBotAnswerMachines.swift
+- [x] `bots-waiting-card-answer`, `bots-plan-response` in AidenBotAnswerMachines.swift
+- [x] `bots-turn-control-intent`, `bots-issue-action` in AidenBotAnswerMachines.swift
+- [ ] `bots-entry-card-response`, `bots-connection-request` in AidenBotSessionModel.swift. Left as they are: each answer goes out once per card, and its late result is checked against the card itself, so there is no state to go stale.
+- [x] `bots-outbox-restore`, `bots-outgoing-message` in AidenBotOutboxMachines.swift
+- [ ] `bots-outbox-flush` in AidenBotSessionModel.swift. Left as it is: a send and the timer for the next try can both be running, and whether a message waits for its turn belongs to the message.
+- [x] `bots-session-feed-connection` in AidenBotFeedMachine.swift
+- [x] `bots-attachment-batch` in AidenBotAttachmentBatchMachine.swift
+- [ ] `bots-draft-restore` in AidenBotSessionModel.swift. Left as it is: the saved draft is read once, and the words typed meanwhile decide against it.
 
 ### Wave 3: machines owned by views
 
@@ -174,7 +177,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 
 ## Likely bugs
 
-- STATUS: every entry was found by reading code; none was reproduced. Each needs a failing test first and its own commit, separate from the conversion. Wave 1 is the exception: the bugs listed for its machines were proven and fixed, except `io-live-call` (the camera sheet belongs to AidenLiveVoiceCallView, so it waits for that view) and `io-live-audio-engine` (it couldn't be made to fail). READ AGAIN marks those whose code I rechecked at HEAD 2670f18c7c; the rest rest on the earlier checker's verdict.
+- STATUS: every entry was found by reading code; none was reproduced. Each needs a failing test first and its own commit, separate from the conversion. Wave 1 is the exception: the bugs listed for its machines were proven and fixed, except `io-live-call` (the camera sheet belongs to AidenLiveVoiceCallView, so it waits for that view) and `io-live-audio-engine` (it couldn't be made to fail). In wave 2B, the bugs listed for `bots-approval-answer`, `bots-turn-control-intent` and `bots-session-feed-connection` were proven and fixed. Checking that feed turned up three more, also proven and fixed: a message that waited stayed unsent when the feed resumed with nothing missed, a frame from before a wake ended its grace, and a late first frame stopped a message on its way. READ AGAIN marks those whose code I rechecked at HEAD 2670f18c7c; the rest rest on the earlier checker's verdict.
 - FIX FIRST: shell-home-machine-aim: Home's computer chip can leave the computer the person picked, so the message goes to the wrong Mac.
 - FIX FIRST: bots-advanced-load (READ AGAIN): `.task(id: sessionIdentity.pairing)` in AidenBotAdvancedView calls `reset(for:)` on every appearance, so returning from a pushed page loses unsaved edits. AidenBotProfileView has the missing `startedPairing` guard.
 - FIX FIRST: remote-workspace-file-document (READ AGAIN): `AidenWorkspaceFilesModel.save` sets `document` and `draft` from the answer without checking that the same file is open or that the person kept typing.

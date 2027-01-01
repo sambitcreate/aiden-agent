@@ -162,8 +162,11 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     private var _dismissResults: [Result<AidenBotSessionStateView, Error>] = []
     let dismissGate = TestGate()
     let proposalGate = TestGate()
+    let issueGate = TestGate()
     /// Holds `GET /session` while armed.
     let sessionGate = TestGate()
+    /// Holds the frames of each stream opened while armed.
+    let streamGate = TestGate()
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -181,7 +184,7 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
         }
     }
     func queueResume(_ result: Result<AidenBotSessionStateView, Error>) { locked { _resumeResults.append(result) } }
-    func failConnections(with error: Error) { locked { _connectionError = error } }
+    func failConnections(with error: Error?) { locked { _connectionError = error } }
     func failNextSend(with error: Error) { locked { _sendErrors.append(error) } }
     /// Every request under `key` fails with `error` from now on, as the Mac's ledger replays it.
     func answerKey(_ key: UUID, with error: Error) { locked { _keyErrors[key] = error } }
@@ -247,7 +250,15 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             let failure: Error? = next.events.isEmpty && !next.staysOpen && !_streamErrors.isEmpty ? _streamErrors.removeFirst() : nil
             return (next, failure)
         }
-        return AsyncThrowingStream { continuation in
+        return AsyncThrowingStream { [streamGate] continuation in
+            if streamGate.isArmed {
+                let late = Task {
+                    await streamGate.pass()
+                    for event in next.events { continuation.yield(event) }
+                }
+                continuation.onTermination = { _ in late.cancel() }
+                return
+            }
             for event in next.events { continuation.yield(event) }
             // A stream that stays open ends only when its listener is cancelled.
             if next.staysOpen { return }
@@ -404,6 +415,7 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             _issueRequests.append((botId, issueId, request, idempotencyKey))
             return _issueResults.isEmpty ? nil : _issueResults.removeFirst()
         }
+        await issueGate.pass()
         guard let next else {
             return try AidenRemoteJSONDecoder.decode(
                 AidenBotIssueActReceipt.self,
@@ -411,6 +423,20 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             )
         }
         return try next.get()
+    }
+}
+
+private extension XCTestCase {
+    /// Waits for a fake Mac or the model to get somewhere.
+    @MainActor
+    func eventually(
+        _ what: String = "the condition", file: StaticString = #filePath, line: UInt = #line, _ condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("\(what) never came", file: file, line: line) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 
@@ -806,6 +832,28 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(transport.streamRequests, requests, "a cancelled chat stops reconnecting")
     }
 
+    func testReopeningTheFeedBetweenConnectionsWaitsForTheNextOne() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([event(seq: 2, .snapshot(try session(seq: 2, entries: [])))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+        model.reopenFeed()
+        try await eventually("the one that fails") { model.isStreamDown }
+        XCTAssertEqual(transport.streamRequests, 2)
+
+        model.reopenFeed()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(transport.streamRequests, 2, "a connection that just failed isn't tried again sooner")
+        XCTAssertTrue(model.isStreamDown)
+        try await eventually("the next connection") { model.seq == 2 }
+        XCTAssertFalse(model.isStreamDown)
+        listener.cancel()
+        await listener.value
+    }
+
     func testListenStopsWhenItsTaskIsCancelled() async throws {
         let transport = FakeBotSessionTransport()
         let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
@@ -843,6 +891,139 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(transport.streamRequests, 2)
         XCTAssertFalse(model.isStreamDown)
 
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAWakeWithNoNetworkSaysReconnectingOnceItsGraceEndsAndHoldsMessages() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        // With no network the new connection neither fails nor delivers anything.
+        transport.queueStream([], staysOpen: true)
+        transport.queueStream([event(seq: 2, .snapshot(try session(seq: 2, entries: [])))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+
+        // Longer than the half second in which a second wake counts as the same one.
+        model.wakeForForeground(graceDuration: .milliseconds(600))
+        XCTAssertFalse(model.isStreamDown, "nothing flashes while the connection is replaced")
+        try await eventually("Reconnecting") { model.isStreamDown }
+        XCTAssertEqual(transport.streamRequests, 2, "the connection that waits for the network is left to wait")
+        _ = await model.send("Hi")
+        XCTAssertEqual(transport.sendTexts, [], "nothing goes out into a dead connection")
+
+        model.wakeForForeground()
+        XCTAssertFalse(model.isStreamDown)
+        try await eventually("the message") { transport.sendTexts == ["Hi"] && model.seq == 2 }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testTheGraceEndsWhileAReconnectIsRunning() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+
+        // The replacement fails at once, inside the grace; the one after it waits.
+        model.wakeForForeground(graceDuration: .seconds(1))
+        try await eventually("the second try") { transport.streamRequests == 3 }
+        try await eventually("Reconnecting") { model.isStreamDown }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAMessageSentWhileReconnectingGoesOutWhenTheFeedResumesWithNothingMissed() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        // The Mac repeats its state under the number the phone already has.
+        transport.queueStream([event(seq: 1, .state(try AidenBotSessionStateView(state: .idle)))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+        model.wakeForForeground(graceDuration: .zero)
+        try await eventually("Reconnecting") { model.isStreamDown }
+        _ = await model.send("Hi")
+        XCTAssertEqual(transport.sendTexts, [])
+
+        try await eventually("the next connection") { !model.isStreamDown }
+        XCTAssertEqual(transport.streamLastEventIDs.last, "epoch_a:1")
+        try await eventually("the message") { transport.sendTexts == ["Hi"] }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAMessageLostWithTheConnectionGoesAgainWhenTheFeedResumes() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([event(seq: 1, .state(try AidenBotSessionStateView(state: .idle)))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+        transport.holdSend = true
+        transport.failNextSend(with: URLError(.networkConnectionLost))
+        let sending = Task { await model.send("Hi") }
+        try await eventually("the first try") { transport.isHoldingSend }
+        model.wakeForForeground(graceDuration: .zero)
+        try await eventually("Reconnecting") { model.isStreamDown }
+        transport.holdSend = false
+        _ = await sending.value
+        XCTAssertEqual(transport.sendTexts, ["Hi"], "it waits for the connection")
+
+        try await eventually("the second try") { transport.sendTexts.count == 2 }
+        XCTAssertEqual(Set(transport.sendKeys).count, 1)
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAFrameLeftFromBeforeAWakeDoesNotEndItsGrace() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([
+            event(seq: 1, .snapshot(try session(seq: 1, entries: []))),
+            // A gap: the session is read again while the frame after it waits its turn.
+            event(seq: 5, .partial("Hel")),
+            event(seq: 6, .partial("Hello")),
+        ], staysOpen: true)
+        transport.queueStream([], staysOpen: true)
+        transport.queueSession(.success(try session(seq: 5, entries: [])))
+        transport.sessionGate.hold()
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the gap") { transport.sessionGate.isHolding }
+
+        model.wakeForForeground(graceDuration: .milliseconds(400))
+        transport.sessionGate.releaseAll()
+        try await eventually("the frame that waited") { model.seq == 6 }
+        try await eventually("the connection with no network") { transport.streamRequests == 2 }
+        try await eventually("Reconnecting") { model.isStreamDown }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAFirstFrameThatComesLateDoesNotStopTheMessageOnItsWay() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueSession(.success(try session(seq: 1, entries: [])))
+        transport.streamGate.hold()
+        transport.holdSend = true
+        let model = AidenBotSessionModel(
+            botID: botID, transport: transport, owner: .noMachine, firstFrameFallbackDelay: .milliseconds(20)
+        )
+        _ = await model.send("Hi")
+        let listener = Task { await model.listen() }
+        try await eventually("the session read for a feed that is late") { transport.isHoldingSend }
+
+        transport.streamGate.releaseAll()
+        try await Task.sleep(for: .milliseconds(100))
+        transport.holdSend = false
+        try await eventually("the receipt") { model.outbox.map(\.status) == [.sent(submissionId: "17")] }
+        XCTAssertEqual(transport.sendTexts, ["Hi"], "one request, left alone")
         listener.cancel()
         await listener.value
     }
@@ -1148,6 +1329,24 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(confirmed.count, 1); XCTAssertEqual(confirmed.first?.1, "9007199254740993")
     }
 
+    func testAResumeThatStartedNothingIsNotSaidOfTheNextTurn() async throws {
+        for asksForCost in [false, true] {
+            let model = await loadedModel(FakeBotSessionTransport(), try session(seq: 1, state: .interrupted, entries: []))
+            let host = ConsentSessionResumeTransport()
+            await host.setStatus(asksForCost)
+            await host.queueResume(.success(try AidenBotSessionStateView(state: .idle)))
+            model.routineModelsSupported = { true }
+            model.resumeModel = AidenBotResumeModel(botID: botID, transport: host)
+            await model.resume()
+            if asksForCost { await model.confirmUnknownCostResume() }
+            XCTAssertEqual(model.state, .idle)
+
+            _ = await model.apply(event(seq: 2, .state(try AidenBotSessionStateView(state: .running))))
+            XCTAssertTrue(model.isRunning)
+            XCTAssertFalse(model.isResuming, "this turn has nothing to do with the earlier Resume")
+        }
+    }
+
     func testResumeVisitRejectsOldPreflightWhileBackgroundFeedFramesStillApply() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loadedModel(transport, try session(seq: 1, state: .interrupted, entries: []))
@@ -1408,6 +1607,24 @@ final class AidenBotSessionTests: XCTestCase {
         await model.requestConnection(pluginId: "unknown-app")
         XCTAssertEqual(transport.connectionKeys.count, 2)
         XCTAssertNotEqual(transport.connectionKeys[0], transport.connectionKeys[1], "A definitive 404 does not pin the key.")
+    }
+
+    func testAConnectionRequestThatMayHaveArrivedGoesAgainUnderItsKeyAndASentOneNever() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loadedModel(transport, try session(seq: 1, entries: []))
+        transport.failConnections(with: CancellationError())
+        await model.requestConnection(pluginId: "gmail")
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.sentConnectionRequests.contains("gmail"))
+        transport.failConnections(with: URLError(.networkConnectionLost))
+        await model.requestConnection(pluginId: "gmail")
+        XCTAssertEqual(model.errorMessage, "Your computer didn’t get that request. Please try again.")
+        transport.failConnections(with: nil)
+        await model.requestConnection(pluginId: "gmail")
+        await model.requestConnection(pluginId: "gmail")
+        XCTAssertEqual(transport.connectionKeys.count, 3)
+        XCTAssertEqual(Set(transport.connectionKeys).count, 1)
+        XCTAssertEqual(model.sentConnectionRequests, ["gmail"])
     }
 
     // MARK: Failed turns
@@ -2199,6 +2416,40 @@ final class AidenBotSessionQuestionTests: XCTestCase {
         XCTAssertEqual(transport.answers[2].key, transport.answers[3].key, "Undecodable 409 retains key")
         XCTAssertNotEqual(transport.answers[3].key, transport.answers[4].key, "Decoded replayed 409 internal_error releases settled key so fresh attempt mints a new key")
         XCTAssertNil(model.question)
+    }
+
+    func testACancelledAnswerBringsTheQuestionBackQuietlyAndKeepsItsKey() async throws {
+        let transport = QuestionTransport(snapshot: try session(question: questionJSON))
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        await model.load()
+        let blue = AidenQuestionRespondRequest(cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")])
+        transport.nextAnswerError = CancellationError()
+        await model.answerQuestion(blue)
+        XCTAssertEqual(model.question?.waitId, waitID)
+        XCTAssertNil(model.errorMessage)
+        await model.answerQuestion(blue)
+        XCTAssertEqual(Set(transport.answers.map(\.key)).count, 1)
+    }
+
+    func testAnotherQuestionThatArrivesMidAnswerStaysAndWaitsForTheAnswerToEnd() async throws {
+        for fails in [false, true] {
+            let transport = QuestionTransport(snapshot: try session(question: questionJSON))
+            let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+            await model.load()
+            transport.answerGate.hold()
+            if fails { transport.nextAnswerError = URLError(.networkConnectionLost) }
+            let answer = AidenQuestionRespondRequest(cancelled: false, answers: [.option(questionIndex: 0, answer: "Blue")])
+            let task = Task { await model.answerQuestion(answer) }
+            try await eventually { transport.answerGate.isHolding }
+            await model.apply(try event(question: questionJSON.replacingOccurrences(of: waitID, with: "second"), seq: 1))
+            XCTAssertEqual(model.question?.waitId, "second")
+            XCTAssertFalse(model.canAnswerQuestion)
+            transport.answerGate.release()
+            await task.value
+            XCTAssertEqual(model.question?.waitId, "second")
+            XCTAssertTrue(model.canAnswerQuestion)
+            XCTAssertEqual(model.errorMessage != nil, fails)
+        }
     }
 
     func testQuestionEventsShowAndSettleTheWaitingQuestion() async throws {
@@ -4290,6 +4541,28 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Searching the web")
     }
 
+    func testAStopPressedBeforeResumeAnswersShowsFirstAndLeavesResumeBehindIt() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loaded(transport, try session(.interrupted))
+        transport.holdResume = true
+        transport.holdStop = true
+        transport.queueStop(.failure(URLError(.notConnectedToInternet)))
+        let resuming = Task { await model.resume() }
+        try await eventually { transport.isHoldingResume }
+        let stopping = Task { await model.stop() }
+        try await eventually { transport.isHoldingStop }
+        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Stopping")
+        transport.releaseStop()
+        await stopping.value
+        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Picking up where it left off")
+        XCTAssertFalse(model.stopRequestedThisTurn)
+        transport.releaseResume()
+        await resuming.value
+        XCTAssertTrue(model.isResuming, "the Mac took it, and hasn't said what the run does yet")
+        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "searching", startedAt: started))))
+        XCTAssertFalse(model.isResuming)
+    }
+
     func testAHungRequestBecomesARetryNotEndlessSending() async throws {
         let transport = FakeBotSessionTransport()
         transport.queueSession(.success(try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started))))
@@ -4421,6 +4694,67 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
             guard Date() < deadline else { return XCTFail("Timed out waiting for \(what) on disk") }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+
+    /// An outbox as a phone has it on disk, one message in each state.
+    func testAnOutboxSavedEarlierReadsBackSendsEachWaitingMessageOnceAndIsWrittenTheSame() async throws {
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, root) = temporaryStore()
+        let writer = model(FakeBotSessionTransport(), key: key, store: store)
+        _ = await writer.send("Hi")
+        try await stored(store, key, count: 1)
+        writer.release()
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let file = try XCTUnwrap(files.first { $0.pathExtension == "json" })
+
+        func record(_ number: Int, _ text: String, _ rest: [String: Any]) -> [String: Any] {
+            [
+                "key": "00000000-0000-4000-8000-00000000000\(number)", "text": text, "enqueuedWhileRunning": false,
+                "createdAt": Date().timeIntervalSinceReferenceDate.rounded() - 100 + Double(number), "failed": false, "baseline": [String](),
+                "connectionAttempts": 0, "keepsKey": false, "foreignSubmissionIDs": [String](),
+            ].merging(rest) { $1 }
+        }
+        let saved = [
+            record(1, "Lost on the way", [
+                "request": ["text": "Lost on the way", "whenBusy": "steer"], "mode": "steer", "baseline": ["entry_1"],
+                "connectionAttempts": 2, "keepsKey": true,
+            ]),
+            record(2, "Never sent", [:]),
+            record(3, "Out of tries", [
+                "failed": true, "request": ["text": "Out of tries"], "connectionAttempts": 4, "keepsKey": true, "foreignSubmissionIDs": ["99"],
+            ]),
+            record(4, "Refused", ["failed": true, "request": ["text": "Refused"]]),
+            record(5, "Taken", ["submissionId": "16", "request": ["text": "Taken"]]),
+        ]
+        let envelope: [String: Any] = ["version": 1, "instanceId": "mac_a", "deviceId": "device_1", "botID": botID, "messages": saved]
+        try JSONSerialization.data(withJSONObject: envelope).write(to: file)
+
+        let transport = FakeBotSessionTransport()
+        let reader = model(transport, key: key, cache: AidenBotSessionCache(), store: store)
+        try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: file.path)
+        await reader.restoreOutbox()
+        XCTAssertEqual(reader.outbox.map(\.status), [.sending, .sending, .failed, .failed, .sent(submissionId: "16")])
+        let wasRewritten = { try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date != .distantPast }
+        try await eventually("the merged outbox on disk") { (try? wasRewritten()) == true }
+        XCTAssertEqual(try diskRecords(root) as NSArray, saved as NSArray, "field for field")
+
+        transport.queueReceiptID("17")
+        transport.queueReceiptID("18")
+        transport.queueSession(.success(try session(.idle)))
+        await reader.load()
+        XCTAssertEqual(transport.sendTexts, ["Lost on the way", "Never sent"])
+        XCTAssertEqual(transport.sendKeys.map(\.uuidString), ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"])
+        XCTAssertEqual(transport.sendModes, [.steer, nil], "the earlier request goes again as it was")
+
+        transport.queueReceiptID("19")
+        transport.queueReceiptID("20")
+        for text in ["Out of tries", "Refused"] {
+            let failed = try XCTUnwrap(reader.outbox.first { $0.text == text })
+            let isSent = await reader.retrySend(failed.id)
+            XCTAssertTrue(isSent)
+            XCTAssertEqual(transport.sendKeys.last == failed.key, text == "Out of tries", text)
+        }
+        XCTAssertEqual(transport.sendTexts.count, 4)
     }
 
     /// Runs one message out of tries while another submission's same-text entry lands mid-flight.
@@ -5607,6 +5941,39 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         XCTAssertTrue(model.canAttach)
     }
 
+    func testANewBatchStartsWhileTheStoppedOneUnwinds() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = try await loaded(transport)
+        func item(_ name: String, behind gate: TestGate) -> AidenAttachmentStageItem {
+            gate.hold()
+            return AidenAttachmentStageItem(kind: .file, displayName: name) { _, _ in
+                await gate.pass()
+                return .text(name: name, mimeType: "text/plain", text: "ok")
+            }
+        }
+        let (firstFile, secondFile) = (TestGate(), TestGate())
+        let first = try XCTUnwrap(model.stageAndAttach([item("first.txt", behind: firstFile)]))
+        try await eventually("the first file being read") { firstFile.isHolding }
+
+        model.cancelUploads()
+        XCTAssertFalse(model.isAttaching)
+        XCTAssertTrue(model.canAttach, "Stop frees the + while the file is still being read")
+        let second = try XCTUnwrap(model.stageAndAttach([item("second.txt", behind: secondFile)]))
+        try await eventually("the second file being read") { secondFile.isHolding }
+        firstFile.releaseAll()
+        _ = await first.value
+        XCTAssertTrue(model.isAttaching, "the stopped batch doesn't end the new one")
+        XCTAssertEqual(model.stagingAttachments.map(\.displayName), ["second.txt"])
+
+        secondFile.releaseAll()
+        let failures = await second.value
+        XCTAssertEqual(failures, 0)
+        XCTAssertEqual(transport.uploads.count, 1, "the stopped file never left the phone")
+        XCTAssertEqual(model.pendingAttachments.map(\.name), ["second.txt"])
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertNil(model.uploadProgress)
+    }
+
     func testBotStagedUploadCancelRacingServerAcceptanceDeletesInUncancelledTask() async throws {
         let transport = FakeBotSessionTransport()
         transport.ignoreUploadCancellation = true
@@ -5663,6 +6030,10 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
     private(set) var pauses: [(pause: Bool, key: UUID)] = []
     /// Thrown by the next answer instead of a receipt.
     var nextAnswerError: Error?
+    /// Holds each hand-off answer once armed, after it is recorded.
+    let answerGate = TestGate()
+    /// Thrown by the next Finish on your Mac.
+    var nextOpenError: Error?
     /// Whether the Mac could bring the hand-off forward.
     var opened = true
     /// Thrown by the next pause or resume instead of a state.
@@ -5738,6 +6109,7 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
         idempotencyKey: UUID
     ) async throws -> AidenBotHandoffAnswerReceipt {
         answers.append((waitId, idempotencyKey, request))
+        await answerGate.pass()
         if let error = nextAnswerError {
             nextAnswerError = nil
             throw error
@@ -5747,6 +6119,10 @@ private final class HandoffTransport: AidenBotSessionTransport, @unchecked Senda
 
     func openBotHandoffOnMac(botId: String, waitId: String, idempotencyKey: UUID) async throws -> AidenBotHandoffOpenOnMacReceipt {
         opens.append((waitId, idempotencyKey))
+        if let error = nextOpenError {
+            nextOpenError = nil
+            throw error
+        }
         return try JSONDecoder().decode(
             AidenBotHandoffOpenOnMacReceipt.self,
             from: Data("{\"waitId\":\"\(waitId)\",\"opened\":\(opened)}".utf8)
@@ -5894,6 +6270,49 @@ final class AidenBotSessionHandoffTests: XCTestCase {
         XCTAssertNotEqual(transport.answers[1].key, transport.answers[2].key, "another answer is another request")
         XCTAssertNil(model.handoff, "an answered or withdrawn card stays gone")
         XCTAssertEqual(model.errorMessage, "That card was already answered or closed.")
+    }
+
+    func testACancelledHandoffAnswerBringsTheCardBackQuietlyAndKeepsItsKey() async throws {
+        let (model, transport) = await loadedModel(try session())
+        transport.nextAnswerError = CancellationError()
+        let cancelled = await model.answerHandoff(.done, note: "Done")
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(model.handoff?.waitId, waitID)
+        XCTAssertNil(model.errorMessage)
+        _ = await model.answerHandoff(.done, note: "Done")
+        XCTAssertEqual(Set(transport.answers.map(\.key)).count, 1)
+    }
+
+    func testTheMacSendingTheHandoffAgainMidAnswerKeepsItWhateverTheAnswer() async throws {
+        for code in [nil, "handoff_expired"] {
+            let (model, transport) = await loadedModel(try session())
+            transport.answerGate.hold()
+            transport.nextAnswerError = try code.map { try serverError(status: 409, code: $0) }
+            let task = Task { await model.answerHandoff(.done) }
+            try await eventually { transport.answerGate.isHolding }
+            XCTAssertNil(model.handoff)
+            let waiting = try XCTUnwrap(try session().handoff)
+            _ = await model.apply(AidenBotSessionEvent(botId: botID, epoch: try XCTUnwrap(model.epoch), seq: model.seq + 1, kind: .handoff(waiting)))
+            XCTAssertFalse(model.canAnswerHandoff)
+            transport.answerGate.release()
+            let sent = await task.value
+            XCTAssertEqual(sent, code == nil)
+            XCTAssertEqual(model.handoff?.waitId, waitID, "only the Mac takes back what it sent since the tap")
+            XCTAssertTrue(model.canAnswerHandoff)
+        }
+    }
+
+    func testFinishOnYourMacDropsACardThatNoLongerWaits() async throws {
+        let (model, transport) = await loadedModel(try session())
+        transport.nextOpenError = URLError(.networkConnectionLost)
+        await model.finishHandoffOnMac()
+        XCTAssertEqual(model.handoff?.waitId, waitID)
+        XCTAssertEqual(model.errorMessage, "That didn’t work. Please try again.")
+        transport.nextOpenError = try serverError(status: 409, code: "handoff_expired")
+        await model.finishHandoffOnMac()
+        XCTAssertNil(model.handoff)
+        XCTAssertEqual(model.errorMessage, AidenBotSessionCopy.handoffExpired)
+        XCTAssertEqual(Set(transport.opens.map(\.key)).count, 1, "the lost request may have arrived")
     }
 
     func testACardThatTakesNoNoteHoldsTheComposerAndIsAnsweredOnlyBare() async throws {
@@ -6198,6 +6617,52 @@ final class AidenBotIssueTests: XCTestCase {
         let gone = await model.actOnIssue(stop, action: stopAction)
         XCTAssertTrue(gone)
         XCTAssertFalse(model.openIssues.contains(where: { $0.id == stop.id }))
+    }
+
+    private func actingModel() async throws -> (AidenBotSessionModel, FakeBotSessionTransport, AidenRemoteBotIssue, AidenBotIssueAction) {
+        let transport = FakeBotSessionTransport()
+        transport.queueSession(.success(try session()))
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        await model.load()
+        let card = try routineCard()
+        return (model, transport, card, try XCTUnwrap(card.actions.last))
+    }
+
+    func testAnActionThatMayNotHaveArrivedPutsTheCardBackInItsPlaceUnderItsKey() async throws {
+        for error in [CancellationError() as Error, URLError(.networkConnectionLost)] {
+            let (model, transport, card, action) = try await actingModel()
+            let before = model.issues
+            transport.queueIssueResult(.failure(error))
+            let sent = await model.actOnIssue(card, action: action)
+            XCTAssertFalse(sent)
+            XCTAssertEqual(model.issues, before)
+            XCTAssertEqual(model.errorMessage, error is CancellationError ? nil : AidenBotSessionCopy.issueNotSent)
+            _ = await model.actOnIssue(card, action: action)
+            XCTAssertEqual(Set(transport.issueRequests.map(\.key)).count, 1)
+        }
+    }
+
+    func testAnActionOnACardTheMacClearedMeanwhileDoesNotBringItBack() async throws {
+        let (model, transport, card, action) = try await actingModel()
+        transport.issueGate.hold()
+        transport.queueIssueResult(.failure(URLError(.networkConnectionLost)))
+        let task = Task { await model.actOnIssue(card, action: action) }
+        try await eventually { transport.issueGate.isHolding }
+        XCTAssertEqual(model.actingIssue?.id, card.id)
+        XCTAssertFalse(model.canActOnIssue)
+        let rest = model.issues
+        XCTAssertFalse(rest.contains { $0.id == card.id })
+        _ = await model.apply(AidenBotSessionEvent(botId: botID, epoch: try XCTUnwrap(model.epoch), seq: model.seq + 1, kind: .issues(rest)))
+        transport.issueGate.release()
+        let sent = await task.value
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.issues, rest)
+        XCTAssertNil(model.actingIssue)
+        XCTAssertTrue(model.canActOnIssue)
+        XCTAssertEqual(model.errorMessage, AidenBotSessionCopy.issueNotSent)
+        let again = await model.actOnIssue(card, action: action)
+        XCTAssertFalse(again, "a cleared card takes no action")
+        XCTAssertEqual(transport.issueRequests.count, 1)
     }
 
     func testOpenChatTellsTheMacWithoutDroppingTheCard() async throws {
@@ -6669,6 +7134,47 @@ final class AidenBotAccessRequestsTests: XCTestCase {
             XCTAssertTrue(retried)
             XCTAssertEqual(transport.accessAnswers.map(\.request.choice), [.always, .always])
             XCTAssertEqual(transport.accessAnswers[0].key, transport.accessAnswers[1].key)
+        }
+    }
+
+    func testACancelledAccessAnswerBringsTheCardBackAndSaysSo() async throws {
+        let (model, transport) = try await model()
+        transport.accessAnswerError = CancellationError()
+        let sent = await model.answerAccessRequest(.once)
+        XCTAssertFalse(sent)
+        XCTAssertNotNil(model.accessRequest)
+        XCTAssertEqual(model.errorMessage, "That answer wasn't sent. Please try again.")
+        _ = await model.answerAccessRequest(.once)
+        XCTAssertEqual(Set(transport.accessAnswers.map(\.key)).count, 1)
+    }
+
+    func testEachAccessChoiceKeepsItsOwnKeyUntilOneLands() async throws {
+        let (model, transport) = try await model()
+        for choice in [AidenBotAccessChoice.always, .once, .always] {
+            transport.accessAnswerError = URLError(.networkConnectionLost)
+            _ = await model.answerAccessRequest(choice)
+        }
+        let keys = transport.accessAnswers.map(\.key)
+        XCTAssertEqual(keys[0], keys[2])
+        XCTAssertNotEqual(keys[0], keys[1])
+    }
+
+    func testAnAccessCardSentAgainMidAnswerGoesOnceTheMacSaysItIsOver() async throws {
+        let expired = try decode(AidenRemoteErrorEnvelope.self, section()["expired"]!).error
+        for error in [nil, AidenRemoteClientError.server(statusCode: 409, body: expired)] {
+            let (model, transport) = try await model()
+            let gate = TestGate()
+            gate.hold()
+            transport.accessGate = gate
+            transport.accessAnswerError = error
+            let task = Task { await model.answerAccessRequest(.once) }
+            try await eventually { gate.isHolding }
+            await model.apply(try event(card: section()["folder"]!, seq: 51))
+            XCTAssertNotNil(model.accessRequest)
+            gate.release()
+            let sent = await task.value
+            XCTAssertEqual(sent, error == nil)
+            XCTAssertNil(model.accessRequest)
         }
     }
 

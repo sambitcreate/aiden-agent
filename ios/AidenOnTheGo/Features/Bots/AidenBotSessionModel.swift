@@ -467,122 +467,6 @@ struct AidenBotSessionKey: Hashable, Sendable {
     let botID: String
 }
 
-/// A message the person sent that the Mac's transcript doesn't show yet (R14).
-/// It shows at once and is replaced by the Mac's own entry or Queued bubble.
-struct AidenBotOutgoingMessage: Equatable, Identifiable, Sendable {
-    enum Status: Equatable, Sendable {
-        /// Waiting for a connection, or on its way to the Mac.
-        case sending
-        /// The Mac took it; its transcript entry or Queued bubble is on the way.
-        case sent(submissionId: String)
-        /// It didn't reach the Mac: "Couldn’t send · Try again".
-        case failed
-    }
-
-    /// The Idempotency-Key. Every attempt of one message uses it, unless the Mac
-    /// definitely refused it; then Try again is a new request with a new key.
-    fileprivate(set) var key: UUID
-    let text: String
-    /// Steer or Queue, when it was sent while the Bot worked on a Mac that offers them.
-    let mode: AidenStreamInputMode?
-    /// Sent while the Bot worked: it reads as Queued until the turn takes it in.
-    let enqueuedWhileRunning: Bool
-    /// The failed turn this message sends again (R18), or nil.
-    let retryOf: String?
-    let createdAt: Date
-    fileprivate(set) var status: Status
-    /// Revision 33: the photos and files it carries, staged on the Mac before it was sent.
-    fileprivate(set) var attachments: [AidenAttachmentReference] = []
-
-    var id: String { "outgoing:\(key.uuidString)" }
-
-    /// The request body of the first attempt; later attempts with the same key resend it unchanged.
-    fileprivate var request: AidenBotMessageRequest?
-    /// Entry ids the transcript held at the first attempt: the Mac's echo is a newer entry.
-    fileprivate var baseline: Set<String> = []
-    /// The Mac's Queued bubble for it; while that shows, this copy is hidden.
-    fileprivate var queuedID: String?
-    /// A transcript entry already stands for it while its request is unsettled;
-    /// it stays (hidden) until the receipt or failure settles it.
-    fileprivate var echoed = false
-    fileprivate var echoEntryID: String?
-    /// The submission that entry names, if any: only a receipt with that id settles it.
-    fileprivate var echoSubmissionID: String?
-    /// Submissions known not to be this message: entries naming them never settle it.
-    fileprivate var foreignSubmissionIDs: Set<String> = []
-    /// Waits for the next connection or backoff before trying again.
-    fileprivate var deferred = false
-    fileprivate var connectionAttempts = 0
-    /// The last failure may have reached the Mac, so Try again keeps the key.
-    fileprivate var keepsKey = false
-    /// The Mac no longer holds its staged uploads (they expire after ten minutes).
-    fileprivate var attachmentsGone = false
-    /// When a snapshot first showed nothing on the Mac holding it (FR-m5). The
-    /// queued list caps at 20 and the Mac leaves out inputs it can't classify,
-    /// so one snapshot is not proof: it goes only after a grace period.
-    fileprivate var unheldSince: Date?
-    /// An earlier visit or launch saw the Mac take it. Its entry may sit beyond
-    /// the transcript window a snapshot carries, so it never draws as its own
-    /// bubble while nothing on the Mac shows it.
-    fileprivate var takenBeforeVisit = false
-
-    fileprivate var submissionId: String? {
-        if case let .sent(id) = status { return id }
-        return nil
-    }
-
-    /// Too old to send: "Couldn’t send · Try again", keeping the key if the Mac may hold it.
-    fileprivate mutating func expire() {
-        status = .failed
-        keepsKey = request != nil
-        deferred = false
-        dropEcho()
-    }
-
-    /// Forgets the entry it waited on; one that names another submission stays foreign.
-    fileprivate mutating func dropEcho() {
-        if let theirs = echoSubmissionID { foreignSubmissionIDs.insert(theirs) }
-        echoed = false
-        echoEntryID = nil
-        echoSubmissionID = nil
-    }
-
-    /// Whether the Mac may hold it, so its echo can stand in for it.
-    fileprivate var mayHaveReachedMac: Bool {
-        guard request != nil else { return false }
-        if case .failed = status { return keepsKey }
-        return true
-    }
-}
-
-/// What a failed send does to a message in the outbox. Only a definite refusal
-/// gives up the key: anything that may have reached the Mac keeps it, whatever
-/// the bubble says, so a retry can never become a second request.
-enum AidenBotOutboxFailureStep: Equatable {
-    /// The Mac answered without running it; Try again is a new request.
-    case refused(attachmentsGone: Bool)
-    /// It keeps its place and key for the next connection or backoff.
-    case retryLater
-    /// Out of tries, but an entry with no submission id already shows it.
-    case settledByEcho
-    /// Out of tries: "Couldn’t send", and Try again keeps the key.
-    case outOfTries
-}
-
-/// `attempts` counts the tries before this failure.
-func aidenBotOutboxFailureStep(
-    ambiguous: Bool,
-    lostAttachment: Bool,
-    attempts: Int,
-    maxAttempts: Int,
-    echoed: Bool,
-    echoNamesSubmission: Bool
-) -> AidenBotOutboxFailureStep {
-    guard ambiguous else { return .refused(attachmentsGone: lostAttachment) }
-    if attempts + 1 < maxAttempts { return .retryLater }
-    return echoed && !echoNamesSubmission ? .settledByEcho : .outOfTries
-}
-
 /// How the chat draws an outgoing message (R14).
 enum AidenBotOutgoingLook: Equatable {
     /// On its way: drawn as sent; the status line carries the wait.
@@ -838,6 +722,13 @@ actor AidenBotOutboxStore {
                 changed = true
                 continue
             }
+            let phase: AidenBotOutgoingMessage.Phase = if record.failed {
+                .failed(record.keepsKey ? .mayHaveArrived : .refused)
+            } else if let submissionID = record.submissionId {
+                .taken(submissionID: submissionID, unheldSince: nil, onEarlierVisit: false)
+            } else {
+                .waiting(isDeferred: false, mayHaveArrived: record.keepsKey)
+            }
             var message = AidenBotOutgoingMessage(
                 key: record.key,
                 text: record.text,
@@ -845,16 +736,15 @@ actor AidenBotOutboxStore {
                 enqueuedWhileRunning: record.enqueuedWhileRunning,
                 retryOf: record.retryOf,
                 createdAt: record.createdAt,
-                status: record.failed ? .failed : record.submissionId.map { .sent(submissionId: $0) } ?? .sending,
-                attachments: record.attachments ?? []
+                phase: phase,
+                attachments: record.attachments ?? [],
+                request: record.request,
+                baseline: Set(record.baseline),
+                connectionAttempts: record.connectionAttempts,
+                foreignSubmissionIDs: Set(record.foreignSubmissionIDs ?? [])
             )
-            message.request = record.request
-            message.baseline = Set(record.baseline)
-            message.connectionAttempts = record.connectionAttempts
-            message.keepsKey = record.keepsKey
-            message.foreignSubmissionIDs = Set(record.foreignSubmissionIDs ?? [])
             if expired, message.status == .sending {
-                message.expire()
+                message.handle(.gaveUp)
                 changed = true
             }
             messages.append(message)
@@ -918,7 +808,7 @@ actor AidenBotOutboxStore {
                 connectionAttempts: message.connectionAttempts,
                 keepsKey: message.keepsKey,
                 // The entry it waited on goes with it too, as adopting it in memory does.
-                foreignSubmissionIDs: message.foreignSubmissionIDs.union(message.echoSubmissionID.map { [$0] } ?? []).sorted(),
+                foreignSubmissionIDs: message.foreignSubmissionIDs.union(message.echo?.submissionID.map { [$0] } ?? []).sorted(),
                 attachments: message.attachments.isEmpty ? nil : message.attachments
             )
         }
@@ -1345,12 +1235,9 @@ final class AidenBotSessionModel {
     private(set) var planError: String?
     private(set) var respondingPlanIds: Set<String> = []
     var plansSupported = false {
-        didSet { if plansSupported != oldValue { invalidatePlanResponses(); if !plansSupported { adoptPlan(nil) } } }
+        didSet { if plansSupported != oldValue { handlePlan(.letGo); if !plansSupported { handlePlan(.received(nil)) } } }
     }
-    @ObservationIgnored private var planGeneration = 0
-    @ObservationIgnored private var planWrites = 0
-    @ObservationIgnored private var planKeys: [String: UUID] = [:]
-    @ObservationIgnored private var planTokens: [String: UUID] = [:]
+    @ObservationIgnored private var planMachine = AidenBotPlanMachine()
     /// Revision 42 (`bot:issues`): the Bot's "Needs you" cards, oldest first.
     private(set) var issues: [AidenRemoteBotIssue] = []
     /// The card an action is on its way for, so its buttons wait.
@@ -1373,14 +1260,13 @@ final class AidenBotSessionModel {
     /// Shared staging store keeping in-flight cards and zero-flash preview handoffs.
     let attachmentStagingStore = AidenAttachmentStagingStore()
     var stagingAttachments: [AidenStagingAttachment] { attachmentStagingStore.items }
-    @ObservationIgnored private var activeAttachBatchID: UUID?
+    @ObservationIgnored private var attachmentBatch = AidenBotAttachmentBatchMachine()
     /// Attachments are being prepared or uploaded; the + and Send wait for them.
     private(set) var isAttaching = false
     /// Revision 50: the phone holds `attachments:raw`, so pictures go as their own bytes.
     var rawImageUploads = false
     /// How far the attachments being uploaded have got; nil while none are.
     private(set) var uploadProgress: AidenUploadProgress?
-    @ObservationIgnored private var uploadProgressID: UUID?
     @ObservationIgnored private var attachTask: Task<Int, Never>?
     /// The bytes of each staged photo, for its thumbnail; never written to disk.
     @ObservationIgnored private var attachmentImages: [String: Data] = [:]
@@ -1394,37 +1280,19 @@ final class AidenBotSessionModel {
     private(set) var queued: [AidenBotQueuedMessage] = []
     /// The session stream dropped and is reconnecting.
     private(set) var isStreamDown = false
-    /// True once at least one live server snapshot (SSE or `GET /session`) has
-    /// landed in this model instance, distinct from disk-cache hydration.
-    private var hasLiveSnapshot = false
-    /// Ends the feed connection `listen()` follows now; nil between connections.
-    private var endFeedConnection: (() -> Void)?
-    /// Cancels an active reconnect backoff sleep when foreground wake or an
-    /// interface handover arrives.
-    private var backoffSleepTask: Task<Void, Never>?
-    /// `reopenFeed()` or `wakeForForeground()` ended the connection, so the
-    /// next one opens at once.
-    private var feedReopenRequested = false
-    /// Revision 73: set by `reopenFeed()` (capability change) so the next
-    /// stream omits `Last-Event-ID` and receives a fresh full snapshot shaped
-    /// for the new grants; cleared once any SSE frame arrives.
-    private var feedConnectionGeneration: UInt64 = 0
-    private var resumeCursorRequiresGeneration: UInt64?
-    /// Suppresses the "Reconnecting to your computer" banner briefly on
-    /// foreground wake while a suspended socket is silently replaced.
-    private var foregroundWakeGraceUntil: ContinuousClock.Instant?
     /// Messages sent from this phone the Mac's transcript doesn't show yet, oldest first.
     private(set) var outbox: [AidenBotOutgoingMessage] = [] {
         didSet { if outbox != oldValue { outboxDidChange() } }
     }
     /// Stop was pressed: the line says "Stopping" until the Mac speaks or the turn ends.
-    private var stopIntent: Intent = .none
+    private var showsStop = false
     /// Stop was pressed during this turn. Unlike `isStopping` it outlasts the
     /// turn's end, until the next turn starts, so the avatar settles quietly
     /// even when the Stop and the end land in one update.
     private(set) var stopRequestedThisTurn = false
     /// Resume was pressed: the line says "Picking up where it left off" until the Mac speaks (R18).
-    private var resumeIntent: Intent = .none
+    private var showsResume = false
+    @ObservationIgnored private var turnControl = AidenBotTurnControlMachine()
     var errorMessage: String?
     /// Unsent messages a previous launch left couldn't be read back. Shown until dismissed.
     var restoreNotice: String?
@@ -1440,10 +1308,15 @@ final class AidenBotSessionModel {
     @ObservationIgnored private let firstFrameFallbackDelay: Duration
     @ObservationIgnored private var lastPersistedSessionSignature: PersistedSessionSignature?
     @ObservationIgnored private var sessionPersistTask: Task<Void, Never>?
-    @ObservationIgnored private var lastWakeAt: ContinuousClock.Instant?
-    @ObservationIgnored private var currentFeedDeliveredFrame = false
-    @ObservationIgnored private var attemptedFallbackSnapshot = false
-    @ObservationIgnored private var retainedQuestion: (waitId: String, request: AidenQuestionRespondRequest, key: UUID)?
+    @ObservationIgnored private var feedMachine = AidenBotFeedMachine()
+    /// Closes the connection that is open.
+    @ObservationIgnored private var endFeedConnection: (() -> Void)?
+    @ObservationIgnored private var feedWait = AidenTaskSlot<AidenBotFeedMachine.Token>()
+    @ObservationIgnored private var feedGrace = AidenTaskSlot<AidenBotFeedMachine.Token>()
+    @ObservationIgnored private var firstFrameWatch = AidenTaskSlot<AidenBotFeedMachine.Token>()
+    @ObservationIgnored private var questionMachine = QuestionMachine()
+    @ObservationIgnored private var handoffMachine = HandoffMachine()
+    @ObservationIgnored private var accessRequestMachine = AccessRequestMachine(isAccessRequest: true)
     var allowedSupported = false
     var approvalSuccessNotice: String?
     /// Revision 61: the tapped button, whose `answered` line shows at once in
@@ -1454,15 +1327,9 @@ final class AidenBotSessionModel {
     private(set) var respondingBotUX: Set<String> = []
     /// Revision 61: what the Mac said about the last settings change answer (an Undo it couldn't make).
     private(set) var botUXNotice: String?
-    @ObservationIgnored private var approvalGeneration = 0
-    @ObservationIgnored private var retainedApprovalKeys: [String: UUID] = [:]
-    @ObservationIgnored private var retainedAccessAnswers: [String: UUID] = [:]
-    @ObservationIgnored private var accessRequestWrites = 0
-    @ObservationIgnored private var retainedHandoff: (waitId: String, request: AidenBotHandoffAnswerRequest, key: UUID)?
+    @ObservationIgnored private var approvalMachine = AidenBotApprovalMachine()
     @ObservationIgnored private var retainedHandoffOpen: (waitId: String, key: UUID)?
-    /// Revision 42: the request UUID of a card action, kept per card and action
-    /// so a retried tap replays the Mac's receipt instead of running twice.
-    @ObservationIgnored private var retainedIssueActions: [String: (request: AidenBotIssueActRequest, key: UUID)] = [:]
+    @ObservationIgnored private var issueMachine = AidenBotIssueMachine()
     /// Called when a hand-off frame (never a snapshot) names a new wait, so
     /// the chat can alert a person who has left it (G24).
     @ObservationIgnored var onHandoffArrived: ((AidenRemoteBotHandoff) -> Void)?
@@ -1473,14 +1340,12 @@ final class AidenBotSessionModel {
     /// each entry settles one message, once.
     @ObservationIgnored private var claimedEntries: Set<String> = []
     @ObservationIgnored private var claimsEpoch: String?
-    /// The run a Stop was pressed in, by its `startedAt`.
-    @ObservationIgnored private var stopStartedAt: Int?
     /// The one task that sends the outbox; `release()` cancels it.
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var backoffTask: Task<Void, Never>?
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     /// The previous launch's file has been read and merged; disk writes wait for it.
-    @ObservationIgnored private var outboxRestored = false
+    @ObservationIgnored private var outboxRestore = AidenBotOutboxRestoreMachine()
     /// Bumped by each access-loss purge: a restore that started before one drops what it read.
     @ObservationIgnored private var purgeGeneration = 0
     @ObservationIgnored private var released = false
@@ -1489,12 +1354,10 @@ final class AidenBotSessionModel {
     /// How many times the Mac has written each field, so a failed action rolls
     /// back only what nothing newer replaced (R18).
     @ObservationIgnored private var stateWrites = 0
-    @ObservationIgnored private var questionWrites = 0
-    @ObservationIgnored private var approvalWrites = 0
-    @ObservationIgnored private var handoffWrites = 0
-    @ObservationIgnored private var issueWrites = 0
 
-    private enum Intent { case none, requested, acknowledged }
+    private typealias QuestionMachine = AidenBotWaitingCardMachine<AidenRemoteBotQuestion, AidenQuestionRespondRequest>
+    private typealias HandoffMachine = AidenBotWaitingCardMachine<AidenRemoteBotHandoff, AidenBotHandoffAnswerRequest>
+    private typealias AccessRequestMachine = AidenBotWaitingCardMachine<AidenRemoteBotAccessRequest, AidenBotAccessAnswerRequest>
 
     private struct PersistedSessionSignature: Equatable {
         let epoch: String
@@ -1575,18 +1438,8 @@ final class AidenBotSessionModel {
     /// stale, and one still unsent after 24 hours says it couldn't be sent.
     private static func adopted(_ message: AidenBotOutgoingMessage, now: Date) -> AidenBotOutgoingMessage {
         var message = message
-        message.deferred = false
-        message.dropEcho()
-        message.queuedID = nil
-        // Unheld when last seen stays hidden until the Mac shows it again; its grace starts over.
-        message.unheldSince = message.unheldSince == nil ? nil : now
-        message.takenBeforeVisit = message.submissionId != nil
-        if message.status == .sending, isExpired(message, now: now) { message.expire() }
+        message.handle(.revisited(at: now))
         return message
-    }
-
-    private static func isExpired(_ message: AidenBotOutgoingMessage, now: Date) -> Bool {
-        now.timeIntervalSince(message.createdAt) >= AidenBotOutboxStore.lifetime
     }
 
     /// The chat closed: sending and retry timers stop at once, nothing more is
@@ -1600,10 +1453,8 @@ final class AidenBotSessionModel {
         released = true
         setResumeForegroundVisit(active: false)
 
-        approvalGeneration += 1
-        inFlight.remove(.answerApproval)
-        approvalSuccessNotice = nil
-        invalidatePlanResponses()
+        handleApproval(.letGo)
+        handlePlan(.letGo)
         cancelUploads()
         backoffTask?.cancel()
         flushTask?.cancel()
@@ -1686,7 +1537,7 @@ final class AidenBotSessionModel {
 
     /// The outgoing messages to draw after the transcript and the Mac's Queued bubbles.
     var outgoing: [AidenBotOutgoingMessage] {
-        outbox.filter { !$0.echoed && !isShownAsQueued($0) && !($0.takenBeforeVisit && $0.unheldSince != nil) }
+        outbox.filter { $0.echo == nil && !isShownAsQueued($0) && !$0.isHiddenUntilShown }
     }
 
     private func isShownAsQueued(_ message: AidenBotOutgoingMessage) -> Bool {
@@ -1698,9 +1549,9 @@ final class AidenBotSessionModel {
     var isAwaitingTurn: Bool { outbox.contains { $0.status == .sending } }
 
     /// Stop was pressed and the turn is still running.
-    var isStopping: Bool { stopIntent != .none && isRunning }
+    var isStopping: Bool { showsStop && isRunning }
     /// Resume was pressed and the Mac hasn't said what the resumed run is doing yet.
-    var isResuming: Bool { resumeIntent != .none && isRunning }
+    var isResuming: Bool { showsResume && isRunning }
 
     func look(of message: AidenBotOutgoingMessage) -> AidenBotOutgoingLook {
         switch message.status {
@@ -1799,22 +1650,7 @@ final class AidenBotSessionModel {
     /// connects. Back-to-back wakes within 500 ms are coalesced while the
     /// replacement stream has not delivered its first frame yet.
     func wakeForForeground(graceDuration: Duration = .milliseconds(1500)) {
-        let now = ContinuousClock.now
-        if let lastWakeAt,
-           !currentFeedDeliveredFrame,
-           now < lastWakeAt.advanced(by: .milliseconds(500)) {
-            return
-        }
-        lastWakeAt = now
-        currentFeedDeliveredFrame = false
-        foregroundWakeGraceUntil = now.advanced(by: graceDuration)
-        isStreamDown = false
-        backoffSleepTask?.cancel()
-        backoffSleepTask = nil
-        if let end = endFeedConnection {
-            feedReopenRequested = true
-            end()
-        }
+        handleFeed(.woken(at: .now, grace: graceDuration))
     }
 
     /// `GET /session`, after the outbox a previous launch left is restored;
@@ -1862,99 +1698,83 @@ final class AidenBotSessionModel {
                 self?.wakeForForeground()
             }
         }
+        let listener = UUID()
+        handleFeed(.started(listener: listener))
         defer {
             handoverWatch.cancel()
-            backoffSleepTask?.cancel()
-            backoffSleepTask = nil
+            handleFeed(.stopped(listener: listener))
         }
-        var failures = 0
-        attemptedFallbackSnapshot = false
         while !Task.isCancelled, isOwnerLive() {
-            currentFeedDeliveredFrame = false
-            var firstFrameWatchdog: Task<Void, Never>?
-            if !hasLiveSnapshot, !attemptedFallbackSnapshot {
-                let delay = firstFrameFallbackDelay
-                firstFrameWatchdog = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: delay)
-                    guard !Task.isCancelled, let self, !self.released,
-                          self.isOwnerLive(), !self.hasLiveSnapshot,
-                          !self.attemptedFallbackSnapshot else { return }
-                    self.attemptedFallbackSnapshot = true
-                    if await self.fetchSnapshot() {
-                        await self.runFlush()
-                    }
-                }
+            var connection: (token: AidenBotFeedMachine.Token, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>)?
+            for effect in handleFeed(.connectionDue(listener: listener, hasSession: hasLoaded)) {
+                if case let .watchForFirstFrame(token) = effect { watchForFirstFrame(token) }
+                if case let .connect(token, resumes) = effect { connection = (token, openFeedConnection(resumes: resumes)) }
             }
-            defer { firstFrameWatchdog?.cancel() }
+            guard let (token, stream) = connection else { return }
+            defer { endFirstFrameWatch(token) }
             do {
-                let (connectionGeneration, stream) = openFeedConnection()
                 for try await event in stream {
-                    firstFrameWatchdog?.cancel()
-                    firstFrameWatchdog = nil
-                    currentFeedDeliveredFrame = true
-                    if let required = resumeCursorRequiresGeneration, connectionGeneration >= required {
-                        resumeCursorRequiresGeneration = nil
-                    }
-                    attemptedFallbackSnapshot = false
-                    failures = 0
-                    isStreamDown = false
-                    foregroundWakeGraceUntil = nil
+                    endFirstFrameWatch(token)
+                    let isReached = handleFeed(.frame(token)).contains(.reached)
                     if await apply(event) == .closed { break }
+                    // A feed that resumes with nothing missed sends no snapshot to do this.
+                    if isReached { wakeOutbox() }
                 }
-                firstFrameWatchdog?.cancel()
-                firstFrameWatchdog = nil
+                endFirstFrameWatch(token)
             } catch is CancellationError {
-                firstFrameWatchdog?.cancel()
-                firstFrameWatchdog = nil
-                endFeedConnection = nil
                 return
             } catch {
-                firstFrameWatchdog?.cancel()
-                firstFrameWatchdog = nil
-                failures += 1
-                if Self.isAccessLoss(error) {
-                    purgeForAccessLoss()
-                } else if !hasLiveSnapshot, !attemptedFallbackSnapshot, !Task.isCancelled, isOwnerLive() {
-                    // SSE failed before an initial snapshot arrived (e.g., transient
-                    // stream refusal or a host without `/session/events`): fall back
-                    // at most once during the outage to `GET /session`.
-                    attemptedFallbackSnapshot = true
-                    if await fetchSnapshot() {
-                        await runFlush()
-                    }
-                }
+                endFirstFrameWatch(token)
+                let lostAccess = Self.isAccessLoss(error)
+                if lostAccess { purgeForAccessLoss() }
+                // SSE failed before an initial snapshot arrived (e.g., transient stream
+                // refusal or a host without `/session/events`): `GET /session` stands in.
+                let mayReadSession = !lostAccess && !hasLoaded && !Task.isCancelled && isOwnerLive()
+                for case .readSession in handleFeed(.failed(token, mayReadSession: mayReadSession)) { _ = await fetchSnapshot() }
             }
-            endFeedConnection = nil
             guard !Task.isCancelled else { return }
-            if feedReopenRequested {
-                // Opened again for new grants or foreground/interface wake:
-                // the next connection starts immediately with zero backoff.
-                feedReopenRequested = false
-                failures = 0
-                continue
+            for case let .wait(token, seconds) in handleFeed(.ended(token, at: .now)) {
+                let wait = feedWait.start(token) { _ = try? await Task.sleep(for: .seconds(seconds)) }
+                await withTaskCancellationHandler {
+                    await wait.value
+                } onCancel: {
+                    wait.cancel()
+                }
+                feedWait.finish(token)
+                handleFeed(.waited(token))
             }
-            let inGraceWindow = foregroundWakeGraceUntil.map { ContinuousClock.now < $0 } ?? false
-            // A dropped connection says "Reconnecting to your computer" until the next one's first
-            // frame, except during the brief foreground-wake grace window while a suspended socket
-            // is silently replaced. A clean close reconnects at once, so it doesn't flash the word.
-            if failures > 0, !inGraceWindow { isStreamDown = true }
-            let delay: Double
-            if failures == 0 {
-                delay = 0.2
-            } else if inGraceWindow {
-                delay = 0.25
-            } else {
-                delay = min(30.0, 0.5 * pow(2.0, Double(min(failures, 6))))
-            }
-            let sleep: Task<Void, Never> = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
-            backoffSleepTask = sleep
-            await withTaskCancellationHandler {
-                await sleep.value
-            } onCancel: {
-                sleep.cancel()
-            }
-            if backoffSleepTask == sleep { backoffSleepTask = nil }
         }
+    }
+
+    /// Publishes where the feed stands, and ends what has to end. Opening,
+    /// waiting and reading belong to whoever listens.
+    @discardableResult
+    private func handleFeed(_ event: AidenBotFeedMachine.Event) -> [AidenBotFeedMachine.Effect] {
+        let effects = feedMachine.handle(event)
+        if isStreamDown != feedMachine.isDown { isStreamDown = feedMachine.isDown }
+        if effects.contains(.endConnection) { endFeedConnection?() }
+        if effects.contains(.cancelWait) { feedWait.cancel() }
+        for case let .endGrace(token, duration) in effects {
+            feedGrace.start(token) { [weak self] in
+                try? await Task.sleep(for: duration)
+                guard !Task.isCancelled else { return }
+                self?.handleFeed(.graceEnded(token))
+            }
+        }
+        return effects
+    }
+
+    private func watchForFirstFrame(_ token: AidenBotFeedMachine.Token) {
+        let delay = firstFrameFallbackDelay
+        firstFrameWatch.start(token) { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, !self.released, self.isOwnerLive() else { return }
+            for case .readSession in self.handleFeed(.firstFrameLate(token, hasSession: self.hasLoaded)) { _ = await self.fetchSnapshot() }
+        }
+    }
+
+    private func endFirstFrameWatch(_ token: AidenBotFeedMachine.Token) {
+        if firstFrameWatch.token == token { firstFrameWatch.cancel() }
     }
 
     /// Opens the feed again: the Mac shapes a feed by this phone's grants when
@@ -1964,30 +1784,20 @@ final class AidenBotSessionModel {
     /// as they are. Between connections it does nothing: the next one opens
     /// with the grants held then.
     func reopenFeed() {
-        // Fence by generation so buffered events draining from the ending stream
-        // can never clear suppression before the replacement connection delivers
-        // a fresh snapshot under the updated grants.
-        resumeCursorRequiresGeneration = feedConnectionGeneration &+ 1
-        approvalGeneration += 1
-        inFlight.remove(.answerApproval)
-        approvalSuccessNotice = nil
-        invalidatePlanResponses()
-        guard let end = endFeedConnection else { return }
-        feedReopenRequested = true
-        end()
+        handleApproval(.letGo)
+        handlePlan(.letGo)
+        handleFeed(.reopened)
     }
 
     /// One connection of the feed, which `reopenFeed()` can end.
-    private func openFeedConnection() -> (generation: UInt64, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>) {
-        feedConnectionGeneration &+= 1
-        let generation = feedConnectionGeneration
-        let lastEventId: String? = if hasLiveSnapshot, resumeCursorRequiresGeneration == nil, let epoch, !epoch.isEmpty, seq > 0 {
+    private func openFeedConnection(resumes: Bool) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        let lastEventId: String? = if resumes, let epoch, !epoch.isEmpty, seq > 0 {
             "\(epoch):\(seq)"
         } else {
             nil
         }
         let feed = transport.botSessionEvents(botId: botID, lastEventId: lastEventId)
-        let stream = AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
+        return AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
             let forwarding = Task {
                 do {
                     for try await event in feed { continuation.yield(event) }
@@ -2000,7 +1810,6 @@ final class AidenBotSessionModel {
             continuation.onTermination = { _ in forwarding.cancel() }
             endFeedConnection = { continuation.finish() }
         }
-        return (generation, stream)
     }
 
     enum EventOutcome: Equatable {
@@ -2051,7 +1860,7 @@ final class AidenBotSessionModel {
                 // entries leave it alone; the host clears it with `partial ""`.
                 if case let .message(message) = entry, message.role == .assistant {
                     partial = nil
-                    approvalAnsweredButton = nil
+                    handleApproval(.turnMovedOn)
                 }
             }
             storeTranscript()
@@ -2061,42 +1870,27 @@ final class AidenBotSessionModel {
         case let .state(view):
             setStateView(view)
         case let .question(next):
-            question = next
-            questionWrites += 1
+            handleQuestion(.received(next))
         case let .approval(next):
-            retainedApprovalKeys = retainedApprovalKeys.filter { next != nil && $0.key.hasPrefix("\(next!.waitId):") }
-            approvalSuccessNotice = nil
-            approval = next
-            if next != nil { approvalAnsweredButton = nil }
-            approvalWrites += 1
+            handleApproval(.received(next))
         case let .activity(next):
             activity = next
-            if next == nil { approvalAnsweredButton = nil }
-            // The Mac's own word now stands for a Stop or Resume it has heard,
-            // and a new run (another `startedAt`, or a first activity after a Stop
-            // pressed before any) has nothing to stop.
-            if stopIntent == .acknowledged || (next != nil && (stopStartedAt == nil || next?.startedAt != stopStartedAt)) {
-                stopIntent = .none
-            }
-            if let next, let stopStartedAt, next.startedAt != stopStartedAt { stopRequestedThisTurn = false }
-            // Any frame after the tap is the Mac's word on the resumed run.
-            if next != nil { resumeIntent = .none }
+            if next == nil { handleApproval(.turnMovedOn) }
+            // The Mac's own word now stands for a Stop or Resume it has heard.
+            handleTurnControl(.runReported(startedAt: next?.startedAt))
         case let .queued(next):
             queued = next
         case let .handoff(next):
             let previous = handoff?.waitId
-            handoff = next
-            handoffWrites += 1
+            handleHandoff(.received(next))
             if next?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
             if let next, next.waitId != previous { onHandoffArrived?(next) }
         case let .plan(next):
-            adoptPlan(plansSupported ? next : nil)
+            handlePlan(.received(plansSupported ? next : nil))
         case let .accessRequest(next):
-            accessRequest = next
-            accessRequestWrites += 1
+            handleAccessRequest(.received(next))
         case let .issues(next):
-            issues = next
-            issueWrites += 1
+            handleIssues(.received(next))
         case .closed:
             return .closed
         }
@@ -2175,24 +1969,16 @@ final class AidenBotSessionModel {
         // A snapshot is the state to show now, not new text to reveal.
         revealPartialNow()
         setStateView(session.stateView)
-        question = session.question
-        retainedApprovalKeys = retainedApprovalKeys.filter { session.approval != nil && $0.key.hasPrefix("\(session.approval!.waitId):") }
-        approvalSuccessNotice = nil
-        approval = session.approval
-        handoff = session.handoff
-        adoptPlan(plansSupported ? session.plan : nil)
-        accessRequest = session.accessRequest
-        accessRequestWrites += 1
-        issues = session.issues
-        questionWrites += 1
-        approvalWrites += 1
-        handoffWrites += 1
-        issueWrites += 1
+        handleQuestion(.received(session.question))
+        handleApproval(.receivedInSnapshot(session.approval))
+        handleHandoff(.received(session.handoff))
+        handlePlan(.received(plansSupported ? session.plan : nil))
+        handleAccessRequest(.received(session.accessRequest))
+        handleIssues(.received(session.issues))
         if session.handoff?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
         activity = session.activity
         queued = session.queued
         hasLoaded = true
-        hasLiveSnapshot = true
         storeTranscript(immediate: true)
         reconcileOutbox(snapshot: true)
         // A passive control reconciliation does not flush pending messages.
@@ -2205,15 +1991,11 @@ final class AidenBotSessionModel {
     private func setStateView(_ view: AidenBotSessionStateView?) {
         let wasBlocked = stateView?.blocked == .accessChanged
         let wasRunning = stateView?.state == .running
-        if view?.state == .running, !wasRunning { stopRequestedThisTurn = false }
+        handleTurnControl(.turnReported(isRunning: view?.state == .running, wasRunning: wasRunning))
         stateView = view
         stateWrites += 1
         // A finished or interrupted turn retires the last approval's answered line.
-        if let view, view.state != .running { approvalAnsweredButton = nil }
-        if view?.state != .running {
-            stopIntent = .none
-            resumeIntent = .none
-        }
+        if let view, view.state != .running { handleApproval(.turnMovedOn) }
         if view?.blocked == .accessChanged, !wasBlocked {
             purgeForAccessLoss()
             return
@@ -2250,31 +2032,24 @@ final class AidenBotSessionModel {
                 kept.append(message)
                 continue
             }
-            if !message.echoed, let echo = echoEntry(for: message, owned: owned) {
+            if message.echo == nil, let echo = echoEntry(for: message, owned: owned) {
                 claimedEntries.insert(echo.id)
-                guard message.status == .sending else { continue }
-                message.echoed = true
-                message.echoEntryID = echo.id
-                message.echoSubmissionID = echo.submissionId
+                guard message.handle(.echoed(.init(entryID: echo.id, submissionID: echo.submissionId))).isEmpty else { continue }
             }
-            if !message.echoed {
+            if message.echo == nil {
                 if let id = message.submissionId {
                     if queuedIDs.contains(id) {
-                        message.queuedID = id
-                        message.unheldSince = nil
+                        message.handle(.queued(submissionID: id))
                     } else if activitySupported {
                         // Taken, not queued and not in the transcript: nothing on the Mac shows it.
-                        if let since = message.unheldSince {
-                            if now().timeIntervalSince(since) >= Self.unheldGrace { continue }
-                        } else if snapshot {
-                            message.unheldSince = now()
-                        }
+                        let effects = message.handle(.notShown(at: now(), isSnapshot: snapshot, grace: Self.unheldGrace))
+                        guard effects.isEmpty else { continue }
                     }
                 } else if message.queuedID == nil,
                           let match = queued.first(where: { !claimedQueued.contains($0.submissionId) && $0.text == message.text }) {
                     // The Queued frame can beat the receipt.
                     claimedQueued.insert(match.submissionId)
-                    message.queuedID = match.submissionId
+                    message.handle(.queued(submissionID: match.submissionId))
                 }
             }
             kept.append(message)
@@ -2359,7 +2134,7 @@ final class AidenBotSessionModel {
               cache.storeOutbox(outbox, for: cacheKey, owner: ObjectIdentifier(self)) else { return }
         // A write before the restore would replace the previous launch's file. The first change starts the
         // restore, which writes the merged outbox once.
-        guard outboxRestored else { startRestore(); return }
+        guard outboxRestore.state == .done else { startRestore(); return }
         outboxStore?.submit(.save(outbox), for: cacheKey)
     }
 
@@ -2381,28 +2156,33 @@ final class AidenBotSessionModel {
     /// Starts the one restore of this chat's file, unless it has started. Until it has merged the file,
     /// nothing is written to disk.
     private func startRestore() {
-        guard restoreTask == nil, !outboxRestored, let cacheKey, let outboxStore else { return }
-        let generation = purgeGeneration
-        restoreTask = Task { [weak self] in
-            let (stored, unreadable) = await outboxStore.restore(cacheKey)
-            // Access was lost while the file was read: what it held stays purged, in memory and on disk.
-            guard let self, !Task.isCancelled, generation == self.purgeGeneration, self.isOwnerLive() else { return }
-            if unreadable { self.restoreNotice = AidenBotSessionCopy.outboxUnrestorable }
-            let known = Set(self.outbox.map(\.key))
-            let now = self.now()
-            let added = stored.filter { !known.contains($0.key) }.map { Self.adopted($0, now: now) }
-            if !added.isEmpty {
-                // Silent until the restore is marked done below, so this merge is written once.
-                self.outbox = (added + self.outbox).sorted { $0.createdAt < $1.createdAt }
+        guard let cacheKey, let outboxStore else { return }
+        for case let .read(token) in outboxRestore.handle(.needed) {
+            restoreTask = Task { [weak self] in
+                let (stored, unreadable) = await outboxStore.restore(cacheKey)
+                // Access was lost while the file was read: what it held stays purged, in memory and on disk.
+                guard let self, self.outboxRestore.isReading(token) else { return }
+                guard self.isOwnerLive() else {
+                    _ = self.outboxRestore.handle(.ownerGone(token))
+                    return
+                }
+                if unreadable { self.restoreNotice = AidenBotSessionCopy.outboxUnrestorable }
+                let known = Set(self.outbox.map(\.key))
+                let now = self.now()
+                let added = stored.filter { !known.contains($0.key) }.map { Self.adopted($0, now: now) }
+                if !added.isEmpty {
+                    // Silent until the restore is marked done below, so this merge is written once.
+                    self.outbox = (added + self.outbox).sorted { $0.createdAt < $1.createdAt }
+                }
+                _ = self.outboxRestore.handle(.merged(token))
+                self.writeRestoredOutbox(cacheKey)
             }
-            self.outboxRestored = true
-            self.writeRestoredOutbox(cacheKey)
         }
     }
 
     /// The Mac is reachable again: deferred messages get another try.
     private func wakeOutbox() {
-        for index in outbox.indices where outbox[index].deferred { outbox[index].deferred = false }
+        for index in outbox.indices where outbox[index].isDeferred { handleOutgoing(.woken, at: index) }
         scheduleFlush()
     }
 
@@ -2426,7 +2206,7 @@ final class AidenBotSessionModel {
     /// The oldest unsettled message, unless it waits for a retry: nothing
     /// overtakes it, so messages reach the Mac in the order they were sent.
     private func nextToDeliver() -> UUID? {
-        guard isConnected, !released, isOwnerLive(), let head = outbox.first(where: { $0.status == .sending }), !head.deferred else {
+        guard isConnected, !released, isOwnerLive(), let head = outbox.first(where: { $0.status == .sending }), !head.isDeferred else {
             return nil
         }
         return head.key
@@ -2444,46 +2224,32 @@ final class AidenBotSessionModel {
     private func deliver(_ key: UUID) async {
         guard let index = outbox.firstIndex(where: { $0.key == key }) else { return }
         // A paused Bot (revision 37) takes nothing either, as on Android: the
-        // message waits as "Couldn't send · Try again".
-        if !canSend {
-            // A frozen request may have reached the Mac: Try again replays its key.
-            outbox[index].status = .failed
-            outbox[index].keepsKey = outbox[index].request != nil
-            releaseEcho(at: index)
-            return
-        }
-        if Self.isExpired(outbox[index], now: now()) {
-            // Unsent for a day: it says so instead of going out late.
-            releaseEcho(at: index)
-            outbox[index].expire()
-            return
-        }
-        if outbox[index].request == nil,
-           outbox[index].attachments.contains(where: { $0.expiresAt <= now() }) {
-            // Never sent, and its uploads are gone from the Mac: sending would only be
-            // refused, so it asks for them again instead.
-            releaseEcho(at: index)
-            outbox[index].status = .failed
-            outbox[index].keepsKey = false
-            outbox[index].attachmentsGone = true
+        // message waits as "Couldn't send · Try again". One unsent for a day
+        // says so instead of going out late.
+        guard canSend, !outbox[index].isExpired(at: now()) else {
+            handleOutgoing(.gaveUp, at: index)
             return
         }
         let request: AidenBotMessageRequest
         if let frozen = outbox[index].request {
             request = frozen
         } else {
+            guard !outbox[index].attachments.contains(where: { $0.expiresAt <= now() }) else {
+                // Sending would only be refused, so it asks for them again instead.
+                handleOutgoing(.uploadsLapsed, at: index)
+                return
+            }
             let whenBusy = offersBusyModes ? outbox[index].mode : nil
             guard let made = try? AidenBotMessageRequest(
                 text: outbox[index].text,
                 whenBusy: whenBusy,
                 attachmentIds: outbox[index].attachments.map(\.id)
             ) else {
-                outbox[index].status = .failed
+                handleOutgoing(.gaveUp, at: index)
                 return
             }
             request = made
-            outbox[index].request = made
-            outbox[index].baseline = Set(entries.map(\.id))
+            handleOutgoing(.frozen(made, baseline: Set(entries.map(\.id))), at: index)
         }
         let isRetry = outbox[index].retryOf != nil
         let writes = stateWrites
@@ -2499,17 +2265,7 @@ final class AidenBotSessionModel {
             }
             if stateWrites == writes { setStateView(receipt.stateView) }
             guard let current = outbox.firstIndex(where: { $0.key == key }) else { return }
-            if outbox[current].echoed, let echoID = outbox[current].echoSubmissionID, echoID != receipt.submissionId {
-                // The entry it waited on was another submission's: give it back.
-                releaseEcho(at: current)
-            }
-            if outbox[current].echoed {
-                outbox.remove(at: current)
-            } else {
-                outbox[current].status = .sent(submissionId: receipt.submissionId)
-                outbox[current].deferred = false
-                outbox[current].keepsKey = false
-            }
+            handleOutgoing(.took(key: key, submissionID: receipt.submissionId), at: current)
             reconcileOutbox(snapshot: false)
         } catch {
             // A closed chat, or a cancelled send (leaving the chat), leaves the message
@@ -2521,50 +2277,28 @@ final class AidenBotSessionModel {
                 purgeForAccessLoss()
                 return
             }
-            let step = aidenBotOutboxFailureStep(
-                ambiguous: Self.messageFailureIsAmbiguous(error),
-                lostAttachment: !outbox[current].attachments.isEmpty && Self.isLostAttachment(error),
-                attempts: outbox[current].connectionAttempts,
-                maxAttempts: Self.maxConnectionAttempts,
-                echoed: outbox[current].echoed,
-                echoNamesSubmission: outbox[current].echoSubmissionID != nil
-            )
-            if case let .refused(attachmentsGone) = step {
-                // Refused outright (R22): the Mac answered this key without running it,
-                // and replays that answer for as long as it keeps the key, so Try again
-                // is a new request with a new key, as on Android.
-                outbox[current].status = .failed
-                outbox[current].keepsKey = false
-                if attachmentsGone { outbox[current].attachmentsGone = true }
-                releaseEcho(at: current)
-                return
-            }
-            outbox[current].keepsKey = true
-            outbox[current].connectionAttempts += 1
-            switch step {
-            case .refused:
-                break
-            case .retryLater:
-                // It keeps its place and key: the next connection, or a short wait while
-                // connected, tries again. Nothing behind it overtakes it.
-                outbox[current].deferred = true
-                scheduleBackoff(after: outbox[current].connectionAttempts)
-            case .settledByEcho:
-                // The Mac's transcript already shows it.
-                outbox.remove(at: current)
-            case .outOfTries:
-                // An entry naming another submission isn't this one: it says
-                // "Couldn’t send", and Try again keeps the key.
-                releaseEcho(at: current)
-                outbox[current].status = .failed
-            }
+            let effects = handleOutgoing(.failed(
+                key: key,
+                isAmbiguous: Self.messageFailureIsAmbiguous(error),
+                lostUpload: !outbox[current].attachments.isEmpty && Self.isLostAttachment(error),
+                maxAttempts: Self.maxConnectionAttempts
+            ), at: current)
+            for case let .retryLater(attempts) in effects { scheduleBackoff(after: attempts) }
         }
     }
 
-    /// Gives the entry a message waited on back to the other messages.
-    private func releaseEcho(at index: Int) {
-        if let entry = outbox[index].echoEntryID { claimedEntries.remove(entry) }
-        outbox[index].dropEcho()
+    /// The one place a message that waits to go out, or is on its way, moves on.
+    @discardableResult
+    private func handleOutgoing(_ event: AidenBotOutgoingMessage.Event, at index: Int) -> [AidenBotOutgoingMessage.Effect] {
+        var message = outbox[index]
+        let effects = message.handle(event)
+        for case let .releaseEntry(id) in effects { claimedEntries.remove(id) }
+        if effects.contains(.remove) {
+            outbox.remove(at: index)
+        } else if outbox[index] != message {
+            outbox[index] = message
+        }
+        return effects
     }
 
     private func scheduleBackoff(after attempts: Int) {
@@ -2618,16 +2352,14 @@ final class AidenBotSessionModel {
         sessionPersistTask = nil
         lastPersistedSessionSignature = nil
         purgeGeneration += 1
-        approvalGeneration += 1
-        inFlight.remove(.answerApproval)
-        approvalSuccessNotice = nil
-        invalidatePlanResponses()
-        adoptPlan(nil)
+        handleApproval(.letGo)
+        handlePlan(.letGo)
+        handlePlan(.received(nil))
         cancelUploads()
         pendingAttachments = []
         attachmentImages = [:]
         attachmentStagingStore.resetAll()
-        restoreTask?.cancel()
+        for case .cancelRead in outboxRestore.handle(.purged) { restoreTask?.cancel() }
         outbox = []
         if let cacheKey {
             cache.purge(cacheKey)
@@ -2647,8 +2379,6 @@ final class AidenBotSessionModel {
                 }
             }
         }
-        // Nothing is left on disk to wait for: later messages are written as usual.
-        outboxRestored = true
         if hadUnsent { errorMessage = "That message wasn’t sent. Please try again." }
     }
 
@@ -2663,30 +2393,27 @@ final class AidenBotSessionModel {
     /// across an ambiguous failure, so retrying the same answer replays the Mac's
     /// receipt instead of answering twice; a different answer is a new request.
     func answerQuestion(_ response: AidenQuestionRespondRequest) async {
-        guard canAnswerQuestion, let shown = question else { return }
-        let waitId = shown.waitId
-        let key: UUID
-        if let retainedQuestion, retainedQuestion.waitId == waitId, retainedQuestion.request == response {
-            key = retainedQuestion.key
-        } else {
-            key = UUID()
-            retainedQuestion = (waitId, response, key)
-        }
-        let mark = questionWrites
-        question = nil
-        inFlight.insert(.answerQuestion)
-        defer { inFlight.remove(.answerQuestion) }
-        do {
-            _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotQuestion(botId: botID, waitId: waitId, request: response, idempotencyKey: key)
+        guard canAnswerQuestion else { return }
+        for case let .send(token, waitID, response, key) in handleQuestion(.answered(response, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.answerBotQuestion(botId: botID, waitId: waitID, request: response, idempotencyKey: key)
+                }
+                handleQuestion(.landed(token))
+            } catch {
+                let failure = AidenBotAnswerFailure(error)
+                handleQuestion(.failed(token, failure))
+                if failure != .cancelled { errorMessage = "That answer wasn’t sent. Please try again." }
             }
-            retainedQuestion = nil
-        } catch {
-            if questionWrites == mark { question = shown }
-            if error is CancellationError { return }
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedQuestion = nil }
-            errorMessage = "That answer wasn’t sent. Please try again."
         }
+    }
+
+    @discardableResult
+    private func handleQuestion(_ event: QuestionMachine.Event) -> [QuestionMachine.Effect] {
+        let effects = questionMachine.handle(event)
+        if question != questionMachine.card { question = questionMachine.card }
+        mark(.answerQuestion, inFlight: questionMachine.isAnswering)
+        return effects
     }
 
     // MARK: Tool approvals
@@ -2735,37 +2462,42 @@ final class AidenBotSessionModel {
     private func sendApprovalAnswer(
         _ current: AidenRemoteBotApproval,
         decision: AidenApprovalDecision,
-        scope chosenScope: AidenApprovalScope?,
-        answered: AidenApprovalCardButton?
+        scope: AidenApprovalScope?,
+        answered button: AidenApprovalCardButton?
     ) async {
-        let action = "\(current.waitId):\(decision.rawValue):\(chosenScope?.rawValue ?? "once")"
-        let key = retainedApprovalKeys[action] ?? UUID()
-        retainedApprovalKeys[action] = key
-        let mark = approvalWrites
-        let generation = approvalGeneration
-        approvalSuccessNotice = nil
-        approval = nil
-        approvalAnsweredButton = answered
-        inFlight.insert(.answerApproval)
-        defer { if generation == approvalGeneration { inFlight.remove(.answerApproval) } }
-        do {
-            _ = try await aidenBotWithin(requestLimit) { [transport] in
-                try await transport.respondToApproval(id: current.waitId, decision: decision, scope: chosenScope, idempotencyKey: key)
+        let answer = AidenBotApprovalMachine.Answer(waitID: current.waitId, decision: decision, scope: scope)
+        for case let .send(token, answer, key) in handleApproval(.answered(answer, button: button, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport] in
+                    try await transport.respondToApproval(id: answer.waitID, decision: answer.decision, scope: answer.scope, idempotencyKey: key)
+                }
+                handleApproval(.landed(token))
+            } catch {
+                handleApproval(.failed(token, AidenBotAnswerFailure(error, goneCodes: ["approval_expired", "approval_already_resolved"])))
             }
-            guard generation == approvalGeneration, !released else { return }
-            retainedApprovalKeys[action] = nil
-            if chosenScope == .always, approvalWrites == mark { approvalSuccessNotice = "Always allow requested." }
-        } catch {
-            guard generation == approvalGeneration, !released else { return }
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedApprovalKeys[action] = nil }
-            // Nothing the phone sent landed, so the answered line goes either way.
-            approvalAnsweredButton = nil
-            if case let AidenRemoteClientError.server(_, body) = error,
-               ["approval_expired", "approval_already_resolved"].contains(body.code.rawValue) { return }
-            if approvalWrites == mark { approval = current }
-            if error is CancellationError { return }
-            errorMessage = "That answer wasn’t sent. Please try again."
         }
+    }
+
+    @discardableResult
+    private func handleApproval(_ event: AidenBotApprovalMachine.Event) -> [AidenBotApprovalMachine.Effect] {
+        let effects = approvalMachine.handle(event)
+        if approval != approvalMachine.card { approval = approvalMachine.card }
+        if approvalAnsweredButton != approvalMachine.answeredButton { approvalAnsweredButton = approvalMachine.answeredButton }
+        mark(.answerApproval, inFlight: approvalMachine.isAnswering)
+        for effect in effects {
+            switch effect {
+            case .send: break
+            case .clearNotice: if approvalSuccessNotice != nil { approvalSuccessNotice = nil }
+            case .noteAlwaysRequested: approvalSuccessNotice = "Always allow requested."
+            case .reportNotSent: errorMessage = "That answer wasn’t sent. Please try again."
+            }
+        }
+        return effects
+    }
+
+    private func mark(_ action: Action, inFlight isInFlight: Bool) {
+        guard inFlight.contains(action) != isInFlight else { return }
+        if isInFlight { inFlight.insert(action) } else { inFlight.remove(action) }
     }
 
     // MARK: Bot issues (revision 42, `bot:issues`)
@@ -2800,122 +2532,82 @@ final class AidenBotSessionModel {
     /// Returns false when the action was refused or not sent.
     @discardableResult
     func actOnIssue(_ issue: AidenRemoteBotIssue, action: AidenBotIssueAction) async -> Bool {
-        guard canActOnIssue, !issue.resolved,
-              issues.contains(where: { $0.id == issue.id && !$0.resolved }),
-              issue.actions.contains(where: { $0 == action }),
-              let request = try? AidenBotIssueActRequest(action: action) else { return false }
-        let settles = action.kind != .openChat
-        let actionKey = "\(issue.id):\(action.kind.rawValue):\(action.routineId ?? "")"
-        let key: UUID
-        if let retained = retainedIssueActions[actionKey], retained.request == request {
-            key = retained.key
-        } else {
-            key = UUID()
-            retainedIssueActions[actionKey] = (request, key)
-        }
-        let mark = issueWrites
-        let index = issues.firstIndex { $0.id == issue.id }
-        actingIssue = issue
-        inFlight.insert(.actIssue)
-        defer {
-            inFlight.remove(.actIssue)
-            if actingIssue?.id == issue.id { actingIssue = nil }
-        }
-        if settles { issues.removeAll { $0.id == issue.id } }
-        /// Put the card back where it was when the action did not reach the Mac.
-        func restore() {
-            guard settles, issueWrites == mark, !issues.contains(where: { $0.id == issue.id }) else { return }
-            if let index, index <= issues.count {
-                issues.insert(issue, at: index)
-            } else {
-                issues.append(issue)
+        guard canActOnIssue, issueMachine.offers(action, on: issue) else { return false }
+        for case let .send(token, issueID, action, key) in handleIssues(.acted(issue, action, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.actOnBotIssue(
+                        botId: botID,
+                        issueId: issueID,
+                        request: AidenBotIssueActRequest(action: action),
+                        idempotencyKey: key
+                    )
+                }
+                // Done, or nothing waits any more: the card stays gone either way.
+                handleIssues(.landed(token))
+                return true
+            } catch {
+                let failure = AidenBotAnswerFailure(error, goneCodes: ["operation_stale", "invalid_request"])
+                handleIssues(.failed(token, failure))
+                switch failure {
+                case .gone: errorMessage = AidenBotSessionCopy.issueStale
+                case .cancelled: break
+                case .refused, .unknown: errorMessage = AidenBotSessionCopy.issueNotSent
+                }
             }
         }
-        do {
-            let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.actOnBotIssue(
-                    botId: botID,
-                    issueId: issue.id,
-                    request: request,
-                    idempotencyKey: key
-                )
-            }
-            retainedIssueActions[actionKey] = nil
-            // `not_open` means nothing waits any more: the card stays gone.
-            if receipt.result == .notOpen, settles { issueWrites += 1 }
-            return true
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedIssueActions[actionKey] = nil }
-            if case let AidenRemoteClientError.server(_, body) = error,
-               ["operation_stale", "invalid_request"].contains(body.code.rawValue) {
-                restore()
-                errorMessage = AidenBotSessionCopy.issueStale
-                return false
-            }
-            restore()
-            if error is CancellationError { return false }
-            errorMessage = AidenBotSessionCopy.issueNotSent
-            return false
-        }
+        return false
+    }
+
+    @discardableResult
+    private func handleIssues(_ event: AidenBotIssueMachine.Event) -> [AidenBotIssueMachine.Effect] {
+        let effects = issueMachine.handle(event)
+        if issues != issueMachine.issues { issues = issueMachine.issues }
+        if actingIssue != issueMachine.actingIssue { actingIssue = issueMachine.actingIssue }
+        mark(.actIssue, inFlight: issueMachine.actingIssue != nil)
+        return effects
     }
 
     var composerHeldForPlan: Bool { plansSupported && plan?.status == .pending }
     func canRespondToPlan(_ shown: AidenRemoteBotPlan) -> Bool {
         plansSupported && isConnected && !released && plan == shown && !respondingPlanIds.contains(shown.planId)
     }
-    private func invalidatePlanResponses() {
-        planGeneration += 1
-        planTokens.removeAll()
-        respondingPlanIds.removeAll()
-        planError = nil
-    }
-    private func adoptPlan(_ next: AidenRemoteBotPlan?) {
-        guard next != plan else { return }
-        if next?.planId != plan?.planId || next?.status != plan?.status {
-            planKeys.removeAll()
-            planError = nil
-        }
-        plan = next
-        planWrites += 1
-    }
     /// Keys belong to one plan and decision. No response writes an optimistic plan status.
     func respondToPlan(_ decision: AidenBotPlanDecision) async -> Bool {
         guard let shown = plan, canRespondToPlan(shown), shown.allows(decision) else { return false }
-        let action = "\(shown.planId):\(decision.rawValue)"
-        let key = planKeys[action] ?? UUID()
-        planKeys[action] = key
-        let token = UUID()
-        planTokens[shown.planId] = token
-        respondingPlanIds.insert(shown.planId)
-        planError = nil
-        let generation = planGeneration
-        let mark = planWrites
-        defer {
-            if planTokens[shown.planId] == token {
-                planTokens[shown.planId] = nil
-                respondingPlanIds.remove(shown.planId)
+        for case let .send(token, planID, decision, key) in handlePlan(.answered(decision, newKey: UUID())) {
+            do {
+                let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.respondBotPlan(
+                        botId: botID, planId: planID, request: AidenBotPlanRespondRequest(decision: decision), idempotencyKey: key
+                    )
+                }
+                guard planMachine.isCurrent(token) else { return false }
+                guard receipt.planId == planID, receipt.status != .pending else { throw AidenRemoteClientError.invalidResponse }
+                handlePlan(.landed(token))
+                return true
+            } catch {
+                handlePlan(.failed(token, Self.planFailure(error)))
             }
         }
-        do {
-            let request = AidenBotPlanRespondRequest(decision: decision)
-            let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.respondBotPlan(botId: botID, planId: shown.planId, request: request, idempotencyKey: key)
-            }
-            guard generation == planGeneration, !released else { return false }
-            guard receipt.planId == shown.planId, receipt.status != .pending else { throw AidenRemoteClientError.invalidResponse }
-            if planWrites == mark { planKeys[action] = nil }
-            return true
-        } catch {
-            guard generation == planGeneration, !released, planWrites == mark, plan == shown else { return false }
-            if case let AidenRemoteClientError.server(status, body) = error, status == 409 && body.code.rawValue == "plan_expired" {
-                adoptPlan(nil)
-                return false
-            }
-            // A received refusal is final for this attempt. Network/5xx/invalid receipts keep the key.
-            if case let AidenRemoteClientError.server(status, _) = error, status < 500 { planKeys[action] = nil }
-            planError = "That answer wasn't sent. Please try again."
-            return false
-        }
+        return false
+    }
+
+    /// A received refusal is final for this attempt. Network, 5xx and invalid receipts keep the key.
+    private static func planFailure(_ error: Error) -> AidenBotAnswerFailure {
+        guard case let AidenRemoteClientError.server(status, body) = error, status < 500 else { return .unknown }
+        return status == 409 && body.code.rawValue == "plan_expired" ? .gone : .refused
+    }
+
+    @discardableResult
+    private func handlePlan(_ event: AidenBotPlanMachine.Event) -> [AidenBotPlanMachine.Effect] {
+        let effects = planMachine.handle(event)
+        if plan != planMachine.plan { plan = planMachine.plan }
+        let responding = Set(planMachine.answers.keys)
+        if respondingPlanIds != responding { respondingPlanIds = responding }
+        let error = planMachine.didFail ? "That answer wasn't sent. Please try again." : nil
+        if planError != error { planError = error }
+        return effects
     }
 
     var canAnswerAccessRequest: Bool {
@@ -2925,36 +2617,33 @@ final class AidenBotSessionModel {
     /// An uncertain retry reuses its key only for the same wait and choice.
     func answerAccessRequest(_ choice: AidenBotAccessChoice) async -> Bool {
         guard canAnswerAccessRequest, let shown = accessRequest, shown.choices.contains(choice) else { return false }
-        let action = "\(shown.waitId):\(choice.rawValue)"
-        retainedAccessAnswers = retainedAccessAnswers.filter { $0.key.hasPrefix("\(shown.waitId):") }
-        let request = AidenBotAccessAnswerRequest(choice: choice)
-        let key = retainedAccessAnswers[action] ?? UUID()
-        retainedAccessAnswers[action] = key
         errorMessage = nil
         accessSuccessNotice = nil
-        let mark = accessRequestWrites
-        accessRequest = nil
-        inFlight.insert(.answerAccessRequest)
-        defer { inFlight.remove(.answerAccessRequest) }
-        do {
-            let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotAccessRequest(botId: botID, waitId: shown.waitId, request: request, idempotencyKey: key)
+        for case let .send(token, waitID, request, key) in handleAccessRequest(
+            .answered(AidenBotAccessAnswerRequest(choice: choice), newKey: UUID())
+        ) {
+            do {
+                let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.answerBotAccessRequest(botId: botID, waitId: waitID, request: request, idempotencyKey: key)
+                }
+                handleAccessRequest(.landed(token))
+                if receipt.savedForFuture == true { accessSuccessNotice = "Folder approval recorded." }
+                return true
+            } catch {
+                let failure = AidenBotAnswerFailure(error, goneCodes: ["access_request_expired"])
+                handleAccessRequest(.failed(token, failure))
+                errorMessage = failure == .gone ? "That card was already answered or closed." : "That answer wasn't sent. Please try again."
             }
-            retainedAccessAnswers.removeAll()
-            if accessRequest?.waitId == shown.waitId { accessRequest = nil }
-            if receipt.savedForFuture == true { accessSuccessNotice = "Folder approval recorded." }
-            return true
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedAccessAnswers[action] = nil }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "access_request_expired" {
-                if accessRequest?.waitId == shown.waitId { accessRequest = nil }
-                errorMessage = "That card was already answered or closed."
-                return false
-            }
-            if accessRequestWrites == mark { accessRequest = shown }
-            errorMessage = "That answer wasn't sent. Please try again."
-            return false
         }
+        return false
+    }
+
+    @discardableResult
+    private func handleAccessRequest(_ event: AccessRequestMachine.Event) -> [AccessRequestMachine.Effect] {
+        let effects = accessRequestMachine.handle(event)
+        if accessRequest != accessRequestMachine.card { accessRequest = accessRequestMachine.card }
+        mark(.answerAccessRequest, inFlight: accessRequestMachine.isAnswering)
+        return effects
     }
 
     // MARK: Hand-offs (revision 37, `bot:handoffs`)
@@ -2991,36 +2680,32 @@ final class AidenBotSessionModel {
             errorMessage = AidenBotSessionCopy.handoffNoteTooLong
             return false
         }
-        let waitId = shown.waitId
-        let key: UUID
-        if let retainedHandoff, retainedHandoff.waitId == waitId, retainedHandoff.request == request {
-            key = retainedHandoff.key
-        } else {
-            key = UUID()
-            retainedHandoff = (waitId, request, key)
-        }
-        let mark = handoffWrites
-        handoff = nil
-        inFlight.insert(.answerHandoff)
-        defer { inFlight.remove(.answerHandoff) }
-        do {
-            _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotHandoff(botId: botID, waitId: waitId, request: request, idempotencyKey: key)
+        for case let .send(token, waitID, request, key) in handleHandoff(.answered(request, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.answerBotHandoff(botId: botID, waitId: waitID, request: request, idempotencyKey: key)
+                }
+                handleHandoff(.landed(token))
+                return true
+            } catch {
+                let failure = AidenBotAnswerFailure(error, goneCodes: ["handoff_expired"])
+                handleHandoff(.failed(token, failure))
+                switch failure {
+                case .gone: errorMessage = AidenBotSessionCopy.handoffExpired
+                case .cancelled: break
+                case .refused, .unknown: errorMessage = AidenBotSessionCopy.handoffNotSent
+                }
             }
-            retainedHandoff = nil
-            return true
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedHandoff = nil }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "handoff_expired" {
-                // Answered elsewhere or withdrawn: the card stays gone.
-                errorMessage = AidenBotSessionCopy.handoffExpired
-                return false
-            }
-            if handoffWrites == mark { handoff = shown }
-            if error is CancellationError { return false }
-            errorMessage = AidenBotSessionCopy.handoffNotSent
-            return false
         }
+        return false
+    }
+
+    @discardableResult
+    private func handleHandoff(_ event: HandoffMachine.Event) -> [HandoffMachine.Effect] {
+        let effects = handoffMachine.handle(event)
+        if handoff != handoffMachine.card { handoff = handoffMachine.card }
+        mark(.answerHandoff, inFlight: handoffMachine.isAnswering)
+        return effects
     }
 
     /// Send while a step waits: the composer's text is the step's note, and
@@ -3067,7 +2752,7 @@ final class AidenBotSessionModel {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedHandoffOpen = nil }
             if error is CancellationError { return }
             if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "handoff_expired" {
-                if handoff?.waitId == waitId { handoff = nil }
+                handleHandoff(.ended(waitID: waitId))
                 errorMessage = AidenBotSessionCopy.handoffExpired
                 return
             }
@@ -3107,7 +2792,7 @@ final class AidenBotSessionModel {
             attachmentStagingStore.removePendingMetadata(for: attachment.id)
         }
         // A new turn retires the last approval's answered line.
-        approvalAnsweredButton = nil
+        handleApproval(.turnMovedOn)
         await runFlush()
         return true
     }
@@ -3129,20 +2814,16 @@ final class AidenBotSessionModel {
     @discardableResult
     func attach(_ items: [@MainActor () async throws -> AidenAttachmentUpload]) async -> Int {
         guard canAttach, !items.isEmpty else { return items.count }
-        let batchID = UUID()
-        activeAttachBatchID = batchID
-        isAttaching = true
-        let task = Task { await performAttach(items) }
-        attachTask = task
-        let failures = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        if activeAttachBatchID == batchID {
-            activeAttachBatchID = nil
-            attachTask = nil
-            isAttaching = false
+        var failures = items.count
+        for case let .attach(token) in handleAttachments(.started) {
+            let task = Task { await performAttach(items, token: token) }
+            attachTask = task
+            failures = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            handleAttachments(.ended(token))
         }
         return failures
     }
@@ -3155,24 +2836,28 @@ final class AidenBotSessionModel {
         let capacity = attachmentCapacity
         let accepted = Array(items.prefix(capacity))
         let overflowFailures = max(0, items.count - capacity)
-        let batchID = UUID()
-        activeAttachBatchID = batchID
-        isAttaching = true
-        attachmentStagingStore.beginBatch(accepted)
-        let task = Task { [weak self] () -> Int in
-            guard let self else { return items.count }
-            defer {
-                if activeAttachBatchID == batchID {
-                    activeAttachBatchID = nil
-                    attachTask = nil
-                    isAttaching = false
-                    attachmentStagingStore.finishBatch()
-                }
+        for case let .attach(token) in handleAttachments(.started) {
+            attachmentStagingStore.beginBatch(accepted)
+            attachTask = Task { [weak self] () -> Int in
+                guard let self else { return items.count }
+                defer { handleAttachments(.ended(token)) }
+                return await performStagedAttach(accepted, token: token, overflowFailures: overflowFailures)
             }
-            return await performStagedAttach(accepted, overflowFailures: overflowFailures)
         }
-        attachTask = task
-        return task
+        return attachTask
+    }
+
+    @discardableResult
+    private func handleAttachments(_ event: AidenBotAttachmentBatchMachine.Event) -> [AidenBotAttachmentBatchMachine.Effect] {
+        let effects = attachmentBatch.handle(event)
+        if isAttaching != attachmentBatch.isAttaching { isAttaching = attachmentBatch.isAttaching }
+        if uploadProgress != attachmentBatch.progress { uploadProgress = attachmentBatch.progress }
+        if effects.contains(.cancel) { attachTask?.cancel() }
+        if effects.contains(.clearCards) {
+            attachTask = nil
+            attachmentStagingStore.finishBatch()
+        }
+        return effects
     }
 
     /// Cancels one in-flight or queued staging card while preserving already-staged attachments.
@@ -3184,8 +2869,7 @@ final class AidenBotSessionModel {
     /// reached the Mac stays ready to send.
     func cancelUploads() {
         attachmentStagingStore.cancelAll()
-        attachTask?.cancel()
-        isAttaching = false
+        handleAttachments(.stopped)
     }
 
     var isPreparingAttachments: Bool { isAttaching || !attachmentStagingStore.isEmpty }
@@ -3194,22 +2878,7 @@ final class AidenBotSessionModel {
         cancelUploads()
     }
 
-    /// A late report from an earlier upload or batch never moves the bar back.
-    private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
-        guard uploadProgressID == id, let current = uploadProgress, current.index == index,
-              let next = current.advanced(to: fraction) else { return }
-        uploadProgress = next
-    }
-
-    private func performStagedAttach(_ batch: [AidenAttachmentStageItem], overflowFailures: Int) async -> Int {
-        let progressID = UUID()
-        uploadProgressID = progressID
-        defer {
-            if uploadProgressID == progressID {
-                uploadProgressID = nil
-                uploadProgress = nil
-            }
-        }
+    private func performStagedAttach(_ batch: [AidenAttachmentStageItem], token: AidenBotAttachmentBatchMachine.Token, overflowFailures: Int) async -> Int {
         let rawImages = rawImageUploads
         var failures = overflowFailures
         for (index, item) in batch.enumerated() {
@@ -3264,13 +2933,13 @@ final class AidenBotSessionModel {
             }
             if Task.isCancelled || released { return batch.count }
 
-            uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
+            handleAttachments(.uploading(token, index: index, count: batch.count))
             attachmentStagingStore.setPhase(.uploading(0), for: item.id)
             let percentGate = AidenMonotonicPercentGate()
             let progress: @Sendable (Double) -> Void = { [weak self] fraction in
                 guard let acceptedFraction = percentGate.accept(fraction) else { return }
                 Task { @MainActor in
-                    self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                    self?.handleAttachments(.progressed(token, index: index, fraction: acceptedFraction))
                     self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
                 }
             }
@@ -3358,15 +3027,7 @@ final class AidenBotSessionModel {
         return failures
     }
 
-    private func performAttach(_ items: [@MainActor () async throws -> AidenAttachmentUpload]) async -> Int {
-        let progressID = UUID()
-        uploadProgressID = progressID
-        defer {
-            if uploadProgressID == progressID {
-                uploadProgressID = nil
-                uploadProgress = nil
-            }
-        }
+    private func performAttach(_ items: [@MainActor () async throws -> AidenAttachmentUpload], token: AidenBotAttachmentBatchMachine.Token) async -> Int {
         let batch = Array(items.prefix(attachmentCapacity))
         let rawImages = rawImageUploads
         var failures = max(0, items.count - attachmentCapacity)
@@ -3375,12 +3036,12 @@ final class AidenBotSessionModel {
             do {
                 let upload = try await prepare()
                 if Task.isCancelled || released { return items.count }
-                uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
+                handleAttachments(.uploading(token, index: index, count: batch.count))
                 let percentGate = AidenMonotonicPercentGate()
                 let progress: @Sendable (Double) -> Void = { [weak self] fraction in
                     guard let acceptedFraction = percentGate.accept(fraction) else { return }
                     Task { @MainActor in
-                        self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                        self?.handleAttachments(.progressed(token, index: index, fraction: acceptedFraction))
                     }
                 }
                 // A photo can take longer than a message on a slow connection.
@@ -3491,7 +3152,6 @@ final class AidenBotSessionModel {
             enqueuedWhileRunning: isRunning,
             retryOf: retryOf,
             createdAt: now(),
-            status: .sending,
             attachments: attachments
         ))
         return true
@@ -3503,25 +3163,7 @@ final class AidenBotSessionModel {
     func retrySend(_ id: String) async -> Bool {
         guard let index = outbox.firstIndex(where: { $0.id == id }), outbox[index].status == .failed,
               !attachmentsExpired(outbox[index]) else { return false }
-        if !outbox[index].keepsKey {
-            outbox[index].key = UUID()
-            outbox[index].request = nil
-        }
-        outbox[index] = AidenBotOutgoingMessage(
-            key: outbox[index].key,
-            text: outbox[index].text,
-            mode: outbox[index].mode,
-            enqueuedWhileRunning: outbox[index].enqueuedWhileRunning,
-            retryOf: outbox[index].retryOf,
-            // Try again starts its day again.
-            createdAt: now(),
-            status: .sending,
-            attachments: outbox[index].attachments,
-            request: outbox[index].request,
-            baseline: outbox[index].baseline,
-            foreignSubmissionIDs: outbox[index].foreignSubmissionIDs,
-            keepsKey: outbox[index].keepsKey
-        )
+        handleOutgoing(.retried(newKey: UUID(), at: now()), at: index)
         await runFlush()
         return true
     }
@@ -3530,8 +3172,8 @@ final class AidenBotSessionModel {
     /// gone from the Mac. One that may have reached the Mac keeps its key and
     /// is tried as it was, so a sent message is never sent twice.
     func attachmentsExpired(_ message: AidenBotOutgoingMessage) -> Bool {
-        guard message.status == .failed, !message.keepsKey, !message.attachments.isEmpty else { return false }
-        return message.attachmentsGone || message.attachments.contains { $0.expiresAt <= now() }
+        guard case .failed(let failure) = message.phase, failure != .mayHaveArrived, !message.attachments.isEmpty else { return false }
+        return failure == .uploadsGone || message.attachments.contains { $0.expiresAt <= now() }
     }
 
     /// Takes a message whose uploads expired off the list and returns the
@@ -3594,21 +3236,21 @@ final class AidenBotSessionModel {
                 retainedKeys[.resume] = nil
                 retainedKeyDates[.resume] = nil
                 if replayingUnknown { await reconcileResumeReplay() }
-                else if stateWrites == writes { setStateView(view); resumeIntent = .acknowledged }
+                else if stateWrites == writes { setStateView(view); handleTurnControl(.resumeAnswered(isRunning: view.state == .running)) }
             }
             if let message = resumeModel.message { errorMessage = message; resumeModel.message = nil }
             return
         }
         let replayingUnknown = retainedKeys[.resume] != nil
-        resumeIntent = replayingUnknown ? .none : .requested
+        // Replaying an earlier Resume shows nothing until the chat is read again.
+        let pressed = replayingUnknown ? [] : handleTurnControl(.resumePressed)
         let resumed = await perform(.resume,
             optimistic: replayingUnknown ? nil : (try? AidenBotSessionStateView(state: .running)),
             appliesReply: !replayingUnknown) { [transport, botID] key in
             try await transport.resumeBotSession(botId: botID, idempotencyKey: key)
         }
         if resumed, replayingUnknown { await reconcileResumeReplay() }
-        else if !resumed { resumeIntent = .none }
-        else if resumeIntent == .requested { resumeIntent = .acknowledged }
+        for case let .sendResume(token) in pressed { handleTurnControl(resumed ? .resumeTaken(token) : .resumeFailed(token)) }
     }
 
     /// A replay proves the original action settled, but its cached state can
@@ -3641,7 +3283,7 @@ final class AidenBotSessionModel {
             return
         }
         let writes = stateWrites
-        if let view = await resumeModel.confirm(), stateWrites == writes { setStateView(view); resumeIntent = .acknowledged }
+        if let view = await resumeModel.confirm(), stateWrites == writes { setStateView(view); handleTurnControl(.resumeAnswered(isRunning: view.state == .running)) }
         if let message = resumeModel.message { errorMessage = message; resumeModel.message = nil }
     }
 
@@ -3656,18 +3298,22 @@ final class AidenBotSessionModel {
     /// Stop says "Stopping" at once (R14) and goes back if the Mac didn't take it.
     func stop() async {
         guard isRunning, !inFlight.contains(.stop) else { return }
-        stopIntent = .requested
-        stopRequestedThisTurn = true
-        stopStartedAt = activity?.startedAt
-        let stopped = await perform(.stop) { [transport, botID] key in
-            try await transport.stopBotSession(botId: botID, idempotencyKey: key)
+        for case let .sendStop(token) in handleTurnControl(.stopPressed(runStartedAt: activity?.startedAt)) {
+            let stopped = await perform(.stop) { [transport, botID] key in
+                try await transport.stopBotSession(botId: botID, idempotencyKey: key)
+            }
+            handleTurnControl(stopped ? .stopTaken(token) : .stopFailed(token))
         }
-        if !stopped {
-            stopIntent = .none
-            stopRequestedThisTurn = false
-        } else if stopIntent == .requested {
-            stopIntent = .acknowledged
-        }
+    }
+
+    @discardableResult
+    private func handleTurnControl(_ event: AidenBotTurnControlMachine.Event) -> [AidenBotTurnControlMachine.Effect] {
+        let effects = turnControl.handle(event)
+        let (stop, resume) = (turnControl.state.stop != .none, turnControl.state.resume != .none)
+        if showsStop != stop { showsStop = stop }
+        if showsResume != resume { showsResume = resume }
+        if stopRequestedThisTurn != turnControl.stoppedThisTurn { stopRequestedThisTurn = turnControl.stoppedThisTurn }
+        return effects
     }
 
     /// One request per logical action at a time. The key survives an ambiguous
