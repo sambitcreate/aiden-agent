@@ -1019,6 +1019,160 @@ final class AidenChatTests: XCTestCase {
         XCTAssertNil(player.activeMessageID)
     }
 
+    @MainActor func testReadAloudPlaysEverySegmentThenTellsTheMacItIsDone() async {
+        let mac = ReadAloudMac()
+        let sounds = ReadAloudSounds()
+        let player = AidenReadAloudPlayback(makeSound: sounds.make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        XCTAssertEqual(player.activeMessageID, "first")
+        await readAloudEventually("the first segment") { sounds.made.count == 1 }
+        XCTAssertTrue(mac.requests.contains("POST read-aloud"))
+        sounds.made[0].isPlaying = false
+        await readAloudEventually("the second segment") { sounds.made.count == 2 }
+        XCTAssertEqual(player.activeMessageID, "first", "still reading between segments")
+        sounds.made[1].isPlaying = false
+        await readAloudEventually("the end") { player.activeMessageID == nil }
+        XCTAssertNil(player.errorMessage)
+        await readAloudEventually("the Mac's job to be let go") { mac.requests.last == "POST stop" }
+    }
+
+    @MainActor func testReadAloudStopLetsTheMacsJobGoAndIgnoresItsLateAnswer() async {
+        let mac = ReadAloudMac()
+        mac.holdsAnswers = true
+        let sounds = ReadAloudSounds()
+        let player = AidenReadAloudPlayback(makeSound: sounds.make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the question") { mac.requests == ["GET read-aloud"] }
+        player.stop()
+        XCTAssertNil(player.activeMessageID)
+        mac.holdsAnswers = false
+        await readAloudEventually("the stop") { mac.requests.last == "POST stop" }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(sounds.made.isEmpty)
+        XCTAssertNil(player.errorMessage)
+    }
+
+    @MainActor func testReadAloudAnotherMessageReplacesTheOneBeingRead() async {
+        let mac = ReadAloudMac()
+        let sounds = ReadAloudSounds()
+        let player = AidenReadAloudPlayback(makeSound: sounds.make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the first message") { sounds.made.count == 1 }
+        player.start(client: mac.client, chatID: "chat", messageID: "second") { true }
+        XCTAssertEqual(player.activeMessageID, "second")
+        XCTAssertFalse(sounds.made[0].isPlaying)
+        // The Mac still names the first message as its source, so this one fails.
+        await readAloudEventually("the second to fail") { player.activeMessageID == nil }
+        XCTAssertEqual(player.errorMessage, AidenReadAloudFailure.unavailable.errorDescription)
+    }
+
+    @MainActor func testReadAloudFailureStaysReadableUntilTheNextStart() async {
+        let mac = ReadAloudMac()
+        mac.phase = "failed"
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the failure") { player.activeMessageID == nil }
+        XCTAssertEqual(player.errorMessage, "No voice")
+        player.stop()
+        XCTAssertEqual(player.errorMessage, "No voice")
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        XCTAssertNil(player.errorMessage)
+        player.stop()
+
+        mac.ready = false
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the setup guidance") { player.errorMessage == AidenReadAloudStatus.setupGuidance }
+        XCTAssertNil(player.activeMessageID)
+    }
+
+    @MainActor func testReadAloudEndsQuietlyWhenItsChatIsNoLongerShown() async {
+        let mac = ReadAloudMac()
+        mac.phase = "failed"
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { false }
+        await readAloudEventually("the end") { player.activeMessageID == nil }
+        XCTAssertNil(player.errorMessage)
+    }
+
+    @MainActor func testReadAloudStopsForAnInterruptionOrALostRouteOnly() async {
+        let mac = ReadAloudMac()
+        mac.holdsAnswers = true
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        func changeRoute(_ reason: AVAudioSession.RouteChangeReason) {
+            NotificationCenter.default.post(
+                name: AVAudioSession.routeChangeNotification, object: nil,
+                userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue]
+            )
+        }
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        changeRoute(.newDeviceAvailable)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(player.activeMessageID, "first")
+        changeRoute(.oldDeviceUnavailable)
+        await readAloudEventually("the lost route to stop it") { player.activeMessageID == nil }
+
+        player.start(client: mac.client, chatID: "chat", messageID: "second") { true }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil)
+        await readAloudEventually("the interruption to stop it") { player.activeMessageID == nil }
+        XCTAssertNil(player.errorMessage)
+    }
+
+    @MainActor func testReadAloudAnInterruptionOfTheLastMessageDoesntStopTheNext() async {
+        let mac = ReadAloudMac()
+        mac.holdsAnswers = true
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil)
+        player.start(client: mac.client, chatID: "chat", messageID: "second") { true }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(player.activeMessageID, "second")
+        player.stop()
+    }
+
+    func testEveryReadAloudStateAnswersTheEventsItAllowsAndIgnoresAnEarlierReading() {
+        typealias Machine = AidenReadAloudMachine
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let silent = Machine()
+        var reading = Machine()
+        XCTAssertEqual(reading.handle(.start(messageID: "first")), [.showError(nil), .read(1)])
+        XCTAssertEqual(reading.state, .reading(1, messageID: "first"))
+
+        for event in [Machine.Event.stop, .interrupted(1), .finished(0), .failed(0, message: "No"), .finished(1), .failed(1, message: "No")] {
+            var machine = silent
+            XCTAssertEqual(machine.handle(event), [], "\(event)")
+            XCTAssertEqual(machine, silent, "\(event)")
+        }
+        for event in [Machine.Event.interrupted(0), .finished(0), .failed(0, message: "No"), .finished(2)] {
+            var machine = reading
+            XCTAssertEqual(machine.handle(event), [], "\(event)")
+            XCTAssertEqual(machine, reading, "\(event)")
+        }
+        for (event, effects) in [
+            (Machine.Event.stop, [Machine.Effect.release]), (.interrupted(1), [.release]), (.finished(1), [.release]),
+            (.failed(1, message: "No"), [.showError("No"), .release]), (.failed(1, message: nil), [.release]),
+        ] {
+            var machine = reading
+            XCTAssertEqual(machine.handle(event), effects, "\(event)")
+            XCTAssertEqual(machine.state, .silent, "\(event)")
+        }
+        XCTAssertEqual(reading.handle(.start(messageID: "second")), [.release, .showError(nil), .read(2)])
+        XCTAssertEqual(reading.state, .reading(2, messageID: "second"))
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "a late answer is normal")
+    }
+
+    @MainActor private func readAloudEventually(
+        _ what: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        for _ in 0..<800 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("timed out waiting for \(what)", file: file, line: line)
+    }
+
     func testProducedFileProvenanceRejectsForeignPathsAndUnrelatedTools() throws {
         let file = AidenProducedFile(relativePath: "out/report.txt", operation: "written", bytes: 12)
         XCTAssertTrue(file.isValid(toolName: "write_file"))
@@ -18895,5 +19049,621 @@ private struct AidenRecordingTestCard: View {
         } else {
             Text("Another conversation")
         }
+    }
+}
+
+/// A computer that reads message "first" of chat "chat" aloud, in two segments.
+private final class ReadAloudMac: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [String] = []
+    private var isHolding = false
+    var phase = "completed"
+    var ready = true
+    /// While true, no request is answered.
+    var holdsAnswers: Bool {
+        get { lock.withLock { isHolding } }
+        set { lock.withLock { isHolding = newValue } }
+    }
+
+    var requests: [String] { lock.withLock { seen } }
+
+    lazy var client: AidenRemoteClient = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ReadAloudMacURLProtocol.self]
+        ReadAloudMacURLProtocol.mac = self
+        return AidenRemoteClient(
+            endpoint: URL(string: "https://aiden.test:7443/api/aiden/v1")!,
+            credential: "device-credential",
+            session: URLSession(configuration: configuration)
+        )
+    }()
+
+    func answer(_ request: URLRequest) -> Data? {
+        let path = request.url!.path
+        let name = path.contains("/audio/") ? "audio" : request.url!.lastPathComponent
+        let isHeld = lock.withLock { () -> Bool in
+            seen.append("\(request.httpMethod ?? "") \(name)")
+            return isHolding
+        }
+        if isHeld { return nil }
+        let job = #"{"jobId":"job","chatId":"chat","phase":"\#(phase)","totalSegments":2,"readySegments":2,"error":{"message":"No voice"}}"#
+        switch (request.httpMethod, name) {
+        case ("GET", "read-aloud"):
+            return Data(#"""
+            {"enabled":true,"ready":\#(ready),"settingsRevision":"1",
+             "source":{"chatId":"chat","messageId":"first","sourceRevision":"1"},"job":\#(job)}
+            """#.utf8)
+        case ("POST", "read-aloud"):
+            return Data(job.utf8)
+        case ("GET", "audio"):
+            return Data(#"{"bytesBase64":"AQI=","mimeType":"audio/wav","sampleRate":24000,"channels":1,"segmentBytes":2,"nextOffset":2,"complete":true}"#.utf8)
+        default:
+            return Data(#"{"ok":true}"#.utf8)
+        }
+    }
+}
+
+private final class ReadAloudMacURLProtocol: URLProtocol {
+    static weak var mac: ReadAloudMac?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let data = Self.mac?.answer(request) else { return }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]
+        )!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// Every segment a playback was given; each plays until the test ends it.
+@MainActor
+private final class ReadAloudSounds {
+    final class Sound: AidenReadAloudSound {
+        var isPlaying = false
+        func play() -> Bool {
+            isPlaying = true
+            return true
+        }
+
+        func stop() { isPlaying = false }
+    }
+
+    private(set) var made: [Sound] = []
+
+    func make(_ data: Data) -> any AidenReadAloudSound {
+        made.append(Sound())
+        return made.last!
+    }
+}
+
+// MARK: - The attachment camera
+
+/// A camera that does what the test says. Used from the controller's queue.
+private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let lock = NSLock()
+    private var access = AVAuthorizationStatus.authorized
+    private var running = false
+    private var failure: Error?
+    private var answer: (@Sendable (Bool) -> Void)?
+    private var photo: (@Sendable (Result<Data, Error>) -> Void)?
+    private var calls: [String] = []
+    private var gate: DispatchSemaphore?
+    private var moves: [AVCaptureDevice] = []
+    private var isSetUp = false
+
+    var authorization: AVAuthorizationStatus {
+        get { lock.withLock { access } }
+        set { lock.withLock { access = newValue } }
+    }
+
+    /// Thrown by the next set up or switch.
+    var error: Error? {
+        get { lock.withLock { failure } }
+        set { lock.withLock { failure = newValue } }
+    }
+
+    var log: [String] { lock.withLock { calls } }
+    var isRunning: Bool { lock.withLock { running } }
+    var isAsking: Bool { lock.withLock { answer != nil } }
+    var isTakingPhoto: Bool { lock.withLock { photo != nil } }
+
+    func requestAccess(_ answer: @escaping @Sendable (Bool) -> Void) { lock.withLock { self.answer = answer } }
+    func answerAccess(_ granted: Bool) { lock.withLock { answer }?(granted) }
+
+    /// What the first set up and each switch move to, in order. Nothing when empty.
+    var devices: [AVCaptureDevice] {
+        get { lock.withLock { moves } }
+        set { lock.withLock { moves = newValue } }
+    }
+
+    private func nextDevice() -> AVCaptureDevice? {
+        lock.withLock { moves.isEmpty ? nil : moves.removeFirst() }
+    }
+
+    /// The simulator has no cameras and the class can't be created, so this is
+    /// one only in name and position. It's never freed: it was never set up.
+    static func device(_ position: AVCaptureDevice.Position) -> AVCaptureDevice {
+        let name = "AidenTestCamera\(position.rawValue)"
+        let type: AnyClass = NSClassFromString(name) ?? {
+            let made: AnyClass = objc_allocateClassPair(AVCaptureDevice.self, name, 0)!
+            let answer: @convention(block) (AnyObject) -> Int = { _ in position.rawValue }
+            class_addMethod(made, #selector(getter: AVCaptureDevice.position), imp_implementationWithBlock(answer), "q@:")
+            objc_registerClassPair(made)
+            return made
+        }()
+        let device = class_createInstance(type, 0) as! AVCaptureDevice
+        _ = Unmanaged.passRetained(device)
+        return device
+    }
+
+    /// Set up, running and switching wait until `release`.
+    func hold() { lock.withLock { gate = DispatchSemaphore(value: 0) } }
+    func release() {
+        lock.withLock {
+            gate?.signal()
+            gate = nil
+        }
+    }
+
+    private func work(_ name: String, throwing: Bool = true) throws {
+        let (gate, error) = lock.withLock { () -> (DispatchSemaphore?, Error?) in
+            calls.append(name)
+            return (self.gate, throwing ? failure : nil)
+        }
+        gate?.wait()
+        if let error { throw error }
+    }
+
+    func setUp() throws -> AVCaptureDevice? {
+        try work("setUp")
+        let wasSetUp = lock.withLock { () -> Bool in
+            defer { isSetUp = true }
+            return isSetUp
+        }
+        return wasSetUp ? nil : nextDevice()
+    }
+
+    func run() {
+        try? work("run", throwing: false)
+        lock.withLock { running = true }
+    }
+
+    func stop() {
+        lock.withLock {
+            calls.append("stop")
+            running = false
+        }
+    }
+
+    /// Stops on its own, as the system does when another app takes the camera.
+    func lose() { lock.withLock { running = false } }
+
+    func switchCamera() throws -> AVCaptureDevice? {
+        try work("switch")
+        return nextDevice()
+    }
+
+    func capture(rotationAngle: CGFloat, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
+        lock.withLock {
+            calls.append("capture \(Int(rotationAngle))")
+            photo = completion
+        }
+    }
+
+    func develop(_ result: Result<Data, Error>) {
+        let photo = lock.withLock { () -> (@Sendable (Result<Data, Error>) -> Void)? in
+            defer { self.photo = nil }
+            return self.photo
+        }
+        photo?(result)
+    }
+}
+
+@MainActor
+final class AidenAttachmentCameraControllerTests: XCTestCase {
+    private let camera = FakeAttachmentCamera()
+
+    override func tearDown() {
+        camera.release()
+        super.tearDown()
+    }
+
+    private func eventually(
+        _ what: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        for _ in 0..<600 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("timed out waiting for \(what)", file: file, line: line)
+    }
+
+    /// Lets everything queued on the controller's queue and on main land.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(40)) }
+
+    private func post(_ name: Notification.Name, error: AVError.Code? = nil) {
+        NotificationCenter.default.post(
+            name: name, object: camera.session,
+            userInfo: error.map { [AVCaptureSessionErrorKey: AVError($0)] }
+        )
+    }
+
+    private func readyController() async -> AidenAttachmentCameraController {
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("the camera to be ready") { controller.status == .ready }
+        return controller
+    }
+
+    func testAnAllowedCameraSetsUpRunsAndStops() async {
+        camera.hold()
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        XCTAssertEqual(controller.status, .idle)
+        controller.start()
+        await eventually("setting up") { controller.status == .configuring }
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertEqual(camera.log, ["setUp", "run"])
+        controller.stop()
+        await eventually("idle") { controller.status == .idle && !self.camera.isRunning }
+        controller.start()
+        await eventually("ready again") { controller.status == .ready }
+    }
+
+    func testTheFirstUseAsksAndAnAnswerAfterLeavingIsDropped() async {
+        camera.authorization = .notDetermined
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("the question") { controller.status == .requestingPermission && self.camera.isAsking }
+        controller.stop()
+        camera.answerAccess(true)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+        XCTAssertFalse(camera.log.contains("setUp"))
+
+        controller.start()
+        await eventually("the second question") { controller.status == .requestingPermission }
+        camera.answerAccess(false)
+        await eventually("the no") { controller.status == .denied }
+
+        controller.start()
+        camera.answerAccess(true)
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testACameraThatCantBeUsedSaysWhich() async {
+        for (authorization, status) in [(AVAuthorizationStatus.denied, AidenAttachmentCameraStatus.denied), (.restricted, .restricted)] {
+            camera.authorization = authorization
+            let controller = AidenAttachmentCameraController(hardware: camera)
+            controller.start()
+            await eventually("\(status)") { controller.status == status }
+        }
+        XCTAssertTrue(camera.log.isEmpty)
+
+        camera.authorization = .authorized
+        camera.error = AidenAttachmentCameraError.cameraUnavailable
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("unavailable") { controller.status == .unavailable }
+        camera.error = AidenAttachmentCameraError.sessionUnavailable
+        controller.start()
+        await eventually("failed") { controller.status == .failed("Camera could not start.") }
+        camera.error = nil
+        controller.start()
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testAPhotoIsHandedOverOnceAndAFailedOneSaysSo() async {
+        let controller = await readyController()
+        controller.setCaptureRotationAngle(90)
+        var photos: [Result<Data, Error>] = []
+        controller.capturePhoto { photos.append($0) }
+        XCTAssertEqual(controller.status, .capturing)
+        controller.capturePhoto { _ in XCTFail("one at a time") }
+        controller.switchCamera()
+        await eventually("the shutter") { self.camera.isTakingPhoto }
+        camera.develop(.success(Data([1])))
+        await eventually("the photo") { photos.count == 1 }
+        XCTAssertEqual(try? photos[0].get(), Data([1]))
+        XCTAssertEqual(controller.status, .ready)
+        XCTAssertNil(controller.captureErrorMessage)
+
+        controller.capturePhoto { photos.append($0) }
+        await eventually("the second shutter") { self.camera.isTakingPhoto }
+        camera.develop(.failure(AidenAttachmentCameraError.missingPhotoData))
+        await eventually("the failure") { photos.count == 2 }
+        XCTAssertEqual(controller.status, .ready)
+        XCTAssertEqual(controller.captureErrorMessage, "Photo capture failed. Try again.")
+        controller.capturePhoto { _ in }
+        XCTAssertNil(controller.captureErrorMessage)
+        XCTAssertEqual(camera.log.prefix(4), ["setUp", "run", "capture 90", "capture 90"])
+    }
+
+    func testAPhotoThatArrivesAfterLeavingIsDropped() async {
+        let controller = await readyController()
+        controller.capturePhoto { _ in XCTFail("left before it was taken") }
+        await eventually("the shutter") { self.camera.isTakingPhoto }
+        controller.stop()
+        camera.develop(.success(Data([1])))
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+    }
+
+    func testAPhotoWithNoRunningCameraFails() async {
+        let controller = await readyController()
+        camera.lose()
+        var failed = false
+        controller.capturePhoto { if case .failure = $0 { failed = true } }
+        await eventually("the failure") { failed }
+        XCTAssertEqual(controller.status, .ready)
+    }
+
+    func testSwitchingCamerasIsBusyUntilItIsDone() async {
+        let controller = await readyController()
+        camera.hold()
+        controller.switchCamera()
+        XCTAssertEqual(controller.status, .configuring)
+        controller.switchCamera()
+        controller.capturePhoto { _ in XCTFail("switching") }
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertEqual(camera.log, ["setUp", "run", "switch"])
+    }
+
+    func testAnInterruptedCameraRunsAgainWhenGivenBack() async {
+        let controller = await readyController()
+        camera.lose()
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertTrue(camera.isRunning)
+        controller.stop()
+        await eventually("idle") { controller.status == .idle && !self.camera.isRunning }
+        post(AVCaptureSession.interruptionEndedNotification)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+        XCTAssertFalse(camera.isRunning)
+    }
+
+    func testARuntimeErrorRestartsAfterAResetAndEndsItOtherwise() async {
+        let controller = await readyController()
+        camera.lose()
+        post(AVCaptureSession.runtimeErrorNotification, error: .mediaServicesWereReset)
+        await eventually("it to run again") { self.camera.isRunning && controller.status == .ready }
+        post(AVCaptureSession.runtimeErrorNotification, error: .deviceWasDisconnected)
+        await eventually("the failure") { controller.status == .failed("Camera became unavailable.") }
+        controller.stop()
+        await eventually("idle") { controller.status == .idle }
+        post(AVCaptureSession.runtimeErrorNotification, error: .deviceWasDisconnected)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+    }
+
+    // MARK: The camera's own states
+
+    private typealias Machine = AidenAttachmentCameraMachine
+
+    /// One machine in each state, all but the first on run 1.
+    private var everyState: [Machine] {
+        let ready: [Machine.Event] = [.start(.authorized), .setUp(1)]
+        return [
+            [], [.start(.notDetermined)], [.start(.authorized)], ready, ready + [.shutterPressed], ready + [.switchPressed],
+            ready + [.interrupted], ready + [.interrupted, .interruptionEnded], [.start(.denied)],
+        ].map { (events: [Machine.Event]) in
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+    }
+
+    private func everyEvent(_ run: Int) -> [Machine.Event] {
+        [
+            .permissionAnswered(run, granted: true), .permissionAnswered(run, granted: false), .setUp(run),
+            .setUpFailed(run, .unavailable), .shutterPressed, .photoFinished(1, failed: false), .switchPressed,
+            .switched(run), .switchFailed(run), .interrupted, .interruptionEnded, .resumed(run), .mediaServicesReset,
+            .runtimeFailed,
+        ]
+    }
+
+    private func name(_ event: Machine.Event) -> String {
+        Mirror(reflecting: event).children.first?.label ?? "\(event)"
+    }
+
+    func testEveryCameraStateAnswersTheEventsItAllowsAndRefusesTheRest() {
+        XCTAssertEqual(everyState.map(\.state), [
+            .off, .askingPermission(1), .settingUp(1), .ready(1), .capturing(1), .switching(1), .interrupted(1),
+            .resuming(1), .unusable(1, .denied),
+        ])
+        XCTAssertEqual(everyState.map(\.status), [
+            .idle, .requestingPermission, .configuring, .ready, .capturing, .configuring, .interrupted, .interrupted, .denied,
+        ])
+        let anyRun: Set = ["photoFinished", "interrupted", "interruptionEnded", "resumed", "mediaServicesReset", "runtimeFailed"]
+        func allowed(_ state: Machine.State) -> Set<String> {
+            switch state {
+            case .off: anyRun.subtracting(["resumed"])
+            case .askingPermission: anyRun.union(["permissionAnswered"])
+            case .settingUp: anyRun.union(["setUp", "setUpFailed"])
+            case .ready: anyRun.union(["shutterPressed", "switchPressed"])
+            case .capturing: anyRun
+            case .switching: anyRun.union(["switched", "switchFailed"])
+            case .interrupted, .resuming, .unusable: anyRun.union(["setUp", "setUpFailed", "switched", "switchFailed"])
+            }
+        }
+        for start in everyState {
+            for event in everyEvent(1) where !allowed(start.state).contains(name(event)) {
+                _ = AidenMachineTrace.take(from: Machine.self)
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(start.state) + \(event)")
+                XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self).map(\.event),
+                    event.run != nil && start.run == nil ? [] : [name(event)], "\(start.state) + \(event)"
+                )
+            }
+            for event in everyEvent(99) where event.run != nil {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(start.state) + \(event)")
+                XCTAssertEqual(machine, start, "\(start.state) + \(event)")
+            }
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "a late answer is normal")
+
+            let next = (start.run ?? 0) + 1
+            for (authorization, state, effects) in [
+                (AVAuthorizationStatus.authorized, Machine.State.settingUp(next), [Machine.Effect.setUp(next)]),
+                (.notDetermined, .askingPermission(next), [.askPermission(next)]),
+                (.denied, .unusable(next, .denied), []), (.restricted, .unusable(next, .restricted), []),
+            ] {
+                var machine = start
+                XCTAssertEqual(machine.handle(.start(authorization)), effects, "\(start.state)")
+                XCTAssertEqual(machine.state, state, "\(start.state)")
+            }
+            var machine = start
+            XCTAssertEqual(machine.handle(.stop), [.stop, .showMessage(nil)])
+            XCTAssertEqual(machine.state, .off)
+            XCTAssertNil(machine.shot)
+        }
+    }
+
+    func testEachCameraStepLeadsToTheNext() {
+        func after(_ index: Int, _ event: Machine.Event) -> (state: Machine.State, effects: [Machine.Effect]) {
+            var machine = everyState[index]
+            let effects = machine.handle(event)
+            return (machine.state, effects)
+        }
+        let asking = 1, settingUp = 2, ready = 3, capturing = 4, switching = 5, interrupted = 6, resuming = 7
+        XCTAssertTrue(after(asking, .permissionAnswered(1, granted: true)) == (.settingUp(1), [.setUp(1)]))
+        XCTAssertTrue(after(asking, .permissionAnswered(1, granted: false)) == (.unusable(1, .denied), []))
+        XCTAssertTrue(after(settingUp, .setUp(1)) == (.ready(1), []))
+        XCTAssertTrue(after(settingUp, .setUpFailed(1, .unavailable)) == (.unusable(1, .unavailable), []))
+        XCTAssertTrue(after(ready, .shutterPressed) == (.capturing(1), [.showMessage(nil), .takePhoto(1)]))
+        XCTAssertTrue(after(ready, .switchPressed) == (.switching(1), [.showMessage(nil), .switchCamera(1)]))
+        XCTAssertTrue(after(capturing, .photoFinished(1, failed: false)) == (.ready(1), [.handOverPhoto]))
+        XCTAssertTrue(after(capturing, .photoFinished(1, failed: true))
+            == (.ready(1), [.showMessage("Photo capture failed. Try again."), .handOverPhoto]))
+        XCTAssertTrue(after(capturing, .photoFinished(2, failed: false)) == (.capturing(1), []))
+        for state in [asking, settingUp, ready, switching, interrupted, resuming] {
+            XCTAssertTrue(after(state, .photoFinished(1, failed: false)).state == everyState[state].state)
+        }
+        XCTAssertTrue(after(switching, .switched(1)) == (.ready(1), []))
+        XCTAssertTrue(after(switching, .switchFailed(1)) == (.ready(1), [.showMessage("Camera switching failed.")]))
+        XCTAssertTrue(after(interrupted, .interruptionEnded) == (.resuming(1), [.resume(1)]))
+        XCTAssertTrue(after(interrupted, .mediaServicesReset) == (.resuming(1), [.resume(1)]))
+        XCTAssertTrue(after(interrupted, .resumed(1)) == (.interrupted(1), []))
+        XCTAssertTrue(after(resuming, .resumed(1)) == (.ready(1), []))
+        XCTAssertTrue(after(resuming, .interrupted) == (.interrupted(1), []))
+        for event in [Machine.Event.setUp(1), .switched(1), .switchFailed(1)] {
+            XCTAssertTrue(after(resuming, event) == (.resuming(1), []), "\(event)")
+        }
+        XCTAssertTrue(after(resuming, .setUpFailed(1, .unavailable)) == (.unusable(1, .unavailable), []))
+        XCTAssertTrue(after(ready, .mediaServicesReset) == (.ready(1), [.resume(1)]))
+        XCTAssertTrue(after(ready, .runtimeFailed) == (.unusable(1, .failed("Camera became unavailable.")), []))
+    }
+
+    func testAPhotoThatArrivesDuringAnInterruptionLeavesItPaused() async {
+        let controller = await readyController()
+        var photos = 0
+        controller.capturePhoto { _ in photos += 1 }
+        await eventually("the shutter") { self.camera.isTakingPhoto }
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        camera.develop(.success(Data([1])))
+        await eventually("the photo") { photos == 1 }
+        XCTAssertEqual(controller.status, .interrupted)
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testWorkThatFinishesDuringAnInterruptionLeavesItPaused() async {
+        camera.hold()
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("setting up") { self.camera.log == ["setUp"] }
+        post(AVCaptureSession.wasInterruptedNotification)
+        camera.release()
+        await eventually("it to run") { self.camera.isRunning }
+        await settle()
+        XCTAssertEqual(controller.status, .interrupted)
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
+
+        camera.hold()
+        controller.switchCamera()
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        camera.release()
+        await settle()
+        XCTAssertEqual(controller.status, .interrupted)
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready again") { controller.status == .ready }
+    }
+
+    func testASecondInterruptionWhileTheCameraRunsAgainLeavesItPaused() async {
+        let controller = await readyController()
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        camera.hold()
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("it to start running") { self.camera.log.last == "run" && self.camera.log.count == 3 }
+        post(AVCaptureSession.wasInterruptedNotification)
+        camera.release()
+        await settle()
+        XCTAssertEqual(controller.status, .interrupted, "the camera was taken again before it was back")
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testLeavingDuringSetUpAndComingBackStillShowsThePicture() async {
+        camera.devices = [FakeAttachmentCamera.device(.back), FakeAttachmentCamera.device(.front)]
+        let (back, front) = (camera.devices[0], camera.devices[1])
+        camera.hold()
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("setting up") { self.camera.log == ["setUp"] }
+        controller.stop()
+        controller.start()
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertTrue(controller.captureDevice === back, "ready with no camera to show")
+
+        camera.hold()
+        controller.switchCamera()
+        await eventually("the switch") { self.camera.log.last == "switch" }
+        controller.stop()
+        controller.start()
+        camera.release()
+        await eventually("ready on the other one") { controller.status == .ready }
+        XCTAssertTrue(controller.captureDevice === front, "still shows the camera it moved from")
+        XCTAssertEqual(controller.cameraPosition, .front)
+    }
+
+    func testAnInterruptionMeansNothingToACameraThatIsOff() async {
+        let controller = await readyController()
+        controller.stop()
+        await eventually("idle") { controller.status == .idle }
+        post(AVCaptureSession.wasInterruptedNotification)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+    }
+
+    func testAFailedSwitchKeepsTheCameraInUse() async {
+        let controller = await readyController()
+        camera.error = AidenAttachmentCameraError.sessionUnavailable
+        controller.switchCamera()
+        await eventually("the message") { controller.captureErrorMessage == "Camera switching failed." }
+        XCTAssertEqual(controller.status, .ready)
+        camera.error = nil
+        controller.switchCamera()
+        XCTAssertNil(controller.captureErrorMessage)
+        await eventually("ready") { controller.status == .ready }
     }
 }
