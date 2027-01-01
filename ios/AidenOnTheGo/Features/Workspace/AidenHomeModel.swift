@@ -95,6 +95,79 @@ struct AidenChatListLoadMachine: Equatable, Sendable {
     }
 }
 
+/// A row changed here and not yet on a page. The facts are kept apart because a
+/// page lays each over its own row by its own rule: a view and a swipe can both
+/// be waiting for the same row's page.
+struct AidenHomeRowEdit: Equatable, Sendable {
+    enum Change: Equatable, Sendable {
+        /// The row as a whole: opened, viewed, put back or removed.
+        case whole
+        case activity
+        /// `readThrough` when the swipe also marks the row read.
+        case triage(readThrough: AidenChatInboxSignals?)
+        case read(through: AidenChatInboxSignals)
+        /// The Mac took a read while a page was on its way. Nothing is saved for
+        /// it, so the edit keeps the place the cache gave the one before.
+        case readSettled(through: AidenChatInboxSignals)
+    }
+
+    let generation: UInt64
+    /// Its place among the cache's writes.
+    let token: UInt64
+    /// Nil once the row was removed.
+    let summary: AidenChatSummary?
+    let activityOnly: Bool
+    /// Set for a Mark read: the newest reply it covers. A page row with a newer
+    /// reply is not covered by it, so that page row is shown instead.
+    let readThrough: AidenChatInboxSignals?
+    let triageOnly: Bool
+    /// The newest edit of the row as a whole, which later ones keep.
+    let wholeGeneration: UInt64
+
+    /// `persisted` is the newest edit the cache has taken: an activity change
+    /// over one it hasn't is still that edit too.
+    init(
+        _ change: Change,
+        summary: AidenChatSummary?,
+        over pending: AidenHomeRowEdit?,
+        generation: UInt64,
+        token: UInt64,
+        persisted: UInt64
+    ) {
+        self.generation = generation
+        self.summary = summary
+        switch change {
+        case .whole:
+            (self.token, activityOnly, readThrough, triageOnly, wholeGeneration) = (token, false, nil, false, generation)
+        case .activity:
+            let overUnsaved = pending.map { $0.generation > persisted && !$0.activityOnly } ?? false
+            self.token = token
+            activityOnly = !overUnsaved
+            readThrough = nil
+            triageOnly = false
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        case .triage(let boundary):
+            self.token = token
+            activityOnly = false
+            readThrough = boundary
+            triageOnly = true
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        case .read(let boundary):
+            self.token = token
+            activityOnly = false
+            readThrough = boundary
+            triageOnly = false
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        case .readSettled(let boundary):
+            self.token = pending?.token ?? 0
+            activityOnly = false
+            readThrough = boundary
+            triageOnly = pending?.triageOnly ?? false
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        }
+    }
+}
+
 /// Load more: where the list ends, and the read of what comes after. A poll
 /// can move the end while the read is out, and then the read starts again from
 /// there, up to `limit` times.
@@ -224,10 +297,7 @@ final class AidenHomeModel {
     private var persistedLocalGeneration: UInt64 = 0
     private var summariesETag: String?
     private var modelCatalogETag: String?
-    /// Rows changed here and not yet on a page. `readThrough` is set for a
-    /// Mark read: the newest reply it covers. A page row with a newer reply
-    /// is not covered by it, so that page row is shown instead.
-    private var localSummaryEdits: [String: (generation: UInt64, token: UInt64, summary: AidenChatSummary?, activityOnly: Bool, readThrough: AidenChatInboxSignals?, triageOnly: Bool, wholeGeneration: UInt64)] = [:]
+    private var localSummaryEdits: [String: AidenHomeRowEdit] = [:]
     /// Chats with a swipe's write still out. No page knows of that write yet,
     /// however late the page was asked for, so each one goes under these edits.
     private var writesOut: [String: Int] = [:]
@@ -265,7 +335,7 @@ final class AidenHomeModel {
         guard let index = chats.firstIndex(where: { $0.id == chatID }),
               chats[index].activity != activity else { return }
         chats[index].activity = activity
-        persistCurrentSummaries(changedID: chatID, activityOnly: true)
+        persistCurrentSummaries(changedID: chatID, .activity)
     }
 
     /// Clear a row's unread marker as soon as the user opens it.
@@ -306,7 +376,7 @@ final class AidenHomeModel {
         chats[index].unread = false
         chats[index].inbox.invalidateHostPlacement()
         let optimistic = chats[index]
-        persistCurrentSummaries(changedID: chatID, readThrough: optimistic.inbox)
+        persistCurrentSummaries(changedID: chatID, .read(through: optimistic.inbox))
         do {
             try await host.homeClient(for: context).markInboxRead(through: before, supportsMessagesWindow: supportsMessagesWindow)
         } catch {
@@ -339,12 +409,19 @@ final class AidenHomeModel {
         }
         let boundary = readThrough.inbox
         if !listLoad.isReading {
-            persistCurrentSummaries(changedID: chatID, readThrough: boundary)
+            persistCurrentSummaries(changedID: chatID, .read(through: boundary))
         } else {
             // A list page is on its way. Saving now would take the cache's
             // authority from that page and lose its other rows, so the read
             // is only recorded here and `load` lays it over the page's row.
-            localSummaryEdits[chatID] = (nextSummaryCacheGeneration(), localSummaryEdits[chatID]?.token ?? 0, chats[index], false, boundary, localSummaryEdits[chatID]?.triageOnly ?? false, localSummaryEdits[chatID]?.wholeGeneration ?? 0)
+            localSummaryEdits[chatID] = AidenHomeRowEdit(
+                .readSettled(through: boundary),
+                summary: chats[index],
+                over: localSummaryEdits[chatID],
+                generation: nextSummaryCacheGeneration(),
+                token: 0,
+                persisted: persistedLocalGeneration
+            )
             summariesETag = nil
         }
     }
@@ -394,7 +471,7 @@ final class AidenHomeModel {
         let optimistic = AidenInbox.applyingOptimisticTriage(change, to: before, now: now, alsoMarkRead: alsoMarkRead)
         beginWrite(chatID)
         chats[index] = optimistic
-        persistCurrentSummaries(changedID: chatID, triageOnly: true, readThrough: alsoMarkRead ? before.inbox : nil)
+        persistCurrentSummaries(changedID: chatID, .triage(readThrough: alsoMarkRead ? before.inbox : nil))
         inboxNotice = nil
         let client: AidenRemoteClient
         let result: AidenChatTriageResult
@@ -439,7 +516,7 @@ final class AidenHomeModel {
         if isShown() {
             if let index = chats.firstIndex(where: { $0.id == chatID }) {
                 chats[index] = settled(chats[index])
-                persistCurrentSummaries(changedID: chatID, triageOnly: true, readThrough: alsoMarkRead ? before.inbox : nil)
+                persistCurrentSummaries(changedID: chatID, .triage(readThrough: alsoMarkRead ? before.inbox : nil))
                 if offersUndo, !retried, let undo = AidenInbox.undo(of: change, before: before, now: now) {
                     inboxNotice = AidenInboxNotice(message: change.confirmation, undo: undo, chatID: chatID, revision: result.revision)
                 }
@@ -522,7 +599,7 @@ final class AidenHomeModel {
             let restored = AidenInbox.rollingBack(chats[index], optimistic: optimistic, before: before, restoresUnread: restoresUnread)
             guard restored != chats[index] else { return }
             chats[index] = restored
-            persistCurrentSummaries(changedID: chatID, triageOnly: triageOnly)
+            persistCurrentSummaries(changedID: chatID, triageOnly ? .triage(readThrough: nil) : .whole)
             return
         }
         await updateSavedRow(chatID: chatID, instanceId: context.instanceId) {
@@ -554,14 +631,19 @@ final class AidenHomeModel {
         persistCurrentSummaries(changedID: chat.id)
     }
 
-    private func persistCurrentSummaries(changedID: String, activityOnly: Bool = false, triageOnly: Bool = false, readThrough: AidenChatInboxSignals? = nil) {
+    private func persistCurrentSummaries(changedID: String, _ change: AidenHomeRowEdit.Change = .whole) {
         guard let context = contentContext else { return }
         let snapshot = AidenChatCache.SummarySnapshot(summaries: chats, nextCursor: nextChatCursor)
         let generation = nextSummaryCacheGeneration()
         let writeToken = chatCache.reserveSummaryWrite(instanceId: context.instanceId)
-        let pending = localSummaryEdits[changedID]
-        let onlyActivity = activityOnly && !(pending.map { $0.generation > persistedLocalGeneration && !$0.activityOnly } ?? false)
-        localSummaryEdits[changedID] = (generation, writeToken, chats.first(where: { $0.id == changedID }), onlyActivity, readThrough, triageOnly, !activityOnly && !triageOnly && readThrough == nil ? generation : pending?.wholeGeneration ?? 0)
+        localSummaryEdits[changedID] = AidenHomeRowEdit(
+            change,
+            summary: chats.first(where: { $0.id == changedID }),
+            over: localSummaryEdits[changedID],
+            generation: generation,
+            token: writeToken,
+            persisted: persistedLocalGeneration
+        )
         summariesETag = nil
         let editTokens = localSummaryEdits.filter { $0.value.generation > persistedLocalGeneration }.mapValues(\.token)
         let changedIDs = Set(editTokens.keys)
@@ -1067,8 +1149,12 @@ final class AidenHomeModel {
         }
         chats.sort(by: AidenChatSummaryPage.areInCanonicalOrder)
         for id in readOverPage {
-            let readThrough = localSummaryEdits[id]?.readThrough
-            persistCurrentSummaries(changedID: id, triageOnly: localSummaryEdits[id]?.triageOnly ?? false, readThrough: readThrough)
+            guard let edit = localSummaryEdits[id] else { continue }
+            if edit.triageOnly {
+                persistCurrentSummaries(changedID: id, .triage(readThrough: edit.readThrough))
+            } else if let boundary = edit.readThrough {
+                persistCurrentSummaries(changedID: id, .read(through: boundary))
+            }
         }
         return saved ? .saved : .turnedAway
     }

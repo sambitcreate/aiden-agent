@@ -1729,5 +1729,42 @@ extension AidenInboxTests {
         XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The refused read undid the swipe")
         XCTAssertEqual(model.chats.first?.unread, true)
     }
+
+    func testARowsEditKeepsWhatTheOneBeforeStillOwns() {
+        let row = summary("row", minutesAgo: 1)
+        let seen = AidenChatInboxSignals(lastAssistantAt: ago(minutes: 2))
+        func edit(_ change: AidenHomeRowEdit.Change, over pending: AidenHomeRowEdit?, persisted: UInt64 = 0) -> AidenHomeRowEdit {
+            AidenHomeRowEdit(change, summary: row, over: pending, generation: 9, token: 90, persisted: persisted)
+        }
+        let whole = AidenHomeRowEdit(.whole, summary: row, over: nil, generation: 5, token: 50, persisted: 0)
+        let activity = AidenHomeRowEdit(.activity, summary: row, over: nil, generation: 5, token: 50, persisted: 0)
+        let swipe = AidenHomeRowEdit(.triage(readThrough: seen), summary: row, over: whole, generation: 6, token: 60, persisted: 0)
+        XCTAssertEqual(whole.wholeGeneration, 5)
+        XCTAssertTrue(activity.activityOnly)
+        XCTAssertEqual(activity.wholeGeneration, 0)
+        XCTAssertEqual(swipe.readThrough, seen)
+
+        for pending in [nil, whole, activity, swipe] {
+            let changes: [AidenHomeRowEdit.Change] = [.whole, .activity, .triage(readThrough: nil), .triage(readThrough: seen), .read(through: seen)]
+            for change in changes {
+                let next = edit(change, over: pending)
+                XCTAssertEqual(next.generation, 9)
+                XCTAssertEqual(next.token, 90, "\(change) is its own write")
+                XCTAssertEqual(next.wholeGeneration, change == .whole ? 9 : pending?.wholeGeneration ?? 0)
+                XCTAssertEqual(next.triageOnly, change == .triage(readThrough: nil) || change == .triage(readThrough: seen))
+            }
+            let settled = edit(.readSettled(through: seen), over: pending)
+            XCTAssertEqual(settled.token, pending?.token ?? 0, "Nothing was saved for it")
+            XCTAssertEqual(settled.triageOnly, pending?.triageOnly ?? false)
+            XCTAssertEqual(settled.readThrough, seen)
+        }
+
+        // An activity change is only that once the edit before it is saved.
+        XCTAssertFalse(edit(.activity, over: whole, persisted: 4).activityOnly)
+        XCTAssertFalse(edit(.activity, over: swipe, persisted: 5).activityOnly)
+        XCTAssertTrue(edit(.activity, over: whole, persisted: 5).activityOnly)
+        XCTAssertTrue(edit(.activity, over: activity, persisted: 0).activityOnly)
+        XCTAssertNil(edit(.activity, over: swipe).readThrough)
+    }
 }
 #endif
