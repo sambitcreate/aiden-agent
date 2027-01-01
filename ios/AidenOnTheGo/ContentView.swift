@@ -229,7 +229,7 @@ struct ContentView: View {
                 tabRequest: $shellTab
             )
         }
-        .sheet(isPresented: $showsPairAgain) {
+        .fullScreenCover(isPresented: $showsPairAgain) {
             AidenPairingView(
                 coordinator: coordinator,
                 onClose: { showsPairAgain = false },

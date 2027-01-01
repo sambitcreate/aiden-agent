@@ -2319,14 +2319,6 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(AppConfig.supportURL.scheme, "https")
     }
 
-    func testUnpairedDeepLinkUsesGenericAidenErrorPresentation() {
-        XCTAssertEqual(AidenPairingAlertCopy.title, "Aiden On The Go")
-        XCTAssertEqual(
-            AidenPairingAlertCopy.fallbackMessage,
-            "Try again from Aiden Agent → Settings → Connections."
-        )
-    }
-
     func testPairingInputParserNormalizesEndpointsRejectsHTTPAndDetectsPayloads() {
         XCTAssertEqual(
             AidenPairingInputParser.normalizedEndpointURL(from: "sambits-mbp.local:49220")?.absoluteString,
@@ -2401,19 +2393,6 @@ final class AidenNativeIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testPairingScanWindowReadsCodesAnywhereInsideTheRoundedViewfinder() {
-        let square = CGRect(x: 0, y: 0, width: 300, height: 300)
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 150), in: square))
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 292), in: square), "near an edge still reads")
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 2, y: 2), in: square), "outside the rounded corner")
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 320), in: square))
-        // A preview laid out wider than tall reads only within the centred square.
-        let wide = CGRect(x: 0, y: 0, width: 360, height: 244)
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 122), in: wide))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 30, y: 122), in: wide))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 330, y: 122), in: wide))
-    }
-
     func testDesktopDownloadLinksPointToWebsiteForMacAndGitHubForLinuxAndServer() {
         XCTAssertEqual(AidenDesktopDownloadLinks.macURL.absoluteString, "https://chatwithaiden.com/")
         XCTAssertEqual(AidenDesktopDownloadLinks.linuxURL.absoluteString, "https://github.com/sambitcreate/aiden-agent")

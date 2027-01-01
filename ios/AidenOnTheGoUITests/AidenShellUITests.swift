@@ -1420,110 +1420,72 @@ final class AidenShellUITests: XCTestCase {
         let pair = app.buttons["Pair a computer"].firstMatch
         XCTAssertTrue(pair.waitForExistence(timeout: 10), "No way to pair another machine")
         pair.tap()
-        XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 10), "Pairing did not open")
+        // The Simulator has no camera, so the page to type on opens at once.
+        XCTAssertTrue(app.navigationBars["Address and code"].waitForExistence(timeout: 10), "Pairing did not open")
         app.terminate()
     }
 
     /// Zero paired computers launches straight into the shell, asks whether the
-    /// desktop app is installed, offers Mac/Linux/Server links, and opens Add Computer.
-    /// Set `TEST_RUNNER_AIDEN_CAPTURE_DIR` to capture screenshots of each screen.
+    /// desktop app is installed, offers Mac/Linux/Server links, and ends at the
+    /// address and code, as on a device with no camera.
+    /// Set `TEST_RUNNER_AIDEN_SCREENSHOT_DIR` to keep a picture of each screen.
     func testUnpairedShellFirstRunWalksDesktopCheckDownloadLinksAndAddComputer() {
-        let captureDir = ProcessInfo.processInfo.environment["AIDEN_CAPTURE_DIR"]
-        let appearances: [String] = captureDir != nil ? ["light", "dark"] : ["light"]
-
-        func capture(_ name: String) {
-            guard let captureDir else { return }
-            Thread.sleep(forTimeInterval: 0.6)
-            let url = URL(fileURLWithPath: captureDir).appending(path: "\(name).png")
-            XCTAssertNoThrow(
-                try XCUIScreen.main.screenshot().pngRepresentation.write(to: url),
-                "Couldn't save \(name)"
-            )
-        }
-
-        for appearance in appearances {
-            let app = XCUIApplication()
-            app.launchArguments = [
-                "-aiden.appearance.mode", appearance,
-                "-aiden.product-navigation.v1", "reset",
-                "-aiden.product-navigation.v2", "reset",
-                "-aiden.product-navigation.v3", "reset",
-                "-aiden.appearance.aurora", "off",
-                "-AppleLanguages", "(en)",
-                "-AppleLocale", "en_US",
+        let keepsPictures = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"] != nil
+        let looks: [(name: String, arguments: [String])] = keepsPictures
+            ? [
+                ("light", []),
+                ("dark", ["-aiden.appearance.mode", "dark"]),
+                ("large", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
             ]
-            app.launch()
+            : [("light", [])]
 
-            XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "Unpaired launch should enter the shell")
-            XCTAssertTrue(app.staticTexts["No computers connected"].waitForExistence(timeout: 5), "Empty state title missing")
-            capture("sim_\(appearance)_1_chats")
-
+        for look in looks {
+            func capture(_ name: String) {
+                guard keepsPictures else { return }
+                Thread.sleep(forTimeInterval: 0.6)
+                AidenStateMatrix.keepScreenshot("\(name)-\(look.name)", in: self)
+            }
+            let app = launchUnpaired(look.arguments + ["-AidenDemoPairingCamera", "none"])
             let addComputer = app.buttons["Add Computer"].firstMatch
-            XCTAssertTrue(addComputer.waitForExistence(timeout: 5), "Add Computer CTA missing")
+            XCTAssertTrue(addComputer.waitForExistence(timeout: 10), "Add Computer CTA missing")
             addComputer.tap()
 
-            XCTAssertTrue(app.navigationBars["Connect Aiden"].waitForExistence(timeout: 10), "Desktop check step did not open")
-            XCTAssertTrue(app.staticTexts["Do you have Aiden on your computer?"].exists)
-            capture("sim_\(appearance)_2_desktop_check")
-
-            let notYet = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Not yet")).firstMatch
-            XCTAssertTrue(notYet.waitForExistence(timeout: 5), "Not yet option missing")
-            notYet.tap()
+            XCTAssertTrue(app.staticTexts["Do you have Aiden on your computer?"].waitForExistence(timeout: 10), "Desktop check step did not open")
+            capture("connect")
+            app.buttons["Not yet, get Aiden"].tap()
 
             XCTAssertTrue(app.navigationBars["Get Aiden"].waitForExistence(timeout: 10), "Download links page did not open")
             XCTAssertTrue(app.buttons["Mac, chatwithaiden.com"].waitForExistence(timeout: 5), "Mac website link missing")
             XCTAssertTrue(app.buttons["Linux, github.com/sambitcreate/aiden-agent"].exists, "Linux GitHub link missing")
-            XCTAssertTrue(app.buttons["Server, aiden serve · GitHub"].exists, "Server GitHub link missing")
-            capture("sim_\(appearance)_3_get_aiden")
+            XCTAssertTrue(app.buttons["Server, aiden serve, from GitHub"].exists, "Server GitHub link missing")
+            capture("get-aiden")
+            app.buttons["I have Aiden, continue"].tap()
 
-            let haveAiden = app.buttons["I Have Aiden — Continue"].firstMatch
-            XCTAssertTrue(haveAiden.waitForExistence(timeout: 5), "Continue CTA missing on Get Aiden")
-            haveAiden.tap()
-
-            XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 10), "Add Computer screen did not open")
-            XCTAssertTrue(
-                app.descendants(matching: .any)["pairing-viewfinder"].waitForExistence(timeout: 5),
-                "The camera viewfinder leads the page"
-            )
-            let enterByHand = app.buttons["Enter address and code"]
-            XCTAssertTrue(enterByHand.exists, "The way to type an address is missing")
-            XCTAssertFalse(app.textFields["Computer address"].exists, "The fields stay folded until asked for")
-            capture("sim_\(appearance)_4_add_computer")
-            enterByHand.tap()
-            XCTAssertTrue(app.textFields["Computer address"].waitForExistence(timeout: 5), "Address input missing")
+            XCTAssertTrue(app.navigationBars["Address and code"].waitForExistence(timeout: 10), "The way to type an address did not open")
+            XCTAssertTrue(app.staticTexts["This device has no camera. Enter the address and code instead."].exists, "Nothing says why there is no camera")
+            XCTAssertTrue(app.textFields["Computer address"].exists, "Address input missing")
             XCTAssertTrue(app.textFields["Setup code or pairing payload"].exists, "Code input missing")
-            XCTAssertTrue(app.buttons["Connect"].exists, "No way to send the address and code")
-            capture("sim_\(appearance)_5_add_computer_by_hand")
+            XCTAssertTrue(app.buttons["Connect"].firstMatch.exists, "No way to send the address and code")
+            capture("address-and-code")
+
+            app.navigationBars["Address and code"].buttons["Close"].tap()
+            XCTAssertTrue(addComputer.waitForExistence(timeout: 5), "Close did not leave pairing")
             app.terminate()
         }
     }
 
     func testUnpairedChatsOffersPairingAndExplainsInvalidManualInput() {
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-aiden.product-navigation.v1", "reset",
-            "-aiden.product-navigation.v2", "reset",
-            "-aiden.product-navigation.v3", "reset",
-            "-aiden.appearance.aurora", "off",
-            "-AppleLanguages", "(en)",
-            "-AppleLocale", "en_US",
-        ]
-        app.launch()
-
-        XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10))
+        let app = launchUnpaired()
         let addComputer = app.buttons["Add Computer"].firstMatch
         XCTAssertTrue(addComputer.waitForExistence(timeout: 10))
         addComputer.tap()
 
-        let installed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Yes")).firstMatch
+        let installed = app.buttons["Yes, it's installed"]
         XCTAssertTrue(installed.waitForExistence(timeout: 10))
         installed.tap()
 
-        let navigation = app.navigationBars["Add Computer"]
-        XCTAssertTrue(navigation.waitForExistence(timeout: 10))
-        app.buttons["Enter address and code"].tap()
         let address = app.textFields["Computer address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText("http://mac.local")
         let code = app.textFields["Setup code or pairing payload"]
@@ -1537,9 +1499,164 @@ final class AidenShellUITests: XCTestCase {
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "http://mac.local".count))
         address.typeText("mac.local:49220")
         XCTAssertFalse(addressError.exists)
-        app.buttons["Connect"].tap()
+        app.buttons["Connect"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Enter the 20-character setup code shown on your computer."].waitForExistence(timeout: 5))
         app.terminate()
+    }
+
+    /// A pretend camera (`AidenDemoPairingCamera`) reads a code and the computer
+    /// agrees: the screen says both, then goes.
+    func testScanningACodeConnectsAndClosesTheCamera() {
+        let keepsPictures = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"] != nil
+        let app = openScanner(camera: "read")
+        let status = app.descendants(matching: .any)["pairing-status"]
+        XCTAssertTrue(app.descendants(matching: .any)["pairing-viewfinder"].exists, "The frame is missing")
+        XCTAssertTrue(waitForLabel("Connecting to Studio Mac…", on: status), status.exists ? status.label : "status disappeared")
+        XCTAssertTrue(app.buttons["Cancel"].exists, "An attempt can't be taken back")
+        if keepsPictures {
+            Thread.sleep(forTimeInterval: 0.3)
+            AidenStateMatrix.keepScreenshot("pairing-scan-connecting", in: self)
+        }
+        XCTAssertTrue(waitForLabel("Connected to Studio Mac", on: status), status.exists ? status.label : "status disappeared")
+        if keepsPictures {
+            Thread.sleep(forTimeInterval: 0.35)
+            AidenStateMatrix.keepScreenshot("pairing-scan-connected", in: self)
+        }
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5), "The camera stayed up")
+        XCTAssertTrue(app.buttons["Pair a computer"].firstMatch.waitForExistence(timeout: 5))
+        app.terminate()
+    }
+
+    func testAScanThatFailsOffersTheNextStepAndTheWayToTypeIt() {
+        let app = openScanner(camera: "fail")
+        let tryAgain = app.buttons["Try again"]
+        XCTAssertTrue(tryAgain.waitForExistence(timeout: 15), "No next step after a failure")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Couldn't connect to Studio Mac")).firstMatch.exists)
+        tryAgain.tap()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Try again did nothing")
+        cancel.tap()
+        let nearby = app.buttons["pairing-nearby"]
+        XCTAssertTrue(nearby.waitForExistence(timeout: 5), "The computer on this Wi-Fi is missing")
+        nearby.tap()
+        let address = app.textFields["Computer address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertEqual(address.value as? String, "https://studio.demo.invalid/api/aiden/v1")
+        app.navigationBars["Address and code"].buttons["Close"].tap()
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5), "Close did not leave pairing")
+        app.terminate()
+    }
+
+    /// A double tap must not open two scan pages: they share one camera, and
+    /// the one on top would stay dark.
+    func testTwoQuickTapsOpenOneCamera() {
+        let app = launchUnpaired(["-AidenDemoPairingCamera", "read"])
+        app.buttons["Add Computer"].firstMatch.tap()
+        let installed = app.buttons["Yes, it's installed"]
+        XCTAssertTrue(installed.waitForExistence(timeout: 10))
+        installed.doubleTap()
+        let status = app.descendants(matching: .any)["pairing-status"]
+        XCTAssertTrue(waitForLabel("Connected to Studio Mac", on: status), "The camera read nothing")
+        app.terminate()
+    }
+
+    /// The bars over the camera are light on dark. The page to type on goes
+    /// back to the app's own look, whether that is set or follows the phone.
+    func testTheBarsCanBeReadOverTheCameraAndOnThePageAfterIt() throws {
+        XCUIDevice.shared.appearance = .light
+        for mode in ["system", "light"] {
+            let app = launchUnpaired(["-aiden.appearance.mode", mode, "-AidenDemoPairingCamera", "look"])
+            app.buttons["Add Computer"].firstMatch.tap()
+            let installed = app.buttons["Yes, it's installed"]
+            XCTAssertTrue(installed.waitForExistence(timeout: 10))
+            installed.tap()
+            let type = app.buttons["Enter address and code"]
+            XCTAssertTrue(type.waitForExistence(timeout: 10))
+            Thread.sleep(forTimeInterval: 1)
+            let screen = XCUIScreen.main.screenshot().image
+            let clock = CGRect(x: 0, y: 0, width: screen.size.width * 0.3, height: 50)
+            // Black with no white. A Live Activity may cover the clock, or hide it.
+            let bar = try XCTUnwrap(lightness(of: screen, in: clock))
+            XCTAssertFalse(bar.lowerBound < 0.1 && bar.upperBound < 0.9, "The clock is dark on the camera: \(mode)")
+
+            type.tap()
+            let title = app.navigationBars["Address and code"].staticTexts["Address and code"]
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertLessThan(try XCTUnwrap(lightness(of: title.screenshot().image)).lowerBound, 0.4, "The title is as light as its page: \(mode)")
+            app.terminate()
+        }
+    }
+
+    /// From its darkest pixel to its lightest: 0 is black, 1 is white. `area` is in points.
+    private func lightness(of image: UIImage, in area: CGRect? = nil) -> ClosedRange<Double>? {
+        guard var picture = image.cgImage else { return nil }
+        if let area {
+            let scale = CGFloat(picture.width) / image.size.width
+            guard let cropped = picture.cropping(to: area.applying(.init(scaleX: scale, y: scale))) else { return nil }
+            picture = cropped
+        }
+        var pixels = [UInt8](repeating: 0, count: picture.width * picture.height)
+        let isDrawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(
+                data: bytes.baseAddress, width: picture.width, height: picture.height, bitsPerComponent: 8,
+                bytesPerRow: picture.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+            return true
+        }
+        guard isDrawn, let darkest = pixels.min(), let lightest = pixels.max() else { return nil }
+        return Double(darkest) / 255...Double(lightest) / 255
+    }
+
+    func testACameraTurnedOffGoesStraightToTyping() {
+        let app = openScanner(camera: "denied", many: true)
+        XCTAssertTrue(app.navigationBars["Address and code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open Settings"].exists)
+        let laptop = app.buttons["Laptop"].firstMatch
+        XCTAssertTrue(laptop.waitForExistence(timeout: 5), "The computers on this Wi-Fi are missing")
+        laptop.tap()
+        XCTAssertEqual(app.textFields["Computer address"].value as? String, "https://laptop.demo.invalid/api/aiden/v1")
+        app.terminate()
+    }
+
+    private func waitForLabel(_ label: String, on element: XCUIElement, timeout: TimeInterval = 15) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func launchUnpaired(_ arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-aiden.product-navigation.v1", "reset",
+            "-aiden.product-navigation.v2", "reset",
+            "-aiden.product-navigation.v3", "reset",
+            "-aiden.appearance.aurora", "off",
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+        ] + (arguments.contains("-aiden.appearance.mode") ? [] : ["-aiden.appearance.mode", "light"]) + arguments
+        app.launch()
+        XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "Unpaired launch should enter the shell")
+        return app
+    }
+
+    /// The scan screen with a pretend camera, from Settings as a second computer is added.
+    private func openScanner(camera: String, many: Bool = false) -> XCUIApplication {
+        let app = AidenStateMatrix.launch(
+            scenario: .full,
+            extraArguments: ["-AidenDemoPairingCamera", camera] + (many ? ["-AidenDemoPairingMany"] : [])
+        )
+        XCTAssertTrue(AidenStateMatrix.firstScreen(in: app).waitForExistence(timeout: 10))
+        openSettings(in: app)
+        let machines = machinesRow(in: app)
+        XCTAssertTrue(machines.waitForExistence(timeout: 10), "No Computers in Settings")
+        machines.tap()
+        let pair = app.buttons["Pair a computer"].firstMatch
+        // Large text puts it below the computers.
+        for _ in 0..<4 where !pair.waitForExistence(timeout: 2) || !pair.isHittable { app.swipeUp() }
+        XCTAssertTrue(pair.exists, "No way to pair another machine")
+        pair.tap()
+        return app
     }
 
     /// Every step is a route: the tab's stack holds nothing else.

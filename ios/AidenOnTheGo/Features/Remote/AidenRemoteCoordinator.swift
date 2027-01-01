@@ -327,10 +327,14 @@ final class AidenRemoteCoordinator {
 
     func pair(qrPayload: String) async -> AidenPairingAttemptResult {
         await pair {
-            guard let data = qrPayload.data(using: .utf8) else {
-                throw AidenRemoteClientError.invalidResponse
+            let payload: AidenRemotePairing.PairingPayload
+            do {
+                payload = try AidenRemoteJSONDecoder.decodePairingPayload(from: Data(qrPayload.utf8))
+            } catch let error as AidenPairingBootstrapError {
+                throw error
+            } catch {
+                throw AidenPairingPayloadError.invalidKind
             }
-            let payload = try AidenRemoteJSONDecoder.decodePairingPayload(from: data)
             let exchange = try await AidenRemoteClient.pair(
                 payload: payload,
                 deviceName: Self.deviceName,
@@ -354,7 +358,7 @@ final class AidenRemoteCoordinator {
         }
     }
 
-    private func pair(
+    func pair(
         exchanging exchange: () async throws -> (AidenRemotePairing.PairingPayload, AidenRemotePairing.PairingExchange)
     ) async -> AidenPairingAttemptResult {
         guard !isMutating else { return .failed }
@@ -370,10 +374,12 @@ final class AidenRemoteCoordinator {
             return .succeeded
         } catch {
             if installationStore.activeInstallation == nil { askForPairing() }
-            let wasCancelled = aidenIsCancellation(error)
+            // A connection that gives up by itself reports a cancel too, and
+            // has nothing to say for it.
+            let wasCancelled = Task.isCancelled || error is CancellationError
             if credentialIssued {
                 presentedError = Self.pendingCredentialRecoveryMessage
-            } else if !wasCancelled {
+            } else if !aidenIsCancellation(error), !wasCancelled {
                 presentedError = error.localizedDescription
             }
             return wasCancelled ? .cancelled : .failed

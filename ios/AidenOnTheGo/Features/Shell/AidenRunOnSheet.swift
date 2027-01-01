@@ -291,7 +291,7 @@ struct AidenRunOnSheet: View {
             model.deactivateHaptics(scope: hapticScope)
         }
         .accessibilityAction(.escape, onClose)
-        .sheet(isPresented: $showsPairing) {
+        .fullScreenCover(isPresented: $showsPairing) {
             AidenPairingView(
                 coordinator: coordinator,
                 showsDesktopCheck: model.hasNoMachines,

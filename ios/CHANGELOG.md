@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **2027-01-01 — A calmer way to pair.** Pairing is full screen on every device. The camera fills the screen with one frame, one line and **Enter address and code**; a QR code is read anywhere in the picture.
+  - The frame closes onto the code, a check draws and the words say which computer it is connecting to, then whether it connected. A failure says why and offers **Try again**; **Cancel** takes an attempt back.
+  - With no camera, or no permission, the page to type on opens by itself and says why. Expired codes and codes from other apps are named instead of tried.
+  - A refused certificate says so. It used to close the attempt with no words and a dead camera. The checks are unchanged.
+  - The camera starts again after the system resets it, and says when another app has it.
+
 - **2027-01-01 — A calmer Live call.** The call follows the app's light or dark look. Seven voice bars move with the voice being heard, yours or Aiden's, and lie down to dots when nobody speaks; under Reduce Motion one still shape fades in instead. Captions are plain words pinned to the newest, and Camera, Mute and End carry their names. **Close** says it ends the call. A reply arrives faster than it's spoken, so the bars and "Speaking" now last until it has been heard. The camera closes when the call ends; it used to stay open over an ended call. Starting, hanging up and a call that stops by itself each have one haptic. No Remote wire or revision change.
 
 - **2027-01-01 — The Model sheet is one fat slider.** The chip's sheet is the stop's name, its model, and one track you drag: the thumb follows the finger, ticks as it passes each stop and springs home. A stop that can't run stops the thumb and says why in the line under the name; tapping it does the same. The list of stops is gone. **Other models** is a page of the same sheet, and **Back to my usual** (was Reset to home) names its stop. Settings → Agent Slider has the same quiet rows, and no longer stays on its loading shape when the pairing is replaced while it reads. No Remote wire or revision change.

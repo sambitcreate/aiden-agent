@@ -180,6 +180,10 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostRegistry.swift",
   "AidenOnTheGo/Features/Remote/AidenInboxViews.swift",
   "AidenOnTheGo/Features/Remote/AidenMarkdownContentCache.swift",
+  "AidenOnTheGo/Features/Remote/AidenPairingAttempt.swift",
+  "AidenOnTheGo/Features/Remote/AidenPairingCameraView.swift",
+  "AidenOnTheGo/Features/Remote/AidenPairingScan.swift",
+  "AidenOnTheGo/Features/Remote/AidenScanScreen.swift",
   "AidenOnTheGo/Features/Remote/AidenPairingView.swift",
   "AidenOnTheGo/Features/Remote/AidenProvidersView.swift",
   "AidenOnTheGo/Features/Shell/AidenUnifiedInboxStore.swift",
@@ -278,13 +282,13 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallView.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceEntry.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceReplyLevels.swift",
-  "AidenOnTheGo/Features/Remote/AidenAddComputerLayout.swift",
   "AidenOnTheGo/Features/Remote/AidenScheduledTasksListView.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenComponentGalleryView.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoBotProfileRoutes.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoFleet.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoInboxPrompts.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoLiveVoice.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoPairingCamera.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoRevision71.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceRun.swift",
   "AidenOnTheGo/Features/Shared/AidenAudioLevelMeter.swift",
@@ -303,7 +307,6 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shared/AidenMachinePixelArt.swift",
   "AidenOnTheGo/Features/Shared/AidenRadioListRow.swift",
   "AidenOnTheGo/Features/Shared/AidenRunChangesCard.swift",
-  "AidenOnTheGo/Features/Shared/AidenScanViewfinder.swift",
   "AidenOnTheGo/Features/Shared/AidenScheduledTaskRow.swift",
   "AidenOnTheGo/Features/Shared/AidenSearchScope.swift",
   "AidenOnTheGo/Features/Shared/AidenTextRow.swift",
@@ -492,7 +495,8 @@ const testSources = [
   "AidenAgentSliderDragTests.swift",
   "AidenAgentSliderSettingsModelTests.swift",
   "AidenAgentSliderTests.swift",
-  "AidenAddComputerLayoutTests.swift",
+  "AidenPairingAttemptTests.swift",
+  "AidenPairingScanTests.swift",
   "AidenBotGalleryTests.swift",
   "AidenBotHatchTests.swift",
   "AidenBotProfileGlanceTests.swift",
@@ -617,7 +621,7 @@ test("the demo machines stay out of Release builds", async () => {
     assert.match(demo, /\n#endif\n?$/u, `${demoPath} must be DEBUG-only`);
   }
 
-  const references = /\bAidenDemo(?:Hosts|Scenario|Full|BotUX)\./u;
+  const references = /\bAidenDemo(?:(?:Hosts|Scenario|Full|BotUX|PairingCamera)\.|PairingFeed\()/u;
   const sources = appSourcePaths.filter((path) => !path.includes("/Demo/"));
   const texts = await Promise.all(sources.map((path) => readFile(`${iosRoot}${path}`, "utf8")));
   let checked = 0;

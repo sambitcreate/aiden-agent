@@ -470,7 +470,7 @@ struct AidenMachinesRouteView: View {
                 showsPairing = true
             }
         )
-            .sheet(isPresented: $showsPairing) {
+            .fullScreenCover(isPresented: $showsPairing) {
                 AidenPairingView(
                     coordinator: coordinator,
                     showsDesktopCheck: pairingShowsDesktopCheck,

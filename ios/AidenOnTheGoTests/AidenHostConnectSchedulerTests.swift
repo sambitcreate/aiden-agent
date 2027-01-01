@@ -1333,6 +1333,49 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         }
     }
 
+    /// URLSession ends a request it gave up on, such as one to a computer whose
+    /// certificate was refused, with the same code as one the person stopped.
+    func testAPairingTheConnectionGaveUpOnFailsUnlessItWasStopped() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+
+        let refused = await coordinator.pair(exchanging: { throw URLError(.cancelled) })
+        XCTAssertEqual(refused, .failed)
+
+        let stopping = Task {
+            await coordinator.pair(exchanging: {
+                try? await Task.sleep(for: .seconds(60))
+                throw URLError(.cancelled)
+            })
+        }
+        try await waitUntil("the pairing to be out") { coordinator.isMutating }
+        stopping.cancel()
+        let stopped = await stopping.value
+        XCTAssertEqual(stopped, .cancelled)
+        XCTAssertNil(coordinator.presentedError)
+    }
+
+    /// Error names and numbers mean nothing to the person holding the phone.
+    func testACodeThatCannotBeUsedIsExplainedInWords() async throws {
+        let coordinator = AidenDemoHosts.coordinator(installations: [], responder: responder)
+        func code(expiresIn seconds: TimeInterval) -> String {
+            let blank = String(repeating: "A", count: 43)
+            let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(seconds))
+            return """
+            {"kind":"aiden-pairing-v1","bootstrap":{"protocolVersion":1,"instanceId":"newcomer",
+            "endpoint":"https://127.0.0.1:1/api/aiden/v1","serverSpkiSha256":"sha256/\(blank)=",
+            "secret":"\(blank)","expiresAt":"\(expiry)"},"trust":{"mode":"system"}}
+            """
+        }
+
+        _ = await coordinator.pair(qrPayload: code(expiresIn: -5))
+        XCTAssertEqual(coordinator.presentedError, "That code has expired. Make a new one on your computer.")
+        for unusable in [code(expiresIn: 3_600), "not a code", #"{"kind":"aiden-pairing-v9"}"#] {
+            _ = await coordinator.pair(qrPayload: unusable)
+            XCTAssertEqual(coordinator.presentedError, "That code can't be used. Make a new one on your computer.", unusable)
+        }
+    }
+
     func testAFirstPairingThatFailsStillAsksForPairing() async throws {
         let coordinator = AidenDemoHosts.coordinator(installations: [], responder: responder)
 

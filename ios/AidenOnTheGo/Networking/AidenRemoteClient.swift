@@ -1778,6 +1778,10 @@ final class AidenRemoteClient: @unchecked Sendable {
                 authenticated: false,
                 acceptedStatus: [200]
             )
+        } catch let error as URLError where error.code == .cancelled && !Task.isCancelled {
+            // How URLSession reports a certificate its delegate refused.
+            let pinned = client.session.delegate as? AidenPinnedServerSessionDelegate
+            throw pinned?.lastTrustError ?? error
         }
         return try exchange.validated(against: bootstrap)
     }
