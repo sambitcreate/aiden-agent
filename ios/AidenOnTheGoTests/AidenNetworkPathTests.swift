@@ -408,6 +408,64 @@ final class AidenNetworkPathTests: XCTestCase {
         XCTAssertEqual(routes.pathChanges.value, 4)
     }
 
+    func testEveryRouteStateAnswersEveryUpdate() {
+        typealias Machine = AidenNetworkRouteMachine
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let starts: [(String, Machine)] = [
+            ("unknown", machine()),
+            ("settled", machine(.satisfied(wifi))),
+            ("switching", machine(.satisfied(wifi), .satisfied(cellular))),
+            ("offline, no route", machine(.unsatisfied)),
+            ("offline", machine(.satisfied(wifi), .unsatisfied)),
+        ]
+        let debounce = [Machine.Effect.notifyPathChanged, .startDebounce(1)]
+        let expected: [String: [(Machine.Event, Machine.State, [Machine.Effect])]] = [
+            "unknown": [
+                (.satisfied(nil), .unknown, [.notifyPathChanged]),
+                (.satisfied(wifi), .settled(wifi), [.notifyPathChanged]),
+                (.unsatisfied, .offline(nil), []),
+            ],
+            "settled": [
+                (.satisfied(nil), .settled(wifi), [.notifyPathChanged]),
+                (.satisfied(wifi), .settled(wifi), [.notifyPathChanged]),
+                (.satisfied(cellular), .switching(to: cellular, 1), debounce),
+                (.unsatisfied, .offline(wifi), []),
+            ],
+            "switching": [
+                (.satisfied(nil), .switching(to: cellular, 1), [.notifyPathChanged]),
+                (.satisfied(cellular), .switching(to: cellular, 1), [.notifyPathChanged]),
+                (.satisfied(wifi), .switching(to: wifi, 2), [.notifyPathChanged, .startDebounce(2)]),
+                (.debounceElapsed(1), .settled(cellular), [.notifySwitched]),
+                (.unsatisfied, .offline(cellular), [.cancelDebounce]),
+            ],
+            "offline, no route": [
+                (.satisfied(nil), .unknown, [.notifyPathChanged]),
+                (.satisfied(wifi), .settled(wifi), [.notifyPathChanged]),
+                (.unsatisfied, .offline(nil), []),
+            ],
+            "offline": [
+                (.satisfied(nil), .settled(wifi), [.notifyPathChanged]),
+                (.satisfied(wifi), .settled(wifi), [.notifyPathChanged]),
+                (.satisfied(cellular), .switching(to: cellular, 1), debounce),
+                (.unsatisfied, .offline(wifi), []),
+            ],
+        ]
+        for (name, start) in starts {
+            for (event, state, effects) in expected[name] ?? [] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), effects, "\(name) + \(event)")
+                XCTAssertEqual(machine.state, state, "\(name) + \(event)")
+            }
+            var machine = start
+            XCTAssertEqual(machine.handle(.debounceElapsed(99)), [], "\(name) heard a debounce it didn't start")
+            XCTAssertEqual(machine, start)
+        }
+    }
+
     private func settle() async throws {
         for _ in 0..<20 { await Task.yield() }
         try await Task.sleep(for: .milliseconds(10))

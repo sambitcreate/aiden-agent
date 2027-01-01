@@ -385,65 +385,69 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
     }
 
     func testNetworkRouteSignatureTracksPrimaryAndGatewayChangesWhileIgnoringSecondaryChurn() {
-        let availability = AidenNetworkAvailability(isNetworkAvailable: true)
+        var machine = AidenNetworkRouteMachine()
+        func switches(to route: AidenNetworkRouteSignature?) -> Bool {
+            machine.handle(.satisfied(route)).contains { if case .startDebounce = $0 { true } else { false } }
+        }
         let wifi = AidenNetworkRouteSignature.InterfaceDescriptor(name: "en0", type: "wifi")
         let cellular = AidenNetworkRouteSignature.InterfaceDescriptor(name: "pdp_ip0", type: "cellular")
         let vpn = AidenNetworkRouteSignature.InterfaceDescriptor(name: "utun4", type: "other")
 
         // First active route initializes without firing a switch.
         let initial = AidenNetworkRouteSignature(availableInterfaces: [wifi], gateways: ["192.168.1.1"])
-        XCTAssertFalse(availability.setRouteSignature(initial))
-        XCTAssertEqual(availability.routeSignature, initial)
+        XCTAssertFalse(switches(to: initial))
+        XCTAssertEqual(initial.map { .settled($0) }, machine.state)
 
         // Secondary cellular / VPN blips while Wi-Fi remains primary and gateway is unchanged do NOT fire.
         let withSecondaryCellular = AidenNetworkRouteSignature(
             availableInterfaces: [wifi, cellular],
             gateways: ["192.168.1.1"]
         )
-        XCTAssertFalse(availability.setRouteSignature(withSecondaryCellular))
+        XCTAssertFalse(switches(to: withSecondaryCellular))
 
         let withSecondaryVPN = AidenNetworkRouteSignature(
             availableInterfaces: [wifi, cellular, vpn],
             gateways: ["192.168.1.1"]
         )
-        XCTAssertFalse(availability.setRouteSignature(withSecondaryVPN))
+        XCTAssertFalse(switches(to: withSecondaryVPN))
 
         // Gateway ordering jitter alone does not fire.
         let multiGateway = AidenNetworkRouteSignature(
             availableInterfaces: [wifi],
             gateways: ["fe80::1", "192.168.1.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(multiGateway))
+        XCTAssertTrue(switches(to: multiGateway))
         let reorderedGateways = AidenNetworkRouteSignature(
             availableInterfaces: [wifi, vpn],
             gateways: ["192.168.1.1", "fe80::1"]
         )
-        XCTAssertFalse(availability.setRouteSignature(reorderedGateways))
+        XCTAssertFalse(switches(to: reorderedGateways))
 
         // Switching to a different Wi-Fi network (different gateway on en0) fires.
         let officeWifi = AidenNetworkRouteSignature(
             availableInterfaces: [wifi],
             gateways: ["10.10.0.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(officeWifi))
+        XCTAssertTrue(switches(to: officeWifi))
 
         // Primary interface handover from Wi-Fi to cellular fires.
         let primaryCellular = AidenNetworkRouteSignature(
             availableInterfaces: [cellular, wifi],
             gateways: ["10.0.0.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(primaryCellular))
+        XCTAssertTrue(switches(to: primaryCellular))
 
         // VPN taking over as primary interface fires.
         let primaryVPN = AidenNetworkRouteSignature(
             availableInterfaces: [vpn, cellular],
             gateways: ["100.64.0.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(primaryVPN))
+        XCTAssertTrue(switches(to: primaryVPN))
 
         // Empty / unsatisfied path does not report a switch or clear last known signature.
-        XCTAssertFalse(availability.setRouteSignature(nil))
-        XCTAssertEqual(availability.routeSignature, primaryVPN)
+        XCTAssertFalse(switches(to: nil))
+        guard case .switching(to: let latest, _) = machine.state else { return XCTFail("\(machine.state)") }
+        XCTAssertEqual(latest, primaryVPN)
     }
 
     func testInterfaceSwitchDebouncerCoalescesRapidFlapsIntoSingleYield() async throws {
