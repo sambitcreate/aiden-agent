@@ -43,8 +43,8 @@ final class AidenScheduledUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Release check"].exists)
         XCTAssertTrue(app.staticTexts["Say what is left before the release."].exists)
         XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Confirm only if this unattended work'")).firstMatch.exists,
-            "The review says what saving means"
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Confirm only if this unattended work'")).firstMatch.isHittable,
+            "The review says what saving means, in sight of the button"
         )
         XCTAssertTrue(app.buttons["Create task"].firstMatch.isEnabled)
     }

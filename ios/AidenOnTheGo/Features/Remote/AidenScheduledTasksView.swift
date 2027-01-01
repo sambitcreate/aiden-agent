@@ -1633,11 +1633,9 @@ struct AidenScheduledTaskEditor: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                 reviewCard
-                Text("Confirm only if this unattended work should run on your computer while the phone is disconnected.")
-                    .aidenType(.control)
-                    .foregroundStyle(palette.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                if dynamicTypeSize.isAccessibilitySize {
+                    unattendedNotice.padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                }
             } else {
                 AidenScheduledWriteNotice(
                     message: String(localized: "Close this review and restore schedule write access before saving the task.")
@@ -1652,6 +1650,8 @@ struct AidenScheduledTaskEditor: View {
                     } else if model.isOffline {
                         note(String(localized: "Offline. You can save this once the computer is back."))
                     }
+                    // Beside the button it's about; the largest text sizes need the room for the page.
+                    if !dynamicTypeSize.isAccessibilitySize { unattendedNotice }
                     AidenBusyButton(task == nil ? "Create task" : "Save", isBusy: model.isMutating) {
                         Task { if await model.save(draft, replacing: task) { onSaved(); dismiss() } }
                     }
@@ -1662,6 +1662,13 @@ struct AidenScheduledTaskEditor: View {
             }
         }
         .onDisappear { model.presentedError = nil }
+    }
+
+    private var unattendedNotice: some View {
+        Text("Confirm only if this unattended work should run on your computer while the phone is disconnected.")
+            .aidenType(.control)
+            .foregroundStyle(palette.foreground)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var reviewCard: some View {
