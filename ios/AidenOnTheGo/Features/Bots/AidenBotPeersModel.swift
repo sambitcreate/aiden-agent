@@ -24,8 +24,8 @@ func aidenPeerFailureIsAmbiguous(_ error: Error) -> Bool {
 }
 
 /// Whether a page is in front, and the read going on while it is. Shared by
-/// Bot peers and one exchange, which hold no task to cancel: a reply that
-/// comes back to another visit, or after a newer read, is dropped.
+/// Bot peers, one exchange and Resume, which hold no task to cancel: a reply
+/// that comes back to another visit, or after a newer read, is dropped.
 struct AidenBotVisitMachine: Equatable, Sendable {
     typealias Token = Int
 

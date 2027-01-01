@@ -308,3 +308,87 @@ final class AidenBotResumeModelTests: XCTestCase {
         _ = await task.value
     }
 }
+
+final class AidenBotResumeGateMachineTests: XCTestCase {
+    private typealias Machine = AidenBotResumeGateMachine
+    private let terms = Machine.Terms(submissionID: "s1", costReceiptID: "r1")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, traced: String, machine: Machine)] {
+        [
+            ("idle", "idle", machine()),
+            ("checking", "checking", machine(after: .asked(version: "v1"))),
+            ("checking after leaving", "checking", machine(after: .asked(version: "v1"), .left)),
+            ("awaiting consent", "awaitingConsent", machine(after: .asked(version: "v1"), .checked(1, terms, version: "v1"))),
+        ]
+    }
+
+    func testAnAnswerToAnotherCheckChangesNothingInAnyState() {
+        for (name, _, start) in states {
+            for event in [Machine.Event.checked(99, terms, version: "v1"), .checked(99, nil, version: "v1"), .checkFailed(99), .checkAbandoned(99)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name); XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAnEventAStateDoesNotAllowChangesNothingAndIsTraced() {
+        let allowed = ["asked": ["idle", "awaiting consent"], "confirmed": ["awaiting consent"]]
+        for (event, value) in [("asked", Machine.Event.asked(version: "v1")), ("confirmed", .confirmed(version: "v1"))] {
+            for (name, traced, start) in states {
+                var machine = start
+                let effects = machine.handle(value)
+                if allowed[event]?.contains(name) == true {
+                    XCTAssertEqual(effects.count, 1, name); XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+                } else {
+                    XCTAssertEqual(effects, [], name); XCTAssertEqual(machine, start, name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [.init(machine: "AidenBotResumeGateMachine", state: traced, event: event)], "\(event) in \(name)")
+                }
+            }
+        }
+    }
+
+    func testACheckEndsInConsentAResumeOrNothing() {
+        let checking = machine(after: .asked(version: "v1"))
+        var consent = checking; XCTAssertEqual(consent.handle(.checked(1, terms, version: "v1")), []); XCTAssertEqual(consent.state, .awaitingConsent(terms, version: "v1"))
+        var plain = checking; XCTAssertEqual(plain.handle(.checked(1, nil, version: "v1")), [.resume(nil)]); XCTAssertEqual(plain.state, .idle)
+        var moved = checking; XCTAssertEqual(moved.handle(.checked(1, nil, version: "v2")), []); XCTAssertEqual(moved.state, .idle)
+        var failed = checking; XCTAssertEqual(failed.handle(.checkFailed(1)), [.explainFailedCheck]); XCTAssertEqual(failed.state, .idle)
+        var abandoned = checking; XCTAssertEqual(abandoned.handle(.checkAbandoned(1)), []); XCTAssertEqual(abandoned.state, .idle)
+    }
+
+    func testLeavingKeepsTheCheckOutAndDropsItsAnswer() {
+        for event in [Machine.Event.checked(1, terms, version: "v1"), .checked(1, nil, version: "v1"), .checkFailed(1)] {
+            var machine = machine(after: .asked(version: "v1"), .left); XCTAssertTrue(machine.isChecking)
+            XCTAssertEqual(machine.handle(event), []); XCTAssertEqual(machine.state, .idle)
+        }
+    }
+
+    func testConsentEndsOnAnyChoiceAndOnlyResumesTheVersionItWasFor() {
+        let awaiting = machine(after: .asked(version: "v1"), .checked(1, terms, version: "v1"))
+        for (event, effects) in [(Machine.Event.confirmed(version: "v1"), [Machine.Effect.resume(terms)]), (.confirmed(version: "v2"), []), (.cancelled, []), (.left, [])] {
+            var machine = awaiting
+            XCTAssertEqual(machine.handle(event), effects); XCTAssertEqual(machine.state, .idle)
+        }
+        var again = awaiting; XCTAssertEqual(again.handle(.asked(version: "v2")), [.check(2)]); XCTAssertFalse(again.needsConsent)
+    }
+
+    func testCancellingOrLeavingWithNothingAskedIsQuiet() {
+        for (name, _, start) in states where name != "awaiting consent" {
+            var machine = start; XCTAssertEqual(machine.handle(.cancelled), []); XCTAssertEqual(machine, start, name)
+            if name != "checking" { XCTAssertEqual(machine.handle(.left), []); XCTAssertEqual(machine, start, name) }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+}
