@@ -292,9 +292,9 @@ final class AidenDemoHostsTests: XCTestCase {
         let bot = try XCTUnwrap(bots.first)
         let model = AidenBotMemoryModel(botID: bot.id, botName: bot.name, transport: machine)
 
-        let loaded = await model.load()
+        await model.load()
 
-        XCTAssertTrue(loaded, "The demo Bot's memory did not decode")
+        XCTAssertNil(model.loadError, "The demo Bot's memory did not decode")
         let memory = try XCTUnwrap(model.memory)
         XCTAssertTrue(memory.readable)
         XCTAssertFalse(memory.user.entries.isEmpty)

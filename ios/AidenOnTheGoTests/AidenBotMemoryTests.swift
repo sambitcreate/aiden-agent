@@ -12,6 +12,8 @@ private final class FakeBotMemoryTransport: AidenBotMemoryTransport, @unchecked 
     private var _edits: [(edit: AidenBotMemoryEdit, key: UUID)] = []
     private var _holding = false
     private var _held: [CheckedContinuation<Void, Never>] = []
+    private var _holdingReads = false
+    private var _heldReads: [CheckedContinuation<Void, Never>] = []
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -23,6 +25,19 @@ private final class FakeBotMemoryTransport: AidenBotMemoryTransport, @unchecked 
     func queueEdit(_ result: Result<AidenBotMemory, Error>) { locked { _editResults.append(result) } }
     var readCount: Int { locked { _readCount } }
     var edits: [(edit: AidenBotMemoryEdit, key: UUID)] { locked { _edits } }
+    /// Holds each read, once it has its answer, until `releaseReads()`.
+    func holdReads() { locked { _holdingReads = true } }
+    var heldReads: Int { locked { _heldReads.count } }
+    func releaseReads() {
+        let waiting = locked { () -> [CheckedContinuation<Void, Never>] in
+            _holdingReads = false
+            defer { _heldReads = [] }
+            return _heldReads
+        }
+        waiting.forEach { $0.resume() }
+    }
+    /// Lets the one edit that is held through, and goes on holding.
+    func releaseOneEdit() { locked { _held.isEmpty ? nil : _held.removeFirst() }?.resume() }
     /// Holds each edit until `releaseEdits()`.
     func holdEdits() { locked { _holding = true } }
     var heldEdits: Int { locked { _held.count } }
@@ -39,6 +54,11 @@ private final class FakeBotMemoryTransport: AidenBotMemoryTransport, @unchecked 
         let next = locked { () -> Result<AidenBotMemory, Error>? in
             _readCount += 1
             return _reads.isEmpty ? nil : _reads.removeFirst()
+        }
+        if locked({ _holdingReads }) {
+            await withCheckedContinuation { continuation in
+                locked { _heldReads.append(continuation) }
+            }
         }
         guard let next else { throw URLError(.notConnectedToInternet) }
         return try next.get()
@@ -356,6 +376,103 @@ final class AidenBotMemoryTests: XCTestCase {
         try await waitUntil({ model.errorMessage != nil }, what: "the failure")
         XCTAssertEqual(model.errorMessage, AidenBotMemoryCopy.blocked)
         XCTAssertEqual(model.memory, try fixtureMemory(), "the Mac's view is back")
+    }
+
+    // MARK: Reads and edits that overlap
+
+    func testAFailedReloadKeepsWhatShowsAndAGoodOneTakesTheErrorAway() async throws {
+        let transport = FakeBotMemoryTransport()
+        let model = await loadedModel(transport, try fixtureMemory())
+
+        await model.load()
+        XCTAssertEqual(model.memory, try fixtureMemory(), "a failed reload takes nothing away")
+        XCTAssertEqual(model.loadError, AidenBotMemoryCopy.couldNotLoad)
+        XCTAssertFalse(model.isLoading)
+
+        transport.queueRead(.success(try editedMemory()))
+        await model.load()
+        XCTAssertEqual(model.memory, try editedMemory())
+        XCTAssertNil(model.loadError)
+    }
+
+    func testAnEditIsCountedUntilTheMacAnswersIt() async throws {
+        let transport = FakeBotMemoryTransport()
+        let model = await loadedModel(transport, try fixtureMemory())
+        transport.holdEdits()
+        transport.queueEdit(.success(try editedMemory()))
+        let saving = Task { await model.save(target: .user, entryId: "0f1e2d3c4b5a6978", text: "Prefers tea.") }
+        try await waitUntil({ transport.heldEdits == 1 }, what: "the edit")
+        XCTAssertTrue(model.isMutating)
+        transport.releaseEdits()
+        _ = await saving.value
+        XCTAssertFalse(model.isMutating)
+    }
+
+    func testTwoDeletesThatBothFailWithNoMacBringBothBack() async throws {
+        let transport = FakeBotMemoryTransport()
+        let before = try fixtureMemory()
+        let model = await loadedModel(transport, before)
+        transport.holdEdits()
+        let first = Task { await model.delete(target: .memory, entryId: "a1b2c3d4e5f60718") }
+        try await waitUntil({ transport.heldEdits == 1 }, what: "the first delete")
+        let second = Task { await model.delete(target: .user, entryId: "0f1e2d3c4b5a6978") }
+        try await waitUntil({ model.memory?.entryCount == 1 }, what: "the second delete to show")
+        transport.releaseEdits()
+        await first.value
+        await second.value
+        XCTAssertEqual(model.memory, before, "neither was deleted, so neither is missing")
+        XCTAssertEqual(model.errorMessage, AidenBotMemoryCopy.notSaved)
+    }
+
+    func testTheSecondDeleteStaysGoneWhenTheFirstOnesAnswerLands() async throws {
+        let transport = FakeBotMemoryTransport()
+        let fixture = try fixtureMemory()
+        let model = await loadedModel(transport, fixture)
+        transport.holdEdits()
+        transport.queueEdit(.success(try XCTUnwrap(fixture.applying(.remove(target: .memory, entryId: "a1b2c3d4e5f60718")))))
+        transport.queueEdit(.success(try emptyMemory()))
+        let first = Task { await model.delete(target: .memory, entryId: "a1b2c3d4e5f60718") }
+        try await waitUntil({ transport.heldEdits == 1 }, what: "the first delete")
+        let second = Task { await model.delete(target: .user, entryId: "0f1e2d3c4b5a6978") }
+        try await waitUntil({ model.memory?.entryCount == 1 }, what: "the second delete to show")
+        transport.releaseOneEdit()
+        await first.value
+        XCTAssertEqual(model.memory?.entryCount, 1, "the first answer doesn't bring the second entry back")
+        try await waitUntil({ transport.heldEdits == 1 }, what: "the second delete to be sent")
+        transport.releaseEdits()
+        await second.value
+        XCTAssertEqual(model.memory?.entryCount, 0)
+    }
+
+    func testAReadFromBeforeADeleteDoesNotBringTheEntryBack() async throws {
+        let transport = FakeBotMemoryTransport()
+        let fixture = try fixtureMemory()
+        let model = await loadedModel(transport, fixture)
+        transport.queueRead(.success(fixture))
+        transport.holdReads()
+        let refresh = Task { await model.load() }
+        try await waitUntil({ transport.heldReads == 1 }, what: "the refresh")
+        transport.queueEdit(.success(try emptyMemory()))
+        await model.erase()
+        XCTAssertEqual(model.memory?.entryCount, 0)
+        transport.releaseReads()
+        _ = await refresh.value
+        XCTAssertEqual(model.memory?.entryCount, 0, "the Mac had erased it by the time this old list arrived")
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testALoadThatWasCalledOffIsNotAFailure() async throws {
+        let transport = FakeBotMemoryTransport()
+        let model = AidenBotMemoryModel(botID: botID, botName: "Scout", transport: transport)
+        transport.queueRead(.failure(URLError(.cancelled)))
+        transport.holdReads()
+        let loading = Task { await model.load() }
+        try await waitUntil({ transport.heldReads == 1 }, what: "the read")
+        loading.cancel()
+        transport.releaseReads()
+        _ = await loading.value
+        XCTAssertNil(model.loadError, "leaving the page isn't a failure")
+        XCTAssertFalse(model.isLoading)
     }
 
     func testUsageLineReadsLikeTheDesktop() {

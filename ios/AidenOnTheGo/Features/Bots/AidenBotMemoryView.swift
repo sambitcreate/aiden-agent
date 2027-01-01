@@ -77,10 +77,16 @@ protocol AidenBotMemoryTransport: Sendable {
 
 extension AidenRemoteClient: AidenBotMemoryTransport {}
 
+/// One edit, laid over what the Mac last said it holds.
+struct AidenBotMemoryChange: AidenPendingEdit {
+    let edit: AidenBotMemoryEdit
+
+    func applied(to memory: AidenBotMemory) -> AidenBotMemory { memory.applying(edit) ?? memory }
+}
+
 /// Loads a Bot's memory and applies the person's edits. Each edit shows at
-/// once and goes to the Mac in order (R15); a failed one refetches the view,
-/// because the Mac's error bodies carry none, or, if that fails too, goes
-/// back to what showed before it.
+/// once and goes to the Mac in order (R15). One that fails is taken out and the
+/// view read again, because the Mac's error bodies carry none; the others stay.
 @MainActor
 @Observable
 final class AidenBotMemoryModel {
@@ -90,14 +96,16 @@ final class AidenBotMemoryModel {
 
     private(set) var memory: AidenBotMemory?
     private(set) var isLoading = false
-    /// Edits on their way to the Mac.
-    private(set) var editsInFlight = 0
-    var isMutating: Bool { editsInFlight > 0 }
+    /// An edit is on its way to the Mac.
+    private(set) var isMutating = false
     /// A load failure, shown in place of the page.
     private(set) var loadError: String?
     /// A failed delete or erase, shown as an alert on the page.
     var errorMessage: String?
 
+    /// The values above are these two's, written only when they change.
+    @ObservationIgnored private var edits = AidenPendingEdits<AidenBotMemoryChange>()
+    @ObservationIgnored private var reading = AidenReadPhase<Void>()
     @ObservationIgnored private let cacheScope: (instanceId: String, deviceId: String)?
     @ObservationIgnored private let readSnapshotCache: AidenReadSnapshotCache
     @ObservationIgnored private var retainedEdit: (edit: AidenBotMemoryEdit, key: UUID)?
@@ -134,36 +142,48 @@ final class AidenBotMemoryModel {
         )
     }
 
-    /// Returns true when the Mac's view replaced what showed.
-    @discardableResult
-    func load() async -> Bool {
-        isLoading = true
-        defer { isLoading = false }
+    private func publish() {
+        let shown = edits.shown
+        if memory != shown { memory = shown }
+        if isLoading != reading.isLoading { isLoading = reading.isLoading }
+        if loadError != reading.failure { loadError = reading.failure }
+        let isSending = !edits.pending.isEmpty
+        if isMutating != isSending { isMutating = isSending }
+    }
+
+    func load() async {
+        let token = reading.begin()
+        publish()
+        let mark = edits.readMark
         let requestFence = cacheScope.map { readSnapshotCache.currentFence(for: $0.instanceId) }
-        if memory == nil, let cacheScope,
+        if edits.confirmed == nil, let cacheScope,
            let cached = await readSnapshotCache.load(
                AidenBotMemory.self,
                key: AidenReadSnapshotKey.botMemory(botId: botID),
                instanceId: cacheScope.instanceId,
                deviceId: cacheScope.deviceId
            ),
-           memory == nil, cached.payload.botId == botID {
-            memory = cached.payload
-            loadError = nil
+           edits.confirmed == nil, cached.payload.botId == botID {
+            edits.adopt(cached.payload, readAt: mark)
+            reading.adopt(())
+            publish()
         }
         do {
             let loaded = try await transport.botMemory(botId: botID)
-            guard loaded.botId == botID else { return false }
-            memory = loaded
-            loadError = nil
-            persistMemory(loaded, expectedFence: requestFence)
-            return true
-        } catch is CancellationError {
-            return false
+            guard loaded.botId == botID else {
+                reading.cancel(token)
+                publish()
+                return
+            }
+            guard reading.finish(token, ()) else { return }
+            // An edit answered since this read went out is newer than it.
+            if edits.adopt(loaded, readAt: mark) { persistMemory(loaded, expectedFence: requestFence) }
+        } catch where error is CancellationError || Task.isCancelled {
+            reading.cancel(token)
         } catch {
-            loadError = AidenBotMemoryCopy.couldNotLoad
-            return false
+            reading.fail(token, AidenBotMemoryCopy.couldNotLoad)
         }
+        publish()
     }
 
     /// Saves from the edit sheet, which closes at once: a failure shows on the page.
@@ -206,20 +226,18 @@ final class AidenBotMemoryModel {
 
     /// Shows the edit at once, then sends it after the edits before it.
     private func apply(_ edit: AidenBotMemoryEdit) async -> String? {
-        let before = memory
-        if let optimistic = memory?.applying(edit) { memory = optimistic }
-        editsInFlight += 1
-        defer { editsInFlight -= 1 }
+        let id = edits.enqueue(AidenBotMemoryChange(edit: edit))
+        publish()
         let previous = lane
         let job = Task { @MainActor () -> String? in
             _ = await previous?.value
-            return await self.send(edit, restoring: before)
+            return await self.send(edit, id: id)
         }
         lane = job
         return await job.value
     }
 
-    private func send(_ edit: AidenBotMemoryEdit, restoring before: AidenBotMemory?) async -> String? {
+    private func send(_ edit: AidenBotMemoryEdit, id: Int) async -> String? {
         let key: UUID
         if let retainedEdit, retainedEdit.edit == edit {
             key = retainedEdit.key
@@ -238,17 +256,21 @@ final class AidenBotMemoryModel {
             }
             retainedEdit = nil
             if updated.botId == botID {
-                memory = updated
-                persistMemory(updated, expectedFence: requestFence)
+                if edits.succeed(id, with: updated) { persistMemory(updated, expectedFence: requestFence) }
+            } else {
+                edits.fail(id)
             }
+            publish()
             return nil
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedEdit = nil }
             let message = error is CancellationError
                 ? AidenBotMemoryCopy.notSaved
                 : message(for: AidenBotMemoryEditFailure(error), edit: edit)
-            // The Mac's view is the truth; without it, what showed before the edit.
-            if await !load() { memory = before }
+            // It stays shown until the Mac's own view is in, so nothing flashes back.
+            await load()
+            edits.fail(id)
+            publish()
             return message
         }
     }
@@ -274,35 +296,4 @@ final class AidenBotMemoryModel {
 /// The SD-card symbol Memory uses everywhere.
 enum AidenBotMemorySymbol {
     static let name = "sdcard"
-}
-
-/// Profile's "Memory" row: the SD card, the title, and a quiet count.
-struct AidenBotMemoryRow: View {
-    let summary: String?
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: AidenBotMemorySymbol.name)
-                .foregroundStyle(palette.secondary)
-                .accessibilityHidden(true)
-            Text(AidenBotMemoryCopy.title)
-                .foregroundStyle(palette.foreground)
-            Spacer()
-            if let summary {
-                Text(summary)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-            }
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(palette.secondary)
-                .accessibilityHidden(true)
-        }
-        .padding(16)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
 }
