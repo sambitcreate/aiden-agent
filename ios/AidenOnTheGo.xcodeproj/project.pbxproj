@@ -370,6 +370,8 @@
 		B5A7E0000000000000000002 /* AidenBotSpriteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A7E0000000000000000012 /* AidenBotSpriteView.swift */; };
 		B5A7E0000000000000000001 /* AidenBotSprite.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A7E0000000000000000011 /* AidenBotSprite.swift */; };
 		B07A00000000000000000001 /* AidenBotChatToolsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000011 /* AidenBotChatToolsView.swift */; };
+		C0A72EAC546817D4294AE313 /* AidenBotChatToolsMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A75A7B83F299E164303B7E /* AidenBotChatToolsMachine.swift */; };
+		C0A79564BA669482369FD8D9 /* AidenBotChatToolsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A72150181A7F3831AFB5B6 /* AidenBotChatToolsModel.swift */; };
 		C0A7DF2C0BAC3170695D705F /* AidenBotFileDocumentMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A743A161D2A9F9648ECF07 /* AidenBotFileDocumentMachine.swift */; };
 		C0A786DDF15371C41D033328 /* AidenBotConversationFilesModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7504C945100FD024D6B68 /* AidenBotConversationFilesModel.swift */; };
 		B07B00000000000000000001 /* AidenBotImagePlaygroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07B00000000000000000011 /* AidenBotImagePlaygroundView.swift */; };
@@ -900,6 +902,8 @@
 		B5A7E0000000000000000012 /* AidenBotSpriteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotSpriteView.swift; sourceTree = "<group>"; };
 		B5A7E0000000000000000011 /* AidenBotSprite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotSprite.swift; sourceTree = "<group>"; };
 		B07A00000000000000000011 /* AidenBotChatToolsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotChatToolsView.swift; sourceTree = "<group>"; };
+		C0A75A7B83F299E164303B7E /* AidenBotChatToolsMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotChatToolsMachine.swift; sourceTree = "<group>"; };
+		C0A72150181A7F3831AFB5B6 /* AidenBotChatToolsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotChatToolsModel.swift; sourceTree = "<group>"; };
 		C0A743A161D2A9F9648ECF07 /* AidenBotFileDocumentMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotFileDocumentMachine.swift; sourceTree = "<group>"; };
 		C0A7504C945100FD024D6B68 /* AidenBotConversationFilesModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotConversationFilesModel.swift; sourceTree = "<group>"; };
 		B07B00000000000000000011 /* AidenBotImagePlaygroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotImagePlaygroundView.swift; sourceTree = "<group>"; };
@@ -1396,6 +1400,8 @@
 				DE30000000000000000000A3 /* Demo */,
 				A0E200000000000000000020 /* Hosts */,
 				B07A00000000000000000011 /* AidenBotChatToolsView.swift */,
+				C0A75A7B83F299E164303B7E /* AidenBotChatToolsMachine.swift */,
+				C0A72150181A7F3831AFB5B6 /* AidenBotChatToolsModel.swift */,
 				C0A743A161D2A9F9648ECF07 /* AidenBotFileDocumentMachine.swift */,
 				C0A7504C945100FD024D6B68 /* AidenBotConversationFilesModel.swift */,
 				A0DA00000000000000000012 /* AidenScheduledTasksView.swift */,
@@ -1918,6 +1924,8 @@
 				B07C00000000000000000001 /* AidenBotGeneratedAvatarLifecycle.swift in Sources */,
 				B07B00000000000000000001 /* AidenBotImagePlaygroundView.swift in Sources */,
 				B07A00000000000000000001 /* AidenBotChatToolsView.swift in Sources */,
+				C0A72EAC546817D4294AE313 /* AidenBotChatToolsMachine.swift in Sources */,
+				C0A79564BA669482369FD8D9 /* AidenBotChatToolsModel.swift in Sources */,
 				C0A7DF2C0BAC3170695D705F /* AidenBotFileDocumentMachine.swift in Sources */,
 				C0A786DDF15371C41D033328 /* AidenBotConversationFilesModel.swift in Sources */,
 				DE30000000000000000000A1 /* AidenDemoHosts.swift in Sources */,

@@ -7,6 +7,7 @@ import XCTest
 #endif
 
 extension AidenBotFileDocumentMachine: BotPageMachine {}
+extension AidenBotChatToolsMachine: BotPageMachine {}
 
 // MARK: - A Bot's file
 
@@ -60,5 +61,53 @@ final class AidenBotFileDocumentMachineTests: XCTestCase {
         XCTAssertNil(saving.after(.closed, .saved(2, file())).editing)
         expectIgnored([.closed], in: ["closed": Machine(), "opening": opening])
         XCTAssertEqual(saving.after(.accessEnded).state, .closed)
+    }
+}
+
+// MARK: - What a Bot's chat can use
+
+final class AidenBotChatToolsMachineTests: XCTestCase {
+    private typealias Machine = AidenBotChatToolsMachine
+
+    private let context = AidenRemoteRequestContext(instanceId: "studio", deviceId: "phone", generation: 1)
+
+    private func live() throws -> Machine {
+        Machine().after(.asked, .loaded(1, try BotPageFixtures.bot(), try BotPageFixtures.catalog(revision: "live"), context))
+    }
+
+    private func copy() throws -> Machine.Shown {
+        .init(bot: try BotPageFixtures.bot(["name": "Older"]), catalog: try BotPageFixtures.catalog(revision: "older"))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() throws {
+        let bot = try BotPageFixtures.bot()
+        let catalog = try BotPageFixtures.catalog(revision: "other")
+        let failed = try live().after(.asked, .failed(2, "No"))
+        expectIgnored(
+            [.savedCopy(99, try copy()), .loaded(99, bot, catalog, context), .failed(99, "No"), .stopped(99), .revoked(99)],
+            in: ["none": Machine(), "loading": Machine().after(.asked), "live": try live(), "failed": failed]
+        )
+    }
+
+    /// The phone kept nothing for this Bot: what shows isn't taken away.
+    func testAnEmptySavedCopyTakesNothingAway() throws {
+        let failed = try live().after(.asked, .failed(2, "No"), .asked, .savedCopy(3, .init()))
+        XCTAssertNotNil(failed.shown.bot)
+        XCTAssertNotNil(failed.shown.catalog)
+    }
+
+    func testAFailureKeepsTheBotButIsNoLongerTheComputersWord() throws {
+        let failed = try live().after(.asked, .failed(2, "No"))
+        XCTAssertNotNil(failed.shown.bot)
+        XCTAssertNil(failed.liveContext)
+        XCTAssertEqual(failed.failure, "No")
+        XCTAssertNil(failed.after(.asked).failure, "nothing is wrong while it is being tried again")
+        XCTAssertEqual(failed.after(.asked, .stopped(3)).failure, "No")
+    }
+
+    func testAReadCalledOffLeavesWhatShowed() throws {
+        XCTAssertEqual(try live().after(.asked, .stopped(2)).state, try live().state)
+        XCTAssertEqual(try live().after(.asked, .revoked(2)).state, .settled(.none))
+        XCTAssertEqual(try live().after(.reset).state, .settled(.none))
     }
 }
