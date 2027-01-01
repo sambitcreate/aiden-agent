@@ -744,3 +744,55 @@ struct AidenLaunchSendMachine: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Live progress
+
+/// Something the Mac keeps telling this chat about. Once the phone stops
+/// hearing of it, what it last heard stays, marked as last known.
+struct AidenLiveProjection<Value: Equatable & Sendable>: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case none
+        case live(Value)
+        case lastKnown(Value)
+    }
+
+    enum Event: Equatable, Sendable {
+        case received(Value)
+        /// What shows is what the Mac has now.
+        case confirmed
+        case lapsed
+        /// Access ended, or the Mac is gone.
+        case cleared
+    }
+
+    private(set) var state: State = .none
+
+    var value: Value? {
+        switch state {
+        case .none: nil
+        case .live(let value), .lastKnown(let value): value
+        }
+    }
+
+    var isLastKnown: Bool {
+        if case .lastKnown = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) {
+        switch (event, state) {
+        case (.received(let value), .none), (.received(let value), .live):
+            state = .live(value)
+        case (.received(let value), .lastKnown):
+            state = .lastKnown(value)
+        case (.confirmed, .lastKnown(let value)):
+            state = .live(value)
+        case (.lapsed, .live(let value)):
+            state = .lastKnown(value)
+        case (.cleared, _):
+            state = .none
+        case (.confirmed, .none), (.confirmed, .live), (.lapsed, .none), (.lapsed, .lastKnown):
+            break
+        }
+    }
+}

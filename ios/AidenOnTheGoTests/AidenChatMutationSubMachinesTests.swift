@@ -724,3 +724,43 @@ final class AidenLaunchSendMachineTests: XCTestCase {
         XCTAssertEqual(machine.handle(ready), [.send])
     }
 }
+
+final class AidenLiveProjectionTests: XCTestCase {
+    private typealias Projection = AidenLiveProjection<Int>
+
+    func testEveryStateAnswersEveryEvent() {
+        let states: [Projection.State] = [.none, .live(1), .lastKnown(1)]
+        let table: [(Projection.Event, [Projection.State])] = [
+            (.received(2), [.live(2), .live(2), .lastKnown(2)]),
+            (.confirmed, [.none, .live(1), .live(1)]),
+            (.lapsed, [.none, .lastKnown(1), .lastKnown(1)]),
+            (.cleared, [.none, .none, .none]),
+        ]
+        for (event, results) in table {
+            for (start, expected) in zip(states, results) {
+                var projection = Projection()
+                switch start {
+                case .none: break
+                case .live(let value): projection.handle(.received(value))
+                case .lastKnown(let value): projection.handle(.received(value)); projection.handle(.lapsed)
+                }
+                XCTAssertEqual(projection.state, start)
+                projection.handle(event)
+                XCTAssertEqual(projection.state, expected, "\(event) from \(start)")
+            }
+        }
+    }
+
+    func testOnlyAValueCanBeLastKnown() {
+        var projection = Projection()
+        projection.handle(.lapsed)
+        XCTAssertFalse(projection.isLastKnown)
+        projection.handle(.received(3))
+        projection.handle(.lapsed)
+        XCTAssertTrue(projection.isLastKnown)
+        XCTAssertEqual(projection.value, 3)
+        projection.handle(.cleared)
+        XCTAssertFalse(projection.isLastKnown)
+        XCTAssertNil(projection.value)
+    }
+}

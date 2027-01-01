@@ -348,6 +348,8 @@ final class AidenChatViewModel {
     private(set) var taskProgress: AidenRemoteChatTaskProgress?
     private(set) var agentRoster: AidenRemoteChatAgentRoster?
     private(set) var historicalAgentRosters: [AidenRemoteChatAgentRoster] = []
+    @ObservationIgnored private var taskProjection = AidenLiveProjection<AidenRemoteChatTaskProgress>()
+    @ObservationIgnored private var rosterProjection = AidenLiveProjection<AidenRemoteChatAgentRoster>()
     private(set) var isTaskProgressStale = false
     private(set) var isAgentRosterStale = false
     /// Public agent IDs with a Stop request in flight, so repeated taps cannot
@@ -1260,11 +1262,8 @@ final class AidenChatViewModel {
     /// revoked or switched installation must never leave child state visible
     /// while the parent transcript is being purged or reloaded.
     func clearProgressState() {
-        taskProgress = nil
-        agentRoster = nil
-        historicalAgentRosters = []
-        isTaskProgressStale = false
-        isAgentRosterStale = false
+        clearTaskProgressState()
+        clearAgentProgressState()
         appControlsRefreshTask?.cancel()
         appControlsRefreshTask = nil
         appControlsCache.clearSnapshots()
@@ -1277,14 +1276,24 @@ final class AidenChatViewModel {
     }
 
     private func clearTaskProgressState() {
-        taskProgress = nil
-        isTaskProgressStale = false
+        handleTaskProjection(.cleared)
     }
 
     private func clearAgentProgressState() {
-        agentRoster = nil
+        handleRosterProjection(.cleared)
         historicalAgentRosters = []
-        isAgentRosterStale = false
+    }
+
+    private func handleTaskProjection(_ event: AidenLiveProjection<AidenRemoteChatTaskProgress>.Event) {
+        taskProjection.handle(event)
+        if taskProgress != taskProjection.value { taskProgress = taskProjection.value }
+        if isTaskProgressStale != taskProjection.isLastKnown { isTaskProgressStale = taskProjection.isLastKnown }
+    }
+
+    private func handleRosterProjection(_ event: AidenLiveProjection<AidenRemoteChatAgentRoster>.Event) {
+        rosterProjection.handle(event)
+        if agentRoster != rosterProjection.value { agentRoster = rosterProjection.value }
+        if isAgentRosterStale != rosterProjection.isLastKnown { isAgentRosterStale = rosterProjection.isLastKnown }
     }
 
     private func clearProgressStateForLostAccess() {
@@ -1357,8 +1366,8 @@ final class AidenChatViewModel {
         progressObservationGeneration &+= 1
         progressObserver.cancel()
         clearProgressStateForLostAccess()
-        isTaskProgressStale = taskProgress != nil
-        isAgentRosterStale = agentRoster != nil
+        handleTaskProjection(.lapsed)
+        handleRosterProjection(.lapsed)
     }
 
     /// Await the current progress observer, if any, without cancelling it or
@@ -1416,8 +1425,8 @@ final class AidenChatViewModel {
         // Each projection owns its freshness. A failed roster refresh must not
         // label a successfully refreshed task snapshot as last-known, or vice
         // versa.
-        isTaskProgressStale = taskFetchFailed && taskProgress != nil
-        isAgentRosterStale = rosterFetchFailed && agentRoster != nil
+        handleTaskProjection(taskFetchFailed ? .lapsed : .confirmed)
+        handleRosterProjection(rosterFetchFailed ? .lapsed : .confirmed)
     }
 
     private func observeProgress(generation: UInt64, initialSnapshotLoaded: Bool = false) async {
@@ -1451,8 +1460,8 @@ final class AidenChatViewModel {
                         guard let self else { return }
                         await MainActor.run {
                             guard resumed, self.isCurrentProgressObservation(generation, context: context) else { return }
-                            self.isTaskProgressStale = false
-                            self.isAgentRosterStale = false
+                            self.handleTaskProjection(.confirmed)
+                            self.handleRosterProjection(.confirmed)
                         }
                     }
                 )
@@ -1474,8 +1483,8 @@ final class AidenChatViewModel {
                     // Until a fresh invalidation arrives, do not show live controls.
                     appControlsCache.clearSnapshots()
                     appProposalsCache.clearViews()
-                    isTaskProgressStale = taskProgress != nil
-                    isAgentRosterStale = agentRoster != nil
+                    handleTaskProjection(.lapsed)
+                    handleRosterProjection(.lapsed)
                 }
             } catch let error where aidenIsCancellation(error) {
                 return
@@ -1489,8 +1498,8 @@ final class AidenChatViewModel {
                     clearProgressState()
                     return
                 }
-                isTaskProgressStale = taskProgress != nil
-                isAgentRosterStale = agentRoster != nil
+                handleTaskProjection(.lapsed)
+                handleRosterProjection(.lapsed)
                 // A full progress-connection pool answers 429 with a delay;
                 // reconnecting sooner would only be refused again.
                 serverRequestedDelay = AidenStreamNetworkRecovery.serverRequestedDelayMilliseconds(after: error)
@@ -1513,8 +1522,8 @@ final class AidenChatViewModel {
     /// cancelled observer cannot clear a newly started observer.
     private func finishProgressObservation(generation: UInt64) {
         guard progressObserver.finish(generation) else { return }
-        isTaskProgressStale = taskProgress != nil
-        isAgentRosterStale = agentRoster != nil
+        handleTaskProjection(.lapsed)
+        handleRosterProjection(.lapsed)
     }
 
     private func isCurrentProgressObservation(
@@ -1542,7 +1551,7 @@ final class AidenChatViewModel {
             guard let snapshot = event.taskProgress,
                   snapshot.chatId == chat.id else { return }
             if acceptTaskProgress(snapshot) || (taskProgress?.epoch == snapshot.epoch && taskProgress?.revision == snapshot.revision) {
-                isTaskProgressStale = false
+                handleTaskProjection(.confirmed)
             }
         case .agentsUpdate:
             guard canReadAgentRoster else {
@@ -1552,7 +1561,7 @@ final class AidenChatViewModel {
             guard let snapshot = event.agentRoster,
                   snapshot.chatId == chat.id else { return }
             if acceptAgentRoster(snapshot) || (agentRoster?.epoch == snapshot.epoch && agentRoster?.revision == snapshot.revision) {
-                isAgentRosterStale = false
+                handleRosterProjection(.confirmed)
             }
         case .appControlsChanged:
             appControlsRefreshTask?.cancel()
@@ -1578,7 +1587,7 @@ final class AidenChatViewModel {
             incomingEpoch: snapshot.epoch,
             incomingRevision: snapshot.revision
         ) else { return false }
-        taskProgress = snapshot
+        handleTaskProjection(.received(snapshot))
         return true
     }
 
@@ -1604,7 +1613,7 @@ final class AidenChatViewModel {
     private func applyAgentRoster(_ snapshot: AidenRemoteChatAgentRoster) -> Bool {
         guard let current = agentRoster else {
             historicalAgentRosters.removeAll { $0.epoch != snapshot.epoch }
-            agentRoster = snapshot
+            handleRosterProjection(.received(snapshot))
             return true
         }
         // Roster revision is global for the chat projection, including when a
@@ -1624,10 +1633,8 @@ final class AidenChatViewModel {
             if current.epoch == snapshot.epoch, current.turnId != nil {
                 upsertHistoricalRoster(current)
             }
-            agentRoster = snapshot
-            return true
         }
-        agentRoster = snapshot
+        handleRosterProjection(.received(snapshot))
         return true
     }
 
