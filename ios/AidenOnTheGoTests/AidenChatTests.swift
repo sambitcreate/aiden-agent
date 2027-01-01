@@ -17605,6 +17605,71 @@ final class AidenGallerySaveMachineTests: XCTestCase {
     }
 }
 
+final class AidenFullSizeImageMachineTests: XCTestCase {
+    private typealias Machine = AidenFullSizeImageMachine
+    private let picture = UIImage()
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            events.forEach { _ = machine.handle($0) }
+            return machine
+        }
+        return [
+            ("unloaded", Machine()),
+            ("loading", machine(after: .taskBegan(isActive: true))),
+            ("loaded", machine(after: .taskBegan(isActive: true), .loaded(1, picture))),
+            ("failed", machine(after: .taskBegan(isActive: true), .failed(1))),
+        ]
+    }
+
+    func testAnEarlierReadsPictureChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.loaded(99, picture), .failed(99)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testOnlyAFailedPictureCanBeRetried() {
+        for (name, start) in states() {
+            var machine = start
+            XCTAssertEqual(machine.handle(.retryAsked), [], name)
+            if name == "failed" {
+                XCTAssertEqual(machine.state, .unloaded)
+                XCTAssertEqual(machine.attempt, start.attempt + 1)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+            } else {
+                XCTAssertEqual(machine, start, name)
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    [.init(machine: "AidenFullSizeImageMachine", state: name, event: "retryAsked")]
+                )
+            }
+        }
+    }
+
+    func testThePageTaskReadsOrUnloadsFromAnyState() {
+        for (name, start) in states() {
+            var shown = start
+            let next = name == "unloaded" ? 1 : 2
+            XCTAssertEqual(shown.handle(.taskBegan(isActive: true)), [.startLoad(next)], name)
+            XCTAssertEqual(shown.state, .loading(next), name)
+            var hidden = start
+            XCTAssertEqual(hidden.handle(.taskBegan(isActive: false)), [], name)
+            XCTAssertEqual(hidden.state, .unloaded, name)
+        }
+    }
+}
+
 final class AidenJumpButtonMachineTests: XCTestCase {
     private typealias Machine = AidenJumpButtonMachine
 

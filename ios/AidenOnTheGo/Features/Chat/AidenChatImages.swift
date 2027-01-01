@@ -584,6 +584,66 @@ private struct AidenFullSizeAttachmentView: View {
     }
 }
 
+/// Reading one gallery page's picture at full size.
+struct AidenFullSizeImageMachine: Equatable, Sendable {
+    typealias LoadID = Int
+
+    enum State: Equatable, Sendable {
+        /// Off screen, or waiting for the view's task to run again.
+        case unloaded
+        case loading(LoadID)
+        case loaded(UIImage)
+        case failed
+    }
+
+    enum Event: Equatable, Sendable {
+        /// The view's task began: on a page appearing, coming into or going
+        /// out of reach, and a retry. It replaces the read before it.
+        case taskBegan(isActive: Bool)
+        case loaded(LoadID, UIImage)
+        case failed(LoadID)
+        case retryAsked
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startLoad(LoadID)
+    }
+
+    private(set) var state: State = .unloaded
+    /// Changes on a retry, so the view's task runs again.
+    private(set) var attempt = 0
+    private var lastLoad: LoadID = 0
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.taskBegan(isActive: false), _):
+            state = .unloaded
+            return []
+        case (.taskBegan(isActive: true), _):
+            lastLoad += 1
+            state = .loading(lastLoad)
+            return [.startLoad(lastLoad)]
+
+        case (.loaded(let id, let image), .loading(let current)) where id == current:
+            state = .loaded(image)
+            return []
+        case (.failed(let id), .loading(let current)) where id == current:
+            state = .failed
+            return []
+        case (.loaded, _), (.failed, _):
+            return []
+
+        case (.retryAsked, .failed):
+            attempt += 1
+            state = .unloaded
+            return []
+        case (.retryAsked, .unloaded), (.retryAsked, .loading), (.retryAsked, .loaded):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// One gallery page's picture at full size. Only the page on screen and its
 /// neighbours hold theirs.
 @MainActor
@@ -591,22 +651,31 @@ private struct AidenFullSizeAttachmentView: View {
 final class AidenFullSizeImageLoader {
     private(set) var image: UIImage?
     private(set) var failed = false
-    /// Changes on a retry, so the view's task runs again.
     private(set) var attempt = 0
+    @ObservationIgnored private var machine = AidenFullSizeImageMachine()
 
     func retry() {
-        attempt += 1
+        send(.retryAsked)
     }
 
     /// Run by the view's task, which cancels it when the page leaves the
     /// screen or is asked again.
     func load(isActive: Bool, read: @MainActor () async -> UIImage?) async {
-        image = nil
-        failed = false
-        guard isActive else { return }
+        guard case .startLoad(let id)? = send(.taskBegan(isActive: isActive)).first else { return }
         let picture = await read()
         guard !Task.isCancelled else { return }
-        if let picture { image = picture } else { failed = true }
+        send(picture.map { .loaded(id, $0) } ?? .failed(id))
+    }
+
+    @discardableResult
+    private func send(_ event: AidenFullSizeImageMachine.Event) -> [AidenFullSizeImageMachine.Effect] {
+        let effects = machine.handle(event)
+        let picture: UIImage? = if case .loaded(let loaded) = machine.state { loaded } else { nil }
+        if image !== picture { image = picture }
+        let hasFailed = machine.state == .failed
+        if failed != hasFailed { failed = hasFailed }
+        if attempt != machine.attempt { attempt = machine.attempt }
+        return effects
     }
 }
 
