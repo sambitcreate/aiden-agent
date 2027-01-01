@@ -58,11 +58,24 @@ final class AidenTabDeckTests: XCTestCase {
         XCTAssertEqual(plan.nextToWarm, .workspaces)
     }
 
-    func testReduceMotionCutsBothWays() {
-        XCTAssertNil(AidenTabDeckMotion.animation(arriving: true, reduceMotion: true))
-        XCTAssertNil(AidenTabDeckMotion.animation(arriving: false, reduceMotion: true))
+    func testOnlyAnArrivingTabFadesAndReduceMotionCuts() {
         XCTAssertNotNil(AidenTabDeckMotion.animation(arriving: true, reduceMotion: false))
-        XCTAssertNotNil(AidenTabDeckMotion.animation(arriving: false, reduceMotion: false))
+        XCTAssertNil(AidenTabDeckMotion.animation(arriving: false, reduceMotion: false))
+        XCTAssertNil(AidenTabDeckMotion.animation(arriving: true, reduceMotion: true))
+    }
+
+    /// The tab before stays whole until the new one has come to rest, however
+    /// the person changes their mind on the way.
+    func testSomeTabIsAlwaysWhole() {
+        func opacities(_ showing: AidenAppTab, settled: AidenAppTab) -> [Double] {
+            [.chats, .inbox, .bots].map { AidenTabDeckMotion.opacity(of: $0, showing: showing, settled: settled) }
+        }
+        let arriving = AidenTabDeckMotion.faded
+        XCTAssertEqual(opacities(.chats, settled: .chats), [1, 0, 0])
+        XCTAssertEqual(opacities(.inbox, settled: .chats), [1, arriving, 0])
+        XCTAssertEqual(opacities(.bots, settled: .chats), [1, 0, arriving], "passed on to a third tab")
+        XCTAssertEqual(opacities(.bots, settled: .bots), [0, 0, 1])
+        XCTAssertLessThan(arriving, 1, "the last step to whole has to be a change of its own")
     }
 
     func testAViewOutsideTheDeckIsAlwaysShowing() {
