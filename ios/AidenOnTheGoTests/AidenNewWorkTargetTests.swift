@@ -2150,6 +2150,56 @@ private final class HomeMachineDictation: AidenComposerVoiceCapture {
     }
 
     func cancelDiscardingRecording() {}
+
+    func testANewChatStartMovesEachStateOneWay() {
+        typealias Machine = AidenNewWorkStartMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let idle = machine(), creating = machine(after: .began(.creatingWorkspace))
+        let scratch = machine(after: .began(.preparingScratch)), opening = machine(after: .began(.openingChat))
+        let waiting = machine(after: .began(.creatingWorkspace), .computerNotReady)
+        func handle(_ event: Machine.Event, in from: Machine) -> (machine: Machine, effects: [Machine.Effect]) {
+            var machine = from
+            let effects = machine.handle(event)
+            return (machine, effects)
+        }
+        XCTAssertEqual(handle(.began(.openingChat), in: idle).effects, [.carryOut])
+
+        let moves: [(Machine, Machine.Event, Machine.State)] = [
+            (idle, .began(.creatingWorkspace), .working(.creatingWorkspace)),
+            (creating, .computerNotReady, .waiting(.creatingWorkspace)),
+            (scratch, .computerNotReady, .waiting(.preparingScratch)),
+            (opening, .computerNotReady, .waiting(.openingChat)),
+            (waiting, .waitEnded, .working(.creatingWorkspace)),
+            (creating, .workspaceMade, .working(.openingChat)),
+            (scratch, .workspaceMade, .working(.openingChat)),
+            (creating, .ended, .idle),
+            (opening, .ended, .idle),
+            (waiting, .ended, .idle),
+        ]
+        for (from, event, state) in moves {
+            XCTAssertEqual(handle(event, in: from).machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let refused: [(Machine, [Machine.Event])] = [
+            (idle, [.computerNotReady, .waitEnded, .workspaceMade, .ended]),
+            (creating, [.began(.openingChat), .waitEnded]),
+            (opening, [.began(.openingChat), .waitEnded, .workspaceMade]),
+            (waiting, [.began(.openingChat), .computerNotReady, .workspaceMade]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                let (machine, effects) = handle(event, in: from)
+                XCTAssertEqual(effects, [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
 }
 
 #endif
