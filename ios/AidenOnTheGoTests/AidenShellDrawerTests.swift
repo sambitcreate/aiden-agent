@@ -218,7 +218,9 @@ final class AidenShellDrawerTests: XCTestCase {
         XCTAssertTrue(drawer.isSearchAlone)
         try await searchSlides()
 
+        keyboardPutAway = 0
         drawer.leaveSearch()
+        XCTAssertEqual(keyboardPutAway, 1, "the keyboard stayed up under the screen, then vanished with the cover")
         XCTAssertFalse(drawer.showsSearch)
         XCTAssertTrue(drawer.coverIsUp, "the cover took the page with it")
         try await searchSlides()

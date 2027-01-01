@@ -789,7 +789,9 @@ struct AidenDrawerOverlay<Drawer: View>: View {
             reveal.measure(drawer: space)
         }
         .onDisappear { reveal.measure(drawer: nil) }
-        .onAppear { model.coverAppeared() }
+        // The cover arrives with animations off, which would take Search's
+        // slide with it, so what it holds moves once it has arrived.
+        .onAppear { Task { model.coverAppeared() } }
         .onChange(of: isDragging) { _, isDragging in
             guard !isDragging, let wasSideways = dragIsSideways else { return }
             dragIsSideways = nil

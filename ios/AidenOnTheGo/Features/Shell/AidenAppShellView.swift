@@ -772,6 +772,7 @@ struct AidenAppShellView: View {
         AidenListTab(
             tab: tab,
             navigation: navigation,
+            drawer: drawer,
             scrollPlaces: built.listScroll,
             columns: columns,
             window: window,
@@ -1730,6 +1731,17 @@ final class AidenSplitColumns {
     }
 }
 
+/// A keyboard raised while the drawer covers a list is the drawer's own, for
+/// Search, so the list and its dock don't ride up with it. Said inside the
+/// stack, whose screens follow the keyboard whatever is said around it.
+private struct StaysPutUnderCover: ViewModifier {
+    let drawer: AidenShellDrawer
+
+    func body(content: Content) -> some View {
+        content.ignoresSafeArea(.keyboard, edges: drawer.coverIsUp ? .bottom : [])
+    }
+}
+
 /// A list tab. Compact, it's one stack: the list at its root and the tab's
 /// path pushed over it, as on any iPhone. Regular, it's a split: the list
 /// beside a stack rooted at the selected row. Opening or closing an iPhone
@@ -1747,6 +1759,7 @@ final class AidenSplitColumns {
 private struct AidenListTab<List: View>: View {
     let tab: AidenAppTab
     let navigation: AidenAppNavigation
+    let drawer: AidenShellDrawer
     let scrollPlaces: AidenListScrollPlaces
     let columns: AidenSplitColumns
     let window: AidenWindowReader.Window
@@ -1799,6 +1812,7 @@ private struct AidenListTab<List: View>: View {
                 .toolbar(.hidden, for: .tabBar)
                 .background { AidenTabDeckBacking() }
                 .safeAreaBar(edge: .bottom, spacing: 0) { dock(nil) }
+                .modifier(StaysPutUnderCover(drawer: drawer))
                 .aidenTabDeckReach()
                 // A soft edge, as under the system bar: the closed iPhone
                 // Duo otherwise cuts the list hard across the screen.

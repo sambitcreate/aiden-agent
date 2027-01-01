@@ -175,22 +175,25 @@ struct AidenDrawerMachine: Equatable, Sendable {
             switch state {
             case .searching(over: .drawer, _):
                 state = .open
-                return [.returnFromSearch]
+                return [.putKeyboardAway, .returnFromSearch]
             case .searching(over: .screen, _):
                 state = .searchLeaving(slide, then: .searchButton)
-                return [.slideSearch(slide)]
+                return [.putKeyboardAway, .slideSearch(slide)]
             case .closing, .searchLeaving: return []
             case .closed, .rising, .tracking, .opening, .open, .leaving: return refuse(event)
             }
 
         case .closed(let next, let slide):
             switch state {
-            case .tracking, .opening, .open, .searching(over: .drawer, _):
+            case .tracking, .opening, .open:
                 state = .closing(slide, then: next)
                 return [.slide(open: false, slide)]
+            case .searching(over: .drawer, _):
+                state = .closing(slide, then: next)
+                return [.putKeyboardAway, .slide(open: false, slide)]
             case .searching(over: .screen, _):
                 state = .searchLeaving(slide, then: next)
-                return [.slideSearch(slide)]
+                return [.putKeyboardAway, .slideSearch(slide)]
             case .rising: state = .leaving(then: next)
             // On its way already; the newest choice is what follows.
             case .closing(let slide, _): state = .closing(slide, then: next)
