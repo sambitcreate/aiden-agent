@@ -9,6 +9,7 @@ import XCTest
 extension AidenBotFileDocumentMachine: BotPageMachine {}
 extension AidenBotChatToolsMachine: BotPageMachine {}
 extension AidenBotRoutinesMachine: BotPageMachine {}
+extension AidenBotRoutineSaveMachine: BotPageMachine {}
 
 // MARK: - A Bot's file
 
@@ -174,5 +175,44 @@ final class AidenBotRoutinesMachineTests: XCTestCase {
         XCTAssertEqual(saved.routines, [brief])
         XCTAssertEqual(saved.after(.loaded(1, [off])).routines, [off])
         XCTAssertEqual(loaded.after(.asked, .savedCopy(2, [off])).routines, [brief])
+    }
+}
+
+final class AidenBotRoutineSaveMachineTests: XCTestCase {
+    private typealias Machine = AidenBotRoutineSaveMachine
+
+    private let first = UUID()
+    private let second = UUID()
+
+    private func request(hour: Int = 8) -> AidenBotRoutineCreateRequest {
+        var draft = AidenBotRoutineDraft()
+        draft.name = "Brief"
+        draft.message = "What's on?"
+        draft.hour = hour
+        // A literal, valid draft.
+        return try! draft.createRequest(timezone: "UTC")
+    }
+
+    private var creating: Machine { Machine().after(.createAsked(request(), newKey: first)) }
+    private var change: AidenBotRoutineUpdateRequest { try! AidenBotRoutineUpdateRequest(name: "Evening") }
+
+    func testARoutineThatMovedOnClosesTheEditorAndSaysWhyInTheList() {
+        var machine = Machine().after(.updateAsked(change))
+        XCTAssertEqual(machine.handle(.outdated("Changed")), [.reread("Changed"), .close])
+        XCTAssertTrue(machine.isBusy, "nothing can be sent while the sheet leaves")
+        var deleting = Machine().after(.deleteAsked)
+        XCTAssertEqual(deleting.handle(.landed), [.close])
+    }
+
+    func testOneThingIsSentAtATime() {
+        let busy: KeyValuePairs<String, Machine> = [
+            "creating": creating, "updating": Machine().after(.updateAsked(change)),
+            "deleting": Machine().after(.deleteAsked), "done": creating.after(.landed),
+        ]
+        expectRefused(.createAsked(request(), newKey: second), "createAsked", in: busy)
+        expectRefused(.updateAsked(change), "updateAsked", in: busy)
+        expectRefused(.deleteAsked, "deleteAsked", in: busy)
+        expectRefused(.landed, "landed", in: ["editing": Machine(), "done": creating.after(.landed)])
+        expectRefused(.stopped, "stopped", in: ["editing": Machine(), "done": creating.after(.landed)])
     }
 }

@@ -87,6 +87,8 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Bots/AidenBotRoutinesModel.swift",
   "AidenOnTheGo/Features/Bots/AidenBotRoutinesMachine.swift",
   "AidenOnTheGo/Features/Bots/AidenBotRoutineEditorView.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotRoutineSaveMachine.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotRoutineEditorModel.swift",
   "AidenOnTheGo/Features/Bots/AidenBotRoutineDraft.swift",
   "AidenOnTheGo/Features/Bots/AidenBotSemanticAvatarView.swift",
   "AidenOnTheGo/Features/Bots/AidenBotSessionChatView.swift",

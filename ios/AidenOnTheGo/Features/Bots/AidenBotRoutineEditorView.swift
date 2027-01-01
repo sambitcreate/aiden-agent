@@ -2,23 +2,30 @@ import SwiftUI
 
 /// Name, then frequency first, then the day and time, then what to do.
 struct AidenBotRoutineEditorView: View {
-    @Bindable var coordinator: AidenRemoteCoordinator
-    let machine: String?
-    let botID: String
-    let routine: AidenBotRoutine?
-    var prefill: AidenBotRoutineDraft?
-    let onChange: (AidenBotRoutineChange) -> Void
-
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
-    @State private var draft = AidenBotRoutineDraft()
-    @State private var isSaving = false
-    @State private var errorMessage: String?
-    @State private var createKey = UUID()
+    @State private var draft: AidenBotRoutineDraft
+    @State private var model: AidenBotRoutineEditorModel
     @State private var isConfirmingDelete = false
 
     private static let weekdaySymbols = Calendar(identifier: .gregorian).veryShortWeekdaySymbols
     private static let weekdayNames = Calendar(identifier: .gregorian).weekdaySymbols
+
+    private var routine: AidenBotRoutine? { model.routine }
+
+    init(
+        coordinator: AidenRemoteCoordinator,
+        machine: String?,
+        botID: String,
+        routine: AidenBotRoutine?,
+        prefill: AidenBotRoutineDraft? = nil,
+        onChange: @escaping (AidenBotRoutineChange) -> Void
+    ) {
+        _draft = State(initialValue: routine.map(AidenBotRoutineDraft.init(routine:)) ?? prefill ?? AidenBotRoutineDraft())
+        _model = State(initialValue: AidenBotRoutineEditorModel(
+            coordinator: coordinator, machine: machine, botID: botID, routine: routine, onChange: onChange
+        ))
+    }
 
     var body: some View {
         NavigationStack {
@@ -56,7 +63,7 @@ struct AidenBotRoutineEditorView: View {
             }
             .scrollContentBackground(.hidden)
             .background(palette.canvas)
-            .disabled(isSaving)
+            .disabled(model.isBusy)
             .navigationTitle(routine == nil ? "New Routine" : "Routine")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -65,31 +72,25 @@ struct AidenBotRoutineEditorView: View {
                         .aidenBotBarButton()
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }
+                    Button("Save") { Task { await model.save(draft) } }
                         .aidenBotBarButton()
-                        .disabled(isSaving || !draft.isSaveable)
+                        .disabled(model.isBusy || !draft.isSaveable)
                 }
             }
             .confirmationDialog("Delete this routine?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
-                Button("Delete Routine", role: .destructive) { Task { await delete() } }
+                Button("Delete Routine", role: .destructive) { Task { await model.delete() } }
                 Button("Cancel", role: .cancel) {}
             }
             .alert(
                 "Couldn’t Save",
-                isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+                isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.dismissMessage() } })
             ) {
-                Button("OK", role: .cancel) { errorMessage = nil }
+                Button("OK", role: .cancel) {}
             } message: {
-                Text(errorMessage ?? "")
+                Text(model.message ?? "")
             }
         }
-        .onAppear {
-            if let routine {
-                draft = AidenBotRoutineDraft(routine: routine)
-            } else if let prefill {
-                draft = prefill
-            }
-        }
+        .onChange(of: model.isDone) { _, done in if done { dismiss() } }
     }
 
     private var weekdayChips: some View {
@@ -127,71 +128,5 @@ struct AidenBotRoutineEditorView: View {
                 draft.minute = parts.minute ?? 0
             }
         )
-    }
-
-    @MainActor
-    private func save() async {
-        guard let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context) else { return }
-        isSaving = true
-        defer { isSaving = false }
-        do {
-            if let routine {
-                guard let request = try draft.updateRequest(comparedTo: routine) else {
-                    dismiss()
-                    return
-                }
-                let updated = try await client.updateBotRoutine(
-                    botId: botID,
-                    routineId: routine.id,
-                    revision: routine.revision,
-                    request: request
-                )
-                onChange(.saved(updated))
-            } else {
-                let created = try await client.createBotRoutine(
-                    botId: botID,
-                    request: try draft.createRequest(),
-                    idempotencyKey: createKey
-                )
-                onChange(.saved(created))
-            }
-            dismiss()
-        } catch is CancellationError {
-            return
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { createKey = UUID() }
-            let failure = AidenBotRoutineFailure(error)
-            if routine != nil, failure.needsReload {
-                // Retrying with this revision can only fail again.
-                onChange(.stale(failure.message))
-                dismiss()
-            } else {
-                errorMessage = failure.message
-            }
-        }
-    }
-
-    @MainActor
-    private func delete() async {
-        guard let routine, let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context) else { return }
-        isSaving = true
-        defer { isSaving = false }
-        do {
-            try await client.deleteBotRoutine(botId: botID, routineId: routine.id, revision: routine.revision)
-            onChange(.deleted(routine.id))
-            dismiss()
-        } catch is CancellationError {
-            return
-        } catch {
-            let failure = AidenBotRoutineFailure(error)
-            if failure.needsReload {
-                onChange(.stale(failure.message))
-                dismiss()
-            } else {
-                errorMessage = failure.message
-            }
-        }
     }
 }
