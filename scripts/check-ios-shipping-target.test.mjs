@@ -329,6 +329,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Workspace/AidenGitCommitScope.swift",
   "AidenOnTheGo/Features/Workspace/AidenMemorySettingsModel.swift",
   "AidenOnTheGo/Features/Workspace/AidenComputerReading.swift",
+  "AidenOnTheGo/Features/Workspace/AidenMemorySwitchMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenNewChatSheet.swift",
   "AidenOnTheGo/Features/Workspace/AidenSettingsRows.swift",
   "AidenOnTheGo/Features/Workspace/AidenSettingsSummary.swift",

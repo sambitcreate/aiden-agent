@@ -194,6 +194,7 @@
 		5E77A9000000000000002001 /* AidenSettingsSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77A9000000000000001001 /* AidenSettingsSummary.swift */; };
 		5E77A9000000000000002011 /* AidenMemorySettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77A9000000000000001011 /* AidenMemorySettingsModel.swift */; };
 		C0A7D0D2FFA3E79C754F38BC /* AidenComputerReading.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A76D43351F5BFA20B8CE2B /* AidenComputerReading.swift */; };
+		C0A7D31A03C8CE88694DEA3C /* AidenMemorySwitchMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7237BFAC43A3B6BDC18E3 /* AidenMemorySwitchMachine.swift */; };
 		5E77A9000000000000002002 /* AidenSettingsRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77A9000000000000001002 /* AidenSettingsRows.swift */; };
 		5E77A9000000000000002003 /* AidenAppearancePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77A9000000000000001003 /* AidenAppearancePage.swift */; };
 		B6B000000000000000000007 /* AidenApprovalSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B100000000000000000007 /* AidenApprovalSettingsView.swift */; };
@@ -712,6 +713,7 @@
 		5E77A9000000000000001001 /* AidenSettingsSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSettingsSummary.swift; sourceTree = "<group>"; };
 		5E77A9000000000000001011 /* AidenMemorySettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMemorySettingsModel.swift; sourceTree = "<group>"; };
 		C0A76D43351F5BFA20B8CE2B /* AidenComputerReading.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenComputerReading.swift; sourceTree = "<group>"; };
+		C0A7237BFAC43A3B6BDC18E3 /* AidenMemorySwitchMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMemorySwitchMachine.swift; sourceTree = "<group>"; };
 		5E77A9000000000000001002 /* AidenSettingsRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSettingsRows.swift; sourceTree = "<group>"; };
 		5E77A9000000000000001003 /* AidenAppearancePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAppearancePage.swift; sourceTree = "<group>"; };
 		B6B100000000000000000007 /* AidenApprovalSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalSettingsView.swift; sourceTree = "<group>"; };
@@ -1617,6 +1619,7 @@
 				5E77A9000000000000001001 /* AidenSettingsSummary.swift */,
 				5E77A9000000000000001011 /* AidenMemorySettingsModel.swift */,
 				C0A76D43351F5BFA20B8CE2B /* AidenComputerReading.swift */,
+				C0A7237BFAC43A3B6BDC18E3 /* AidenMemorySwitchMachine.swift */,
 				5E77A9000000000000001002 /* AidenSettingsRows.swift */,
 				5E77A9000000000000001003 /* AidenAppearancePage.swift */,
 				A1A100000000000000000014 /* AidenNotificationSettingsView.swift */,
@@ -2153,6 +2156,7 @@
 				5E77A9000000000000002001 /* AidenSettingsSummary.swift in Sources */,
 				5E77A9000000000000002011 /* AidenMemorySettingsModel.swift in Sources */,
 				C0A7D0D2FFA3E79C754F38BC /* AidenComputerReading.swift in Sources */,
+				C0A7D31A03C8CE88694DEA3C /* AidenMemorySwitchMachine.swift in Sources */,
 				5E77A9000000000000002002 /* AidenSettingsRows.swift in Sources */,
 				5E77A9000000000000002003 /* AidenAppearancePage.swift in Sources */,
 				B6B000000000000000000007 /* AidenApprovalSettingsView.swift in Sources */,

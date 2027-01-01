@@ -22,14 +22,7 @@ final class AidenMemorySettingsModel {
     private(set) var pendingEnabled: Bool?
     private(set) var errorMessage: String?
 
-    /// The computer the state above belongs to.
-    @ObservationIgnored private var computerId: String?
-    @ObservationIgnored private var hasComputer = false
-    /// Bumped when the computer changes: an answer for the old one is dropped.
-    @ObservationIgnored private var computerGeneration = 0
-    /// Bumped by each write: a read that started before it is older than the write.
-    @ObservationIgnored private var writeGeneration = 0
-    @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var machine = AidenMemorySwitchMachine()
 
     static let notConnected = String(localized: "Connect to your paired computer to change memory.")
 
@@ -38,22 +31,18 @@ final class AidenMemorySettingsModel {
 
     /// Reads `computerId`'s switch. Without a transport the computer can't be asked.
     func load(computerId: String?, transport: (any AidenMemorySettingsTransport)?) async {
-        adopt(computerId)
+        send(.open(computerId))
         guard let transport else {
-            if settings == nil { errorMessage = Self.notConnected }
+            send(.notConnected(Self.notConnected))
             return
         }
-        let computer = computerGeneration
-        let writes = writeGeneration
-        do {
-            let loaded = try await transport.memorySettings()
-            guard computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil else { return }
-            settings = loaded
-            errorMessage = nil
-        } catch {
-            guard computer == computerGeneration, !(error is CancellationError), !Task.isCancelled else { return }
-            // A failed re-read keeps the value already on screen.
-            if settings == nil { errorMessage = error.localizedDescription }
+        for case .read(let token) in send(.load) {
+            do {
+                send(.loaded(token, try await transport.memorySettings()))
+            } catch {
+                let isOver = aidenIsCancellation(error) || Task.isCancelled
+                send(isOver ? .loadCancelled(token) : .loadFailed(token, error.localizedDescription))
+            }
         }
     }
 
@@ -61,60 +50,46 @@ final class AidenMemorySettingsModel {
     /// nothing was sent (no value yet, a save already running, no change).
     @discardableResult
     func setEnabled(_ enabled: Bool, transport: (any AidenMemorySettingsTransport)?) -> Task<Void, Never>? {
-        guard let current = settings, pendingEnabled == nil, current.enabled != enabled else { return nil }
+        guard let settings, pendingEnabled == nil, settings.enabled != enabled else { return nil }
         guard let transport else {
-            errorMessage = Self.notConnected
+            send(.cannotSave(Self.notConnected))
             return nil
         }
-        pendingEnabled = enabled
-        errorMessage = nil
-        writeGeneration += 1
-        let computer = computerGeneration
-        // Not tied to the page: pushing a page over Settings or going Back
-        // must not cancel a change the switch already shows.
-        let task = Task { @MainActor in
-            await self.save(enabled, over: current, computer: computer, transport: transport)
+        for case .save(let token, let revision, let enabled) in send(.flip(enabled)) {
+            // Not tied to the page: pushing a page over Settings or going Back
+            // must not cancel a change the switch already shows.
+            return Task { @MainActor in
+                await self.save(token, revision: revision, enabled: enabled, transport: transport)
+            }
         }
-        saveTask = task
-        return task
+        return nil
     }
 
     private func save(
-        _ enabled: Bool,
-        over current: AidenMemorySettings,
-        computer: Int,
+        _ token: AidenMemorySwitchMachine.Token,
+        revision: String,
+        enabled: Bool,
         transport: any AidenMemorySettingsTransport
     ) async {
-        defer { if computer == computerGeneration { saveTask = nil } }
         do {
-            let saved = try await transport.updateMemorySettings(revision: current.revision, enabled: enabled)
-            guard computer == computerGeneration else { return }
-            settings = saved
-            pendingEnabled = nil
-        } catch is CancellationError {
-            // The request stopped before an answer, so the computer may have
-            // saved it or not: ask it rather than guess, and show no error.
-            guard computer == computerGeneration else { return }
-            let fresh = try? await transport.memorySettings()
-            guard computer == computerGeneration else { return }
-            settings = fresh ?? current
-            pendingEnabled = nil
+            send(.saved(token, try await transport.updateMemorySettings(revision: revision, enabled: enabled)))
+        } catch let error where aidenIsCancellation(error) {
+            // The computer may have saved it or not: ask it rather than guess,
+            // and show no error.
+            for case .check(let token) in send(.saveUnanswered(token)) {
+                send(.checked(token, try? await transport.memorySettings()))
+            }
         } catch {
-            guard computer == computerGeneration else { return }
-            settings = current
-            pendingEnabled = nil
-            errorMessage = error.localizedDescription
+            send(.refused(token, error.localizedDescription))
         }
     }
 
-    private func adopt(_ id: String?) {
-        guard !hasComputer || id != computerId else { return }
-        hasComputer = true
-        computerId = id
-        computerGeneration += 1
-        settings = nil
-        pendingEnabled = nil
-        errorMessage = nil
-        saveTask = nil
+    @discardableResult
+    private func send(_ event: AidenMemorySwitchMachine.Event) -> [AidenMemorySwitchMachine.Effect] {
+        let effects = machine.handle(event)
+        if settings != machine.settings { settings = machine.settings }
+        if pendingEnabled != machine.wanted { pendingEnabled = machine.wanted }
+        if errorMessage != machine.message { errorMessage = machine.message }
+        return effects
     }
 }
