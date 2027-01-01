@@ -110,8 +110,10 @@ struct AidenBotFileDocumentMachine: Equatable, Sendable {
             state = .editing(editing, .saving(token, sent: editing.draft))
             return [.write(token, editing.document, content: editing.draft)]
 
-        case (.saved(let token, let document), .editing(_, .saving(let current, _))) where current == token:
-            state = .editing(Editing(document: document, draft: document.content), nil)
+        case (.saved(let token, let document), .editing(let editing, .saving(let current, let sent))) where current == token:
+            // Anything typed while it was on its way is still to be saved.
+            let draft = editing.draft == sent ? document.content : editing.draft
+            state = .editing(Editing(document: document, draft: draft), nil)
             return []
 
         case (.failed(let token, let notice), .opening(let current, _)) where current == token:

@@ -106,6 +106,22 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertEqual(model.draft, "The plan")
     }
 
+    func testWordsTypedWhileASaveIsOnItsWayAreKept() async throws {
+        let model = try await openedFiles()
+        answerSave(of: "notes") { body in (200, self.document("notes", body["content"] as? String ?? "", version: 2)) }
+        let release = responder.hold(instanceId: "studio", path: "\(files)/\(fileID("notes"))")
+        model.draft = "First line"
+        let save = Task { await model.save(coordinator: coordinator) }
+        try await waitUntil("the save to go out") { self.asked("PUT \(self.files)/\(self.fileID("notes"))") == 1 }
+        model.draft = "First line, and a second"
+        release()
+        let saved = await save.value
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.document?.content, "First line")
+        XCTAssertEqual(model.draft, "First line, and a second")
+    }
+
     // MARK: What the chat can use
 
     func testASavedCopyShowsFirstButOnlyTheComputerOpensFiles() async throws {

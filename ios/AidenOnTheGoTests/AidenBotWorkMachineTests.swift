@@ -46,6 +46,18 @@ final class AidenBotFileDocumentMachineTests: XCTestCase {
         XCTAssertEqual(machine.after(.read(2, file("plan"))).editing?.document, file("plan"))
     }
 
+    func testASaveSendsTheWordsAndVersionAndKeepsWhatWasTypedSince() {
+        var machine = editing.after(.edited("Mine"))
+        XCTAssertEqual(machine.handle(.saveAsked), [.write(2, file(), content: "Mine")])
+        let saved = file("notes", "Mine", version: "2")
+        XCTAssertEqual(machine.after(.saved(2, saved)).editing, .init(document: saved, draft: "Mine"))
+        XCTAssertEqual(machine.after(.saved(2, saved)).editing?.isDirty, false)
+        let typedOn = machine.after(.edited("Mine, and more"), .saved(2, saved))
+        XCTAssertEqual(typedOn.editing, .init(document: saved, draft: "Mine, and more"))
+        XCTAssertEqual(typedOn.editing?.isDirty, true)
+        XCTAssertFalse(typedOn.isSaving)
+    }
+
     func testAFailureKeepsTheWordsAndOnlyAReloadReplacesThem() {
         let conflict = Machine.Notice(message: "Changed", offersReload: true)
         let failed = saving.after(.failed(2, conflict))
