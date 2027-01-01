@@ -17256,6 +17256,10 @@ private final class AidenManualPauses {
         released.forEach { $0.resume() }
     }
 
+    func releaseFirst() {
+        waiters.removeFirst().resume()
+    }
+
     func waitForPending(_ count: Int) async {
         for _ in 0..<1_000 where waiters.count < count { await Task.yield() }
     }
@@ -17458,6 +17462,26 @@ final class AidenTranscriptFollowControllerTests: XCTestCase {
         pauses.releaseAll()
         for _ in 0..<20 { await Task.yield() }
         XCTAssertFalse(controller.showsJumpButton)
+    }
+
+    /// Leaving, coming back and leaving again counts from the second leaving.
+    func testAnAbandonedCountdownDoesNotRevealTheButtonForTheNext() async {
+        let pauses = AidenManualPauses()
+        let controller = AidenTranscriptFollowController(followPause: {}, jumpButtonDelay: { await pauses.pause() })
+        controller.handle(.userScrollBegin)
+        controller.updateMetrics(metrics(400, interacting: true))
+        await pauses.waitForPending(1)
+        controller.updateMetrics(metrics(0, interacting: true))
+        controller.updateMetrics(metrics(400, interacting: true))
+        await pauses.waitForPending(2)
+        XCTAssertEqual(pauses.pending, 2)
+
+        pauses.releaseFirst()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(controller.showsJumpButton)
+        pauses.releaseFirst()
+        for _ in 0..<100 where !controller.showsJumpButton { await Task.yield() }
+        XCTAssertTrue(controller.showsJumpButton)
     }
 
     /// A reader scrolled away, then a gesture-free scroll (hardware keyboard,
