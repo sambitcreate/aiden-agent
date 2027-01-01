@@ -264,7 +264,7 @@ struct AidenAppSettingsView: View {
     private func loadAgentSlider() async {
         guard offersAgentSlider else { return }
         await slider.load(
-            computer: coordinator.server?.instanceId,
+            from: coordinator.server?.instanceId,
             coordinator.reader { try await $0.modelCatalog() }
         )
     }
@@ -279,7 +279,7 @@ struct AidenAppSettingsView: View {
     private func loadReadAloudStatus() async {
         guard scenePhase == .active else { return }
         await readAloud.load(
-            computer: coordinator.server?.instanceId,
+            from: coordinator.server?.instanceId,
             coordinator.reader { try await $0.readAloudStatus() }
         )
     }

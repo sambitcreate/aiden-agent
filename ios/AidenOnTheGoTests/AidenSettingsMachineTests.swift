@@ -65,6 +65,30 @@ final class AidenSettingsMachineTests: XCTestCase {
         XCTAssertEqual(computer.reads.count, 3)
     }
 
+    func testADownloadIsStillFollowedAfterAPercentageThatDidntMove() async {
+        let (model, computer) = await loadedSpeech(speech(10))
+        let follow = Task { await model.follow() }
+        await computer.reads.arrived(2)
+        computer.reads.answer(1, speech(10))
+        await computer.reads.arrived(3)
+        computer.reads.answer(2, speech(nil))
+        await follow.value
+        XCTAssertEqual(model.status, speech(nil))
+    }
+
+    func testADownloadIsStillFollowedAfterOneReadFails() async {
+        let (model, computer) = await loadedSpeech(speech(10))
+        let follow = Task { await model.follow() }
+        await computer.reads.arrived(2)
+        computer.reads.refuse(1)
+        await computer.reads.arrived(3)
+        XCTAssertNotNil(model.failure)
+        XCTAssertEqual(model.status, speech(10), "The models stay on the page")
+        computer.reads.answer(2, speech(nil))
+        await follow.value
+        XCTAssertNil(model.failure)
+    }
+
     func testASlowReadDoesntPutACancelledDownloadBack() async {
         let (model, computer) = await loadedSpeech(speech(10))
         let read = Task { await model.load() }
@@ -139,7 +163,7 @@ final class AidenSettingsMachineTests: XCTestCase {
     func testAReadingStaysWhileItsComputerIsAskedAgainAndWhenThatFails() async {
         let model = AidenComputerReadingModel<Int>()
         let calls = AidenHeldCalls<Int>()
-        let first = Task { await model.load(computer: "a") { try await calls.call() } }
+        let first = Task { await model.load(from: "a") { try await calls.call() } }
         await calls.arrived(1)
         XCTAssertTrue(model.isLoading)
         XCTAssertNil(model.value)
@@ -147,7 +171,7 @@ final class AidenSettingsMachineTests: XCTestCase {
         await first.value
         XCTAssertEqual(model.value, 7)
 
-        let second = Task { await model.load(computer: "a") { try await calls.call() } }
+        let second = Task { await model.load(from: "a") { try await calls.call() } }
         await calls.arrived(2)
         XCTAssertEqual(model.value, 7)
         calls.refuse(1)
@@ -155,23 +179,23 @@ final class AidenSettingsMachineTests: XCTestCase {
         XCTAssertEqual(model.value, 7)
         XCTAssertNotNil(model.failure)
 
-        await model.load(computer: "a", nil)
+        await model.load(from: "a", nil)
         XCTAssertEqual(model.failure, AidenComputerReadingModel<Int>.notConnected)
     }
 
     func testAnotherComputersFailureAndValueDontCarryOver() async {
         let model = AidenComputerReadingModel<Int>()
         let calls = AidenHeldCalls<Int>()
-        await model.load(computer: "a", nil)
+        await model.load(from: "a", nil)
         XCTAssertNotNil(model.failure)
-        let other = Task { await model.load(computer: "b") { try await calls.call() } }
+        let other = Task { await model.load(from: "b") { try await calls.call() } }
         await calls.arrived(1)
         XCTAssertNil(model.failure, "The first computer's failure isn't this one's")
         XCTAssertTrue(model.isLoading)
         calls.answer(0, 1)
         await other.value
 
-        let back = Task { await model.load(computer: "a") { try await calls.call() } }
+        let back = Task { await model.load(from: "a") { try await calls.call() } }
         await calls.arrived(2)
         XCTAssertNil(model.value)
         calls.refuse(1, CancellationError())
@@ -183,9 +207,9 @@ final class AidenSettingsMachineTests: XCTestCase {
     func testAnAnswerFromTheLastComputerIsDropped() async {
         let model = AidenComputerReadingModel<Int>()
         let calls = AidenHeldCalls<Int>()
-        let old = Task { await model.load(computer: "a") { try await calls.call() } }
+        let old = Task { await model.load(from: "a") { try await calls.call() } }
         await calls.arrived(1)
-        let new = Task { await model.load(computer: "b") { try await calls.call() } }
+        let new = Task { await model.load(from: "b") { try await calls.call() } }
         await calls.arrived(2)
         calls.answer(1, 2)
         await new.value

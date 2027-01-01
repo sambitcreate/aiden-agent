@@ -43,7 +43,7 @@ struct AidenProvidersView: View {
 
     private func load() async {
         await reading.load(
-            computer: coordinator.server?.instanceId,
+            from: coordinator.server?.instanceId,
             coordinator.reader { client in
                 do { return try await client.modelCatalog() } catch {
                     if aidenIsCancellation(error) { throw error }

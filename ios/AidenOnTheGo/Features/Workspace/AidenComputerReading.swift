@@ -37,8 +37,8 @@ final class AidenComputerReadingModel<Value: Equatable & Sendable> {
 
     /// `read` is nil when the computer can't be asked. It throws a
     /// cancellation when its answer no longer belongs to the selected one.
-    func load(computer: String?, _ read: (@MainActor () async throws -> Value)?) async {
-        let token = reading.begin(for: computer)
+    func load(from source: String?, _ read: (@MainActor () async throws -> Value)?) async {
+        let token = reading.begin(for: source)
         publish()
         if let read {
             do {

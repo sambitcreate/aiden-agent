@@ -53,7 +53,7 @@ struct AidenMacTranscriptionSettingsView: View {
         .navigationTitle("Computer Transcription")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.load() }
-        .task(id: model.progress.isEmpty) { await model.follow() }
+        .task(id: model.downloads.isEmpty) { await model.follow() }
         .refreshable { await model.load() }
     }
 

@@ -42,13 +42,6 @@ final class AidenSpeechModelsModel {
         status?.models.filter { $0.download?.status == "downloading" }.map(\.id) ?? []
     }
 
-    /// What the page follows: each download and how far it is.
-    var progress: String {
-        status?.models.compactMap { model in
-            model.download?.status == "downloading" ? "\(model.id):\(model.download?.percentage ?? 0)" : nil
-        }.joined(separator: ",") ?? ""
-    }
-
     func load() async { await send(.load) }
 
     func apply(_ change: AidenSpeechModelsMachine.Change) async { await send(.change(change)) }
@@ -56,13 +49,10 @@ final class AidenSpeechModelsModel {
     /// Reads again while a model downloads. The page runs it for as long as
     /// it shows.
     func follow() async {
-        var last = progress
-        while !last.isEmpty {
+        while !downloads.isEmpty {
             try? await Task.sleep(for: interval)
             guard !Task.isCancelled else { return }
             await load()
-            guard progress != last else { return }
-            last = progress
         }
     }
 
