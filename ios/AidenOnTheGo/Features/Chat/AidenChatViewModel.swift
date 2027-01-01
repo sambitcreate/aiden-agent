@@ -1886,7 +1886,7 @@ final class AidenChatViewModel {
             transcriptGeneration &+= 1
             if !isRemoved, coordinator.isLive(context), chat.isTitlePending { schedulePendingTitleRefresh(context: context) }
         }
-        presentedError = nil
+        handleAlert(.runStarted)
         draftPersistenceTask?.cancel()
         suppressesDraftPersistence = true
         if retryAttempt == nil || draft == text { draft = "" }
@@ -2188,7 +2188,7 @@ final class AidenChatViewModel {
         let rawImages = ownerServer?.supportsRawUploads == true
 
         composerGeneration &+= 1
-        presentedError = nil
+        handleAlert(.cleared)
         attachmentStagingStore.beginBatch(accepted)
 
         let pick = UUID()
@@ -3728,7 +3728,7 @@ final class AidenChatViewModel {
             // The terminal chat reconciliation renders the durable, fixed-copy
             // outcome inline. Avoid covering that actionable state with a
             // second generic modal alert.
-            presentedError = nil
+            handleAlert(.cleared)
             streamState = .error
             alertRun(.failed, id: event.streamId)
             if feedbackPolicy.allowsFeedback {

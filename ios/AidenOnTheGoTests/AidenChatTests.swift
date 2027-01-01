@@ -21344,4 +21344,23 @@ extension AidenChatTests {
         try await recoverOnce(model, mac, failing: nil)
         XCTAssertEqual(model.presentedError, words, "What the person tried still failed")
     }
+
+    @MainActor
+    func testADismissedRecoveryWarningStaysAwayForTheRestOfTheOutage() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        let warning = try XCTUnwrap(model.presentedError)
+        model.presentedError = nil
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertNil(model.presentedError, "The same warning came back after it was dismissed")
+        try await recoverOnce(model, mac, failing: "This chat is locked")
+        XCTAssertNotNil(model.presentedError, "A new reason is news")
+        model.presentedError = nil
+
+        try await recoverOnce(model, mac, failing: nil)
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertEqual(model.presentedError, warning, "A new outage warns again")
+    }
 }

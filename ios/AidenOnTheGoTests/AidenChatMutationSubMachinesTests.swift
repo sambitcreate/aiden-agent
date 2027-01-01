@@ -859,7 +859,9 @@ final class AidenChatAlertMachineTests: XCTestCase {
         for (path, recovered) in table {
             XCTAssertEqual(machine(path + [.reported("new")]).state, .error("new"), "\(path)")
             XCTAssertEqual(machine(path + [.loadFailed("new")]).state, .unread("new"), "\(path)")
-            XCTAssertEqual(machine(path + [.dismissed]).state, .none, "\(path)")
+            for event in [Machine.Event.dismissed, .cleared, .runStarted] {
+                XCTAssertEqual(machine(path + [event]).state, .none, "\(event) after \(path)")
+            }
             XCTAssertEqual(machine(path + [.recoveryFailed("new")]).state, .recovering("new"), "\(path)")
             XCTAssertEqual(machine(path + [.recovered]).state, recovered, "\(path)")
         }
@@ -875,6 +877,20 @@ final class AidenChatAlertMachineTests: XCTestCase {
         for words in ["r", "e"] {
             XCTAssertEqual(machine([.recoveryFailed("r"), .reported(words), .recovered]).state, .error(words))
         }
+    }
+
+    func testADismissedWarningReturnsOnlyWithNewsOrInANewOutage() {
+        let read: [Machine.Event] = [.recoveryFailed("r"), .dismissed]
+        XCTAssertEqual(machine(read + [.recoveryFailed("r")]).state, .none)
+        XCTAssertEqual(machine(read + [.cleared, .recoveryFailed("r")]).state, .none)
+        XCTAssertEqual(machine(read + [.recoveryFailed("other")]).state, .recovering("other"))
+        XCTAssertEqual(machine(read + [.recovered, .recoveryFailed("r")]).state, .recovering("r"))
+        XCTAssertEqual(machine(read + [.runStarted, .recoveryFailed("r")]).state, .recovering("r"))
+        // Nobody read these.
+        XCTAssertEqual(machine([.recoveryFailed("r"), .cleared, .recoveryFailed("r")]).state, .recovering("r"))
+        XCTAssertEqual(machine([.reported("r"), .dismissed, .recoveryFailed("r")]).state, .recovering("r"))
+        // Asked for again, and it failed again.
+        XCTAssertEqual(machine(read + [.loadFailed("r")]).state, .recovering("r"))
     }
 
     func testAFailedLoadIsTheOutagesOnlyInTheSameWords() {

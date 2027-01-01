@@ -879,7 +879,12 @@ struct AidenChatAlertMachine: Equatable, Sendable {
     enum Event: Equatable, Sendable {
         case reported(String)
         case loadFailed(String)
+        /// The person read it.
         case dismissed
+        /// Something else the chat does takes its place.
+        case cleared
+        /// A new run, with outages of its own.
+        case runStarted
         case recoveryFailed(String)
         /// The chat reached the Mac again, or no longer waits for it.
         case recovered
@@ -887,6 +892,9 @@ struct AidenChatAlertMachine: Equatable, Sendable {
 
     private(set) var state: State = .none
     private var lastWarning: String?
+    /// The warning the person dismissed in this outage. Each retry fails with
+    /// it again, and it isn't news.
+    private var dismissedWarning: String?
 
     var message: String? {
         switch state {
@@ -902,13 +910,20 @@ struct AidenChatAlertMachine: Equatable, Sendable {
         case .loadFailed(let message):
             state = message == lastWarning ? .recovering(message) : .unread(message)
         case .dismissed:
+            if case .recovering(let message) = state { dismissedWarning = message }
             state = .none
+        case .cleared:
+            state = .none
+        case .runStarted:
+            self = Self()
         case .recoveryFailed(let message):
-            state = .recovering(message)
             lastWarning = message
+            guard message != dismissedWarning else { return }
+            state = .recovering(message)
         case .recovered:
             if case .recovering = state { state = .none }
             lastWarning = nil
+            dismissedWarning = nil
         }
     }
 }
