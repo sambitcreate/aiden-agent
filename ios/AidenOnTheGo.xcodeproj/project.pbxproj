@@ -202,6 +202,8 @@
 		C0A736DDC53BEDF626B46D7D /* AidenApprovalModeMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A778AEE32F8E4F39ABC223 /* AidenApprovalModeMachine.swift */; };
 		C0A72CC9D3F7A92A215607D0 /* AidenApprovalRulesMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A772C53D14876291453249 /* AidenApprovalRulesMachine.swift */; };
 		A8C200000000000000000007 /* AidenMacTranscriptionSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000007 /* AidenMacTranscriptionSettingsView.swift */; };
+		C0A797C02820A95A3187223B /* AidenSpeechModelsMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A703D060D207B7EB996D9D /* AidenSpeechModelsMachine.swift */; };
+		C0A7475D668AEB96CEF6B646 /* AidenSpeechModelsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7525F73FBEF2D7BDD0462 /* AidenSpeechModelsModel.swift */; };
 		A8C200000000000000000009 /* AidenFolderBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000009 /* AidenFolderBrowserView.swift */; };
 		A8C200000000000000000010 /* AidenWorkspaceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */; };
 		DE7A119C7F55C6907C86AE78 /* AidenWorkspaceChatRowStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A1155D35BE3C150DD15CF /* AidenWorkspaceChatRowStates.swift */; };
@@ -721,6 +723,8 @@
 		C0A778AEE32F8E4F39ABC223 /* AidenApprovalModeMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalModeMachine.swift; sourceTree = "<group>"; };
 		C0A772C53D14876291453249 /* AidenApprovalRulesMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenApprovalRulesMachine.swift; sourceTree = "<group>"; };
 		A8C100000000000000000007 /* AidenMacTranscriptionSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMacTranscriptionSettingsView.swift; sourceTree = "<group>"; };
+		C0A703D060D207B7EB996D9D /* AidenSpeechModelsMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSpeechModelsMachine.swift; sourceTree = "<group>"; };
+		C0A7525F73FBEF2D7BDD0462 /* AidenSpeechModelsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSpeechModelsModel.swift; sourceTree = "<group>"; };
 		A8C100000000000000000009 /* AidenFolderBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenFolderBrowserView.swift; sourceTree = "<group>"; };
 		A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceSettingsView.swift; sourceTree = "<group>"; };
 		A8C100000000000000000011 /* AidenWorkspaceDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDetailView.swift; sourceTree = "<group>"; };
@@ -1628,6 +1632,8 @@
 				C0A778AEE32F8E4F39ABC223 /* AidenApprovalModeMachine.swift */,
 				C0A772C53D14876291453249 /* AidenApprovalRulesMachine.swift */,
 				A8C100000000000000000007 /* AidenMacTranscriptionSettingsView.swift */,
+				C0A703D060D207B7EB996D9D /* AidenSpeechModelsMachine.swift */,
+				C0A7525F73FBEF2D7BDD0462 /* AidenSpeechModelsModel.swift */,
 				A8C100000000000000000009 /* AidenFolderBrowserView.swift */,
 				A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */,
 				A8C100000000000000000011 /* AidenWorkspaceDetailView.swift */,
@@ -2164,6 +2170,8 @@
 				C0A736DDC53BEDF626B46D7D /* AidenApprovalModeMachine.swift in Sources */,
 				C0A72CC9D3F7A92A215607D0 /* AidenApprovalRulesMachine.swift in Sources */,
 				A8C200000000000000000007 /* AidenMacTranscriptionSettingsView.swift in Sources */,
+				C0A797C02820A95A3187223B /* AidenSpeechModelsMachine.swift in Sources */,
+				C0A7475D668AEB96CEF6B646 /* AidenSpeechModelsModel.swift in Sources */,
 				A8C200000000000000000009 /* AidenFolderBrowserView.swift in Sources */,
 				A8C200000000000000000010 /* AidenWorkspaceSettingsView.swift in Sources */,
 				A8C200000000000000000011 /* AidenWorkspaceDetailView.swift in Sources */,

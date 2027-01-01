@@ -1,20 +1,15 @@
 import SwiftUI
 
 struct AidenMacTranscriptionSettingsView: View {
-    @Bindable var coordinator: AidenRemoteCoordinator
-    @State private var status: AidenSpeechStatus?
-    @State private var errorMessage: String?
-    @State private var isLoading = false
+    @State private var model: AidenSpeechModelsModel
 
-    private var downloadPollKey: String {
-        status?.models.compactMap { model in
-            model.download?.status == "downloading" ? "\(model.id):\(model.download?.percentage ?? 0)" : nil
-        }.joined(separator: ",") ?? ""
+    init(coordinator: AidenRemoteCoordinator) {
+        _model = State(initialValue: AidenSpeechModelsModel(coordinator: coordinator))
     }
 
     var body: some View {
         List {
-            if let status {
+            if let status = model.status {
                 Section {
                     LabeledContent("Engine", value: status.engine.ready ? "Ready" : "Unavailable")
                     if let engineError = status.engine.error {
@@ -48,67 +43,30 @@ struct AidenMacTranscriptionSettingsView: View {
                         .padding(.vertical, 4)
                     }
                 }
-            } else if isLoading {
+            } else if model.isLoading {
                 ProgressView("Loading computer speech models…")
             }
-            if let errorMessage {
-                Section { Text(errorMessage).foregroundStyle(.red) }
+            if let failure = model.failure {
+                Section { Text(failure).foregroundStyle(.red) }
             }
         }
         .navigationTitle("Computer Transcription")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await refresh() }
-        .task(id: downloadPollKey) {
-            guard !downloadPollKey.isEmpty else { return }
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            await refresh()
-        }
-        .refreshable { await refresh() }
+        .task { await model.load() }
+        .task(id: model.progress.isEmpty) { await model.follow() }
+        .refreshable { await model.load() }
     }
 
     @ViewBuilder
-    private func modelAction(_ model: AidenSpeechModel, status: AidenSpeechStatus) -> some View {
-        if model.download?.status == "downloading" {
-            Button("Cancel") { Task { await cancel(model.id) } }
-        } else if model.installed && status.selectedModelId == model.id {
+    private func modelAction(_ speechModel: AidenSpeechModel, status: AidenSpeechStatus) -> some View {
+        if speechModel.download?.status == "downloading" {
+            Button("Cancel") { Task { await model.apply(.cancelDownload(speechModel.id)) } }
+        } else if speechModel.installed && status.selectedModelId == speechModel.id {
             Text("Selected").font(.caption.weight(.semibold)).foregroundStyle(.tint)
-        } else if model.installed {
-            Button("Use") { Task { await select(model.id) } }
+        } else if speechModel.installed {
+            Button("Use") { Task { await model.apply(.select(speechModel.id)) } }
         } else {
-            Button("Download") { Task { await download(model.id) } }
+            Button("Download") { Task { await model.apply(.download(speechModel.id)) } }
         }
-    }
-
-    private func client() throws -> AidenRemoteClient {
-        let context = try coordinator.requestContext()
-        return try coordinator.remoteClient(for: context)
-    }
-
-    @MainActor
-    private func refresh() async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            status = try await client().speechStatus()
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    @MainActor private func download(_ id: String) async {
-        do { status = try await client().downloadSpeechModel(id); errorMessage = nil }
-        catch { errorMessage = error.localizedDescription }
-    }
-
-    @MainActor private func cancel(_ id: String) async {
-        do { status = try await client().cancelSpeechModelDownload(id); errorMessage = nil }
-        catch { errorMessage = error.localizedDescription }
-    }
-
-    @MainActor private func select(_ id: String) async {
-        do { status = try await client().selectSpeechModel(id); errorMessage = nil }
-        catch { errorMessage = error.localizedDescription }
     }
 }

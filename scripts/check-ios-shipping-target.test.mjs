@@ -156,6 +156,8 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Workspace/AidenApprovalRulesMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenApprovalSettingsView.swift",
   "AidenOnTheGo/Features/Workspace/AidenMacTranscriptionSettingsView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenSpeechModelsMachine.swift",
+  "AidenOnTheGo/Features/Workspace/AidenSpeechModelsModel.swift",
   "AidenOnTheGo/Features/Workspace/AidenFolderBrowserView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceSettingsView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceDetailView.swift",
