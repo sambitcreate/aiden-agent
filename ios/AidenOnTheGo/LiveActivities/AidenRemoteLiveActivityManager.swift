@@ -172,23 +172,21 @@ final class AidenRemoteLiveActivityManager {
         switch state {
         case .queued, .reconciling:
             await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.refreshedStatus(
-                    .starting,
-                    activity: String(localized: "Starting response"),
+                AgentRunActivityStateReducer.reduce(
+                    .statusRefreshed(.starting, activity: String(localized: "Starting response")),
                     state: $0
                 )
             }
         case .running:
             await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.refreshedStatus(
-                    .responding,
-                    activity: String(localized: "Writing response"),
+                AgentRunActivityStateReducer.reduce(
+                    .statusRefreshed(.responding, activity: String(localized: "Writing response")),
                     state: $0
                 )
             }
         case .waitingForApproval:
             await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.refreshedWaiting(state: $0)
+                AgentRunActivityStateReducer.reduce(.waitingRefreshed, state: $0)
             }
         case .done:
             await finish(instanceID: instanceID, streamID: streamID, status: .complete, message: String(localized: "Response complete"))
@@ -201,31 +199,31 @@ final class AidenRemoteLiveActivityManager {
 
     func appendResponse(_ text: String, instanceID: String, streamID: String) async {
         await update(instanceID: instanceID, streamID: streamID) { state in
-            let updated = AgentRunActivityStateReducer.appendingToken(
-                includesResponseExcerpts ? text : " ",
-                to: state
+            let updated = AgentRunActivityStateReducer.reduce(
+                .token(includesResponseExcerpts ? text : " "),
+                state: state
             )
             return includesResponseExcerpts
                 ? updated
-                : AgentRunActivityStateReducer.clearingResponseExcerpt(state: updated)
+                : AgentRunActivityStateReducer.reduce(.excerptCleared, state: updated)
         }
     }
 
     func reasoning(instanceID: String, streamID: String) async {
         await update(instanceID: instanceID, streamID: streamID) {
-            AgentRunActivityStateReducer.reasoning("", state: $0)
+            AgentRunActivityStateReducer.reduce(.reasoning, state: $0)
         }
     }
 
     func toolStarted(name: String?, instanceID: String, streamID: String) async {
         await update(instanceID: instanceID, streamID: streamID) {
-            AgentRunActivityStateReducer.toolStarted(name: name, state: $0)
+            AgentRunActivityStateReducer.reduce(.toolStarted(name: name), state: $0)
         }
     }
 
     func toolFinished(instanceID: String, streamID: String) async {
         await update(instanceID: instanceID, streamID: streamID) {
-            AgentRunActivityStateReducer.toolCompleted(state: $0)
+            AgentRunActivityStateReducer.reduce(.toolCompleted, state: $0)
         }
     }
 
@@ -233,7 +231,7 @@ final class AidenRemoteLiveActivityManager {
     /// the card can offer Deny.
     func approvalRequired(instanceID: String, streamID: String, target: AgentRunApprovalTarget?) async {
         await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-            AgentRunActivityStateReducer.waitingForApproval(state: $0, target: target)
+            AgentRunActivityStateReducer.reduce(.approvalRequired(target), state: $0)
         }
     }
 
@@ -244,7 +242,7 @@ final class AidenRemoteLiveActivityManager {
         for activity in systemActivities where isLive(activity) {
             let current = state(for: activity)
             guard current.approval?.approvalID == approvalID else { continue }
-            let next = AgentRunActivityStateReducer.answered(decision: decision, state: current)
+            let next = AgentRunActivityStateReducer.reduce(.approvalAnswered(decision), state: current)
             stateByActivityID[activity.id] = next
             currentActivity = activity
             await throttle(for: activity).submitUrgent(next)
@@ -252,7 +250,7 @@ final class AidenRemoteLiveActivityManager {
         for (instanceID, runs) in summaryRuns {
             for (streamID, run) in runs where run.state.approval?.approvalID == approvalID {
                 await updateSummaryRun(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                    AgentRunActivityStateReducer.answered(decision: decision, state: $0)
+                    AgentRunActivityStateReducer.reduce(.approvalAnswered(decision), state: $0)
                 }
             }
         }
@@ -264,8 +262,8 @@ final class AidenRemoteLiveActivityManager {
     func questionAnswered(instanceID: String, chatID: String, landed: Bool) async {
         func next(_ state: ContentState) -> ContentState {
             landed
-                ? AgentRunActivityStateReducer.replied(state: state)
-                : AgentRunActivityStateReducer.answered(decision: nil, state: state)
+                ? AgentRunActivityStateReducer.reduce(.questionAnswered, state: state)
+                : AgentRunActivityStateReducer.reduce(.approvalAnswered(nil), state: state)
         }
         for activity in systemActivities where isLive(activity) && activity.attributes.instanceID == instanceID
             && activity.attributes.sessionID == chatID && !mergingActivityIDs.contains(activity.id) {
@@ -286,19 +284,19 @@ final class AidenRemoteLiveActivityManager {
 
     func questionRequired(instanceID: String, streamID: String) async {
         await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-            AgentRunActivityStateReducer.waitingForAnswer(state: $0)
+            AgentRunActivityStateReducer.reduce(.questionRequired, state: $0)
         }
     }
 
     func markStale(instanceID: String, streamID: String) async {
         await update(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-            AgentRunActivityStateReducer.stale(state: $0)
+            AgentRunActivityStateReducer.reduce(.wentStale, state: $0)
         }
     }
 
     func markAllStale() async {
         for activity in systemActivities where isLive(activity) {
-            let state = AgentRunActivityStateReducer.stale(state: state(for: activity))
+            let state = AgentRunActivityStateReducer.reduce(.wentStale, state: state(for: activity))
             stateByActivityID[activity.id] = state
             await throttle(for: activity).submitUrgent(state)
         }
@@ -314,9 +312,8 @@ final class AidenRemoteLiveActivityManager {
     func endAll(forInstanceID instanceID: String) async {
         for activity in systemActivities
         where activity.attributes.instanceID == instanceID && isLive(activity) {
-            let state = AgentRunActivityStateReducer.final(
-                status: .failed,
-                activity: String(localized: "Connection revoked"),
+            let state = AgentRunActivityStateReducer.reduce(
+                .finished(.failed, activity: String(localized: "Connection revoked")),
                 state: state(for: activity)
             )
             stateByActivityID[activity.id] = state
@@ -343,23 +340,19 @@ final class AidenRemoteLiveActivityManager {
         defer { liveRuns[instanceID]?.remove(streamID) }
         guard let activity = activity(instanceID: instanceID, streamID: streamID) else {
             await updateSummaryRun(instanceID: instanceID, streamID: streamID, urgency: .immediate) {
-                AgentRunActivityStateReducer.final(
-                    status: status,
-                    activity: message,
-                    state: $0,
-                    errorSummary: errorSummary
+                AgentRunActivityStateReducer.reduce(
+                    .finished(status, activity: message, errorSummary: errorSummary),
+                    state: $0
                 )
             }
             return
         }
-        var state = AgentRunActivityStateReducer.final(
-            status: status,
-            activity: message,
-            state: state(for: activity),
-            errorSummary: errorSummary
+        var state = AgentRunActivityStateReducer.reduce(
+            .finished(status, activity: message, errorSummary: errorSummary),
+            state: state(for: activity)
         )
         if !includesResponseExcerpts, !state.responseExcerpt.isEmpty {
-            state = AgentRunActivityStateReducer.clearingResponseExcerpt(state: state)
+            state = AgentRunActivityStateReducer.reduce(.excerptCleared, state: state)
         }
         stateByActivityID[activity.id] = state
         discardThrottle(for: activity.id)
@@ -404,7 +397,7 @@ final class AidenRemoteLiveActivityManager {
                 )
             } catch {
                 guard isCurrent() else { return }
-                let state = AgentRunActivityStateReducer.stale(state: state(for: activity))
+                let state = AgentRunActivityStateReducer.reduce(.wentStale, state: state(for: activity))
                 stateByActivityID[activity.id] = state
                 await throttle(for: activity).submitUrgent(state)
             }
@@ -626,7 +619,7 @@ final class AidenRemoteLiveActivityManager {
         currentActivity = activity
         var state = transform(state(for: activity))
         if !includesResponseExcerpts, !state.responseExcerpt.isEmpty {
-            state = AgentRunActivityStateReducer.clearingResponseExcerpt(state: state)
+            state = AgentRunActivityStateReducer.reduce(.excerptCleared, state: state)
         }
         // The reducer state always advances; only the ActivityKit write is
         // coalesced, so a later urgent update or end carries every token.
