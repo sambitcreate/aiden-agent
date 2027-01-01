@@ -165,6 +165,8 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     let issueGate = TestGate()
     /// Holds `GET /session` while armed.
     let sessionGate = TestGate()
+    /// Holds the frames of each stream opened while armed.
+    let streamGate = TestGate()
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -248,7 +250,15 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             let failure: Error? = next.events.isEmpty && !next.staysOpen && !_streamErrors.isEmpty ? _streamErrors.removeFirst() : nil
             return (next, failure)
         }
-        return AsyncThrowingStream { continuation in
+        return AsyncThrowingStream { [streamGate] continuation in
+            if streamGate.isArmed {
+                let late = Task {
+                    await streamGate.pass()
+                    for event in next.events { continuation.yield(event) }
+                }
+                continuation.onTermination = { _ in late.cancel() }
+                return
+            }
             for event in next.events { continuation.yield(event) }
             // A stream that stays open ends only when its listener is cancelled.
             if next.staysOpen { return }
@@ -992,6 +1002,28 @@ final class AidenBotSessionTests: XCTestCase {
         try await eventually("the frame that waited") { model.seq == 6 }
         try await eventually("the connection with no network") { transport.streamRequests == 2 }
         try await eventually("Reconnecting") { model.isStreamDown }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testAFirstFrameThatComesLateDoesNotStopTheMessageOnItsWay() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueSession(.success(try session(seq: 1, entries: [])))
+        transport.streamGate.hold()
+        transport.holdSend = true
+        let model = AidenBotSessionModel(
+            botID: botID, transport: transport, owner: .noMachine, firstFrameFallbackDelay: .milliseconds(20)
+        )
+        _ = await model.send("Hi")
+        let listener = Task { await model.listen() }
+        try await eventually("the session read for a feed that is late") { transport.isHoldingSend }
+
+        transport.streamGate.releaseAll()
+        try await Task.sleep(for: .milliseconds(100))
+        transport.holdSend = false
+        try await eventually("the receipt") { model.outbox.map(\.status) == [.sent(submissionId: "17")] }
+        XCTAssertEqual(transport.sendTexts, ["Hi"], "one request, left alone")
         listener.cancel()
         await listener.value
     }

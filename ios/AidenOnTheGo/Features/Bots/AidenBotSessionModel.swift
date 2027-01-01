@@ -1730,7 +1730,7 @@ final class AidenBotSessionModel {
                 // SSE failed before an initial snapshot arrived (e.g., transient stream
                 // refusal or a host without `/session/events`): `GET /session` stands in.
                 let mayReadSession = !lostAccess && !hasLoaded && !Task.isCancelled && isOwnerLive()
-                for case .readSession in handleFeed(.failed(token, mayReadSession: mayReadSession)) { await readSessionForFeed() }
+                for case .readSession in handleFeed(.failed(token, mayReadSession: mayReadSession)) { _ = await fetchSnapshot() }
             }
             guard !Task.isCancelled else { return }
             for case let .wait(token, seconds) in handleFeed(.ended(token, at: .now)) {
@@ -1769,16 +1769,12 @@ final class AidenBotSessionModel {
         firstFrameWatch.start(token) { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, !self.released, self.isOwnerLive() else { return }
-            for case .readSession in self.handleFeed(.firstFrameLate(token, hasSession: self.hasLoaded)) { await self.readSessionForFeed() }
+            for case .readSession in self.handleFeed(.firstFrameLate(token, hasSession: self.hasLoaded)) { _ = await self.fetchSnapshot() }
         }
     }
 
     private func endFirstFrameWatch(_ token: AidenBotFeedMachine.Token) {
         if firstFrameWatch.token == token { firstFrameWatch.cancel() }
-    }
-
-    private func readSessionForFeed() async {
-        if await fetchSnapshot() { await runFlush() }
     }
 
     /// Opens the feed again: the Mac shapes a feed by this phone's grants when
