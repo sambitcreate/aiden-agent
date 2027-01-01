@@ -2576,5 +2576,70 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         await waitUntil("the next poll, at the usual pace") { polls("studio") == 3 }
         store.stop()
     }
+
+    func testAPollMovesEachStateOneWay() {
+        typealias Machine = AidenInboxPollMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let paused = machine(), due = machine(after: .resumed(1))
+        let waiting = machine(after: .resumed(1), .turnTaken(1))
+        let reading = machine(after: .resumed(1), .readBegan(2))
+        let askedAgain = machine(after: .resumed(1), .readBegan(2), .asked)
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertEqual(due.state, .due(run: 1))
+        XCTAssertEqual(waiting.state, .waiting(run: 1))
+        XCTAssertEqual(reading.state, .reading(run: 1, read: 2, asksAgain: false))
+        XCTAssertEqual(askedAgain.state, .reading(run: 1, read: 2, asksAgain: true))
+        XCTAssertEqual([paused, due, waiting, reading, askedAgain].map(\.isDue), [false, true, false, false, true])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (paused, .resumed(3), .due(run: 3), [.startLoop(3)]),
+            (paused, .paused, .paused, []),
+            (waiting, .asked, .due(run: 1), [.wake]),
+            (due, .asked, .due(run: 1), [.wake]),
+            (reading, .asked, .reading(run: 1, read: 2, asksAgain: true), [.wake]),
+            (waiting, .turnTaken(1), .waiting(run: 1), []),
+            (due, .turnTaken(1), .waiting(run: 1), []),
+            (askedAgain, .turnTaken(1), .reading(run: 1, read: 2, asksAgain: false), []),
+            (waiting, .readBegan(4), .reading(run: 1, read: 4, asksAgain: false), []),
+            (due, .readBegan(4), .reading(run: 1, read: 4, asksAgain: false), []),
+            (reading, .readEnded(2), .waiting(run: 1), []),
+            (askedAgain, .readEnded(2), .due(run: 1), []),
+            (waiting, .paused, .paused, [.stopLoop]),
+            (due, .paused, .paused, [.stopLoop]),
+            (reading, .paused, .paused, [.stopLoop]),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [paused, due, waiting, reading, askedAgain] {
+            for event in [Machine.Event.turnTaken(9), .readEnded(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A task from an earlier loop changed \(from.state)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "A late task isn't a mistake")
+
+        let refused: [(Machine, [Machine.Event])] = [
+            (paused, [.asked, .readBegan(9)]), (due, [.resumed(9)]), (waiting, [.resumed(9)]),
+            (reading, [.resumed(9), .readBegan(9)]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
 }
 #endif

@@ -91,6 +91,9 @@ final class AidenUnifiedInboxStore {
     @ObservationIgnored private var loops: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var fetches: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var hintLoops: [String: Task<Void, Never>] = [:]
+    /// Never handed out twice, so a task left from an older poller can't pass
+    /// for one of a newer poller's.
+    @ObservationIgnored private var lastToken: UInt64 = 0
     @ObservationIgnored private var isRunning = false
     @ObservationIgnored private var isInboxVisible = false
     @ObservationIgnored private var focusedMachine: String?
@@ -153,15 +156,9 @@ final class AidenUnifiedInboxStore {
         guard isRunning else { return }
         isRunning = false
         for (instanceId, poller) in pollers {
-            poller.runEpoch &+= 1
             poller.hintStreamRefused = false
             stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: false)
-            loops.removeValue(forKey: instanceId)?.cancel()
-            fetches.removeValue(forKey: instanceId)?.cancel()
-            machines[instanceId]?.model.cancelTranscriptPrefetch()
-            poller.nap?.cancel()
-            poller.nap = nil
-            poller.isDue = true
+            tell(poller, instanceId, .paused)
         }
     }
 
@@ -684,21 +681,20 @@ final class AidenUnifiedInboxStore {
                     connectionGeneration: reading.connectionGeneration
                 )
                 pollers[instanceId] = poller
-                loops[instanceId] = pollLoop(instanceId, epoch: poller.runEpoch)
+                tell(poller, instanceId, .resumed(nextToken()))
                 syncHintStream(for: reading, poller: poller)
                 changed = true
                 continue
             }
-            if loops[instanceId] == nil {
-                loops[instanceId] = pollLoop(instanceId, epoch: poller.runEpoch)
+            if poller.cycle.run == nil {
+                tell(poller, instanceId, .resumed(nextToken()))
                 changed = true
             }
             let scopeChanged = readsChatList != poller.readsChatList || readsBots != poller.readsBots
             if (reading.isConnected && !poller.isConnected) || (reading.isConnected && scopeChanged) {
                 // However it got connected—or if a silent revalidation changed
                 // what this phone is allowed to read—poll now so rows match.
-                poller.isDue = true
-                poller.nap?.cancel()
+                tell(poller, instanceId, .asked)
             }
             poller.isConnected = reading.isConnected
             poller.readsChatList = readsChatList
@@ -710,18 +706,32 @@ final class AidenUnifiedInboxStore {
     }
 
     private func endPolling(_ instanceId: String) {
-        if let poller = pollers[instanceId] {
-            poller.runEpoch &+= 1
-            stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: false)
-            poller.nap?.cancel()
-            poller.nap = nil
-        } else {
-            hintLoops.removeValue(forKey: instanceId)?.cancel()
-        }
-        loops.removeValue(forKey: instanceId)?.cancel()
-        fetches.removeValue(forKey: instanceId)?.cancel()
-        machines[instanceId]?.model.cancelTranscriptPrefetch()
+        guard let poller = pollers[instanceId] else { return }
+        stopHintStream(for: instanceId, poller: poller, wakePollerIfWasLive: false)
+        tell(poller, instanceId, .paused)
         pollers[instanceId] = nil
+    }
+
+    private func nextToken() -> UInt64 {
+        lastToken += 1
+        return lastToken
+    }
+
+    private func tell(_ poller: Poller, _ instanceId: String, _ event: AidenInboxPollMachine.Event) {
+        for effect in poller.cycle.handle(event) {
+            switch effect {
+            case .startLoop(let run):
+                loops[instanceId] = pollLoop(instanceId, run: run)
+            case .stopLoop:
+                loops.removeValue(forKey: instanceId)?.cancel()
+                fetches.removeValue(forKey: instanceId)?.cancel()
+                machines[instanceId]?.model.cancelTranscriptPrefetch()
+                poller.nap?.cancel()
+                poller.nap = nil
+            case .wake:
+                poller.nap?.cancel()
+            }
+        }
     }
 
     // MARK: Invalidation hint streams (contract revision 73)
@@ -745,7 +755,7 @@ final class AidenUnifiedInboxStore {
             }
         }
         guard hintLoops[instanceId] == nil, !poller.hintStreamRefused else { return }
-        hintLoops[instanceId] = hintLoop(instanceId, runEpoch: poller.runEpoch, hintEpoch: poller.hintEpoch)
+        hintLoops[instanceId] = hintLoop(instanceId, run: poller.cycle.run, hintEpoch: poller.hintEpoch)
     }
 
     private func stopHintStream(for instanceId: String, poller: Poller, wakePollerIfWasLive: Bool) {
@@ -757,28 +767,27 @@ final class AidenUnifiedInboxStore {
         }
     }
 
-    private func isHintLoopActive(_ instanceId: String, runEpoch: UInt64, hintEpoch: UInt64) -> Bool {
-        isRunning && pollers[instanceId]?.runEpoch == runEpoch && pollers[instanceId]?.hintEpoch == hintEpoch
+    private func isHintLoopActive(_ instanceId: String, run: UInt64?, hintEpoch: UInt64) -> Bool {
+        isRunning && pollers[instanceId]?.cycle.run == run && pollers[instanceId]?.hintEpoch == hintEpoch
     }
 
     private func setHintStreamLive(
         _ live: Bool,
         for instanceId: String,
-        runEpoch: UInt64,
+        run: UInt64?,
         hintEpoch: UInt64,
         markDue: Bool = false
     ) {
         guard let poller = pollers[instanceId],
-              poller.runEpoch == runEpoch,
+              poller.cycle.run == run,
               poller.hintEpoch == hintEpoch else {
             return
         }
         let changed = poller.isHintStreamLive != live
         poller.isHintStreamLive = live
         if markDue {
-            poller.isDue = true
-        }
-        if changed || markDue {
+            tell(poller, instanceId, .asked)
+        } else if changed {
             poller.nap?.cancel()
         }
     }
@@ -786,10 +795,10 @@ final class AidenUnifiedInboxStore {
     private func handleInboxHint(
         _ domains: [AidenInboxHintDomain],
         for instanceId: String,
-        runEpoch: UInt64,
+        run: UInt64?,
         hintEpoch: UInt64
     ) {
-        guard isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch),
+        guard isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch),
               let poller = pollers[instanceId],
               domains.contains(where: { Self.inboxRelevantHintDomains.contains($0) }) else {
             return
@@ -797,8 +806,7 @@ final class AidenUnifiedInboxStore {
         if domains.contains(.workspaces) {
             poller.workspacesHinted = true
         }
-        poller.isDue = true
-        poller.nap?.cancel()
+        tell(poller, instanceId, .asked)
     }
 
     private func sleepHintBackoff(failures: Int) async -> Bool {
@@ -812,12 +820,12 @@ final class AidenUnifiedInboxStore {
         }
     }
 
-    private func hintLoop(_ instanceId: String, runEpoch: UInt64, hintEpoch: UInt64) -> Task<Void, Never> {
+    private func hintLoop(_ instanceId: String, run: UInt64?, hintEpoch: UInt64) -> Task<Void, Never> {
         Task { [weak self] in
             var failures = 0
             while !Task.isCancelled {
                 guard let self,
-                      self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch),
+                      self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch),
                       let connection = self.hosts.connection(for: instanceId),
                       connection.connectionState == .connected,
                       connection.installation.hasNegotiatedAccess(to: .inboxEvents) else {
@@ -828,12 +836,12 @@ final class AidenUnifiedInboxStore {
                 do {
                     stream = try self.openHintStream(connection)
                 } catch {
-                    guard self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else { return }
+                    guard self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else { return }
                     if (error as? AidenRemoteClientError)?.isCredentialRevoked == true {
                         _ = await connection.handlePollError(error, sinceConnect: connectBefore)
                         return
                     }
-                    self.setHintStreamLive(false, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                    self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
                     failures += 1
                     guard await self.sleepHintBackoff(failures: failures) else { return }
                     continue
@@ -841,7 +849,7 @@ final class AidenUnifiedInboxStore {
                 var receivedReady = false
                 do {
                     for try await event in stream {
-                        guard self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else { return }
+                        guard self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else { return }
                         switch event {
                         case .ready:
                             receivedReady = true
@@ -852,21 +860,21 @@ final class AidenUnifiedInboxStore {
                             self.setHintStreamLive(
                                 true,
                                 for: instanceId,
-                                runEpoch: runEpoch,
+                                run: run,
                                 hintEpoch: hintEpoch,
                                 markDue: true
                             )
                         case .hint(let domains):
-                            self.handleInboxHint(domains, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                            self.handleInboxHint(domains, for: instanceId, run: run, hintEpoch: hintEpoch)
                         }
                     }
                 } catch is CancellationError {
-                    self.setHintStreamLive(false, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                    self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
                     return
                 } catch {
-                    self.setHintStreamLive(false, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                    self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
                     guard !Task.isCancelled,
-                          self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else {
+                          self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else {
                         return
                     }
                     if let clientError = error as? AidenRemoteClientError {
@@ -877,7 +885,7 @@ final class AidenUnifiedInboxStore {
                         if case .server(let statusCode, _) = clientError,
                            statusCode == 403 || statusCode == 404 {
                             if let poller = self.pollers[instanceId],
-                               poller.runEpoch == runEpoch,
+                               poller.cycle.run == run,
                                poller.hintEpoch == hintEpoch {
                                 poller.hintStreamRefused = true
                                 self.hintLoops.removeValue(forKey: instanceId)
@@ -889,9 +897,9 @@ final class AidenUnifiedInboxStore {
                     guard await self.sleepHintBackoff(failures: failures) else { return }
                     continue
                 }
-                self.setHintStreamLive(false, for: instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch)
+                self.setHintStreamLive(false, for: instanceId, run: run, hintEpoch: hintEpoch)
                 guard !Task.isCancelled,
-                      self.isHintLoopActive(instanceId, runEpoch: runEpoch, hintEpoch: hintEpoch) else {
+                      self.isHintLoopActive(instanceId, run: run, hintEpoch: hintEpoch) else {
                     return
                 }
                 failures = receivedReady ? max(failures, 1) : failures + 1
@@ -905,10 +913,10 @@ final class AidenUnifiedInboxStore {
     }
 
     /// Holds no reference to the store while it sleeps, so the store can go.
-    private func pollLoop(_ instanceId: String, epoch: UInt64) -> Task<Void, Never> {
+    private func pollLoop(_ instanceId: String, run: UInt64) -> Task<Void, Never> {
         Task { [weak self] in
             while !Task.isCancelled {
-                guard let nap = await self?.step(instanceId, epoch: epoch) else { return }
+                guard let nap = await self?.step(instanceId, run: run) else { return }
                 await withTaskCancellationHandler {
                     await nap.value
                 } onCancel: {
@@ -921,12 +929,12 @@ final class AidenUnifiedInboxStore {
     /// Polls if the machine is due, and returns the sleep until it next is.
     /// That sleep is cut short by a wake, and the wait is worked out again, so a
     /// role changing moves the next poll without ever putting it off.
-    private func step(_ instanceId: String, epoch: UInt64) async -> Task<Void, Never>? {
+    private func step(_ instanceId: String, run: UInt64) async -> Task<Void, Never>? {
         guard isRunning, !Task.isCancelled,
-              let poller = pollers[instanceId], poller.runEpoch == epoch else { return nil }
-        if wait(for: poller, instanceId) <= .zero { await tick(poller, instanceId) }
+              let poller = pollers[instanceId], poller.cycle.run == run else { return nil }
+        if wait(for: poller, instanceId) <= .zero { await tick(poller, instanceId, run: run) }
         guard isRunning, !Task.isCancelled,
-              pollers[instanceId] === poller, poller.runEpoch == epoch else { return nil }
+              poller.cycle.run == run else { return nil }
         let wait = wait(for: poller, instanceId)
         let timing = timing
         let nap = Task { _ = try? await timing.sleep(wait) }
@@ -935,7 +943,7 @@ final class AidenUnifiedInboxStore {
     }
 
     private func wait(for poller: Poller, _ instanceId: String) -> Duration {
-        guard !poller.isDue, let sinceLastPoll = poller.sinceLastPoll else { return .zero }
+        guard !poller.cycle.isDue, let sinceLastPoll = poller.sinceLastPoll else { return .zero }
         let baseDelay: Duration
         if poller.isHintStreamLive, poller.failures == 0 {
             let clampedJitter = min(
@@ -958,9 +966,10 @@ final class AidenUnifiedInboxStore {
         return instanceId == focusedMachine || pollers.count == 1 ? .focused : .background
     }
 
-    private func tick(_ poller: Poller, _ instanceId: String) async {
+    private func tick(_ poller: Poller, _ instanceId: String, run: UInt64) async {
         guard let connection = hosts.connection(for: instanceId) else { return }
         poller.startCycle(timing: timing, jitter: drawJitter())
+        tell(poller, instanceId, .turnTaken(run))
         if connection.connectionState == .connected {
             await fetch(poller, instanceId, connection)?.value
         } else if !connection.isConnectInFlight {
@@ -980,7 +989,8 @@ final class AidenUnifiedInboxStore {
         if let running = fetches[instanceId] { return running }
         guard isRunning, let machine = machines[instanceId] else { return nil }
         poller.startCycle(timing: timing, jitter: poller.jitter)
-        let epoch = poller.runEpoch
+        let read = nextToken()
+        tell(poller, instanceId, .readBegan(read))
         let walkingPages = !poller.hasWalked
         let startedAt = now()
         let connectBefore = connection.connectionGeneration
@@ -993,7 +1003,7 @@ final class AidenUnifiedInboxStore {
             var result = await machine.model.pollChats(host: connection, walkingPages: walkingPages, now: startedAt)
             if case .loaded = result, let self {
                 let forceWorkspaceRefresh: Bool
-                if self.pollers[instanceId] === poller, poller.runEpoch == epoch, poller.workspacesHinted {
+                if poller.cycle.isReading(read), poller.workspacesHinted {
                     poller.workspacesHinted = false
                     forceWorkspaceRefresh = true
                 } else {
@@ -1004,8 +1014,7 @@ final class AidenUnifiedInboxStore {
                     over: connection,
                     force: forceWorkspaceRefresh
                 )
-                if forceWorkspaceRefresh, !workspaceOutcome.clearedHint,
-                   self.pollers[instanceId] === poller, poller.runEpoch == epoch {
+                if forceWorkspaceRefresh, !workspaceOutcome.clearedHint, poller.cycle.isReading(read) {
                     poller.workspacesHinted = true
                 }
                 result = workspaceOutcome.result
@@ -1016,7 +1025,7 @@ final class AidenUnifiedInboxStore {
                 result,
                 walkingPages: walkingPages,
                 connectBefore: connectBefore,
-                epoch: epoch,
+                read: read,
                 machine: machine,
                 poller: poller,
                 connection: connection
@@ -1110,15 +1119,16 @@ final class AidenUnifiedInboxStore {
         _ result: AidenHomePollResult,
         walkingPages: Bool,
         connectBefore: Int,
-        epoch: UInt64,
+        read: UInt64,
         machine: Machine,
         poller: Poller,
         connection: AidenHostConnection
     ) async {
         let instanceId = connection.instanceId
-        guard isRunning, !Task.isCancelled,
-              pollers[instanceId] === poller, poller.runEpoch == epoch else { return }
+        guard isRunning, !Task.isCancelled, poller.cycle.isReading(read) else { return }
+        let run = poller.cycle.run
         fetches[instanceId] = nil
+        tell(poller, instanceId, .readEnded(read))
         switch result {
         case .loaded:
             poller.failures = 0
@@ -1132,10 +1142,107 @@ final class AidenUnifiedInboxStore {
         case .abandoned:
             break
         case .failed(let error):
-            if await connection.handlePollError(error, sinceConnect: connectBefore),
-               pollers[instanceId] === poller, poller.runEpoch == epoch {
+            if await connection.handlePollError(error, sinceConnect: connectBefore), poller.cycle.run == run {
                 poller.failures += 1
             }
+        }
+    }
+}
+
+/// Whether one machine's poller is asleep, has a poll to make, or has one out.
+/// Each loop is a `run` and each read a token of its own, so a task left from
+/// an earlier one changes nothing.
+struct AidenInboxPollMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    enum State: Equatable, Sendable {
+        /// The app is in the background, or polling ended.
+        case paused
+        /// Asleep until its delay has passed.
+        case waiting(run: Token)
+        /// Polls at its next turn, whatever its delay.
+        case due(run: Token)
+        /// A read is out, begun by the loop or by someone else. `asksAgain`
+        /// when something changed since, which the read may have missed.
+        case reading(run: Token, read: Token, asksAgain: Bool)
+    }
+
+    enum Event: Equatable, Sendable {
+        case resumed(Token)
+        case paused
+        case asked
+        /// The loop woke with a poll to make.
+        case turnTaken(Token)
+        case readBegan(Token)
+        case readEnded(Token)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startLoop(Token)
+        case stopLoop
+        /// Ends the loop's sleep.
+        case wake
+    }
+
+    private(set) var state: State = .paused
+
+    var run: Token? {
+        switch state {
+        case .paused: nil
+        case .waiting(let run), .due(let run), .reading(let run, _, _): run
+        }
+    }
+
+    var isDue: Bool {
+        switch state {
+        case .paused, .waiting: false
+        case .due: true
+        case .reading(_, _, let asksAgain): asksAgain
+        }
+    }
+
+    func isReading(_ token: Token) -> Bool {
+        if case .reading(_, token, _) = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.paused, .resumed(let run)):
+            state = .due(run: run)
+            return [.startLoop(run)]
+        case (.paused, .paused):
+            return []
+        case (.waiting, .paused), (.due, .paused), (.reading, .paused):
+            state = .paused
+            return [.stopLoop]
+        case (.waiting(let run), .asked), (.due(let run), .asked):
+            state = .due(run: run)
+            return [.wake]
+        case (.reading(let run, let read, _), .asked):
+            state = .reading(run: run, read: read, asksAgain: true)
+            return [.wake]
+        case (.waiting(let run), .turnTaken(let token)), (.due(let run), .turnTaken(let token)):
+            guard token == run else { return [] }
+            state = .waiting(run: run)
+            return []
+        case (.reading(let run, let read, _), .turnTaken(let token)):
+            guard token == run else { return [] }
+            state = .reading(run: run, read: read, asksAgain: false)
+            return []
+        case (.waiting(let run), .readBegan(let read)), (.due(let run), .readBegan(let read)):
+            state = .reading(run: run, read: read, asksAgain: false)
+            return []
+        case (.reading(let run, let read, let asksAgain), .readEnded(let token)):
+            guard token == read else { return [] }
+            state = asksAgain ? .due(run: run) : .waiting(run: run)
+            return []
+        case (.paused, .turnTaken), (.paused, .readEnded), (.waiting, .readEnded), (.due, .readEnded):
+            return []
+        case (.paused, .asked), (.paused, .readBegan),
+             (.waiting, .resumed), (.due, .resumed), (.reading, .resumed), (.reading, .readBegan):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
         }
     }
 }
@@ -1215,10 +1322,7 @@ private final class Poller {
     var isHintStreamLive = false
     var hintStreamRefused = false
     var workspacesHinted = false
-    var isDue = false
-    /// Incremented in `suspend()` and `stop()` so unwinding tasks from an
-    /// earlier epoch never mutate `nap`, `fetches`, or transcript prefetch.
-    var runEpoch: UInt64 = 0
+    var cycle = AidenInboxPollMachine()
     /// Incremented whenever the hint stream is stopped or restarted.
     var hintEpoch: UInt64 = 0
     var nap: Task<Void, Never>?
@@ -1242,7 +1346,6 @@ private final class Poller {
     func startCycle(timing: Timing, jitter: Double) {
         sinceLastPoll = timing.mark()
         self.jitter = jitter
-        isDue = false
     }
 }
 
