@@ -1019,7 +1019,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(attachmentCamera, /photo\.fileDataRepresentation\(\)/u);
   assert.match(
     attachmentCamera,
-    /captureFence\.invalidate\(\)[\s\S]*?captureGenerationsBySettingsID\.removeAll\(\)/u,
+    /captureFence\.invalidate\(\)[\s\S]*?capturesBySettingsID\.removeAll\(\)/u,
   );
   assert.match(attachmentCamera, /captureFence\.consume\(generation\)/u);
   assert.doesNotMatch(attachmentCamera, /UIImagePickerController/u);

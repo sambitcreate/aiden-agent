@@ -28,26 +28,45 @@ enum AidenAttachmentCameraPermissionPolicy {
     }
 }
 
+/// The camera itself. Everything but the permission runs on the controller's
+/// session queue.
+protocol AidenAttachmentCameraHardware: AnyObject, Sendable {
+    var session: AVCaptureSession { get }
+    var authorization: AVAuthorizationStatus { get }
+    func requestAccess(_ answer: @escaping @Sendable (Bool) -> Void)
+    var isRunning: Bool { get }
+    /// Sets the session up on the back camera and returns it. Nil when it
+    /// already was.
+    func setUp() throws -> AVCaptureDevice?
+    func run()
+    func stop()
+    /// Moves to the other camera. Nil when there is none to move to.
+    func switchCamera() throws -> AVCaptureDevice?
+    func capture(rotationAngle: CGFloat, completion: @escaping @Sendable (Result<Data, Error>) -> Void)
+}
+
 final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var status: AidenAttachmentCameraStatus = .idle
     @Published private(set) var captureDevice: AVCaptureDevice?
     @Published private(set) var cameraPosition: AVCaptureDevice.Position = .back
     @Published private(set) var captureErrorMessage: String?
 
-    let session = AVCaptureSession()
+    var session: AVCaptureSession { hardware.session }
 
-    private let photoOutput = AVCapturePhotoOutput()
+    private let hardware: any AidenAttachmentCameraHardware
     private let sessionQueue = DispatchQueue(label: "com.aiden.attachment-camera.session")
-    private var videoInput: AVCaptureDeviceInput?
-    private var isConfigured = false
     private var activeToken: UUID?
     private var captureRotationAngle: CGFloat = 0
     private var captureCompletion: ((Result<Data, Error>) -> Void)?
     private var captureFence = AidenAttachmentLifecycleFence()
-    private var captureGenerationsBySettingsID: [Int64: UUID] = [:]
     private var notificationTokens: [NSObjectProtocol] = []
 
-    override init() {
+    override convenience init() {
+        self.init(hardware: AidenAttachmentCaptureSession())
+    }
+
+    init(hardware: any AidenAttachmentCameraHardware) {
+        self.hardware = hardware
         super.init()
         observeSessionLifecycle()
     }
@@ -60,16 +79,15 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
 
     func start() {
         let token = UUID()
-        publish(status: AidenAttachmentCameraPermissionPolicy.status(
-            for: AVCaptureDevice.authorizationStatus(for: .video)
-        ))
+        let authorization = hardware.authorization
+        publish(status: AidenAttachmentCameraPermissionPolicy.status(for: authorization))
         sessionQueue.async { [weak self] in self?.activeToken = token }
 
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        switch authorization {
         case .authorized:
             configureAndStart(token: token)
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+            hardware.requestAccess { [weak self] granted in
                 guard let self else { return }
                 if granted {
                     self.configureAndStart(token: token)
@@ -92,10 +110,7 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.activeToken = nil
-            self.captureGenerationsBySettingsID.removeAll()
-            if self.session.isRunning {
-                self.session.stopRunning()
-            }
+            self.hardware.stop()
         }
         publish(status: .idle)
         publishCaptureError(nil)
@@ -113,30 +128,16 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         captureCompletion = completion
 
         sessionQueue.async { [weak self] in
-            guard let self, self.session.isRunning else {
+            guard let self, self.hardware.isRunning else {
                 self?.completeCapture(
                     .failure(AidenAttachmentCameraError.sessionUnavailable),
                     generation: captureGeneration
                 )
                 return
             }
-
-            let settings: AVCapturePhotoSettings
-            if self.photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
-                settings = AVCapturePhotoSettings(format: [
-                    AVVideoCodecKey: AVVideoCodecType.jpeg
-                ])
-            } else {
-                settings = AVCapturePhotoSettings()
+            self.hardware.capture(rotationAngle: self.captureRotationAngle) { [weak self] result in
+                self?.completeCapture(result, generation: captureGeneration)
             }
-            settings.photoQualityPrioritization = .balanced
-
-            if let connection = self.photoOutput.connection(with: .video),
-               connection.isVideoRotationAngleSupported(self.captureRotationAngle) {
-                connection.videoRotationAngle = self.captureRotationAngle
-            }
-            self.captureGenerationsBySettingsID[settings.uniqueID] = captureGeneration
-            self.photoOutput.capturePhoto(with: settings, delegate: self)
         }
     }
 
@@ -145,27 +146,10 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         status = .configuring
         sessionQueue.async { [weak self] in
             guard let self, let token = self.activeToken else { return }
-            let nextPosition: AVCaptureDevice.Position = self.videoInput?.device.position == .front
-                ? .back
-                : .front
-            guard let device = Self.camera(position: nextPosition) else {
-                self.publish(status: .ready, ifActive: token)
-                return
-            }
             do {
-                let input = try AVCaptureDeviceInput(device: device)
-                self.session.beginConfiguration()
-                if let current = self.videoInput {
-                    self.session.removeInput(current)
-                }
-                if self.session.canAddInput(input) {
-                    self.session.addInput(input)
-                    self.videoInput = input
+                if let device = try self.hardware.switchCamera() {
                     self.publishDevice(device, ifActive: token)
-                } else if let current = self.videoInput, self.session.canAddInput(current) {
-                    self.session.addInput(current)
                 }
-                self.session.commitConfiguration()
                 self.publish(status: .ready, ifActive: token)
             } catch {
                 self.publish(status: .failed("Camera switching failed."), ifActive: token)
@@ -178,13 +162,10 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         sessionQueue.async { [weak self] in
             guard let self, self.activeToken == token else { return }
             do {
-                if !self.isConfigured {
-                    try self.configureSession(token: token)
+                if let device = try self.hardware.setUp() {
+                    self.publishDevice(device, ifActive: token)
                 }
-                guard self.activeToken == token else { return }
-                if !self.session.isRunning {
-                    self.session.startRunning()
-                }
+                self.hardware.run()
                 self.publish(status: .ready, ifActive: token)
             } catch AidenAttachmentCameraError.cameraUnavailable {
                 self.publish(status: .unavailable, ifActive: token)
@@ -192,31 +173,6 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
                 self.publish(status: .failed("Camera could not start."), ifActive: token)
             }
         }
-    }
-
-    private func configureSession(token: UUID) throws {
-        guard let device = Self.camera(position: .back) else {
-            throw AidenAttachmentCameraError.cameraUnavailable
-        }
-        let input = try AVCaptureDeviceInput(device: device)
-
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        session.sessionPreset = .photo
-        guard session.canAddInput(input), session.canAddOutput(photoOutput) else {
-            throw AidenAttachmentCameraError.sessionUnavailable
-        }
-        session.addInput(input)
-        session.addOutput(photoOutput)
-        photoOutput.maxPhotoQualityPrioritization = .balanced
-        videoInput = input
-        isConfigured = true
-        publishDevice(device, ifActive: token)
-    }
-
-    private static func camera(position: AVCaptureDevice.Position) -> AVCaptureDevice? {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
-            ?? AVCaptureDevice.default(for: .video)
     }
 
     private func observeSessionLifecycle() {
@@ -238,7 +194,7 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
                 guard let self else { return }
                 self.sessionQueue.async {
                     guard let token = self.activeToken else { return }
-                    if !self.session.isRunning { self.session.startRunning() }
+                    self.hardware.run()
                     self.publish(status: .ready, ifActive: token)
                 }
             },
@@ -252,7 +208,7 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
                 self.sessionQueue.async {
                     guard let token = self.activeToken else { return }
                     if error?.code == .mediaServicesWereReset {
-                        if !self.session.isRunning { self.session.startRunning() }
+                        self.hardware.run()
                         self.publish(status: .ready, ifActive: token)
                     } else {
                         self.publish(status: .failed("Camera became unavailable."), ifActive: token)
@@ -305,7 +261,96 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
     }
 }
 
-extension AidenAttachmentCameraController: AVCapturePhotoCaptureDelegate {
+/// The phone's cameras. Used only from the controller's session queue, except
+/// for the permission and the photo's own callback, which the lock covers.
+private final class AidenAttachmentCaptureSession: NSObject, AidenAttachmentCameraHardware, @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let photoOutput = AVCapturePhotoOutput()
+    private var videoInput: AVCaptureDeviceInput?
+    private var isConfigured = false
+    private let lock = NSLock()
+    private var capturesBySettingsID: [Int64: @Sendable (Result<Data, Error>) -> Void] = [:]
+
+    var authorization: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .video) }
+
+    func requestAccess(_ answer: @escaping @Sendable (Bool) -> Void) {
+        AVCaptureDevice.requestAccess(for: .video) { answer($0) }
+    }
+
+    var isRunning: Bool { session.isRunning }
+
+    func run() {
+        if !session.isRunning { session.startRunning() }
+    }
+
+    func stop() {
+        lock.withLock { capturesBySettingsID.removeAll() }
+        if session.isRunning { session.stopRunning() }
+    }
+
+    func setUp() throws -> AVCaptureDevice? {
+        guard !isConfigured else { return nil }
+        guard let device = Self.camera(position: .back) else {
+            throw AidenAttachmentCameraError.cameraUnavailable
+        }
+        let input = try AVCaptureDeviceInput(device: device)
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.sessionPreset = .photo
+        guard session.canAddInput(input), session.canAddOutput(photoOutput) else {
+            throw AidenAttachmentCameraError.sessionUnavailable
+        }
+        session.addInput(input)
+        session.addOutput(photoOutput)
+        photoOutput.maxPhotoQualityPrioritization = .balanced
+        videoInput = input
+        isConfigured = true
+        return device
+    }
+
+    func switchCamera() throws -> AVCaptureDevice? {
+        let nextPosition: AVCaptureDevice.Position = videoInput?.device.position == .front ? .back : .front
+        guard let device = Self.camera(position: nextPosition) else { return nil }
+        let input = try AVCaptureDeviceInput(device: device)
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if let current = videoInput { session.removeInput(current) }
+        if session.canAddInput(input) {
+            session.addInput(input)
+            videoInput = input
+            return device
+        }
+        if let current = videoInput, session.canAddInput(current) { session.addInput(current) }
+        return nil
+    }
+
+    private static func camera(position: AVCaptureDevice.Position) -> AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+            ?? AVCaptureDevice.default(for: .video)
+    }
+
+    func capture(rotationAngle: CGFloat, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
+        let settings: AVCapturePhotoSettings
+        if photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
+            settings = AVCapturePhotoSettings(format: [
+                AVVideoCodecKey: AVVideoCodecType.jpeg
+            ])
+        } else {
+            settings = AVCapturePhotoSettings()
+        }
+        settings.photoQualityPrioritization = .balanced
+
+        if let connection = photoOutput.connection(with: .video),
+           connection.isVideoRotationAngleSupported(rotationAngle) {
+            connection.videoRotationAngle = rotationAngle
+        }
+        lock.withLock { capturesBySettingsID[settings.uniqueID] = completion }
+        photoOutput.capturePhoto(with: settings, delegate: self)
+    }
+}
+
+extension AidenAttachmentCaptureSession: AVCapturePhotoCaptureDelegate {
     func photoOutput(
         _ output: AVCapturePhotoOutput,
         didFinishProcessingPhoto photo: AVCapturePhoto,
@@ -320,16 +365,11 @@ extension AidenAttachmentCameraController: AVCapturePhotoCaptureDelegate {
             result = .failure(AidenAttachmentCameraError.missingPhotoData)
         }
         let settingsID = photo.resolvedSettings.uniqueID
-        sessionQueue.async { [weak self] in
-            guard let self,
-                  let generation = self.captureGenerationsBySettingsID.removeValue(forKey: settingsID)
-            else { return }
-            self.completeCapture(result, generation: generation)
-        }
+        lock.withLock { capturesBySettingsID.removeValue(forKey: settingsID) }?(result)
     }
 }
 
-private enum AidenAttachmentCameraError: Error {
+enum AidenAttachmentCameraError: Error {
     case cameraUnavailable
     case sessionUnavailable
     case missingPhotoData

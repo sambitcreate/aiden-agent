@@ -19097,3 +19097,318 @@ private final class ReadAloudSounds {
         return made.last!
     }
 }
+
+// MARK: - The attachment camera
+
+/// A camera that does what the test says. Used from the controller's queue.
+private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let lock = NSLock()
+    private var access = AVAuthorizationStatus.authorized
+    private var running = false
+    private var failure: Error?
+    private var answer: (@Sendable (Bool) -> Void)?
+    private var photo: (@Sendable (Result<Data, Error>) -> Void)?
+    private var calls: [String] = []
+    private var gate: DispatchSemaphore?
+
+    var authorization: AVAuthorizationStatus {
+        get { lock.withLock { access } }
+        set { lock.withLock { access = newValue } }
+    }
+
+    /// Thrown by the next set up or switch.
+    var error: Error? {
+        get { lock.withLock { failure } }
+        set { lock.withLock { failure = newValue } }
+    }
+
+    var log: [String] { lock.withLock { calls } }
+    var isRunning: Bool { lock.withLock { running } }
+    var isAsking: Bool { lock.withLock { answer != nil } }
+    var isTakingPhoto: Bool { lock.withLock { photo != nil } }
+
+    func requestAccess(_ answer: @escaping @Sendable (Bool) -> Void) { lock.withLock { self.answer = answer } }
+    func answerAccess(_ granted: Bool) { lock.withLock { answer }?(granted) }
+
+    /// Set up and switching wait until `release`.
+    func hold() { lock.withLock { gate = DispatchSemaphore(value: 0) } }
+    func release() {
+        lock.withLock {
+            gate?.signal()
+            gate = nil
+        }
+    }
+
+    private func work(_ name: String) throws {
+        let (gate, error) = lock.withLock { () -> (DispatchSemaphore?, Error?) in
+            calls.append(name)
+            return (self.gate, failure)
+        }
+        gate?.wait()
+        if let error { throw error }
+    }
+
+    func setUp() throws -> AVCaptureDevice? {
+        try work("setUp")
+        return nil
+    }
+
+    func run() {
+        lock.withLock {
+            calls.append("run")
+            running = true
+        }
+    }
+
+    func stop() {
+        lock.withLock {
+            calls.append("stop")
+            running = false
+        }
+    }
+
+    /// Stops on its own, as the system does when another app takes the camera.
+    func lose() { lock.withLock { running = false } }
+
+    func switchCamera() throws -> AVCaptureDevice? {
+        try work("switch")
+        return nil
+    }
+
+    func capture(rotationAngle: CGFloat, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
+        lock.withLock {
+            calls.append("capture \(Int(rotationAngle))")
+            photo = completion
+        }
+    }
+
+    func develop(_ result: Result<Data, Error>) {
+        let photo = lock.withLock { () -> (@Sendable (Result<Data, Error>) -> Void)? in
+            defer { self.photo = nil }
+            return self.photo
+        }
+        photo?(result)
+    }
+}
+
+@MainActor
+final class AidenAttachmentCameraControllerTests: XCTestCase {
+    private let camera = FakeAttachmentCamera()
+
+    override func tearDown() {
+        camera.release()
+        super.tearDown()
+    }
+
+    private func eventually(
+        _ what: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        for _ in 0..<600 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("timed out waiting for \(what)", file: file, line: line)
+    }
+
+    /// Lets everything queued on the controller's queue and on main land.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(40)) }
+
+    private func post(_ name: Notification.Name, error: AVError.Code? = nil) {
+        NotificationCenter.default.post(
+            name: name, object: camera.session,
+            userInfo: error.map { [AVCaptureSessionErrorKey: AVError($0)] }
+        )
+    }
+
+    private func readyController() async -> AidenAttachmentCameraController {
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("the camera to be ready") { controller.status == .ready }
+        return controller
+    }
+
+    func testAnAllowedCameraSetsUpRunsAndStops() async {
+        camera.hold()
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        XCTAssertEqual(controller.status, .idle)
+        controller.start()
+        await eventually("setting up") { controller.status == .configuring }
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertEqual(camera.log, ["setUp", "run"])
+        controller.stop()
+        await eventually("idle") { controller.status == .idle && !self.camera.isRunning }
+        controller.start()
+        await eventually("ready again") { controller.status == .ready }
+    }
+
+    func testTheFirstUseAsksAndAnAnswerAfterLeavingIsDropped() async {
+        camera.authorization = .notDetermined
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("the question") { controller.status == .requestingPermission && self.camera.isAsking }
+        controller.stop()
+        camera.answerAccess(true)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+        XCTAssertFalse(camera.log.contains("setUp"))
+
+        controller.start()
+        await eventually("the second question") { controller.status == .requestingPermission }
+        camera.answerAccess(false)
+        await eventually("the no") { controller.status == .denied }
+
+        controller.start()
+        camera.answerAccess(true)
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testACameraThatCantBeUsedSaysWhich() async {
+        for (authorization, status) in [(AVAuthorizationStatus.denied, AidenAttachmentCameraStatus.denied), (.restricted, .restricted)] {
+            camera.authorization = authorization
+            let controller = AidenAttachmentCameraController(hardware: camera)
+            controller.start()
+            await eventually("\(status)") { controller.status == status }
+        }
+        XCTAssertTrue(camera.log.isEmpty)
+
+        camera.authorization = .authorized
+        camera.error = AidenAttachmentCameraError.cameraUnavailable
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("unavailable") { controller.status == .unavailable }
+        camera.error = AidenAttachmentCameraError.sessionUnavailable
+        controller.start()
+        await eventually("failed") { controller.status == .failed("Camera could not start.") }
+        camera.error = nil
+        controller.start()
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testAPhotoIsHandedOverOnceAndAFailedOneSaysSo() async {
+        let controller = await readyController()
+        controller.setCaptureRotationAngle(90)
+        var photos: [Result<Data, Error>] = []
+        controller.capturePhoto { photos.append($0) }
+        XCTAssertEqual(controller.status, .capturing)
+        controller.capturePhoto { _ in XCTFail("one at a time") }
+        controller.switchCamera()
+        await eventually("the shutter") { self.camera.isTakingPhoto }
+        camera.develop(.success(Data([1])))
+        await eventually("the photo") { photos.count == 1 }
+        XCTAssertEqual(try? photos[0].get(), Data([1]))
+        XCTAssertEqual(controller.status, .ready)
+        XCTAssertNil(controller.captureErrorMessage)
+
+        controller.capturePhoto { photos.append($0) }
+        await eventually("the second shutter") { self.camera.isTakingPhoto }
+        camera.develop(.failure(AidenAttachmentCameraError.missingPhotoData))
+        await eventually("the failure") { photos.count == 2 }
+        XCTAssertEqual(controller.status, .ready)
+        XCTAssertEqual(controller.captureErrorMessage, "Photo capture failed. Try again.")
+        controller.capturePhoto { _ in }
+        XCTAssertNil(controller.captureErrorMessage)
+        XCTAssertEqual(camera.log.prefix(4), ["setUp", "run", "capture 90", "capture 90"])
+    }
+
+    func testAPhotoThatArrivesAfterLeavingIsDropped() async {
+        let controller = await readyController()
+        controller.capturePhoto { _ in XCTFail("left before it was taken") }
+        await eventually("the shutter") { self.camera.isTakingPhoto }
+        controller.stop()
+        camera.develop(.success(Data([1])))
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+    }
+
+    func testAPhotoWithNoRunningCameraFails() async {
+        let controller = await readyController()
+        camera.lose()
+        var failed = false
+        controller.capturePhoto { if case .failure = $0 { failed = true } }
+        await eventually("the failure") { failed }
+        XCTAssertEqual(controller.status, .ready)
+    }
+
+    func testSwitchingCamerasIsBusyUntilItIsDone() async {
+        let controller = await readyController()
+        camera.hold()
+        controller.switchCamera()
+        XCTAssertEqual(controller.status, .configuring)
+        controller.switchCamera()
+        controller.capturePhoto { _ in XCTFail("switching") }
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertEqual(camera.log, ["setUp", "run", "switch"])
+    }
+
+    func testAnInterruptedCameraRunsAgainWhenGivenBack() async {
+        let controller = await readyController()
+        camera.lose()
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertTrue(camera.isRunning)
+        controller.stop()
+        await eventually("idle") { controller.status == .idle && !self.camera.isRunning }
+        post(AVCaptureSession.interruptionEndedNotification)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+        XCTAssertFalse(camera.isRunning)
+    }
+
+    func testARuntimeErrorRestartsAfterAResetAndEndsItOtherwise() async {
+        let controller = await readyController()
+        camera.lose()
+        post(AVCaptureSession.runtimeErrorNotification, error: .mediaServicesWereReset)
+        await eventually("it to run again") { self.camera.isRunning && controller.status == .ready }
+        post(AVCaptureSession.runtimeErrorNotification, error: .deviceWasDisconnected)
+        await eventually("the failure") { controller.status == .failed("Camera became unavailable.") }
+        controller.stop()
+        await eventually("idle") { controller.status == .idle }
+        post(AVCaptureSession.runtimeErrorNotification, error: .deviceWasDisconnected)
+        await settle()
+        XCTAssertEqual(controller.status, .idle)
+    }
+
+    // MARK: Pinned bugs
+
+    func testPinsThatAPhotoHidesAnInterruption() async {
+        let controller = await readyController()
+        controller.capturePhoto { _ in }
+        await eventually("the shutter") { self.camera.isTakingPhoto }
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        camera.develop(.failure(AidenAttachmentCameraError.missingPhotoData))
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testPinsThatASwitchHidesAnInterruption() async {
+        let controller = await readyController()
+        camera.hold()
+        controller.switchCamera()
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+    }
+
+    func testPinsThatAnInterruptionReachesACameraThatIsOff() async {
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+    }
+
+    func testPinsThatAFailedSwitchTakesTheWorkingCameraAway() async {
+        let controller = await readyController()
+        camera.error = AidenAttachmentCameraError.sessionUnavailable
+        controller.switchCamera()
+        await eventually("the failure") { controller.status == .failed("Camera switching failed.") }
+        XCTAssertTrue(camera.isRunning)
+    }
+}
