@@ -212,7 +212,8 @@ struct AidenAttachmentPickerLayout {
         mode: AidenAttachmentPickerMode,
         attachmentButtonCenter: CGPoint?,
         composerTopY: CGFloat? = nil,
-        widthIsRegular: Bool
+        widthIsRegular: Bool,
+        includesQuickPhotos: Bool = false
     ) -> Self {
         let containerWidth = max(1, containerSize.width)
         let containerHeight = max(1, containerSize.height)
@@ -276,22 +277,23 @@ struct AidenAttachmentPickerLayout {
         let edgePadding: CGFloat = usesWidePresentation ? 28 : 12
         let panelWidth: CGFloat
         let leadingPadding: CGFloat
-        if expanded && centersLandscapeColumn {
+        if centersLandscapeColumn {
             panelWidth = min(expandedMaximumWidth, max(1, readableWidth - 24))
             leadingPadding = readableInset + ((readableWidth - panelWidth) / 2)
         } else if expanded {
             panelWidth = min(expandedMaximumWidth, max(1, containerWidth - (edgePadding * 2)))
             leadingPadding = edgePadding
         } else {
-            panelWidth = min(320, max(1, readableWidth - 52))
-            leadingPadding = readableInset + 40
+            panelWidth = min(expandedMaximumWidth, max(1, containerWidth - 24))
+            leadingPadding = max(12, (containerWidth - panelWidth) / 2)
         }
-        let bottomPadding: CGFloat = expanded ? (usesWidePresentation ? 18 : 8) : 74
+        let bottomPadding: CGFloat = expanded ? (usesWidePresentation ? 18 : 8) : 12
         let availableHeight = max(1, containerHeight - bottomPadding - 12)
         let preferredExpandedHeight = max(460, containerHeight * 0.66)
+        let preferredMenuHeight: CGFloat = includesQuickPhotos ? 396 : 292
         let panelHeight = expanded
             ? min(expandedMaximumHeight, min(preferredExpandedHeight, availableHeight))
-            : min(222, availableHeight)
+            : min(preferredMenuHeight, availableHeight)
         let panelOriginY = containerHeight - bottomPadding - panelHeight
 
         return Self(
@@ -626,6 +628,10 @@ struct AidenAttachmentPickerOverlay: View {
         activeMode == .quickPhotos
     }
 
+    private var showsQuickPhotosInMenu: Bool {
+        onPickQuickPhoto != nil && canChoosePhotos && !isBusy && attachmentCapacity > 0
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let layout = AidenAttachmentPickerLayout.resolve(
@@ -634,7 +640,8 @@ struct AidenAttachmentPickerOverlay: View {
                 mode: activeMode,
                 attachmentButtonCenter: attachmentButtonCenter,
                 composerTopY: composerTopY,
-                widthIsRegular: horizontalSizeClass == .regular
+                widthIsRegular: horizontalSizeClass == .regular,
+                includesQuickPhotos: showsQuickPhotosInMenu
             )
             let hiddenScale = isQuickPhotosPresentation
                 ? (reduceMotion ? 1 : AidenQuickPhotoStripMotion.hiddenScale)
@@ -778,7 +785,7 @@ struct AidenAttachmentPickerOverlay: View {
     private func panel(size: CGSize) -> some View {
         let cornerRadius: CGFloat = isQuickPhotosPresentation
             ? AidenQuickPhotoStripMotion.stripCornerRadius
-            : 46
+            : AidenRadius.composer
 
         return ZStack {
             if activeMode == .menu {
@@ -815,39 +822,99 @@ struct AidenAttachmentPickerOverlay: View {
         .opacity
     }
 
+    private var imageDisabledReason: String? {
+        guard !isBusy else { return nil }
+        if attachmentCapacity <= 0 {
+            return String(localized: "Attachment limit reached.")
+        }
+        if !canChoosePhotos && !isBotChat {
+            return String(localized: "This model cannot read images, so Photos and Camera are off.")
+        }
+        return nil
+    }
+
     private var menuPanel: some View {
-        VStack(spacing: 0) {
-            attachmentMenuRow(
-                title: "Files",
-                systemImage: "paperclip",
-                enabled: !isBusy
-            ) {
-                dismiss()
-                onChooseFiles()
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                HStack(spacing: AidenSpacing.s) {
+                    Text("Add")
+                        .aidenType(.rowTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark")
+                            .aidenType(.control)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.secondary)
+                            .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                }
 
-            attachmentMenuRow(
-                title: "Camera",
-                systemImage: "camera",
-                enabled: imageMenuIsEnabled
-            ) {
-                openImageChoice { picker.beginShowingCamera() }
-            }
+                if showsQuickPhotosInMenu {
+                    // Permission-free system picker strip: never touches PHAsset or raises a permission prompt.
+                    AidenQuickPhotoStripView { selection in
+                        onPickQuickPhoto?(selection)
+                    }
+                    .frame(height: 108)
+                    .clipShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                    .accessibilityLabel("Recent photos")
+                }
 
-            attachmentMenuRow(
-                title: "Photos",
-                systemImage: "photo.on.rectangle.angled",
-                enabled: imageMenuIsEnabled
-            ) {
-                openImageChoice { picker.beginShowingPhotos() }
-                if canChoosePhotos {
-                    Task { await picker.loadLibrary() }
+                VStack(spacing: 0) {
+                    attachmentMenuRow(
+                        title: "Photos",
+                        systemImage: "photo.on.rectangle.angled",
+                        enabled: imageMenuIsEnabled
+                    ) {
+                        openImageChoice { picker.beginShowingPhotos() }
+                        if canChoosePhotos {
+                            Task { await picker.loadLibrary() }
+                        }
+                    }
+
+                    Divider().padding(.leading, 48)
+
+                    attachmentMenuRow(
+                        title: "Camera",
+                        systemImage: "camera",
+                        enabled: imageMenuIsEnabled
+                    ) {
+                        openImageChoice { picker.beginShowingCamera() }
+                    }
+
+                    Divider().padding(.leading, 48)
+
+                    attachmentMenuRow(
+                        title: "Files",
+                        systemImage: "paperclip",
+                        enabled: !isBusy
+                    ) {
+                        dismiss()
+                        onChooseFiles()
+                    }
+                }
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+
+                if let reason = imageDisabledReason {
+                    Text(reason)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, AidenSpacing.xs)
                 }
             }
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.top, AidenSpacing.m)
+            .padding(.bottom, AidenSpacing.l)
         }
-        .padding(.vertical, 12)
+        .scrollBounceBehavior(.basedOnSize)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Attachment choices")
+        .accessibilityLabel("Add attachment")
     }
 
     private func attachmentMenuRow(
@@ -857,25 +924,25 @@ struct AidenAttachmentPickerOverlay: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 14) {
+            HStack(spacing: AidenSpacing.m) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 19, weight: .medium))
+                    .aidenType(.rowTitle)
                     .foregroundStyle(enabled ? palette.foreground : palette.secondary)
-                    .frame(width: 42, height: 42)
-                    .background(palette.foreground.opacity(0.08), in: Circle())
+                    .frame(width: 24, alignment: .center)
+                    .accessibilityHidden(true)
 
                 Text(title)
-                    .font(.title3.weight(.regular))
+                    .aidenType(.rowTitle)
                     .foregroundStyle(enabled ? palette.foreground : palette.secondary)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+            .padding(.horizontal, AidenSpacing.l)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenTextRowButtonStyle())
         .disabled(!enabled)
-        .accessibilityHint(enabled ? "" : "Reconnect to your computer to use this attachment option")
+        .accessibilityHint(enabled ? "" : (imageDisabledReason ?? "Reconnect to your computer to use this attachment option"))
     }
 
     private var photoPanel: some View {
@@ -896,7 +963,6 @@ struct AidenAttachmentPickerOverlay: View {
                         .foregroundStyle(.white)
                         .frame(width: 46, height: 46)
                         .background(controlBackground, in: Circle())
-                        .overlay { Circle().stroke(.white.opacity(0.16), lineWidth: 1) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back to attachment choices")
@@ -915,7 +981,7 @@ struct AidenAttachmentPickerOverlay: View {
                             picker.selectedAssetIDs.isEmpty ? controlBackground : palette.fillAccent,
                             in: Capsule()
                         )
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: confirmLabel)
+                        .aidenAnimation(.choose, value: confirmLabel)
                 }
                 .buttonStyle(.plain)
                 .disabled(picker.selectedAssetIDs.isEmpty || isBusy || picker.libraryStatus == .loading)
@@ -1002,8 +1068,7 @@ struct AidenAttachmentPickerOverlay: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(palette.secondary)
                 Button("Open Settings") { openSettings() }
-                    .buttonStyle(.borderedProminent)
-                    .aidenSolidFillTint()
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
             }
         }
     }
@@ -1024,7 +1089,6 @@ struct AidenAttachmentPickerOverlay: View {
                             .foregroundStyle(palette.onFillAccent)
                             .frame(width: 24, height: 24)
                             .background(palette.fillAccent, in: Circle())
-                            .overlay { Circle().stroke(.white, lineWidth: 2) }
                             .padding(5)
                             .transition(.scale(scale: 0.45).combined(with: .opacity))
                     }
@@ -1073,7 +1137,7 @@ struct AidenAttachmentPickerOverlay: View {
     }
 
     private func animate(_ changes: () -> Void) {
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.12), changes)
+        withAidenMotion(.change, reduceMotion: reduceMotion, changes)
     }
 
     private func openSettings() {

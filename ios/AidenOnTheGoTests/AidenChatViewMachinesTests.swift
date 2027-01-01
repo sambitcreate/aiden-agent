@@ -581,4 +581,28 @@ final class AidenChatViewMachinesTests: XCTestCase {
         XCTAssertEqual(machine.handle(.disappear), [])
         XCTAssertEqual(machine.state, .idle)
     }
+
+    @MainActor
+    func testAttachmentMenuLayoutExpandsForQuickPhotosWithoutOpeningPhotoLibrary() {
+        let picker = AidenAttachmentPickerState()
+        picker.openMenu()
+        XCTAssertEqual(picker.mode, .menu)
+        XCTAssertEqual(picker.libraryStatus, .idle, "Opening Add must never trigger PHAsset library loading")
+
+        let withoutQuick = AidenAttachmentPickerLayout.resolve(
+            containerSize: CGSize(width: 393, height: 852),
+            mode: .menu,
+            attachmentButtonCenter: CGPoint(x: 42, y: 786),
+            widthIsRegular: false,
+            includesQuickPhotos: false
+        )
+        let withQuick = AidenAttachmentPickerLayout.resolve(
+            containerSize: CGSize(width: 393, height: 852),
+            mode: .menu,
+            attachmentButtonCenter: CGPoint(x: 42, y: 786),
+            widthIsRegular: false,
+            includesQuickPhotos: true
+        )
+        XCTAssertGreaterThan(withQuick.panelSize.height, withoutQuick.panelSize.height)
+    }
 }
