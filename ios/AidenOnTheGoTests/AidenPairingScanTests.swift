@@ -232,6 +232,29 @@ final class AidenScanModelTests: XCTestCase {
     }
 }
 
+@MainActor
+final class AidenScanRetryTests: XCTestCase {
+    /// The phone has often moved by then, or is pointed elsewhere.
+    func testACodeTriedAgainIsFramedWhereItIsNow() {
+        let model = AidenScanModel()
+        let target = CGPoint(x: 200, y: 300)
+        func see(x: CGFloat, at seconds: TimeInterval) {
+            let quad = AidenScanQuad(CGRect(x: x - 50, y: 250, width: 100, height: 100))
+            _ = model.saw([AidenScanSighting(value: Code.aiden(), quad: quad)], near: target, at: Code.now.addingTimeInterval(seconds))
+        }
+        see(x: 200, at: 0)
+        model.lookAgain(at: Code.now.addingTimeInterval(1))
+        see(x: 90, at: 1.2)
+        model.hold(at: Code.now.addingTimeInterval(1.3))
+        XCTAssertEqual(model.quad?.center.x, 90)
+
+        model.lookAgain(at: Code.now.addingTimeInterval(2))
+        model.hold(at: Code.now.addingTimeInterval(5))
+        XCTAssertNil(model.quad, "nothing to close onto")
+        XCTAssertEqual(model.payload?.bootstrap.instanceId, "studio")
+    }
+}
+
 // MARK: - The camera
 
 /// A camera that is only a record of what it was told, on the session queue.

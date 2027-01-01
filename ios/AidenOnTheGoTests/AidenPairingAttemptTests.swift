@@ -139,6 +139,19 @@ final class AidenPairingAttemptTests: XCTestCase {
         }
     }
 
+    func testTheCameraReadsNothingUntilACancelledScanIsOver() async {
+        let pairer = Pairer()
+        let model = pairer.makeModel()
+        model.scanned("code")
+        await settle("asked") { pairer.isAsked }
+        model.stop()
+        XCTAssertTrue(model.isConnectingScan)
+        pairer.answer(.cancelled)
+        await settle("over") { !model.isConnectingScan }
+        XCTAssertNil(model.submit(address: "mac.local", code: typedCode))
+        XCTAssertFalse(model.isConnectingScan)
+    }
+
     func testLeavingWhileConnectedStandsDoesNotCloseThePageTwice() async throws {
         let pairer = Pairer()
         let model = pairer.makeModel(pace: .init(reading: .zero, connected: .milliseconds(50)))

@@ -188,6 +188,15 @@ final class AidenPairingAttemptModel {
         }
     }
 
+    /// A scanned code is being tried, is being taken back, or has just paired.
+    /// The camera reads nothing meanwhile.
+    var isConnectingScan: Bool {
+        switch state {
+        case .attempting(let attempt), .stopping(let attempt), .succeeded(let attempt): attempt.isScan
+        case .entering, .failed: false
+        }
+    }
+
     /// The typed attempt that is out, or has just paired.
     var isConnectingTyped: Bool {
         switch state {

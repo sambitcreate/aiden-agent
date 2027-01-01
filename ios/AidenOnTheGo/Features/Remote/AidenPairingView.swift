@@ -654,7 +654,10 @@ struct AidenPairingView: View {
                     open(.manual)
                     if nearby.count < 2 { focusField(.address) }
                 },
-                onRetry: { attempt.retry() },
+                onRetry: {
+                    attempt.retry()
+                    if attempt.isConnectingScan { scan.hold() }
+                },
                 onStop: { attempt.stop() }
             ) {
                 if isScanShowing, camera != .asking {
@@ -684,8 +687,8 @@ struct AidenPairingView: View {
                     scan.settle()
                 }
             }
-            .onChange(of: phase.holdsCode) { _, isHeld in
-                isHeld ? scan.hold() : scan.lookAgain()
+            .onChange(of: attempt.isConnectingScan) { _, isConnecting in
+                if !isConnecting { scan.lookAgain() }
             }
         }
     }

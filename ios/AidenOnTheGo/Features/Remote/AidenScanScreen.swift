@@ -6,10 +6,11 @@ import SwiftUI
 final class AidenScanModel {
     private(set) var notice: AidenScannedCode?
     /// The code being paired with, or the one that just failed, as the screen
-    /// showed it when it was read.
+    /// showed it. Nil when it is tried again out of sight.
     private(set) var quad: AidenScanQuad?
     private(set) var payload: AidenRemotePairing.PairingPayload?
     @ObservationIgnored private var value: String?
+    @ObservationIgnored private var lastSeen: (quad: AidenScanQuad, at: Date)?
     /// From a code being read until the camera looks again. The picture can
     /// come back before the screen says so.
     @ObservationIgnored private var isHeld = false
@@ -23,6 +24,7 @@ final class AidenScanModel {
             hypot(sighting.quad.center.x - target.x, sighting.quad.center.y - target.y)
         }
         let nearest = sightings.sorted { distance($0) < distance($1) }
+        if let known = nearest.first(where: { $0.value == value }) { lastSeen = (known.quad, now) }
         let read = reader.saw(nearest.map(\.value), at: now)
         if notice != reader.notice { notice = reader.notice }
         guard let read else { return nil }
@@ -33,8 +35,11 @@ final class AidenScanModel {
         return read.value
     }
 
-    /// The last code is being tried once more.
-    func hold() { isHeld = true }
+    /// The last code is being tried once more, wherever it is in the picture now.
+    func hold(at now: Date = .now) {
+        isHeld = true
+        quad = lastSeen.flatMap { now.timeIntervalSince($0.at) < 0.5 ? $0.quad : nil }
+    }
 
     /// The camera reads again. The last code is still in front of it.
     func lookAgain(at now: Date = .now) {
