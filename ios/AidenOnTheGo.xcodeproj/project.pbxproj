@@ -203,6 +203,7 @@
 		E71DA00000000000000000B2 /* AidenWorkspaceArtifactsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71DA00000000000000000F2 /* AidenWorkspaceArtifactsModel.swift */; };
 		A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */; };
 		C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000005 /* AidenWorkspaceGitView.swift */; };
+		5B44E5346618221DB47E101F /* AidenWorkspacePromptMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A44E5346618221DB47E101F /* AidenWorkspacePromptMachine.swift */; };
 		5B331EFCF337A9597604B486 /* AidenFolderPageMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A331EFCF337A9597604B486 /* AidenFolderPageMachine.swift */; };
 		5BE7C73223704874CE6A8CA1 /* AidenFolderBrowserModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE7C73223704874CE6A8CA1 /* AidenFolderBrowserModel.swift */; };
 		5BED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift */; };
@@ -706,6 +707,7 @@
 		DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceAccessModel.swift; sourceTree = "<group>"; };
 		A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDirectoryView.swift; sourceTree = "<group>"; };
 		C15A17000000000000000005 /* AidenWorkspaceGitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitView.swift; sourceTree = "<group>"; };
+		5A44E5346618221DB47E101F /* AidenWorkspacePromptMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspacePromptMachine.swift; sourceTree = "<group>"; };
 		5A331EFCF337A9597604B486 /* AidenFolderPageMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenFolderPageMachine.swift; sourceTree = "<group>"; };
 		5AE7C73223704874CE6A8CA1 /* AidenFolderBrowserModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenFolderBrowserModel.swift; sourceTree = "<group>"; };
 		5AED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitModel.swift; sourceTree = "<group>"; };
@@ -1593,6 +1595,7 @@
 				DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */,
 				A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */,
 				C15A17000000000000000005 /* AidenWorkspaceGitView.swift */,
+				5A44E5346618221DB47E101F /* AidenWorkspacePromptMachine.swift */,
 				5A331EFCF337A9597604B486 /* AidenFolderPageMachine.swift */,
 				5AE7C73223704874CE6A8CA1 /* AidenFolderBrowserModel.swift */,
 				5AED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift */,
@@ -2116,6 +2119,7 @@
 				DE7A119C7F55C6907C86AE78 /* AidenWorkspaceAccessModel.swift in Sources */,
 				A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */,
 				C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */,
+				5B44E5346618221DB47E101F /* AidenWorkspacePromptMachine.swift in Sources */,
 				5B331EFCF337A9597604B486 /* AidenFolderPageMachine.swift in Sources */,
 				5BE7C73223704874CE6A8CA1 /* AidenFolderBrowserModel.swift in Sources */,
 				5BED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift in Sources */,

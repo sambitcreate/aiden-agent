@@ -13,11 +13,8 @@ struct AidenWorkspacesDirectoryView: View {
     @State private var isShowingNewWorkspace = false
     @State private var isConfirmingScratch = false
     @State private var newWorkspaceName = ""
-    @State private var workspacePendingRename: AidenWorkspace?
-    @State private var workspacePendingFirstArchive: AidenWorkspace?
-    @State private var workspacePendingRemoval: AidenWorkspace?
+    @State private var prompt = AidenWorkspacePromptMachine()
     @State private var renameText = ""
-    @State private var retainedRenameDraftWorkspaceID: String?
     /// Why a rename or removal sent nothing.
     @State private var refusalNotice: String?
     @State private var hapticScope = UUID()
@@ -295,20 +292,14 @@ struct AidenWorkspacesDirectoryView: View {
         }
         .alert(
             "Rename Workspace",
-            isPresented: Binding(
-                get: { workspacePendingRename != nil },
-                set: { if !$0 { workspacePendingRename = nil } }
-            )
-        ) {
+            isPresented: isAsking(.name),
+            presenting: prompt.workspace
+        ) { workspace in
             TextField("Workspace name", text: $renameText)
-            Button("Cancel", role: .cancel) {
-                retainedRenameDraftWorkspaceID = nil
-                workspacePendingRename = nil
-            }
+            Button("Cancel", role: .cancel) { prompt.handle(.forgetName(workspaceId: workspace.id)) }
             Button("Rename") {
-                guard let workspace = workspacePendingRename else { return }
                 let trimmedName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                workspacePendingRename = nil
+                prompt.handle(.sentName(renameText, workspaceId: workspace.id))
                 // The new name shows at once and queues behind this phone's
                 // other changes to the workspace; a refusal puts the old name
                 // back with a notice, and the typed name stays for a retry.
@@ -319,48 +310,40 @@ struct AidenWorkspacesDirectoryView: View {
                 }
                 coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "workspace-rename:\(workspace.id):\(trimmedName)")
                 Task {
-                    if case .success = await save.value { retainedRenameDraftWorkspaceID = nil }
+                    if case .success = await save.value { prompt.handle(.forgetName(workspaceId: workspace.id)) }
                 }
             }
             .disabled(
                 renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || renameText.trimmingCharacters(in: .whitespacesAndNewlines) == workspacePendingRename?.name
+                    || renameText.trimmingCharacters(in: .whitespacesAndNewlines) == workspace.name
                     || coordinator.connectionState != .connected
             )
-        } message: {
+        } message: { _ in
             Text("This updates the workspace name in Aiden Agent on your computer and paired clients. It does not rename the folder on disk.")
         }
         .alert(
             "Archive on This Device?",
-            isPresented: Binding(
-                get: { workspacePendingFirstArchive != nil },
-                set: { if !$0 { workspacePendingFirstArchive = nil } }
-            )
-        ) {
-            Button("Cancel", role: .cancel) { workspacePendingFirstArchive = nil }
+            isPresented: isAsking(.firstArchive),
+            presenting: prompt.workspace
+        ) { workspace in
+            Button("Cancel", role: .cancel) {}
             Button("Archive on This Device") {
-                guard let workspace = workspacePendingFirstArchive else { return }
                 archiveStore.acknowledgeDeviceOnlyArchive()
                 archiveStore.archive(
                     workspaceID: workspace.id,
                     instanceID: coordinator.defaultInstanceId
                 )
-                workspacePendingFirstArchive = nil
             }
-        } message: {
+        } message: { _ in
             Text("This hides the workspace and its chats only on this iPhone or iPad. It stays available in Aiden Agent on your computer and on other devices.")
         }
         .alert(
             "Remove from Aiden Agent?",
-            isPresented: Binding(
-                get: { workspacePendingRemoval != nil },
-                set: { if !$0 { workspacePendingRemoval = nil } }
-            )
-        ) {
-            Button("Cancel", role: .cancel) { workspacePendingRemoval = nil }
+            isPresented: isAsking(.removal),
+            presenting: prompt.workspace
+        ) { workspace in
+            Button("Cancel", role: .cancel) {}
             Button("Remove from Aiden Agent", role: .destructive) {
-                guard let workspace = workspacePendingRemoval else { return }
-                workspacePendingRemoval = nil
                 // The row goes at once and the removal queues behind this
                 // phone's other changes to the workspace; a refusal brings
                 // the row back with a notice.
@@ -376,7 +359,7 @@ struct AidenWorkspacesDirectoryView: View {
                 }
             }
             .disabled(coordinator.connectionState != .connected)
-        } message: {
+        } message: { _ in
             Text("This unregisters the workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it.")
         }
     }
@@ -453,16 +436,17 @@ struct AidenWorkspacesDirectoryView: View {
             onToggleArchive: { toggleArchive(workspace, isArchived: isArchived) },
             onRemove: workspace.isManagedWorktree || coordinator.workspaces.count <= 1
                 ? nil
-                : { workspacePendingRemoval = workspace }
+                : { prompt.handle(.ask(.removal, workspace)) }
         )
     }
 
     private func requestRename(_ workspace: AidenWorkspace) {
-        if retainedRenameDraftWorkspaceID != workspace.id {
-            renameText = workspace.name
-        }
-        retainedRenameDraftWorkspaceID = workspace.id
-        workspacePendingRename = workspace
+        renameText = prompt.startingName(for: workspace)
+        prompt.handle(.ask(.name, workspace))
+    }
+
+    private func isAsking(_ question: AidenWorkspacePromptMachine.Question) -> Binding<Bool> {
+        Binding(get: { prompt.isAsking(question) }, set: { if !$0 { prompt.handle(.closed) } })
     }
 
     private func toggleArchive(_ workspace: AidenWorkspace, isArchived: Bool) {
@@ -477,7 +461,7 @@ struct AidenWorkspacesDirectoryView: View {
                 instanceID: coordinator.defaultInstanceId
             )
         } else {
-            workspacePendingFirstArchive = workspace
+            prompt.handle(.ask(.firstArchive, workspace))
         }
     }
 

@@ -467,4 +467,38 @@ final class AidenWorkspaceMachineTests: XCTestCase {
             start.handle(.drawn(1))
             XCTAssertEqual(start.state, .failed("Stopped."), "A page that was given up on came back")
         }
+    }
+
+    // MARK: What the list asks
+
+    func testARefusedNameIsKeptForItsOwnWorkspaceOnly() {
+        typealias Machine = AidenWorkspacePromptMachine
+        let a = workspace("a"), b = workspace("b")
+        var prompt = Machine()
+        prompt.handle(.ask(.name, a))
+        XCTAssertTrue(prompt.isAsking(.name))
+        XCTAssertFalse(prompt.isAsking(.removal))
+        XCTAssertEqual(prompt.startingName(for: a), "Name a")
+        prompt.handle(.closed)
+        prompt.handle(.sentName("New a", workspaceId: "a"))
+        XCTAssertEqual(prompt.state, .none)
+        XCTAssertEqual(prompt.startingName(for: a), "New a")
+        XCTAssertEqual(prompt.startingName(for: b), "Name b")
+
+        // b's name is sent and refused while a's is still on its way.
+        prompt.handle(.sentName("New b", workspaceId: "b"))
+        prompt.handle(.forgetName(workspaceId: "a"))
+        XCTAssertEqual(prompt.startingName(for: b), "New b", "a's success dropped the name b was refused")
+        prompt.handle(.forgetName(workspaceId: "b"))
+        XCTAssertEqual(prompt.startingName(for: b), "Name b")
+
+        for question in [Machine.Question.name, .firstArchive, .removal] {
+            prompt.handle(.ask(question, a))
+            XCTAssertEqual(prompt.workspace, a)
+            prompt.handle(.ask(.removal, b))
+            XCTAssertEqual(prompt.state, .asking(.removal, b), "Two questions at once")
+            prompt.handle(.closed)
+            XCTAssertNil(prompt.workspace)
+        }
+    }
 }

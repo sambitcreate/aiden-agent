@@ -332,6 +332,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsModel.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceGitView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspacePromptMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenFolderPageMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenFolderBrowserModel.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceGitModel.swift",
