@@ -918,6 +918,127 @@ final class AidenChatTests: XCTestCase {
         XCTAssertEqual(cache.snapshots[second.id]?.policy, "disabled")
     }
 
+    @MainActor func testControlCardsAreReadUpToTheirLimit() async throws {
+        let cache = AidenAppControlCache()
+        func panel(_ index: Int) -> AidenAppControlPanel {
+            AidenAppControlPanel(version: 1, id: "panel-\(index)", topic: "memory", fallback: "Memory", workspaceId: nil)
+        }
+        let value = AidenAppControlSnapshot(version: 1, title: "Memory", target: "Host", policy: "safe", rows: [])
+        for index in 0..<16 { _ = try await cache.load(panel(index), read: { _ in value }) }
+        do {
+            _ = try await cache.load(panel(16), read: { _ in XCTFail("A card past the limit was read"); return value })
+            XCTFail("A card past the limit loaded")
+        } catch {}
+        _ = try await cache.load(panel(3), read: { _ in value })
+        cache.remove(panel(3))
+        _ = try await cache.load(panel(16), read: { _ in value })
+        XCTAssertEqual(cache.snapshots.count, 16)
+        XCTAssertNil(cache.snapshots["panel-3"])
+    }
+
+    @MainActor func testAControlReadThatFailsTakesItsOldValueAway() async throws {
+        let cache = AidenAppControlCache()
+        let panel = AidenAppControlPanel(version: 1, id: "panel", topic: "memory", fallback: "Memory", workspaceId: nil)
+        let value = AidenAppControlSnapshot(version: 1, title: "Memory", target: "Host", policy: "safe", rows: [])
+        _ = try await cache.load(panel, read: { _ in
+            XCTAssertNil(cache.snapshots[panel.id])
+            return value
+        })
+        _ = try? await cache.load(panel, read: { _ in
+            XCTAssertEqual(cache.snapshots[panel.id], value, "The old value stays while it is read again")
+            throw AidenRemoteClientError.invalidResponse
+        })
+        XCTAssertNil(cache.snapshots[panel.id])
+    }
+
+    /// A disconnect or a refresh drops a load that is out, and its card is
+    /// told so rather than given the older answer.
+    @MainActor func testAControlLoadOvertakenByADisconnectOrARefreshIsCancelled() async throws {
+        let panel = AidenAppControlPanel(version: 1, id: "panel", topic: "memory", fallback: "Memory", workspaceId: nil)
+        func value(_ policy: String) -> AidenAppControlSnapshot {
+            AidenAppControlSnapshot(version: 1, title: "Memory", target: "Host", policy: policy, rows: [])
+        }
+        for refreshes in [false, true] {
+            let cache = AidenAppControlCache()
+            let pause = AidenManualPauses()
+            let load = Task { try await cache.load(panel, read: { _ in await pause.pause(); return value("old") }) }
+            await pause.waitForPending(1)
+            if refreshes { await cache.refresh(read: { _ in value("new") }) } else { cache.clearSnapshots() }
+            pause.releaseAll()
+            guard case .failure(let error) = await load.result else { return XCTFail("The older answer was used") }
+            XCTAssertTrue(error is CancellationError)
+            XCTAssertEqual(cache.snapshots[panel.id]?.policy, refreshes ? "new" : nil)
+        }
+    }
+
+    private func proposalRef(_ id: String) -> AidenAppProposalRef {
+        AidenAppProposalRef(version: 1, id: id, kind: "mcp.save", title: "Add a server", summary: "", fallback: "")
+    }
+
+    private func proposalView(_ id: String, status: String = "pending", title: String = "Add a server") -> AidenAppProposalView {
+        AidenAppProposalView(
+            version: 1, id: id, chatId: "chat", workspaceId: nil, kind: "mcp.save", status: status, title: title,
+            summary: "", details: [], warnings: nil, digest: String(repeating: "a", count: 64), scopeOptions: nil,
+            defaultScopeId: nil, secretFields: nil, oauthServerId: nil, approveLabel: nil, createdAt: 0,
+            settledAt: nil, outcomeMessage: nil, remoteSupported: true
+        )
+    }
+
+    @MainActor func testProposalCardsAreReadUpToTheirLimit() async throws {
+        let cache = AidenAppProposalCache()
+        for index in 0..<24 { _ = try await cache.load(proposalRef("p\(index)"), read: { self.proposalView($0.id) }) }
+        do {
+            _ = try await cache.load(proposalRef("p24"), read: { XCTFail("A card past the limit was read"); return self.proposalView($0.id) })
+            XCTFail("A card past the limit loaded")
+        } catch {}
+        cache.remove(proposalRef("p3"))
+        _ = try await cache.load(proposalRef("p24"), read: { self.proposalView($0.id) })
+        XCTAssertEqual(cache.views.count, 24)
+        XCTAssertNil(cache.views["p3"])
+    }
+
+    @MainActor func testARefreshReadsOnlyProposalsThatCanStillChange() async throws {
+        let cache = AidenAppProposalCache()
+        for id in ["open", "done", "unread"] {
+            _ = try? await cache.load(proposalRef(id), read: { ref in
+                guard ref.id != "unread" else { throw AidenRemoteClientError.invalidResponse }
+                return self.proposalView(ref.id, status: ref.id == "done" ? "approved" : "pending")
+            })
+        }
+        XCTAssertNil(cache.views["unread"])
+        var read: [String] = []
+        let answer: (AidenAppProposalRef) async throws -> AidenAppProposalView = { ref in
+            read.append(ref.id)
+            return self.proposalView(ref.id, title: "Read again")
+        }
+        await cache.refresh(read: answer)
+        XCTAssertEqual(Set(read), ["open", "unread"])
+        XCTAssertEqual(cache.views["open"]?.title, "Read again")
+        XCTAssertEqual(cache.views["done"]?.status, "approved")
+
+        // A card that appears again asks even for a settled one.
+        read = []
+        _ = try await cache.load(proposalRef("done"), read: answer)
+        XCTAssertEqual(read, ["done"])
+
+        cache.clearViews()
+        XCTAssertTrue(cache.views.isEmpty)
+        read = []
+        await cache.refresh(read: answer)
+        XCTAssertEqual(Set(read), ["open", "done", "unread"], "A reconnect reads every card again")
+    }
+
+    @MainActor func testADecidedProposalShowsAtOnceAndOnlyOnACardThatIsUp() async throws {
+        let cache = AidenAppProposalCache()
+        cache.update(proposalView("p", status: "approved"))
+        XCTAssertTrue(cache.views.isEmpty)
+        _ = try await cache.load(proposalRef("p"), read: { self.proposalView($0.id) })
+        cache.update(proposalView("p", status: "approved"))
+        XCTAssertEqual(cache.views["p"]?.status, "approved")
+        cache.remove(proposalRef("p"))
+        XCTAssertTrue(cache.views.isEmpty)
+    }
+
     func testChatControlsSharedFixtureAndMalformedAdditiveFallback() throws {
         struct Controls: Decodable { let panel: AidenAppControlPanel; let snapshot: AidenAppControlSnapshot; let operation: AidenAppControlOperation; let receipt: AidenAppControlReceipt }
         struct Fixture: Decodable { let appControls: Controls }
