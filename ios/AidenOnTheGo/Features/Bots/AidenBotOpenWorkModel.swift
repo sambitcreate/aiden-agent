@@ -63,7 +63,7 @@ final class AidenBotOpenWorkModel {
     @ObservationIgnored private var isRestoring = true
     /// The list itself is `snapshot`, which a change's answer also updates.
     @ObservationIgnored private var listRead = AidenReadPhase<Void>()
-    private var evidenceGeneration = 0
+    @ObservationIgnored private var evidenceRead = AidenReadPhase<AidenOpenWorkEvidence>()
 
     var isBusy: Bool { isSending || mutation.isInFlight }
     var uncertain: Bool { mutation.isUncertain }
@@ -335,27 +335,35 @@ final class AidenBotOpenWorkModel {
 
     func loadEvidence(item: AidenOpenWorkItem, kind: AidenOpenWorkEvidenceKind) async {
         guard isCurrent() else { return }
-        evidenceGeneration += 1
-        let generation = evidenceGeneration
-        evidence = nil; evidenceError = nil; isLoadingEvidence = true
-        defer { if generation == evidenceGeneration { isLoadingEvidence = false } }
+        // Another item's evidence, or an earlier failure, goes as soon as this opens.
+        evidenceRead.clear()
+        let read = evidenceRead.begin()
+        publishEvidence()
+        defer { evidenceRead.cancel(read); publishEvidence() }
         do {
             let value = try await transport.botOpenWorkEvidence(botId: botID, itemId: item.id, kind: kind)
-            guard isCurrent(), generation == evidenceGeneration else { return }
+            guard isCurrent(), evidenceRead.isCurrent(read) else { return }
             guard value.itemId == item.id, value.kind == kind else { throw AidenRemoteClientError.invalidResponse }
             let link = item.links.first { $0.kind.rawValue == kind.rawValue }
             let expectedSubmission = kind == .source ? item.source.submissionId ?? link?.submissionId : item.completion?.result?.submissionId ?? link?.submissionId
             let expectedEntry = kind == .source ? item.source.entryId ?? link?.entryId : item.completion?.result?.entryId ?? link?.entryId
             guard expectedSubmission == nil || value.submissionId == expectedSubmission,
                   expectedEntry == nil || value.entryId == expectedEntry else { throw AidenRemoteClientError.invalidResponse }
-            evidence = value
+            evidenceRead.finish(read, value)
         } catch {
-            guard isCurrent(), generation == evidenceGeneration else { return }
-            evidenceError = "This retained source or result isn’t available from your computer."
+            guard isCurrent() else { return }
+            evidenceRead.fail(read, "This retained source or result isn’t available from your computer.")
         }
     }
 
     func closeEvidence() {
-        evidenceGeneration += 1; evidence = nil; evidenceError = nil; isLoadingEvidence = false
+        evidenceRead.clear()
+        publishEvidence()
+    }
+
+    private func publishEvidence() {
+        if evidence != evidenceRead.value { evidence = evidenceRead.value }
+        if evidenceError != evidenceRead.failure { evidenceError = evidenceRead.failure }
+        if isLoadingEvidence != evidenceRead.isLoading { isLoadingEvidence = evidenceRead.isLoading }
     }
 }
