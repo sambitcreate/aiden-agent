@@ -200,12 +200,13 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
 revision 77. The tag is merged into this branch: outside `rust/` it carries v0.75.0's own files, and the
 parity ledger, the fixtures and the checks read those. Cases of v0.75.0 that no Rust test holds are
 excluded with the milestone `later` and the reason "New in v0.75.0". What they check was compared by reading on
-2026-12-31; the differences are fixed or in `rust/KNOWN-GAPS.md`.
+2026-12-31; the differences are fixed or in `rust/KNOWN-GAPS.md`. Since 2026-12-31 `main` at `652f186cf9`, 19 changes
+after the tag, is merged the same way and ported; Pi and the Remote API revision did not move.
 
-**State on 2026-12-31; resume here first.** The port follows Electron v0.75.0, macOS first. Every package for it
-is merged on `claude/aiden-rust-rune-handoff-6ad7ea`, the comparison of the screens with `main`'s included. The ledger
-has 2,123 entries: 1,965 ported, 151 not applicable, 6 pending (new in v0.75.0, milestone `later`), 1 removed in
-`main`; 23,433 of 25,388 TypeScript cases are ported.
+**State on 2027-01-01; resume here first.** The port follows `main` at `652f186cf9`, which is v0.75.0 and 19 changes
+more, macOS first. Every package for it is merged on `claude/aiden-rust-rune-handoff-6ad7ea`, and so is the work on the
+gaps that were known then. The ledger has 2,126 entries: 1,967 ported, 151 not applicable, 6 pending (new in v0.75.0,
+milestone `later`), 2 removed in `main`; 23,513 of 25,461 TypeScript cases are ported.
 
 - [`HANDOFF.md`](../../HANDOFF.md): how to build, test and package with plain Cargo, what no person has tried, what is left.
 - [`rust/KNOWN-GAPS.md`](../../rust/KNOWN-GAPS.md): what the app lacks, one line each. Delete a line when you fix it.
@@ -213,7 +214,7 @@ has 2,123 entries: 1,965 ported, 151 not applicable, 6 pending (new in v0.75.0, 
 - [`rust/TRY-IT.md`](../../rust/TRY-IT.md): the trial copy for a Mac, with its own profile.
 
 Next, in this order: a person tries the trial copy; the Developer ID signature, notarization and one real update; the
-vendor apps and one real Set up of a Bot computer; `main`'s changes after v0.75.0; then the
+vendor apps and one real Set up of a Bot computer; `main`'s changes after `652f186cf9`; then the
 [cutover plan](../electron-cutover.md). Linux is paused since 2026-12-30 with 47 known gaps, three of them severe;
 unfinished work is on the local branches `claude/rust-port-lane-20` to `-22`. Run the app only as the trial copy or
 with `--profile-dir` and a throwaway folder until a packaged build has been accepted.

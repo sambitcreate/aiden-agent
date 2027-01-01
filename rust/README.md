@@ -1,7 +1,7 @@
 # Aiden on Rust and Rune
 
 A port of the Aiden desktop app and server to Rust, with a Rune (GPU-native Rust UI) front end.
-It follows Electron v0.75.0 in look and behaviour; that app's tests are ported 1:1 and tracked in a
+It follows Aiden for Electron (`main` at `652f186cf9`: v0.75.0 and 19 changes more) in look and behaviour; that app's tests are ported 1:1 and tracked in a
 parity ledger. Mac first: Linux builds, but is paused and has no package. What is missing or different:
 [KNOWN-GAPS.md](KNOWN-GAPS.md). A copy to try beside the installed Aiden: [TRY-IT.md](TRY-IT.md). State and
 next steps: [HANDOFF.md](../HANDOFF.md). Plan: [docs/plans/rust-rune-port-plan.md](../docs/plans/rust-rune-port-plan.md).

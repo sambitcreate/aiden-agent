@@ -1,23 +1,23 @@
 # Aiden Rust/Rune port: project handoff
 
-Written 2026-12-24, rewritten 2026-12-31. The history of the work until then is in Git (`git log -p HANDOFF.md`).
+Written 2026-12-24, rewritten 2027-01-01. The history of the work until then is in Git (`git log -p HANDOFF.md`).
 
 ## 1. Where it stands
 
-1. **The port follows Electron v0.75.0** (tag `v0.75.0`, `c99113fb02`; Pi 1.10.0, Remote API revision 77). Every work package for it is merged, the comparison of the screens included.
+1. **The port follows `main` at `652f186cf9`**: Electron v0.75.0 (tag `v0.75.0`, `c99113fb02`; Pi 1.10.0, Remote API revision 77) and 19 changes more. Every work package for it is merged. The screens were compared with v0.75.0's, and what changed after it was looked at again.
 2. **Mac first. Linux is paused** (section 5).
 3. **No person has used it yet.** Everything was tested by programs, off the screen. A trial copy for the Mac can be built and tried beside the installed Aiden ([rust/TRY-IT.md](rust/TRY-IT.md)). Section 4 lists what only a person can check.
 4. **It is not released.** No build was signed with the Developer ID, notarized or updated (section 6).
 5. **Don't open a real Aiden profile with it yet.** It would share its data with the Electron app. Use the trial copy, or `--profile-dir` with a throwaway folder ([docs/electron-cutover.md](docs/electron-cutover.md), sections 2, 6 and 7).
 
-Last complete test run, 2026-12-31, on `25c918ae28`:
+Last complete test runs, 2026-12-31 and 2027-01-01:
 
-| Part | Passed | Failed |
-|---|---|---|
-| Desktop app: library, end to end, parity | 2,873 | 1 |
-| Every other crate, `aiden-server`, the browser and the pictures included | 27,273 | 4 |
+| Part | Commit | Passed | Failed |
+|---|---|---|---|
+| Desktop app: library, end to end, parity | `40dd158475` | 2,966 | 0 |
+| Every other crate, `aiden-server`, the browser and the pictures included | `be5e194331` | 27,512 | 5 |
 
-The one in the desktop app is Aiden Live with a chosen microphone (`live_voice::echo`); it passes alone, three times of three. The four need Node or a macOS file mark (`com.apple.provenance`) that the test machine lacks. After that commit only documents and the packaging tool changed. The parity ledger has 2,123 entries and no errors: 23,433 of 25,388 TypeScript cases are ported.
+Of the five, four need Node or a macOS file mark (`com.apple.provenance`) that the test machine lacks, and pass on a Mac that has them; the fifth, a list of shared parts that had to name a new one, was put right. The changes after these commits (`833b2bce3f` is the last one of the app's code) were tested with what they touch, not with a complete run. The parity ledger has 2,126 entries and no errors: 23,513 of 25,461 TypeScript cases are ported.
 
 What the app lacks is in [rust/KNOWN-GAPS.md](rust/KNOWN-GAPS.md), one line each, the ones a person meets first on top. What turned out to be wrong in Electron is in [electron-defects.md](docs/plans/rust-rune-port/electron-defects.md); by the owner's rule such faults are fixed in the Rust app and Electron is left alone.
 
@@ -25,8 +25,8 @@ What the app lacks is in [rust/KNOWN-GAPS.md](rust/KNOWN-GAPS.md), one line each
 
 | Item | Place |
 |---|---|
-| Branch with all the work | `claude/aiden-rust-rune-handoff-6ad7ea`. The branch `claude/aiden-rust-rune-port-9800d4` on GitHub is older: the state of 2026-12-24, which does not compile |
-| What it is compared with | The tag `v0.75.0`. It is merged into the branch, so outside `rust/` the branch has that version's files |
+| Branch with all the work | `claude/aiden-rust-rune-handoff-6ad7ea`. It is on GitHub too, without a pull request. The branch `claude/aiden-rust-rune-port-9800d4` there is older: the state of 2026-12-24, which does not compile |
+| What it is compared with | `main` at `652f186cf9`. It is merged into the branch, so outside `rust/` the branch has that version's files |
 | The port | `rust/`: 4 apps, 89 crates in `crates/`, 20 in `features/`, the `xtask` checks and the parity ledger |
 | Setup, running, tests | [rust/README.md](rust/README.md), [desktop](rust/apps/aiden-desktop/README.md), [server](rust/apps/aiden-server/README.md) |
 | Structure | [rust/ARCHITECTURE.md](rust/ARCHITECTURE.md) |
@@ -42,7 +42,7 @@ In the checkout the work was done in, a line in `.git/info/exclude` hides `rust/
 
 ## 3. Build, test and package
 
-Needed: a Mac with Apple silicon, Xcode, rustup, Node 22.22 or newer and about 100 GB of free space. Rust is pinned in `rust/rust-toolchain.toml` (1.99.1). Rune, the UI framework, is pinned by one revision in `rust/Cargo.toml`; keep every Rune entry on the same one.
+Needed: a Mac with Apple silicon, Xcode, rustup, Node 22.22 or newer, about 100 GB of free space, and CMake with Ninja for the browser engine (`build-browser-engine`, and `clippy --workspace`, which compiles it too). Rust is pinned in `rust/rust-toolchain.toml` (1.99.1). Rune, the UI framework, is pinned by one revision in `rust/Cargo.toml`; keep every Rune entry on the same one.
 
 ```sh
 npm ci                      # once, from the root: the generators and checks need it
@@ -106,10 +106,10 @@ Unfinished work is on the local branches `claude/rust-port-lane-20` to `claude/r
 
 1. **A person tries the trial copy** ([rust/TRY-IT.md](rust/TRY-IT.md)) and what they find is fixed.
 2. **Signing and notarization:** the Developer ID certificate and the notary account. Terminals that outlive the app, updates and the reuse of Electron's Keychain entry work only with the real signature.
-3. **Vendor apps:** CuaDriver 0.84.1, lume 0.8.0 and the Linux driver for Bot computers have to be fetched on the Mac that packages (`npm run computer-use:vendor`, `npm run bot-computers:vendor`). The trial copy of 2026-12-31 has lume only; no package with all three has been made.
+3. **Vendor apps:** CuaDriver 0.84.1, lume 0.8.0 and the Linux driver for Bot computers have to be fetched on the Mac that packages (`npm run computer-use:vendor`, `npm run bot-computers:vendor`). The trial copy of 2027-01-01 (from `833b2bce3f`) has lume only; no package with all three has been made.
 4. **One real Set up of a Bot computer.** Then `SET_UP_OFF` in `rust/apps/aiden-desktop/src/bot_computers.rs` can go.
 5. **Updates:** an update from one signed Rust build to the next, and from Electron to Rust, with the way back.
-6. **`main` after v0.75.0:** merge it and port what is new. Expect wide conflicts.
+6. **`main` after `652f186cf9`:** merge it and port what is new. Expect wide conflicts.
 7. **CI:** the comparison with Electron's screens only reports today; make it required ([docs/ci.md](docs/ci.md)).
 8. Then the stages and the go/no-go list of [docs/electron-cutover.md](docs/electron-cutover.md).
 
