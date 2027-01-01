@@ -494,3 +494,107 @@ final class AidenOwnedStreamMachineTests: XCTestCase {
         XCTAssertEqual(machine, states()[1].machine)
     }
 }
+
+final class AidenAttachmentStagingMachineTests: XCTestCase {
+    private typealias Machine = AidenAttachmentStagingMachine
+
+    private let pick = UUID()
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("idle", Machine()),
+            ("preparing", machine(after: .picked(pick))),
+            ("uploading", machine(after: .picked(pick), .uploadStarted(pick))),
+            ("ended", machine(after: .picked(pick), .workEnded(pick))),
+        ]
+    }
+
+    func testAnotherPickChangesNothingInAnyState() {
+        let other = UUID()
+        for (name, start) in states() {
+            for event in [Machine.Event.uploadStarted(other), .workEnded(other), .pickEnded(other)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testWhatAStateCannotTakeIsRecordedAndChangesNothing() {
+        for (name, event) in [
+            ("preparing", Machine.Event.picked(UUID())), ("preparing", .pickEnded(pick)),
+            ("uploading", .picked(UUID())), ("uploading", .pickEnded(pick)),
+            ("ended", .picked(UUID())), ("ended", .uploadStarted(pick)), ("ended", .workEnded(pick)),
+        ] {
+            let start = states().first { $0.name == name }!.machine
+            var machine = start
+            XCTAssertEqual(machine.handle(event), [], name)
+            XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, name)
+        }
+    }
+
+    func testAPickRunsToItsEnd() {
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(.picked(pick)), [])
+        XCTAssertTrue(machine.isPreparing)
+        XCTAssertFalse(machine.isUploading)
+        for _ in 1 ... 2 {
+            XCTAssertEqual(machine.handle(.uploadStarted(pick)), [])
+            XCTAssertEqual(machine.state, .uploading(pick))
+        }
+        XCTAssertEqual(machine.handle(.workEnded(pick)), [.clearCards, .clearProgress])
+        XCTAssertTrue(machine.isPreparing)
+        XCTAssertFalse(machine.isUploading)
+        XCTAssertFalse(machine.isWorking(on: pick))
+        XCTAssertEqual(machine.handle(.pickEnded(pick)), [])
+        XCTAssertEqual(machine, Machine())
+    }
+
+    func testAStoppedPickKeepsItsUploadsAndCannotTouchTheNextOne() {
+        for (name, start) in states() where ["preparing", "uploading"].contains(name) {
+            var machine = start
+            XCTAssertEqual(machine.handle(.stopped), [.cancelWork, .clearProgress], name)
+            XCTAssertEqual(machine.state, .idle, name)
+            XCTAssertTrue(machine.keepsUploads(of: pick), name)
+
+            let next = UUID()
+            _ = machine.handle(.picked(next))
+            XCTAssertEqual(machine.handle(.uploadStarted(pick)), [], name)
+            XCTAssertEqual(machine.handle(.workEnded(pick)), [], name)
+            XCTAssertEqual(machine.handle(.pickEnded(pick)), [], name)
+            XCTAssertEqual(machine.state, .preparing(next), name)
+            XCTAssertFalse(machine.keepsUploads(of: pick), name)
+        }
+        for (name, start) in states() where ["idle", "ended"].contains(name) {
+            var machine = start
+            _ = machine.handle(.stopped)
+            XCTAssertEqual(machine, Machine(), name)
+        }
+    }
+
+    func testARemovedChatKeepsNoUploads() {
+        for (name, start) in states() {
+            var machine = start
+            XCTAssertTrue(machine.handle(.removed).contains(.cancelWork), name)
+            XCTAssertEqual(machine.state, .idle, name)
+            XCTAssertFalse(machine.keepsUploads(of: pick), name)
+        }
+        let next = UUID()
+        let stoppedFirst = machine(after: .picked(pick), .stopped, .picked(next), .removed)
+        XCTAssertFalse(stoppedFirst.keepsUploads(of: pick))
+        XCTAssertFalse(stoppedFirst.keepsUploads(of: next))
+    }
+}

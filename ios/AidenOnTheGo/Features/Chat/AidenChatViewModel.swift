@@ -227,9 +227,7 @@ final class AidenChatViewModel {
     @ObservationIgnored private var attachmentCleanupTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var uploadRevocation: (AidenRemoteClientError, AidenRemoteRequestContext)?
     @ObservationIgnored private var uploadRevocationTask: Task<Void, Never>?
-    @ObservationIgnored private var attachmentPreparationTask: Task<Void, Never>?
-    private var attachmentPreparationID: UUID?
-    var isPreparingAttachments: Bool { attachmentPreparationID != nil }
+    private(set) var isPreparingAttachments = false
 
     private(set) var chat: AidenChat
     private(set) var catalog: AidenModelCatalog?
@@ -362,16 +360,13 @@ final class AidenChatViewModel {
     /// Shared staging store keeping in-flight cards and zero-flash preview handoffs.
     let attachmentStagingStore = AidenAttachmentStagingStore()
     var stagingAttachments: [AidenStagingAttachment] { attachmentStagingStore.items }
-    @ObservationIgnored private var activeStagingBatchID: UUID?
-    /// Active and unwinding staging workers keyed by batch ID; joined by `onRemovalCleanup`
-    /// and never awaiting `joinDeferredUploadRevocation()`.
+    @ObservationIgnored private var staging = AidenAttachmentStagingMachine()
+    @ObservationIgnored private var stagingPick = AidenTaskSlot<UUID>()
+    /// Stays until the pick has wound down, so removal can join its cleanup.
     @ObservationIgnored private var stagingWorkerTasks: [UUID: Task<Void, Never>] = [:]
-    /// Batch IDs whose already-promoted references survive user Stop / chat leave.
-    @ObservationIgnored private var batchesKeepingStagedOnCancel: Set<UUID> = []
     private(set) var isUploadingAttachment = false
     /// How far the attachments being uploaded have got; nil while none are.
     private(set) var uploadProgress: AidenUploadProgress?
-    @ObservationIgnored private var uploadProgressID: UUID?
     let appControlsCache = AidenAppControlCache()
     let appProposalsCache = AidenAppProposalCache()
     @ObservationIgnored private var appControlsRefreshTask: Task<Void, Never>?
@@ -580,7 +575,7 @@ final class AidenChatViewModel {
         visualSnapshotRefresh.task?.cancel()
         terminalReconciliation.task?.cancel()
         draftPersistenceTask?.cancel()
-        attachmentPreparationTask?.cancel()
+        stagingPick.task?.cancel()
         stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
         skillCatalogTask?.cancel()
@@ -602,18 +597,8 @@ final class AidenChatViewModel {
         draftSession = nil
         draftGeneration &+= 1
         composerGeneration &+= 1
-        // Cancel all active and unwinding staging workers without removing them
-        // from `stagingWorkerTasks` so `onRemovalCleanup` joins every cleanup.
-        batchesKeepingStagedOnCancel = []
         attachmentStagingStore.resetAll()
-        attachmentPreparationTask?.cancel()
-        attachmentPreparationTask = nil
-        attachmentPreparationID = nil
-        activeStagingBatchID = nil
-        stagingWorkerTasks.values.forEach { $0.cancel() }
-        isUploadingAttachment = false
-        uploadProgressID = nil
-        uploadProgress = nil
+        handleStaging(.removed)
         pendingAttachments = []
         runInputReceiptTask?.cancel()
         runInputReceipt = nil
@@ -2236,28 +2221,16 @@ final class AidenChatViewModel {
         presentedError = nil
         attachmentStagingStore.beginBatch(accepted)
 
-        let preparationID = UUID()
-        let progressID = UUID()
-        attachmentPreparationID = preparationID
-        activeStagingBatchID = preparationID
-        uploadProgressID = progressID
+        let pick = UUID()
+        handleStaging(.picked(pick))
 
         // Inner worker: joined by `onRemovalCleanup`; records deferred revocation
         // without awaiting `joinDeferredUploadRevocation()` to prevent 401 self-deadlock.
         let worker = Task { [weak self] in
             guard let self else { return }
             defer {
-                stagingWorkerTasks.removeValue(forKey: preparationID)
-                batchesKeepingStagedOnCancel.remove(preparationID)
-                if activeStagingBatchID == preparationID {
-                    activeStagingBatchID = nil
-                    isUploadingAttachment = false
-                    attachmentStagingStore.finishBatch()
-                }
-                if uploadProgressID == progressID {
-                    uploadProgressID = nil
-                    uploadProgress = nil
-                }
+                stagingWorkerTasks.removeValue(forKey: pick)
+                handleStaging(.workEnded(pick))
             }
 
             var failedCount = overflowFailures
@@ -2268,7 +2241,7 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
@@ -2309,7 +2282,7 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
@@ -2321,7 +2294,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: nil,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2339,14 +2312,14 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
                 }
 
-                if activeStagingBatchID == preparationID {
-                    isUploadingAttachment = true
+                handleStaging(.uploadStarted(pick))
+                if staging.state == .uploading(pick) {
                     uploadProgress = AidenUploadProgress(index: index, count: accepted.count, fraction: 0)
                 }
                 attachmentStagingStore.setPhase(.uploading(0), for: item.id)
@@ -2361,7 +2334,7 @@ final class AidenChatViewModel {
                         progress: { [weak self] fraction in
                             guard let acceptedFraction = percentGate.accept(fraction) else { return }
                             Task { @MainActor in
-                                self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                                self?.recordUploadProgress(acceptedFraction, index: index, pick: pick)
                                 self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
                             }
                         }
@@ -2389,7 +2362,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: reference,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2409,7 +2382,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: reference,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2435,7 +2408,7 @@ final class AidenChatViewModel {
                             await cleanupCancelledStagedBatch(
                                 promoted: promotedReferences,
                                 unpromoted: nil,
-                                batchID: preparationID,
+                                pick: pick,
                                 context: context
                             )
                             return
@@ -2452,7 +2425,7 @@ final class AidenChatViewModel {
                             await cleanupCancelledStagedBatch(
                                 promoted: promotedReferences,
                                 unpromoted: nil,
-                                batchID: preparationID,
+                                pick: pick,
                                 context: context
                             )
                             return
@@ -2467,7 +2440,7 @@ final class AidenChatViewModel {
                     await cleanupCancelledStagedBatch(
                         promoted: promotedReferences,
                         unpromoted: nil,
-                        batchID: preparationID,
+                        pick: pick,
                         context: context
                     )
                     return
@@ -2482,7 +2455,7 @@ final class AidenChatViewModel {
                         await cleanupCancelledStagedBatch(
                             promoted: promotedReferences,
                             unpromoted: nil,
-                            batchID: preparationID,
+                            pick: pick,
                             context: context
                         )
                         return
@@ -2492,7 +2465,7 @@ final class AidenChatViewModel {
             }
 
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
-                  activeStagingBatchID == preparationID else { return }
+                  staging.isWorking(on: pick) else { return }
             if failedCount > 0 {
                 presentedError = failedCount == 1
                     ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
@@ -2500,31 +2473,45 @@ final class AidenChatViewModel {
                 coordinator.haptics.play(promotedReferences.isEmpty ? .error : .warning, scope: hapticScope)
             }
         }
-        stagingWorkerTasks[preparationID] = worker
+        stagingWorkerTasks[pick] = worker
 
         // Outer task: awaits the worker, clears preparation gate, then joins
         // any deferred 401 revocation outside `onRemovalCleanup`'s awaited task.
-        let task = Task { [weak self] in
+        return stagingPick.start(pick) { [weak self] in
             await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
             guard let self else { return }
-            if attachmentPreparationID == preparationID {
-                attachmentPreparationID = nil
-                attachmentPreparationTask = nil
-            }
+            stagingPick.finish(pick)
+            handleStaging(.pickEnded(pick))
             await joinDeferredUploadRevocation()
         }
-        attachmentPreparationTask = task
-        return task
+    }
+
+    private func handleStaging(_ event: AidenAttachmentStagingMachine.Event) {
+        let effects = staging.handle(event)
+        if isPreparingAttachments != staging.isPreparing { isPreparingAttachments = staging.isPreparing }
+        if isUploadingAttachment != staging.isUploading { isUploadingAttachment = staging.isUploading }
+        for effect in effects {
+            switch effect {
+            case .cancelWork:
+                attachmentStagingStore.cancelAll()
+                stagingPick.cancel()
+                stagingWorkerTasks.values.forEach { $0.cancel() }
+            case .clearCards:
+                attachmentStagingStore.finishBatch()
+            case .clearProgress:
+                uploadProgress = nil
+            }
+        }
     }
 
     private func cleanupCancelledStagedBatch(
         promoted: [AidenAttachmentReference],
         unpromoted: AidenAttachmentReference?,
-        batchID: UUID,
+        pick: UUID,
         context: AidenRemoteRequestContext
     ) async {
         // An unpromoted upload that raced cancellation is always cleaned up on the Mac.
@@ -2535,7 +2522,7 @@ final class AidenChatViewModel {
         // already moved them out of `pendingAttachments`); removal/revocation cleans all.
         let keepPromoted = !isRemoved
             && coordinator.isLive(context)
-            && batchesKeepingStagedOnCancel.contains(batchID)
+            && staging.keepsUploads(of: pick)
         guard !keepPromoted else { return }
         for reference in promoted {
             await cleanupOwnedAttachment(reference.id)
@@ -2552,18 +2539,7 @@ final class AidenChatViewModel {
     }
 
     func cancelAttachmentPreparation() {
-        if !isRemoved, let batchID = activeStagingBatchID {
-            batchesKeepingStagedOnCancel.insert(batchID)
-        }
-        attachmentStagingStore.cancelAll()
-        activeStagingBatchID = nil
-        attachmentPreparationTask?.cancel()
-        attachmentPreparationTask = nil
-        attachmentPreparationID = nil
-        stagingWorkerTasks.values.forEach { $0.cancel() }
-        isUploadingAttachment = false
-        uploadProgressID = nil
-        uploadProgress = nil
+        handleStaging(.stopped)
     }
 
     private func deferUploadRevocation(_ error: Error, context: AidenRemoteRequestContext) -> Bool {
@@ -2602,8 +2578,8 @@ final class AidenChatViewModel {
     }
 
     /// A late report from an earlier upload or batch never moves the bar back.
-    private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
-        guard uploadProgressID == id, let current = uploadProgress, current.index == index,
+    private func recordUploadProgress(_ fraction: Double, index: Int, pick: UUID) {
+        guard staging.state == .uploading(pick), let current = uploadProgress, current.index == index,
               let next = current.advanced(to: fraction) else { return }
         uploadProgress = next
     }

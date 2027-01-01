@@ -512,3 +512,118 @@ struct AidenOwnedStreamMachine: Equatable, Sendable {
         return false
     }
 }
+
+// MARK: - Attachments on their way to the Mac
+
+/// One pick of attachments goes to the Mac at a time. A stopped pick can still
+/// be winding down while the next one runs.
+struct AidenAttachmentStagingMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case idle
+        case preparing(UUID)
+        /// From the first upload on, also while a later item is prepared.
+        case uploading(UUID)
+        /// Every item is done and only the pick's caller is left to hear it.
+        case ended(UUID)
+    }
+
+    enum Event: Equatable, Sendable {
+        case picked(UUID)
+        case uploadStarted(UUID)
+        /// By Stop, or by leaving the chat.
+        case stopped
+        /// The chat is gone.
+        case removed
+        case workEnded(UUID)
+        case pickEnded(UUID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case cancelWork
+        case clearCards
+        case clearProgress
+    }
+
+    private(set) var state: State = .idle
+    /// Stopped picks still winding down, and whether what they already put on
+    /// the Mac stays ready to send.
+    private var windingDown: [UUID: Bool] = [:]
+
+    var isPreparing: Bool { state != .idle }
+
+    var isUploading: Bool {
+        if case .uploading = state { return true }
+        return false
+    }
+
+    func isWorking(on pick: UUID) -> Bool {
+        state == .preparing(pick) || state == .uploading(pick)
+    }
+
+    func keepsUploads(of pick: UUID) -> Bool { windingDown[pick] == true }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        guard !isStale(event) else { return [] }
+        switch (event, state) {
+        case (.picked(let pick), .idle):
+            state = .preparing(pick)
+            return []
+        case (.uploadStarted(let pick), .preparing), (.uploadStarted(let pick), .uploading):
+            state = .uploading(pick)
+            return []
+        case (.stopped, .preparing(let pick)), (.stopped, .uploading(let pick)):
+            state = .idle
+            windingDown[pick] = true
+            return [.cancelWork, .clearProgress]
+        case (.stopped, .ended):
+            state = .idle
+            return [.cancelWork]
+        case (.stopped, .idle):
+            return []
+        case (.removed, .preparing(let pick)), (.removed, .uploading(let pick)):
+            state = .idle
+            windingDown[pick] = false
+            dropUploads()
+            return [.cancelWork, .clearProgress]
+        case (.removed, .idle), (.removed, .ended):
+            state = .idle
+            dropUploads()
+            return [.cancelWork]
+        case (.workEnded(let pick), _) where windingDown[pick] != nil:
+            windingDown[pick] = nil
+            return []
+        case (.workEnded(let pick), .preparing), (.workEnded(let pick), .uploading):
+            state = .ended(pick)
+            return [.clearCards, .clearProgress]
+        case (.pickEnded, .ended):
+            state = .idle
+            return []
+        case (.picked, .preparing), (.picked, .uploading), (.picked, .ended),
+             (.uploadStarted, .idle), (.uploadStarted, .ended),
+             (.workEnded, .idle), (.workEnded, .ended),
+             (.pickEnded, .idle), (.pickEnded, .preparing), (.pickEnded, .uploading):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+
+    private mutating func dropUploads() {
+        for pick in windingDown.keys { windingDown[pick] = false }
+    }
+
+    /// From a pick that was stopped or is over.
+    private func isStale(_ event: Event) -> Bool {
+        switch event {
+        case .picked, .stopped, .removed: false
+        case .workEnded(let pick): current != pick && windingDown[pick] == nil
+        case .uploadStarted(let pick), .pickEnded(let pick): current != pick
+        }
+    }
+
+    private var current: UUID? {
+        switch state {
+        case .idle: nil
+        case .preparing(let pick), .uploading(let pick), .ended(let pick): pick
+        }
+    }
+}
