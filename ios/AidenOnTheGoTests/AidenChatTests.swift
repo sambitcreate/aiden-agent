@@ -19202,7 +19202,7 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
         return device
     }
 
-    /// Set up and switching wait until `release`.
+    /// Set up, running and switching wait until `release`.
     func hold() { lock.withLock { gate = DispatchSemaphore(value: 0) } }
     func release() {
         lock.withLock {
@@ -19211,10 +19211,10 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
         }
     }
 
-    private func work(_ name: String) throws {
+    private func work(_ name: String, throwing: Bool = true) throws {
         let (gate, error) = lock.withLock { () -> (DispatchSemaphore?, Error?) in
             calls.append(name)
-            return (self.gate, failure)
+            return (self.gate, throwing ? failure : nil)
         }
         gate?.wait()
         if let error { throw error }
@@ -19230,10 +19230,8 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
     }
 
     func run() {
-        lock.withLock {
-            calls.append("run")
-            running = true
-        }
+        try? work("run", throwing: false)
+        lock.withLock { running = true }
     }
 
     func stop() {
@@ -19460,7 +19458,7 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         let ready: [Machine.Event] = [.start(.authorized), .setUp(1)]
         return [
             [], [.start(.notDetermined)], [.start(.authorized)], ready, ready + [.shutterPressed], ready + [.switchPressed],
-            ready + [.interrupted], [.start(.denied)],
+            ready + [.interrupted], ready + [.interrupted, .interruptionEnded], [.start(.denied)],
         ].map { (events: [Machine.Event]) in
             var machine = Machine()
             for event in events { _ = machine.handle(event) }
@@ -19484,10 +19482,10 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
     func testEveryCameraStateAnswersTheEventsItAllowsAndRefusesTheRest() {
         XCTAssertEqual(everyState.map(\.state), [
             .off, .askingPermission(1), .settingUp(1), .ready(1), .capturing(1), .switching(1), .interrupted(1),
-            .unusable(1, .denied),
+            .resuming(1), .unusable(1, .denied),
         ])
         XCTAssertEqual(everyState.map(\.status), [
-            .idle, .requestingPermission, .configuring, .ready, .capturing, .configuring, .interrupted, .denied,
+            .idle, .requestingPermission, .configuring, .ready, .capturing, .configuring, .interrupted, .interrupted, .denied,
         ])
         let anyRun: Set = ["photoFinished", "interrupted", "interruptionEnded", "resumed", "mediaServicesReset", "runtimeFailed"]
         func allowed(_ state: Machine.State) -> Set<String> {
@@ -19498,7 +19496,7 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
             case .ready: anyRun.union(["shutterPressed", "switchPressed"])
             case .capturing: anyRun
             case .switching: anyRun.union(["switched", "switchFailed"])
-            case .interrupted, .unusable: anyRun.union(["setUp", "setUpFailed", "switched", "switchFailed"])
+            case .interrupted, .resuming, .unusable: anyRun.union(["setUp", "setUpFailed", "switched", "switchFailed"])
             }
         }
         for start in everyState {
@@ -19542,7 +19540,7 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
             let effects = machine.handle(event)
             return (machine.state, effects)
         }
-        let asking = 1, settingUp = 2, ready = 3, capturing = 4, switching = 5, interrupted = 6
+        let asking = 1, settingUp = 2, ready = 3, capturing = 4, switching = 5, interrupted = 6, resuming = 7
         XCTAssertTrue(after(asking, .permissionAnswered(1, granted: true)) == (.settingUp(1), [.setUp(1)]))
         XCTAssertTrue(after(asking, .permissionAnswered(1, granted: false)) == (.unusable(1, .denied), []))
         XCTAssertTrue(after(settingUp, .setUp(1)) == (.ready(1), []))
@@ -19553,13 +19551,20 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertTrue(after(capturing, .photoFinished(1, failed: true))
             == (.ready(1), [.showMessage("Photo capture failed. Try again."), .handOverPhoto]))
         XCTAssertTrue(after(capturing, .photoFinished(2, failed: false)) == (.capturing(1), []))
-        for state in [asking, settingUp, ready, switching, interrupted] {
+        for state in [asking, settingUp, ready, switching, interrupted, resuming] {
             XCTAssertTrue(after(state, .photoFinished(1, failed: false)).state == everyState[state].state)
         }
         XCTAssertTrue(after(switching, .switched(1)) == (.ready(1), []))
         XCTAssertTrue(after(switching, .switchFailed(1)) == (.ready(1), [.showMessage("Camera switching failed.")]))
-        XCTAssertTrue(after(interrupted, .interruptionEnded) == (.interrupted(1), [.resume(1)]))
-        XCTAssertTrue(after(interrupted, .resumed(1)) == (.ready(1), []))
+        XCTAssertTrue(after(interrupted, .interruptionEnded) == (.resuming(1), [.resume(1)]))
+        XCTAssertTrue(after(interrupted, .mediaServicesReset) == (.resuming(1), [.resume(1)]))
+        XCTAssertTrue(after(interrupted, .resumed(1)) == (.interrupted(1), []))
+        XCTAssertTrue(after(resuming, .resumed(1)) == (.ready(1), []))
+        XCTAssertTrue(after(resuming, .interrupted) == (.interrupted(1), []))
+        for event in [Machine.Event.setUp(1), .switched(1), .switchFailed(1)] {
+            XCTAssertTrue(after(resuming, event) == (.resuming(1), []), "\(event)")
+        }
+        XCTAssertTrue(after(resuming, .setUpFailed(1, .unavailable)) == (.unusable(1, .unavailable), []))
         XCTAssertTrue(after(ready, .mediaServicesReset) == (.ready(1), [.resume(1)]))
         XCTAssertTrue(after(ready, .runtimeFailed) == (.unusable(1, .failed("Camera became unavailable.")), []))
     }
@@ -19600,6 +19605,21 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertEqual(controller.status, .interrupted)
         post(AVCaptureSession.interruptionEndedNotification)
         await eventually("ready again") { controller.status == .ready }
+    }
+
+    func testASecondInterruptionWhileTheCameraRunsAgainLeavesItPaused() async {
+        let controller = await readyController()
+        post(AVCaptureSession.wasInterruptedNotification)
+        await eventually("the pause") { controller.status == .interrupted }
+        camera.hold()
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("it to start running") { self.camera.log.last == "run" && self.camera.log.count == 3 }
+        post(AVCaptureSession.wasInterruptedNotification)
+        camera.release()
+        await settle()
+        XCTAssertEqual(controller.status, .interrupted, "the camera was taken again before it was back")
+        post(AVCaptureSession.interruptionEndedNotification)
+        await eventually("ready") { controller.status == .ready }
     }
 
     func testLeavingDuringSetUpAndComingBackStillShowsThePicture() async {

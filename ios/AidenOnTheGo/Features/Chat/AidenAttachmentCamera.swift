@@ -44,6 +44,8 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
         case switching(RunID)
         /// Another app or Split View has the camera.
         case interrupted(RunID)
+        /// Given back, and starting to run again.
+        case resuming(RunID)
         case unusable(RunID, AidenAttachmentCameraStatus)
     }
 
@@ -95,7 +97,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
         switch state {
         case .off: nil
         case .askingPermission(let id), .settingUp(let id), .ready(let id), .capturing(let id), .switching(let id),
-             .interrupted(let id), .unusable(let id, _): id
+             .interrupted(let id), .resuming(let id), .unusable(let id, _): id
         }
     }
 
@@ -106,7 +108,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
         case .settingUp, .switching: .configuring
         case .ready: .ready
         case .capturing: .capturing
-        case .interrupted: .interrupted
+        case .interrupted, .resuming: .interrupted
         case .unusable(_, let status): status
         }
     }
@@ -141,21 +143,26 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
             state = .unusable(id, .denied)
             return []
         case (.setUp(let id), .settingUp), (.setUp(let id), .unusable),
-             (.switched(let id), .switching), (.switched(let id), .unusable), (.resumed(let id), _):
+             (.switched(let id), .switching), (.switched(let id), .unusable):
             state = .ready(id)
             return []
-        // Only the end of the interruption gives the camera back.
-        case (.setUp, .interrupted), (.switched, .interrupted):
+        // Only the end of the interruption gives the camera back. A second one
+        // can begin before the first resume lands.
+        case (.setUp, .interrupted), (.switched, .interrupted), (.resumed, .interrupted),
+             (.setUp, .resuming), (.switched, .resuming):
+            return []
+        case (.resumed(let id), _):
+            state = .ready(id)
             return []
         case (.setUpFailed(let id, let status), .settingUp), (.setUpFailed(let id, let status), .interrupted),
-             (.setUpFailed(let id, let status), .unusable):
+             (.setUpFailed(let id, let status), .resuming), (.setUpFailed(let id, let status), .unusable):
             state = .unusable(id, status)
             return []
         // The camera in use is let go only once the other one can be had.
         case (.switchFailed(let id), .switching):
             state = .ready(id)
             return [.showMessage("Camera switching failed.")]
-        case (.switchFailed, .interrupted), (.switchFailed, .unusable):
+        case (.switchFailed, .interrupted), (.switchFailed, .resuming), (.switchFailed, .unusable):
             return []
 
         case (.shutterPressed, .ready(let id)):
@@ -179,6 +186,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
             return []
         case (.interruptionEnded, _), (.mediaServicesReset, _):
             guard let run else { return [] }
+            if case .interrupted = state { state = .resuming(run) }
             return [.resume(run)]
         case (.runtimeFailed, _):
             guard let run else { return [] }
@@ -187,7 +195,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
 
         case (.permissionAnswered, .off), (.permissionAnswered, .settingUp), (.permissionAnswered, .ready),
              (.permissionAnswered, .capturing), (.permissionAnswered, .switching), (.permissionAnswered, .interrupted),
-             (.permissionAnswered, .unusable),
+             (.permissionAnswered, .resuming), (.permissionAnswered, .unusable),
              (.setUp, .off), (.setUp, .askingPermission), (.setUp, .ready), (.setUp, .capturing), (.setUp, .switching),
              (.setUpFailed, .off), (.setUpFailed, .askingPermission), (.setUpFailed, .ready), (.setUpFailed, .capturing),
              (.setUpFailed, .switching),
@@ -197,10 +205,10 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
              (.switchFailed, .capturing),
              (.shutterPressed, .off), (.shutterPressed, .askingPermission), (.shutterPressed, .settingUp),
              (.shutterPressed, .capturing), (.shutterPressed, .switching), (.shutterPressed, .interrupted),
-             (.shutterPressed, .unusable),
+             (.shutterPressed, .resuming), (.shutterPressed, .unusable),
              (.switchPressed, .off), (.switchPressed, .askingPermission), (.switchPressed, .settingUp),
              (.switchPressed, .capturing), (.switchPressed, .switching), (.switchPressed, .interrupted),
-             (.switchPressed, .unusable):
+             (.switchPressed, .resuming), (.switchPressed, .unusable):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
         }
