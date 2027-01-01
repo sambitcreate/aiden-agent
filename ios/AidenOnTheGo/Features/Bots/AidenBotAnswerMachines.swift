@@ -41,6 +41,12 @@ struct AidenBotApprovalMachine: Equatable, Sendable {
         let scope: AidenApprovalScope?
     }
 
+    /// The tapped button, and the answer it stands for.
+    private struct Line: Equatable, Sendable {
+        let token: Token
+        let button: AidenApprovalCardButton
+    }
+
     enum State: Equatable, Sendable {
         case idle
         /// The card comes back on a failure only while it is still the newest.
@@ -70,17 +76,18 @@ struct AidenBotApprovalMachine: Equatable, Sendable {
 
     private(set) var state: State = .idle
     private(set) var card: AidenRemoteBotApproval?
-    /// The tapped button, whose line stands in the card's place.
-    private(set) var answeredButton: AidenApprovalCardButton?
+    private var line: Line?
     private var keys: [Answer: UUID] = [:]
     private var lastToken: Token = 0
 
     var isAnswering: Bool { state != .idle }
+    /// Its line stands in the card's place.
+    var answeredButton: AidenApprovalCardButton? { line?.button }
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
         case (.received(let next), _):
-            if next != nil { answeredButton = nil }
+            if next != nil { line = nil }
             return show(next)
         case (.receivedInSnapshot(let next), _):
             return show(next)
@@ -91,7 +98,7 @@ struct AidenBotApprovalMachine: Equatable, Sendable {
             let key = keys[answer] ?? newKey
             keys[answer] = key
             self.card = nil
-            answeredButton = button
+            line = button.map { Line(token: lastToken, button: $0) }
             state = .answering(lastToken, answer, card: card, isNewest: true)
             return [.clearNotice, .send(lastToken, answer, key: key)]
 
@@ -101,19 +108,25 @@ struct AidenBotApprovalMachine: Equatable, Sendable {
             keys[answer] = nil
             return answer.scope == .always && isNewest ? [.noteAlwaysRequested] : []
         case (.failed(let token, let failure), .answering(let current, let answer, let card, let isNewest)):
-            guard token == current else { return [] }
+            guard token == current else {
+                endLine(of: token)
+                return []
+            }
             state = .idle
             if !failure.keepsKey { keys[answer] = nil }
             // Nothing the phone sent landed, so the line goes either way.
-            answeredButton = nil
+            line = nil
             if failure == .gone { return [] }
             if isNewest { self.card = card }
             return failure == .cancelled ? [] : [.reportNotSent]
-        case (.landed, .idle), (.failed, .idle):
+        case (.failed(let token, _), .idle):
+            endLine(of: token)
+            return []
+        case (.landed, .idle):
             return []
 
         case (.turnMovedOn, _):
-            answeredButton = nil
+            line = nil
             return []
         case (.letGo, _):
             state = .idle
@@ -131,6 +144,11 @@ struct AidenBotApprovalMachine: Equatable, Sendable {
             state = .answering(token, answer, card: card, isNewest: false)
         }
         return [.clearNotice]
+    }
+
+    /// An answer let go of can still fail. Its line goes then, and a later answer's stays.
+    private mutating func endLine(of token: Token) {
+        if line?.token == token { line = nil }
     }
 
     private func refuse(_ event: Event) -> [Effect] {

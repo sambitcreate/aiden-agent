@@ -608,6 +608,17 @@ extension AidenBotUXTests {
         XCTAssertNil(model.errorMessage)
     }
 
+    func testAnAnswerThatFailsAfterTheFeedOpenedAgainLeavesNoAnsweredLine() async throws {
+        let (model, transport, gate, task) = try await answering()
+        model.reopenFeed()
+        transport.failure = URLError(.timedOut)
+        await gate.release()
+        await task.value
+        XCTAssertNil(model.approvalAnsweredButton, "nothing was allowed on the Mac")
+        _ = await model.apply(try snapshot(2, approval: try approval()))
+        XCTAssertTrue(model.canAnswerApproval)
+    }
+
     func testTheAnsweredLineGoesOnceTheTurnMovesOn() async throws {
         let reply = AidenBotSessionEntry.message(AidenBotSessionMessage(
             id: "entry_reply", role: .assistant, text: "Done.", createdAt: nil, label: nil, interrupted: false

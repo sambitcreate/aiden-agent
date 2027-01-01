@@ -79,7 +79,19 @@ final class AidenBotApprovalMachineTests: XCTestCase {
     func testAnOldTokenChangesNothingInAnyState() throws {
         let stale: [Machine.Event] = [.landed(99), .failed(99, .gone), .failed(99, .cancelled), .failed(99, .refused), .failed(99, .unknown)]
         expectStale(stale, in: ["idle": Machine(), "waiting": Machine().after(.received(try card())), "answering": try answering()])
-        expectStale([.landed(1), .failed(1, .refused)], in: ["let go": try answering().after(.letGo)])
+        expectStale([.landed(1)], in: ["let go": try answering().after(.letGo)])
+    }
+
+    func testAnAnswerLetGoOfTakesOnlyItsOwnLineWhenItFails() throws {
+        let letGo = try answering().after(.letGo)
+        XCTAssertEqual(letGo.answeredButton, button)
+        var failed = letGo
+        XCTAssertEqual(failed.handle(.failed(1, .unknown)), [])
+        XCTAssertNil(failed.answeredButton)
+        XCTAssertNil(failed.card, "the next snapshot says whether it still waits")
+        let newer = letGo.after(.receivedInSnapshot(try card()), .answered(allow(), button: button, newKey: UUID()), .failed(1, .unknown))
+        XCTAssertEqual(newer.answeredButton, button)
+        XCTAssertTrue(newer.isAnswering)
     }
 
     func testAnAnswerIsRefusedWithoutItsCardOrBesideAnother() throws {
