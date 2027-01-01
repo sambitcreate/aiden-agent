@@ -81,10 +81,15 @@ final class AidenNewChatAgent {
     func settled() async { await reading.task?.value }
 
     /// The choice the first message carries, so a pick for a later chat can't
-    /// change this one. Nil leaves the chat to start where it would anyway.
+    /// change this one. It is the model on the pill, which is another one once
+    /// the computer no longer offers what was picked. Nil, with nothing ever
+    /// picked, leaves the chat to start where it would anyway.
     func selection(on instanceId: String) -> AidenChatModelSelection? {
-        guard let chat, chat.owner.instanceId == instanceId else { return nil }
-        return preferences.selection(for: instanceId)
+        guard let chat, chat.owner.instanceId == instanceId, preferences.selection(for: instanceId) != nil
+        else { return nil }
+        return AidenChatModelSelection(
+            providerId: chat.selectedProviderId, modelId: chat.selectedModelId, thinkingLevel: chat.selectedThinkingLevel
+        )
     }
 
     private func tell(_ event: AidenNewChatAgentMachine.Event) {

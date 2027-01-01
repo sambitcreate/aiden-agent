@@ -133,6 +133,31 @@ final class AidenNewChatComposerTests: XCTestCase {
         XCTAssertEqual(launches.first?.model, pick)
     }
 
+    /// The pill falls back to the computer's default when the picked model is
+    /// gone, so the message has to start there too.
+    func testTheModelThatGoesIsTheOneOnThePill() async {
+        replyToNewChat()
+        responder.reply(instanceId: "studio", path: "/models", status: 200, json: Data("""
+        {"providers":[
+          {"id":"first","label":"First","models":[{"id":"default","label":"Default"}]},
+          {"id":"second","label":"Second","models":[{"id":"other","label":"Other"}]}
+        ],"defaults":{"providerId":"first","modelId":"default"}}
+        """.utf8))
+        remembered.remember(AidenChatModelSelection(providerId: "second", modelId: "gone", thinkingLevel: nil), for: "studio")
+        let flow = makeFlow()
+        let home = await home(flow)
+        home.agent?.look(at: flow.homePicker.target)
+        await home.agent?.settled()
+        XCTAssertEqual(home.agent?.chat?.selectedModel?.label, "Default")
+        home.session.text = "Hello"
+
+        XCTAssertTrue(home.send(using: flow))
+        await waitUntil { home.pendingSends == 0 }
+
+        XCTAssertEqual(launches.first?.model?.providerId, "first")
+        XCTAssertEqual(launches.first?.model?.modelId, "default")
+    }
+
     func testAFileAloneIsAMessageAndAnUnpickedModelStaysTheComputers() async {
         replyToNewChat()
         let flow = makeFlow()
