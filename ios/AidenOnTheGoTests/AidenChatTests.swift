@@ -20650,4 +20650,31 @@ extension AidenChatTests {
         try await waitUntil { mac.turns.count == 2 && model.pendingSend == nil && !model.isStarting }
         model.stopProgressObservation()
     }
+
+    /// The Mac refused the message, so an unreachable Mac when the wait ends
+    /// doesn't turn it into one that may have arrived.
+    @MainActor
+    func testAResendThatCannotLeaveStillSaysTheMessageWasNotSent() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        var coordinator: AidenRemoteCoordinator!
+        let (model, mac, sleeper) = try await modelWaitingToResend(onCoordinator: { coordinator = $0 })
+        let connection = try XCTUnwrap(coordinator.hosts.connection(for: "instance-progress-lifecycle"))
+        connection.adopt(connectionState: .offline(message: "Away"))
+        sleeper.release()
+        try await waitUntil { !model.isWaitingToRetryRateLimitedSend }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(mac.turns.count, 1)
+        XCTAssertNotNil(model.pendingSend)
+        XCTAssertEqual(
+            model.sendRecoveryMessage,
+            "Aiden Agent is still busy. Your message wasn’t sent; try again in a moment."
+        )
+
+        connection.adopt(connectionState: .connected)
+        XCTAssertTrue(model.canRetrySend)
+        await model.send(retry: true)
+        XCTAssertEqual(mac.turns.count, 2)
+        XCTAssertNil(model.pendingSend)
+        model.stopProgressObservation()
+    }
 }

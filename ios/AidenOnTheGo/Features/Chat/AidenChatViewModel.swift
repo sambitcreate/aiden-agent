@@ -171,8 +171,8 @@ final class AidenChatViewModel {
     }
     /// The Mac was busy and the saved send will go out again on its own.
     var isWaitingToRetryRateLimitedSend: Bool { pendingSendCoordinator.isWaitingToRetryRateLimitedSend }
-    /// The Mac kept refusing the saved send with a retryable 429 until the
-    /// automatic resends ran out. Nothing was appended, so Retry is safe.
+    /// The Mac refused the saved send with a retryable 429 and no automatic
+    /// resend is coming. Nothing was appended, so Retry is safe.
     var isPendingSendRefusedBecauseBusy: Bool { pendingSendCoordinator.isPendingSendRefusedBecauseBusy }
     var canRetrySend: Bool {
         pendingSendCoordinator.canRetry(

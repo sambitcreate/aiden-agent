@@ -13,7 +13,7 @@ struct AidenPendingSendMachine: Equatable, Sendable {
         case unconfirmed
         /// Refused as busy; it goes out again when the wait ends.
         case waiting(WaitID)
-        /// Refused as busy; only the person sends it again.
+        /// Refused as busy, and not on its way again.
         case refusedBusy
     }
 
@@ -69,7 +69,9 @@ struct AidenPendingSendMachine: Equatable, Sendable {
         switch (event, state) {
         case (.delayPassed(let id), .held(let pending, .waiting(let current))):
             guard id == current else { return [] }
-            state = .held(pending, .unconfirmed)
+            // The Mac refused this one, and the resend may find no connection to
+            // leave by. Only saving it to go out again makes it unconfirmed.
+            state = .held(pending, .refusedBusy)
             return [.resend]
         case (.delayPassed, .none), (.delayPassed, .held(_, .unconfirmed)), (.delayPassed, .held(_, .refusedBusy)):
             return []
@@ -133,8 +135,8 @@ final class AidenPendingSendCoordinator {
     private(set) var sendRecoveryError: String?
     /// The Mac was busy and the saved send will go out again on its own.
     private(set) var isWaitingToRetryRateLimitedSend = false
-    /// The Mac kept refusing the saved send with a retryable 429 until the
-    /// automatic resends ran out. Nothing was appended, so Retry is safe.
+    /// The Mac refused the saved send with a retryable 429 and no automatic
+    /// resend is coming. Nothing was appended, so Retry is safe.
     private(set) var isPendingSendRefusedBecauseBusy = false
 
     @ObservationIgnored private var turnAttempts = AidenTurnAttemptTracker()

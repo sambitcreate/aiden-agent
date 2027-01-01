@@ -272,8 +272,7 @@ final class AidenPendingSendMachineTests: XCTestCase {
     func testAWaitResendsOnce() {
         var machine = machine(after: .saved(first), busy())
         XCTAssertEqual(machine.handle(.delayPassed(1)), [.resend])
-        XCTAssertEqual(machine.pendingSend, fresh)
-        XCTAssertNil(machine.waitID)
+        XCTAssertEqual(machine.state, .held(fresh, .refusedBusy), "It hasn't left yet")
         XCTAssertEqual(machine.handle(.delayPassed(1)), [])
     }
 
