@@ -1249,6 +1249,14 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         await holding(PhotoMac.avatarPath, { await model.revertToSemanticAvatar() }) { model.cancelCandidate() }
         XCTAssertEqual(mac.deletes, 1); XCTAssertNil(mac.shown, "The photo is gone from the Mac and still shown here"); XCTAssertEqual(mac.changes, [nil]); XCTAssertFalse(model.isBusy)
     }
+    @MainActor
+    func testALoadThatCannotStartDoesNotStayBusy() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        try mac.store.remove(XCTUnwrap(mac.store.activeInstallation).id)
+        XCTAssertEqual(model.sessionIdentity.connection, "connected", "The connection hasn't caught up with the pairing that is gone")
+        await model.sessionDidChangeAndRefresh()
+        XCTAssertFalse(model.isBusy, "The photo menu is off and the page can't be swiped away"); XCTAssertEqual(model.phase, .failed); XCTAssertNotNil(model.errorMessage)
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(

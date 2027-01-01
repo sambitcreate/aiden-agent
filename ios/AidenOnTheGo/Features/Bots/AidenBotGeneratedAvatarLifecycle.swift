@@ -553,9 +553,12 @@ final class AidenBotGeneratedAvatarModel {
             return
         }
         send(.loadBegan)
-        guard let read = photo.readToken,
-              let context = try? coordinator.botContext(on: machine),
-              coordinator.holds(context) else { return }
+        guard let read = photo.readToken else { return }
+        let loadFailure = "Aiden couldn’t load this Bot photo. Reconnect and try again."
+        guard let context = try? coordinator.botContext(on: machine), coordinator.holds(context) else {
+            send(.loadFailed(read, loadFailure))
+            return
+        }
         capturedContext = context
         defer { send(.loadEnded(read)) }
         let isWanted = { @MainActor in self.photo.readToken == read && self.isCurrent(context) }
@@ -580,7 +583,7 @@ final class AidenBotGeneratedAvatarModel {
             }
             guard photo.readToken == read else { return }
             capturedContext = nil
-            send(.loadFailed(read, "Aiden couldn’t load this Bot photo. Reconnect and try again."))
+            send(.loadFailed(read, loadFailure))
         }
     }
 
