@@ -3,17 +3,18 @@ import SwiftUI
 // The new direction's capsule buttons: one primary solid fill per surface
 // (Start chat, Commit, Allow once, Turn on) and soft fills for everything
 // beside it (Cancel, Review, Deny, Delete Bot). Every kind keeps a 44pt hit
-// area, and none draws a border: state is the fill alone.
+// area, a full-width one 50pt, and none draws a border: state is the fill alone.
 
 /// What a capsule button is painted with.
 enum AidenCapsuleButtonKind: Sendable, CaseIterable {
     /// The palette's solid accent fill: the one action a surface leads with.
     case primary
-    /// The secondary ink softly over the surface: Cancel, Review, Deny.
+    /// The palette's neutral soft fill: Cancel, Review, Deny.
     case soft
     /// The raised card colour, for a button on a grey bubble (a suggestion).
     case raised
-    /// The danger tint softly with danger text: Delete Bot, Forget.
+    /// Danger text on the neutral soft fill: Delete Bot, Forget. The word is
+    /// the warning, so the button stays as quiet as the ones beside it.
     case softDanger
 }
 
@@ -40,8 +41,11 @@ private struct AidenCapsuleButtonBody<Label: View>: View {
     let fullWidth: Bool
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
+
+    private static var fullWidthMinHeight: CGFloat { 50 }
 
     var body: some View {
         label
@@ -50,11 +54,20 @@ private struct AidenCapsuleButtonBody<Label: View>: View {
             .lineLimit(2)
             .multilineTextAlignment(.center)
             .foregroundStyle(foreground)
-            .padding(.horizontal, AidenSpacing.l)
+            // A full-width label is centred in more room than it needs; the
+            // smaller inset keeps three across from wrapping.
+            .padding(.horizontal, fullWidth ? AidenSpacing.s : AidenSpacing.l)
             .padding(.vertical, AidenSpacing.s + 2)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: AidenSettingsTokens.minimumHitSize)
+            .frame(
+                maxWidth: fullWidth ? .infinity : nil,
+                minHeight: fullWidth ? Self.fullWidthMinHeight : AidenSettingsTokens.minimumHitSize
+            )
             .background(fill, in: Capsule())
             .contentShape(Capsule())
+            // The fill also changes under the finger, which is all that shows
+            // it under Reduce Motion.
+            .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1)
+            .aidenAnimation(.press, value: isPressed)
     }
 
     private var foreground: Color {
@@ -72,13 +85,77 @@ private struct AidenCapsuleButtonBody<Label: View>: View {
         case .primary:
             let solid = palette.solidFill(.accent)
             return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
-        case .soft:
-            return palette.foreground.opacity(isPressed ? 0.16 : 0.08)
+        case .soft, .softDanger:
+            return isPressed ? palette.foreground.opacity(2 * AidenPalette.softFillOpacity) : palette.softFill
         case .raised:
             return isPressed ? AidenSettingsTokens.pressedFill(palette) : AidenSettingsTokens.cardFill(palette)
-        case .softDanger:
-            return palette.danger.opacity(isPressed ? 0.22 : AidenPalette.statusChipFillOpacity)
         }
+    }
+}
+
+/// One of a few short choices in a row that scrolls sideways: a search scope,
+/// the computer a list is for. The chosen one sits on a soft pill in semibold;
+/// the rest are plain quiet words. Each is a 44pt target that VoiceOver reads
+/// with the selected trait.
+struct AidenChoicePill: View {
+    let title: LocalizedStringKey
+    let isSelected: Bool
+    let action: () -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
+    init(_ title: LocalizedStringKey, isSelected: Bool, action: @escaping () -> Void) {
+        self.title = title
+        self.isSelected = isSelected
+        self.action = action
+    }
+
+    var body: some View {
+        Button {
+            guard !isSelected else { return }
+            haptics?.play(.selection)
+            action()
+        } label: {
+            Text(title)
+                .aidenType(.control)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
+                .padding(.horizontal, AidenSpacing.l)
+                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                .background(palette.softFill.opacity(isSelected ? 1 : 0), in: Capsule())
+                .contentShape(Capsule())
+                .aidenAnimation(.choose, value: isSelected)
+        }
+        .buttonStyle(AidenPressStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// The one thing on a page that can't be undone (Delete routine, Forget this
+/// computer), as plain red words at the end of the scroll. It never confirms by
+/// itself: the caller shows an `AidenConfirmCard`.
+struct AidenDangerTextRow: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+    @Environment(\.aidenPalette) private var palette
+
+    init(_ title: LocalizedStringKey, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            Text(title)
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.dangerText)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AidenPressStyle(scale: 1))
     }
 }
 

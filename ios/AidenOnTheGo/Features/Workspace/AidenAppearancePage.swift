@@ -39,22 +39,19 @@ struct AidenAppearancePage: View {
     }
 }
 
-/// The ten themes as labelled swatches, five to a row (fewer as the text
-/// grows). The disc is the theme's accent and the dot inside it its canvas in
+/// The ten themes as labelled swatches, up to five to a row and no more than
+/// leaves the longest name whole, so every name is one size. The disc is the theme's accent and the dot inside it its canvas in
 /// the look the mode picks now, so Light turns every dot light and Dark every
 /// dot dark. The chosen theme shows a check.
 private struct AidenThemeGrid: View {
     @Bindable var appearance: AidenAppearanceStore
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
-
-    private var columns: Int {
-        if dynamicTypeSize.isAccessibilitySize { return 2 }
-        return dynamicTypeSize > .large ? 3 : 5
-    }
+    @State private var gridWidth: CGFloat = 340
+    @State private var nameWidth: CGFloat = 80
 
     var body: some View {
+        let columns = AidenThemeGridColumns.count(width: gridWidth, nameWidth: nameWidth)
         let chosen = AidenThemeSwatchLook.chosenTheme(light: appearance.lightPreset, dark: appearance.darkPreset)
         LazyVGrid(
             columns: Array(repeating: GridItem(.flexible(), spacing: AidenSpacing.xs, alignment: .top), count: columns),
@@ -64,10 +61,28 @@ private struct AidenThemeGrid: View {
                 tile(preset, isSelected: preset == chosen)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+        .background { widestName }
         .padding(.horizontal, AidenSpacing.m)
         .padding(.vertical, AidenSpacing.l)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Theme")
+    }
+
+    /// Every name in its chosen weight, drawn nowhere, to measure the longest.
+    private var widestName: some View {
+        ZStack {
+            ForEach(AidenThemePresetID.allCases) { preset in
+                Text(LocalizedStringKey(preset.title))
+                    .aidenType(.statCaption)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+            }
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nameWidth = $0 }
+        .hidden()
+        .accessibilityHidden(true)
     }
 
     private func tile(_ preset: AidenThemePresetID, isSelected: Bool) -> some View {
@@ -84,7 +99,6 @@ private struct AidenThemeGrid: View {
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -93,6 +107,16 @@ private struct AidenThemeGrid: View {
         .accessibilityLabel(Text(LocalizedStringKey(preset.title)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("settings.appearance.theme.\(preset.rawValue)")
+    }
+}
+
+enum AidenThemeGridColumns {
+    static let most = 5
+
+    /// How many columns fit `width` with the longest name whole in each.
+    static func count(width: CGFloat, nameWidth: CGFloat) -> Int {
+        let spacing = AidenSpacing.xs
+        return min(most, max(1, Int((width + spacing) / (nameWidth + spacing))))
     }
 }
 
@@ -145,7 +169,7 @@ struct AidenAmbientBackgroundSection: View {
             Text(Self.footer(lowPowerMode: lowPowerMode))
                 .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
         }
     }
 
@@ -166,7 +190,7 @@ struct AidenHomeNameSection: View {
             "Home",
             footer: "Home greets you by this name. It stays on this iPhone. Leave it empty for a plain greeting."
         ) {
-            TextField("Your name", text: $name)
+            TextField("Your name", text: $name, prompt: Text("Your name").foregroundStyle(palette.secondary))
                 .textContentType(.givenName)
                 .submitLabel(.done)
                 .aidenType(.rowTitle)

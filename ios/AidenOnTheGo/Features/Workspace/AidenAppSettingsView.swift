@@ -72,7 +72,7 @@ struct AidenAppSettingsView: View {
                 Text(memoryError)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.dangerText)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                     .padding(.top, -AidenSpacing.l)
             }
             computersSection

@@ -79,6 +79,7 @@ struct AidenSimulatorViewer: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.aidenReduceMotion) private var aidenReduceMotion
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var model: AidenSimulatorViewerModel
     @State private var shakeMonitor = AidenShakeMonitor()
     @State private var isConfirmingShutdown = false
@@ -171,7 +172,7 @@ struct AidenSimulatorViewer: View {
     }
 
     private func toggleControlsFromShake() {
-        UISelectionFeedbackGenerator().selectionChanged()
+        haptics?.play(.selection)
         model.controls.apply(.toggle)
         AccessibilityNotification.Announcement(
             model.controls.isVisible

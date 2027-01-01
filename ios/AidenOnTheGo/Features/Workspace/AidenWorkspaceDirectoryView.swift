@@ -120,14 +120,13 @@ struct AidenWorkspacesDirectoryView: View {
     /// Active or Archived, under the large title. Archive is this device's, so
     /// switching never waits on the computer.
     private var scopePicker: some View {
-        Picker("Show", selection: $scope.animation(reduceMotion ? nil : .snappy(duration: 0.22))) {
-            ForEach(AidenWorkspacesListScope.allCases) { scope in
-                Text(scope.title).tag(scope)
-            }
-        }
-        .pickerStyle(.segmented)
+        AidenPillSegmentedControl(
+            selection: $scope.animation(reduceMotion ? nil : .snappy(duration: 0.22)),
+            options: AidenWorkspacesListScope.allCases,
+            accessibilityLabel: "Show"
+        ) { "\($0.title)" }
         .accessibilityIdentifier("workspaces-scope")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenListRowBackground.cardInset, bottom: AidenSpacing.s, trailing: AidenListRowBackground.cardInset))
+        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.xl, bottom: AidenSpacing.s, trailing: AidenSpacing.xl))
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
     }
@@ -588,6 +587,7 @@ private struct AidenWorkspaceInteractiveRow: View {
 struct AidenWorkspaceRow: View {
     let workspace: AidenWorkspace
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     // The folder sits in the mark column the other lists use, at a size that
     // grows with the text but never outgrows its column.
     @ScaledMetric(relativeTo: .body) private var scaledMarkSize: CGFloat = 24
@@ -596,7 +596,8 @@ struct AidenWorkspaceRow: View {
     private var detail: String { AidenWorkspaceRowDetail.text(for: workspace) }
 
     var body: some View {
-        AidenListRowLayout(isStacked: false, hasSummary: true, markStyle: .avatar(markSize)) {
+        let isStacked = dynamicTypeSize.isAccessibilitySize
+        AidenListRowLayout(isStacked: isStacked, hasSummary: true, markStyle: .avatar(markSize)) {
             Image(systemName: workspace.isManagedWorktree ? "hammer" : workspace.hasFolder ? "folder" : "folder.badge.questionmark")
                 .resizable()
                 .scaledToFit()
@@ -607,12 +608,12 @@ struct AidenWorkspaceRow: View {
             Text(workspace.name)
                 .font(.body)
                 .foregroundStyle(palette.foreground)
-                .lineLimit(1)
+                .lineLimit(isStacked ? nil : 1)
         } summary: {
             Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(palette.secondary)
-                .lineLimit(1)
+                .lineLimit(isStacked ? nil : 1)
         } trailing: {
             EmptyView()
         }

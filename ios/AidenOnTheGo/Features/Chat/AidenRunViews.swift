@@ -101,8 +101,7 @@ struct AidenRunStatusLineView: View {
 
     var body: some View {
         HStack(spacing: AidenSpacing.xs) {
-            AidenListRowMark(mark: .working)
-                .accessibilityHidden(true)
+            AidenListRowMark()
             Text(text)
                 .aidenType(.footnote)
                 .monospacedDigit()

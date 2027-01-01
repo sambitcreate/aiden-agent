@@ -551,7 +551,9 @@ struct AidenBotsHomeView: View {
         homeScroll
             .aidenKeepsListScroll()
             .navigationTitle("Bots")
-            .navigationSubtitle(gallerySubtitle ?? "")
+            // A space, not nothing: a subtitle that arrives after the first
+            // layout pushes the large title up under the menu button.
+            .navigationSubtitle(gallerySubtitle ?? " ")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     if offersTemplates {

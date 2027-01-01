@@ -147,8 +147,6 @@ struct AidenBotRoutinesSection: View {
     @State private var errorMessage: String?
     @State private var suggestion: AidenBotRoutineSuggestion?
 
-    @Environment(\.aidenUIFontSize) private var uiFontSize
-    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
 
     var body: some View {
         AidenSettingsSection("Routines", footer: errorMessage.map { "\($0)" }) {
@@ -254,9 +252,7 @@ struct AidenBotRoutinesSection: View {
             }
         }
         // The row and its switch together are the card's row.
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(
-            iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
-        ))
+        .aidenSeparatorInset(hasIcon: true)
     }
 
     @MainActor

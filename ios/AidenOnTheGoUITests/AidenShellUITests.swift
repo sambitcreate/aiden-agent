@@ -496,7 +496,9 @@ final class AidenShellUITests: XCTestCase {
             app.swipeUp(velocity: .fast)
             Thread.sleep(forTimeInterval: 0.5)
             let row = lastRow()
-            let now = (label: row?.label ?? "", maxY: row?.frame.maxY ?? 0)
+            // A cell has no label of its own; its button carries the row's.
+            // Without it, two rows that stop at one height pass for the end.
+            let now = (label: row?.buttons.firstMatch.label ?? "", maxY: row?.frame.maxY ?? 0)
             if let previous, previous.label == now.label, abs(previous.maxY - now.maxY) < 1 { break }
             previous = now
         }

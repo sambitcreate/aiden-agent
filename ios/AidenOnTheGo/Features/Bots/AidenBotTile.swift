@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The chip on a Bot's tile. The list knows whether a turn runs, whether the
+/// The status on a Bot's tile. The list knows whether a turn runs, whether the
 /// person is waited on and whether the Bot is paused; from revision 71
 /// (`bot:last-active`) it also knows when the Bot last did something and
 /// whether its last turn failed, which gives Done and Failed. An older host
@@ -29,19 +29,11 @@ enum AidenBotTileStatus: Equatable {
         case .needsYou: .warning
         case .done: .success
         case .failed: .danger
-        case .working, .paused, .idle: .neutral
+        case .working: .working
+        case .paused, .idle: .neutral
         }
     }
 
-    var symbol: String? {
-        switch self {
-        case .working: "circle.dotted"
-        case .paused: "pause.fill"
-        case .done: "checkmark"
-        case .failed: "exclamationmark.triangle.fill"
-        case .needsYou, .idle: nil
-        }
-    }
 }
 
 extension AidenBotHomeRow {
@@ -51,7 +43,7 @@ extension AidenBotHomeRow {
     /// How long a clean finish reads as Done before the tile rests as Idle.
     static let doneWindow: TimeInterval = 24 * 60 * 60
 
-    /// The chip as of now.
+    /// The status as of now.
     var tileStatus: AidenBotTileStatus { tileStatus(now: .now) }
 
     /// A Bot the person paused stays paused whatever else it holds; then a
@@ -97,7 +89,7 @@ extension AidenBotHomeRow {
 /// strong as the profile header's, so every tile reads as that Bot's. The
 /// tile's small text then adapts to the wash rather than the wash fading out
 /// for it: the summary's secondary colour moves toward the foreground just
-/// far enough for 4.5:1, and the chip's status colours are worked out with the
+/// far enough for 4.5:1, and the status colours are worked out with the
 /// wash as their ground.
 struct AidenBotTileColors: Equatable {
     let washHex: String
@@ -132,7 +124,7 @@ struct AidenBotTileColors: Equatable {
     }
 }
 
-/// One Bot on the Bots gallery: its sprite and chip on a wash of its own
+/// One Bot on the Bots gallery: its sprite and status on a wash of its own
 /// colour, its name, and two lines of what it last said.
 struct AidenBotTile<Avatar: View>: View {
     let row: AidenBotHomeRow
@@ -156,7 +148,7 @@ struct AidenBotTile<Avatar: View>: View {
                     .frame(width: side, height: side)
                     .accessibilityHidden(true)
                 Spacer(minLength: 0)
-                AidenStatusChip(LocalizedStringKey(status.label), tone: status.tone, symbol: status.symbol)
+                AidenStatusChip(LocalizedStringKey(status.label), tone: status.tone)
                     .environment(\.aidenPalette, colors.palette)
             }
             Spacer(minLength: AidenSpacing.l)

@@ -1,98 +1,165 @@
 import SwiftUI
 
-// The grouped-page kit's controls: status chip, pill segmented control,
+// The grouped-page kit's controls: status text, pill segmented control,
 // swatches, a stat hero, a heatmap and a round icon button. See
 // AidenSettingsKit.swift for the page, card and rows.
 
-// MARK: - Status chip
+// MARK: - Status
 
-/// The tone of a status chip. Each is a soft fill of its colour with text
-/// that passes 4.5:1 on that fill; never a coloured border.
+/// What a status means. Shown as a coloured word (`AidenStatusText`), never
+/// on a fill or in a border.
 enum AidenStatusTone: Sendable, CaseIterable {
     case neutral
     case accent
+    /// Live work. It has its own hue because the default theme's accent is ink.
+    case working
     case success
     case warning
     case danger
 
-    /// The colour the chip's capsule is tinted with.
+    /// The colour of a mark or fill in this tone.
     func fillHex(_ palette: AidenPalette) -> String {
         switch self {
         case .neutral: palette.secondaryHex
         case .accent: palette.accentHex
+        case .working: palette.activityHex
         case .success: palette.successHex
         case .warning: palette.warningHex
         case .danger: palette.dangerHex
         }
     }
 
-    /// The colour of the chip's label and symbol.
+    /// The colour of a word in this tone, at least 4.5:1 on the canvas, a
+    /// grouped page and a raised surface. A neutral status is as quiet as the line around it.
     func textHex(_ palette: AidenPalette) -> String {
         switch self {
-        case .neutral: palette.foregroundHex
+        case .neutral: palette.secondaryHex
         case .accent: palette.accentTextHex
+        case .working: palette.activityTextHex
         case .success: palette.successTextHex
         case .warning: palette.warningTextHex
         case .danger: palette.dangerTextHex
         }
     }
+
+    /// Warning and danger differ only by colour, so with Differentiate Without
+    /// Colour on each carries its own symbol.
+    var symbolWithoutColor: String? {
+        switch self {
+        case .danger: "xmark.octagon.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .neutral, .accent, .working, .success: nil
+        }
+    }
 }
 
-/// A short status label in a softly tinted capsule: "Needs approval",
-/// "Failed", "Paused". The words use the palette's text-safe tint, which holds
-/// 4.5:1 where the fill colour itself would not. Warning and danger differ by
-/// colour, so with Differentiate Without Colour on each carries its own
-/// symbol. Dimmed, a chip takes the secondary tint (a row whose machine is away).
-struct AidenStatusChip: View {
+/// A status as a coloured word, with an optional quieter detail after it:
+/// "Needs approval · Aiden Agent". Dimmed, for a row whose machine is away,
+/// the word takes the secondary ink. A new word fades in where the old one was.
+struct AidenStatusText: View {
     private let text: LocalizedStringKey
     private let tone: AidenStatusTone
-    private let symbol: String?
+    private let detail: String?
     private let isDimmed: Bool
+    private let step: AidenTypeScale
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(_ text: LocalizedStringKey, tone: AidenStatusTone = .neutral, symbol: String? = nil, isDimmed: Bool = false) {
+    /// `step` is `.rowValue` only where the word stands in for a row's value.
+    init(
+        _ text: LocalizedStringKey,
+        tone: AidenStatusTone,
+        detail: String? = nil,
+        isDimmed: Bool = false,
+        step: AidenTypeScale = .footnote
+    ) {
+        self.step = step
         self.text = text
         self.tone = tone
-        self.symbol = symbol
+        self.detail = detail
         self.isDimmed = isDimmed
     }
 
-    private var shownSymbol: String? {
-        if let symbol { return symbol }
-        guard differentiateWithoutColor else { return nil }
-        return switch tone {
-        case .danger: "xmark.octagon.fill"
-        case .warning: "exclamationmark.triangle.fill"
-        case .neutral, .accent, .success: nil
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.xs) {
+            if differentiateWithoutColor, let symbol = tone.symbolWithoutColor {
+                Image(systemName: symbol)
+                    .foregroundStyle(wordColor)
+                    .accessibilityHidden(true)
+            }
+            line
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .contentTransition(.opacity)
         }
+        .aidenType(step)
+        .aidenAnimation(.change, value: text)
+    }
+
+    /// One `Text`, so the line wraps and is spoken as a whole.
+    private var line: Text {
+        let word = Text(text).foregroundStyle(wordColor)
+        guard let detail else { return word }
+        return Text("\(word)\(Text(verbatim: " · \(detail)").foregroundStyle(palette.secondary))")
+    }
+
+    private var wordColor: Color {
+        Color(aidenHex: isDimmed ? palette.secondaryHex : tone.textHex(palette))
+    }
+}
+
+/// The old name for a status with no detail. New code uses `AidenStatusText`.
+struct AidenStatusChip: View {
+    private let text: LocalizedStringKey
+    private let tone: AidenStatusTone
+    private let isDimmed: Bool
+
+    init(_ text: LocalizedStringKey, tone: AidenStatusTone = .neutral, isDimmed: Bool = false) {
+        self.text = text
+        self.tone = tone
+        self.isDimmed = isDimmed
     }
 
     var body: some View {
-        HStack(spacing: AidenSpacing.xs) {
-            if let shownSymbol {
-                Image(systemName: shownSymbol).accessibilityHidden(true)
-            }
-            Text(text)
-        }
-        .aidenType(.chipLabel)
-        .foregroundStyle(Color(aidenHex: isDimmed ? palette.secondaryHex : tone.textHex(palette)))
-        .lineLimit(1)
-        .padding(.horizontal, AidenSettingsTokens.chipHPadding)
-        .padding(.vertical, AidenSettingsTokens.chipVPadding)
-        .background(
-            Color(aidenHex: isDimmed ? palette.secondaryHex : tone.fillHex(palette))
-                .opacity(AidenPalette.statusChipFillOpacity),
-            in: Capsule()
-        )
+        AidenStatusText(text, tone: tone, isDimmed: isDimmed)
     }
 }
 
 // MARK: - Pill segmented control
 
-/// A track with a solid thumb under the chosen option, for two to four short
-/// choices (Daily / Weekly / Monthly). Each option is a 44pt button that
+/// The colours of a segmented control: a quiet track, a thumb one step above
+/// it and foreground labels. That step alone is too faint to say what is
+/// chosen, so the chosen label is also semibold, and Increase Contrast swaps
+/// the thumb for the solid accent, or for ink where that accent is too faint.
+struct AidenSegmentColors: Equatable {
+    let trackHex: String
+    let thumbHex: String
+    let selectedLabelHex: String
+    let labelHex: String
+
+    init(_ palette: AidenPalette, increasedContrast: Bool) {
+        labelHex = palette.foregroundHex
+        trackHex = AidenSettingsTokens.trackHex(palette)
+        if increasedContrast {
+            let solid = palette.accentSolidFill
+            // Some dark themes' solid accent is too close to the track; ink isn't.
+            let accentShows = Color.contrastRatio(solid.fillHex, trackHex) >= 3
+            thumbHex = accentShows ? solid.fillHex : palette.foregroundHex
+            selectedLabelHex = accentShows ? solid.contentHex : palette.canvasHex
+        } else {
+            let isDark = Color.relativeLuminance(palette.canvasHex) < 0.5
+            // In dark the raised surface is as light as the track, so the thumb lifts past it.
+            thumbHex = isDark
+                ? Color.mixHex(palette.raisedHex, palette.foregroundHex, fraction: 0.1)
+                : palette.raisedHex
+            selectedLabelHex = palette.foregroundHex
+        }
+    }
+}
+
+/// A quiet track with a raised thumb under the chosen option, for two to four
+/// short choices (Daily / Weekly / Monthly). Each option is a 44pt button that
 /// VoiceOver reads with the selected trait, and swiping up or down on any of
 /// them moves the choice. At accessibility text sizes the options stack, so
 /// no label is cut short.
@@ -103,8 +170,9 @@ struct AidenPillSegmentedControl<Value: Hashable>: View {
     let label: (Value) -> LocalizedStringKey
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @Namespace private var thumb
 
     init(
@@ -131,33 +199,38 @@ struct AidenPillSegmentedControl<Value: Hashable>: View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 0))
             : AnyLayout(HStackLayout(spacing: 0))
+        let colors = AidenSegmentColors(palette, increasedContrast: contrast == .increased)
         layout {
             ForEach(options, id: \.self) { option in
-                segment(option)
+                segment(option, colors: colors)
             }
         }
-        .background(palette.sidebar, in: RoundedRectangle(cornerRadius: AidenSettingsTokens.minimumHitSize / 2, style: .continuous))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selection)
+        .background(
+            Color(aidenHex: colors.trackHex),
+            in: RoundedRectangle(cornerRadius: AidenSettingsTokens.minimumHitSize / 2, style: .continuous)
+        )
+        .aidenAnimation(.choose, value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityLabel)
     }
 
-    private func segment(_ option: Value) -> some View {
+    private func segment(_ option: Value, colors: AidenSegmentColors) -> some View {
         let isSelected = option == selection
         return Button {
-            selection = option
+            guard !isSelected else { return }
+            choose { selection = option }
         } label: {
             Text(label(option))
-                .aidenType(.rowValue)
+                .aidenType(.control)
                 .fontWeight(isSelected ? .semibold : .regular)
-                .foregroundStyle(isSelected ? palette.onFillAccent : palette.foreground)
+                .foregroundStyle(Color(aidenHex: isSelected ? colors.selectedLabelHex : colors.labelHex))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize - 2 * AidenSpacing.xs)
                 .padding(.horizontal, AidenSpacing.s)
                 .background {
                     if isSelected {
                         Capsule()
-                            .fill(palette.fillAccent)
+                            .fill(Color(aidenHex: colors.thumbHex))
                             .matchedGeometryEffect(id: "thumb", in: thumb)
                     }
                 }
@@ -168,12 +241,26 @@ struct AidenPillSegmentedControl<Value: Hashable>: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: move(by: 1)
-            case .decrement: move(by: -1)
-            @unknown default: break
+            choose {
+                switch direction {
+                case .increment: move(by: 1)
+                case .decrement: move(by: -1)
+                @unknown default: break
+                }
             }
         }
+    }
+
+    /// Plays the selection haptic only for a choice that took: a binding that
+    /// asks first keeps the old one.
+    private func choose(_ change: () -> Void) {
+        if Self.took(change, in: _selection) { haptics?.play(.selection) }
+    }
+
+    static func took(_ change: () -> Void, in selection: Binding<Value>) -> Bool {
+        let old = selection.wrappedValue
+        change()
+        return selection.wrappedValue != old
     }
 
     /// Moves the choice `offset` options along, as VoiceOver's swipe does.
@@ -253,7 +340,8 @@ struct AidenSwatchGrid<Item: Identifiable>: View {
 
 // MARK: - Stat hero
 
-/// One large figure with its caption, and an optional mark beside it.
+/// One large figure with its caption, and an optional mark beside it. Straight
+/// on a page it takes `captionHPadding` round it, as a section caption does.
 struct AidenStatHero<Accessory: View>: View {
     let value: String
     let caption: LocalizedStringKey
@@ -275,8 +363,8 @@ struct AidenStatHero<Accessory: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: isPlaceholder ? "00,000" : value)
+                    // Fixed-width digits would set a leading 1 in from the caption.
                     .aidenType(.statHero)
-                    .monospacedDigit()
                     .foregroundStyle(palette.foreground)
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)

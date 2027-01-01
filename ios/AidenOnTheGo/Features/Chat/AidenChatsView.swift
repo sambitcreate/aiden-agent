@@ -65,7 +65,7 @@ struct AidenWorkspaceChatsView: View {
                     Text("This workspace has no folder, so it has no files or Git.")
                         .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                 }
             }
 
@@ -254,7 +254,7 @@ private struct AidenWorkspaceChatRow: View {
         AidenSettingsRow(icon: isFork ? "arrow.triangle.branch" : "bubble.left", title: "\(chat.displayTitle)", action: action) {
             switch AidenWorkspaceChatRowStates.mark(for: state) {
             case .working:
-                AidenListRowMark(mark: .working)
+                AidenListRowMark()
             case .needsYou:
                 AidenStatusChip("Needs you", tone: .warning)
             case .time:
@@ -291,7 +291,7 @@ private struct AidenWorkspaceAccessSection: View {
             Text(access.displayed.detail)
                 .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                 .fixedSize(horizontal: false, vertical: true)
                 .contentTransition(.opacity)
         }

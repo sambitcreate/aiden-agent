@@ -119,23 +119,24 @@ struct AidenInboxPromptCard: View {
     @ViewBuilder
     private var header: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            // Large text: the title takes the line, the chip and age go under it.
+            // Large text: the title takes the line, the status and the age each
+            // take their own under it, or the widest would push the card past
+            // the screen.
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                 HStack(alignment: .center, spacing: AidenSpacing.s) {
                     mark
                     titleText
                 }
-                HStack(spacing: AidenSpacing.s) {
-                    chip
-                    ageText
-                }
+                status
+                ageText
             }
         } else {
             HStack(alignment: .center, spacing: AidenSpacing.s) {
                 mark
                 titleText
                 Spacer(minLength: AidenSpacing.s)
-                chip
+                status
+                    .fixedSize()
                 ageText
             }
         }
@@ -158,10 +159,9 @@ struct AidenInboxPromptCard: View {
             .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
     }
 
-    /// Both kinds wait on the person, as the plain row's chip says.
-    private var chip: some View {
-        AidenStatusChip(isApproval ? "Approval" : "Question", tone: .warning)
-            .fixedSize()
+    /// The same words as the plain row's status.
+    private var status: some View {
+        AidenStatusChip(isApproval ? "Needs approval" : "Has a question", tone: .warning)
     }
 
     private var ageText: some View {

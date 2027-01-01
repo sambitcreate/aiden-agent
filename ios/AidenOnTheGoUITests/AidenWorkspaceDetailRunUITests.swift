@@ -145,6 +145,8 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
             )
             XCTAssertEqual(XCTWaiter.wait(for: [below], timeout: 5), .completed, "The answer overlaps the opened steps")
             AidenStateMatrix.capture("08-workspace-run-expanded-\(appearance.rawValue)", in: self)
+            // Opened, the line has scrolled up under the header.
+            app.swipeDown(velocity: .slow)
             fold.tap()
             XCTAssertTrue(fold.label.hasSuffix("collapsed"), "The fold didn't close")
 

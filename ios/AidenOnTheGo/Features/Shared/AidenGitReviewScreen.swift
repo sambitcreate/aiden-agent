@@ -137,17 +137,17 @@ struct AidenGitReviewScreen: View {
         AidenLargeTitlePage("\(branch)") {
             VStack(alignment: .leading, spacing: AidenSpacing.m) {
                 if let totals = Self.totals(of: chosen) {
-                    // Under the title, on its leading edge.
                     AidenLineCounts(additions: totals.additions, deletions: totals.deletions)
                         .aidenType(.rowValue)
                         .contentTransition(.numericText())
+                        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                 }
                 filesCard
                 if let notice {
                     Text(notice)
                         .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                 }
             }
             messageField
@@ -171,16 +171,13 @@ struct AidenGitReviewScreen: View {
         AidenGroupedCard {
             if isLoading && files.isEmpty {
                 AidenSkeletonRow(showsIcon: false, titleWidth: 0.5)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     .padding(.vertical, AidenSpacing.m)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Loading changes")
                 AidenSkeletonRow(showsIcon: false, titleWidth: 0.62)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     .padding(.vertical, AidenSpacing.m)
                     .accessibilityHidden(true)
                 AidenSkeletonRow(showsIcon: false, titleWidth: 0.42)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     .padding(.vertical, AidenSpacing.m)
                     .accessibilityHidden(true)
             } else if files.isEmpty, let unavailableReason {
@@ -215,7 +212,12 @@ struct AidenGitReviewScreen: View {
 
     /// Filled like the cards around it; focus shows in the caret alone.
     private var messageField: some View {
-        TextField("Commit message", text: $message, axis: .vertical)
+        TextField(
+            "Commit message",
+            text: $message,
+            prompt: Text("Commit message").foregroundStyle(palette.secondary),
+            axis: .vertical
+        )
             .aidenType(.rowValue)
             .lineLimit(1...6)
             .foregroundStyle(palette.foreground)
@@ -246,6 +248,7 @@ struct AidenGitFileRow: View {
     var onOpen: (() -> Void)?
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 0) {
@@ -259,7 +262,7 @@ struct AidenGitFileRow: View {
             }
         }
         .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-        .aidenSeparatorInset(AidenSettingsTokens.rowHPadding + AidenSettingsTokens.minimumHitSize - AidenSpacing.xs)
+        .aidenSeparatorInset(AidenSettingsTokens.rowHPadding - AidenSpacing.m + AidenSettingsTokens.minimumHitSize)
     }
 
     /// A checkbox only when it toggles; otherwise a plain check or dash, so a
@@ -272,7 +275,7 @@ struct AidenGitFileRow: View {
         let symbol = Image(systemName: name)
             .aidenType(.rowTitle)
             .foregroundStyle(isIncluded ? palette.foreground : palette.secondary)
-            .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
+            .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
             .contentShape(Rectangle())
         Group {
             if let onToggle {
@@ -288,7 +291,11 @@ struct AidenGitFileRow: View {
     }
 
     private var details: some View {
-        HStack(spacing: AidenSpacing.s) {
+        // Accessibility sizes: the name takes the line, its counts go under it.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
+        return layout {
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: (file.path as NSString).lastPathComponent)
                     .aidenType(.rowTitle)
@@ -300,6 +307,7 @@ struct AidenGitFileRow: View {
                         .foregroundStyle(file.change.tone == .neutral
                             ? palette.secondary
                             : Color(aidenHex: file.change.tone.textHex(palette)))
+                        .fixedSize()
                     let folder = (file.path as NSString).deletingLastPathComponent
                     if !folder.isEmpty {
                         Text(verbatim: "· \(folder)")

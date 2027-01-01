@@ -106,6 +106,7 @@ struct AidenMarkdownView: View {
             } else if AidenMarkdownRenderingPolicy.fallbackReason(for: content) != nil {
                 Text(verbatim: content)
                     .font(.body)
+                    .foregroundStyle(palette.foreground)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 let chunks = AidenMarkdownContentCache.shared.chunks(for: content, streaming: isStreaming)
@@ -124,7 +125,7 @@ struct AidenMarkdownView: View {
                     .markdownTheme(.aidenChat(colorScheme: colorScheme, palette: palette))
                     .markdownImageProvider(AidenMarkdownNoNetworkImageProvider())
                     .markdownTextStyle {
-                        ForegroundColor(.primary)
+                        ForegroundColor(palette.foreground)
                         BackgroundColor(nil)
                     }
                     .markdownTextStyle(\.code) {
@@ -203,7 +204,7 @@ private struct AidenMarkdownNoNetworkImageProvider: ImageProvider {
 }
 
 extension MarkdownUI.Theme {
-    /// The text size stays 16 here on purpose. MarkdownUI scales whatever size the
+    /// The text size stays 17 here on purpose. MarkdownUI scales whatever size the
     /// theme gives it with the reader's text size (a `@ScaledMetric` relative to
     /// `.body`), so handing it an already scaled size would scale it twice.
     ///
@@ -212,7 +213,7 @@ extension MarkdownUI.Theme {
     static func aidenChat(colorScheme: ColorScheme, palette: AidenPalette) -> MarkdownUI.Theme {
         MarkdownUI.Theme.gitHub
             .text {
-                ForegroundColor(.primary)
+                ForegroundColor(palette.foreground)
                 BackgroundColor(nil)
                 FontSize(AidenMarkdownMetrics.baseBodySize)
             }
@@ -234,12 +235,12 @@ extension MarkdownUI.Theme {
     }
 }
 
-/// How big chat text is. Body text is 16 pt at the default text size and follows
+/// How big chat text is. Body text is 17 pt at the default text size and follows
 /// the reader's text size from there, the way the system's body style does.
 /// MarkdownUI scales its own text by itself, so `bodySize(for:)` is for what is
 /// drawn outside it, such as the code block.
 enum AidenMarkdownMetrics {
-    static let baseBodySize: CGFloat = 16
+    static let baseBodySize: CGFloat = 17
     /// Code is drawn a little smaller than the text around it.
     static let codeScale: CGFloat = 0.85
 
@@ -349,6 +350,7 @@ struct AidenCodeBlockView: View {
     let isOpen: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @State private var copy: AidenCodeCopyController
@@ -388,7 +390,7 @@ struct AidenCodeBlockView: View {
             ScrollView(.horizontal) {
                 Text(verbatim: source)
                     .font(.system(size: codeSize, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.foreground)
                     .lineSpacing(codeSize * 0.225)
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(.horizontal, 12)
@@ -409,7 +411,7 @@ struct AidenCodeBlockView: View {
                 // `.secondary` reads under 4.5:1 on the code background.
                 Text(verbatim: language)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.foreground)
                     .lineLimit(1)
                     .padding(.leading, 12)
             }
@@ -423,7 +425,7 @@ struct AidenCodeBlockView: View {
                         Text("View")
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.foreground)
                     .padding(.horizontal, 12)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -443,7 +445,7 @@ struct AidenCodeBlockView: View {
                     Text(copy.isConfirming ? "Copied" : "Copy")
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(palette.foreground)
                 .padding(.horizontal, 12)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())

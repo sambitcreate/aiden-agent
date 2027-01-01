@@ -419,9 +419,9 @@ final class AidenChatMarkdownTests: XCTestCase {
     // MARK: - Dynamic Type
 
     func testBodySizeGrowsWithDynamicType() {
-        XCTAssertEqual(AidenMarkdownMetrics.bodySize(for: .large), 16)
+        XCTAssertEqual(AidenMarkdownMetrics.bodySize(for: .large), 17)
         XCTAssertGreaterThan(AidenMarkdownMetrics.bodySize(for: .accessibility3), AidenMarkdownMetrics.bodySize(for: .large))
-        XCTAssertLessThan(AidenMarkdownMetrics.bodySize(for: .xSmall), 16)
+        XCTAssertLessThan(AidenMarkdownMetrics.bodySize(for: .xSmall), 17)
 
         let ascending: [DynamicTypeSize] = [
             .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge,
@@ -434,8 +434,8 @@ final class AidenChatMarkdownTests: XCTestCase {
 
     /// MarkdownUI already scales the theme's font size with the reader's text size. A
     /// size that was scaled before it was handed over grows twice, so the reply is
-    /// measured against ordinary body text: it may be a little taller (line spacing, a
-    /// 16 pt base), never a multiple of it.
+    /// measured against ordinary body text: it may be a little taller (line
+    /// spacing), never a multiple of it.
     func testChatTextGrowsLikeBodyTextAndNotFasterAtEverySize() throws {
         let sentence = "A long line of reply text that wraps onto several lines. "
         let markdown = String(repeating: sentence, count: 8)

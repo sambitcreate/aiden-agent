@@ -22,7 +22,7 @@ struct AidenBotMemorySummaryCard: View {
             }
             .aidenType(.sectionCaption)
             .foregroundStyle(palette.secondary)
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             AidenGroupedCard {
                 if model.memory == nil, model.isLoading {
                     AidenSkeletonRow(showsIcon: false, titleWidth: 0.7, showsSubtitle: false)
@@ -133,8 +133,6 @@ struct AidenBotProfileMoreCard: View {
     let allowedSummary: String?
     let onAllowed: (() -> Void)?
 
-    @Environment(\.aidenUIFontSize) private var uiFontSize
-    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
 
     private var server: AidenServer? { coordinator.botServer(on: machine) }
 
@@ -184,9 +182,7 @@ struct AidenBotProfileMoreCard: View {
         }
         .buttonStyle(AidenSettingsRowButtonStyle())
         // The link, not the row inside it, is the card's row.
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(
-            iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
-        ))
+        .aidenSeparatorInset(hasIcon: true)
     }
 }
 
@@ -292,7 +288,7 @@ struct AidenBotProfileSkeletonView: View {
     private func shell(rows: Int) -> some View {
         VStack(alignment: .leading, spacing: AidenSpacing.s) {
             block(width: 72, height: 10, radius: 5)
-                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             AidenGroupedCard {
                 ForEach(0..<rows, id: \.self) { index in
                     AidenSkeletonRow(titleWidth: index.isMultiple(of: 2) ? 0.55 : 0.4, showsSubtitle: false)

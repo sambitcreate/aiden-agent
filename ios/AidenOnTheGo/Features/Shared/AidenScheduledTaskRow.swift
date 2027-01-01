@@ -34,6 +34,7 @@ struct AidenScheduledTaskRow: View {
     let onToggle: (Bool) -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         name: String,
@@ -71,14 +72,19 @@ struct AidenScheduledTaskRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        // Accessibility sizes: the name takes the line, its switch goes under it.
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
+        layout {
             Button(action: onOpen) {
                 HStack(spacing: AidenSpacing.m) {
                     if let icon {
                         Image(systemName: icon)
                             .aidenType(.rowTitle)
                             .foregroundStyle(palette.secondary)
-                            .frame(width: AidenSettingsTokens.iconColumnWidth)
+                            .frame(minWidth: AidenSettingsTokens.iconColumnWidth)
                             .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 2) {
@@ -104,6 +110,7 @@ struct AidenScheduledTaskRow: View {
 
             trailing
                 .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .padding(.bottom, stacked ? AidenSettingsTokens.rowVPadding : 0)
         }
         .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : AidenSettingsTokens.iconColumnWidth))
     }
@@ -116,6 +123,7 @@ struct AidenScheduledTaskRow: View {
                     Text("Failed")
                         .aidenType(.rowValue)
                         .foregroundStyle(palette.dangerText)
+                        .fixedSize()
                         .accessibilityHidden(true)
                 }
                 Toggle(isOn: Binding(get: { isOn }, set: onToggle)) {
@@ -129,6 +137,7 @@ struct AidenScheduledTaskRow: View {
             Text("Running")
                 .aidenType(.rowValue)
                 .foregroundStyle(palette.foreground)
+                .fixedSize()
                 .accessibilityHidden(true)
         }
     }

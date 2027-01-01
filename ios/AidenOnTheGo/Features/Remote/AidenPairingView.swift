@@ -905,7 +905,7 @@ struct AidenPairingView: View {
             .aidenType(.footnote)
             .foregroundStyle(inlineError != nil ? palette.dangerText : palette.secondary)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
         }
     }
     private func fieldError(_ error: AidenPairingInputError) -> some View {

@@ -2,9 +2,9 @@ import SwiftUI
 
 // The grouped-page kit: the iOS counterpart of the web's `SettingsPage`,
 // `FieldSet` and `Field` and Android's `AidenSettings*` composables
-// (docs/settings-design-system.md). Pages are large titles over borderless
-// raised cards; rows put their control at the trailing edge; status shows
-// in soft fills, never a coloured border.
+// (docs/settings-design-system.md). Pages are a title in the bar over borderless
+// raised cards; rows put their control at the trailing edge; status is
+// a coloured word.
 //
 // Every piece of text the kit draws is a `LocalizedStringKey`: a literal is
 // looked up in the strings table, and a runtime value goes in as `"\(value)"`,
@@ -21,6 +21,27 @@ extension View {
     /// Kit rows set their own; anything else gets the text-row inset.
     func aidenSeparatorInset(_ inset: CGFloat) -> some View {
         containerValue(\.aidenSeparatorInset, inset)
+    }
+
+    /// Starts the separator under this row at its title, as the kit's own rows
+    /// do: past the icon column when it has one. A row inside a link, a menu or
+    /// a stack sets the inset on itself, which the card can't see, so its
+    /// wrapper sets it again with this.
+    func aidenSeparatorInset(hasIcon: Bool) -> some View {
+        modifier(AidenRowSeparatorInset(hasIcon: hasIcon))
+    }
+}
+
+private struct AidenRowSeparatorInset: ViewModifier {
+    let hasIcon: Bool
+    @Environment(\.aidenUIFontSize) private var uiFontSize
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
+
+    func body(content: Content) -> some View {
+        let column = AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+        let drawsIcon = hasIcon && AidenSettingsTokens.showsRowIcon(at: dynamicTypeSize)
+        content.aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: drawsIcon ? column : nil))
     }
 }
 
@@ -48,23 +69,21 @@ private struct AidenTypeModifier: ViewModifier {
 
 // MARK: - Page
 
-/// A grouped page: the system large title, an optional line under it, and
+/// A grouped page: a compact title in the bar, an optional line under it, and
 /// its sections stacked on the page background. The title is the navigation
 /// bar's own (HIG), so it follows Dynamic Type but not the in-app Text size.
 /// In a wide detail pane the column stops at a readable width.
 struct AidenLargeTitlePage<Content: View>: View {
     let title: LocalizedStringKey
     var subtitle: LocalizedStringKey?
-    /// `.inline` for a page pushed under a header of its own (a Bot profile's
-    /// Memory, a workspace's Git), where a second large title would repeat it.
-    var titleDisplayMode: NavigationBarItem.TitleDisplayMode = .large
+    var titleDisplayMode: NavigationBarItem.TitleDisplayMode = .inline
     @ViewBuilder let content: () -> Content
     @Environment(\.aidenPalette) private var palette
 
     init(
         _ title: LocalizedStringKey,
         subtitle: LocalizedStringKey? = nil,
-        titleDisplayMode: NavigationBarItem.TitleDisplayMode = .large,
+        titleDisplayMode: NavigationBarItem.TitleDisplayMode = .inline,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
@@ -80,7 +99,7 @@ struct AidenLargeTitlePage<Content: View>: View {
                     Text(subtitle)
                         .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 content()
@@ -134,8 +153,7 @@ extension AidenSettingsSection where Trailing == EmptyView {
 }
 
 /// The secondary heading above a card, with an optional control at its end.
-/// Like Android's group title it is inset by the row padding, inside the
-/// page padding, so it lines up with a text row's title.
+/// It sits on the page margin, as the headings of a list with no cards do.
 struct AidenSectionCaption<Trailing: View>: View {
     let title: LocalizedStringKey
     @ViewBuilder let trailing: () -> Trailing
@@ -155,7 +173,7 @@ struct AidenSectionCaption<Trailing: View>: View {
             Spacer(minLength: AidenSpacing.s)
             trailing()
         }
-        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
     }
 }
 
@@ -168,8 +186,8 @@ extension AidenSectionCaption where Trailing == EmptyView {
 // MARK: - Card
 
 /// A borderless raised card that draws an inset separator under each row but
-/// the last, starting where that row asks (`aidenSeparatorInset`), and an
-/// optional footnote under it.
+/// the last, starting where that row asks (`aidenSeparatorInset`) and ending
+/// at the row's padding, and an optional footnote under it.
 struct AidenGroupedCard<Content: View>: View {
     var footer: LocalizedStringKey?
     @ViewBuilder let content: () -> Content
@@ -192,6 +210,7 @@ struct AidenGroupedCard<Content: View>: View {
                                 .fill(AidenSettingsTokens.separator(palette))
                                 .frame(height: 1 / displayScale)
                                 .padding(.leading, row.containerValues.aidenSeparatorInset)
+                                .padding(.trailing, AidenSettingsTokens.rowHPadding)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -203,7 +222,7 @@ struct AidenGroupedCard<Content: View>: View {
                 Text(footer)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
     }
@@ -218,17 +237,24 @@ enum AidenSettingsAccessory {
     case value(LocalizedStringKey)
     case chevron
     case valueChevron(LocalizedStringKey)
+    /// The row opens a menu of choices, and says which one holds.
+    case valueMenu(LocalizedStringKey)
+    /// The row opens a menu, with what it holds already said elsewhere on it.
+    case menu
     /// A switch; the whole row flips it, and the row's `action` is not used.
     case toggle(Binding<Bool>)
     /// A switch whose state isn't known yet (its host hasn't answered): a
     /// spinner in its place, and nothing to flip.
     case loadingToggle
-    case chip(LocalizedStringKey, tone: AidenStatusTone)
+    /// A status in words, in its tone's colour.
+    case status(LocalizedStringKey, tone: AidenStatusTone)
 
-    var showsChevron: Bool {
+    /// The symbol at the row's end that says what a tap does.
+    var disclosureSymbol: String? {
         switch self {
-        case .chevron, .valueChevron: true
-        default: false
+        case .chevron, .valueChevron: "chevron.right"
+        case .menu, .valueMenu: "chevron.up.chevron.down"
+        case .none, .value, .toggle, .loadingToggle, .status: nil
         }
     }
 }
@@ -240,6 +266,10 @@ extension AidenSettingsTokens {
         let scaled = iconColumnWidth * CGFloat(uiFontSize) / CGFloat(defaultUIFontSize) * percent / 100
         return max(iconColumnWidth, scaled.rounded(.up))
     }
+
+    /// At accessibility sizes a row drops its symbol, which only repeats the
+    /// title, so the title gets the width and doesn't break inside a word.
+    static func showsRowIcon(at size: DynamicTypeSize) -> Bool { !size.isAccessibilitySize }
 
     /// Where the separator under a row starts: at its title.
     static func separatorInset(iconColumn: CGFloat?) -> CGFloat {
@@ -263,9 +293,6 @@ struct AidenSettingsRow<Trailing: View>: View {
     var action: (() -> Void)?
     @ViewBuilder let trailing: () -> Trailing
 
-    @Environment(\.aidenUIFontSize) private var uiFontSize
-    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
-
     init(
         icon: String? = nil,
         title: LocalizedStringKey,
@@ -285,17 +312,16 @@ struct AidenSettingsRow<Trailing: View>: View {
     }
 
     var body: some View {
-        let column = AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
         AidenSettingsRowShell(
             title: title,
             subtitle: subtitle,
             accessory: accessory,
             disabledReason: disabledReason,
             action: action,
-            leading: { if let icon { AidenSettingsRowIcon(symbol: icon, width: column) } },
+            leading: { if let icon { AidenSettingsRowIcon(symbol: icon) } },
             trailing: trailing
         )
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : column))
+        .aidenSeparatorInset(hasIcon: icon != nil)
     }
 }
 
@@ -323,23 +349,19 @@ struct AidenNavigationRow: View {
     var subtitle: LocalizedStringKey?
     var value: LocalizedStringKey?
 
-    @Environment(\.aidenUIFontSize) private var uiFontSize
-    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
-
     var body: some View {
-        let column = AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
         NavigationLink(value: route) {
             AidenSettingsRowLabel(
                 title: title,
                 subtitle: subtitle,
                 accessory: value.map { .valueChevron($0) } ?? .chevron,
                 disabledReason: nil,
-                leading: { if let icon { AidenSettingsRowIcon(symbol: icon, width: column) } },
+                leading: { if let icon { AidenSettingsRowIcon(symbol: icon) } },
                 trailing: { EmptyView() }
             )
         }
         .buttonStyle(AidenSettingsRowButtonStyle())
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : column))
+        .aidenSeparatorInset(hasIcon: icon != nil)
     }
 }
 
@@ -370,15 +392,19 @@ struct AidenAvatarValueRow: View {
 
 private struct AidenSettingsRowIcon: View {
     let symbol: String
-    let width: CGFloat
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenUIFontSize) private var uiFontSize
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
 
     var body: some View {
-        Image(systemName: symbol)
-            .aidenType(.rowTitle)
-            .foregroundStyle(palette.secondary)
-            .frame(width: width)
-            .accessibilityHidden(true)
+        if AidenSettingsTokens.showsRowIcon(at: dynamicTypeSize) {
+            Image(systemName: symbol)
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.secondary)
+                .frame(width: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: percent))
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -426,8 +452,9 @@ private struct AidenSettingsRowShell<Leading: View, Trailing: View>: View {
 }
 
 /// A row's layout: leading mark, text, trailing control. At accessibility
-/// text sizes the value moves under the title and wraps instead of
-/// truncating; the chevron stays at the end.
+/// text sizes, or when a plain title and its value don't fit on one line, the
+/// value moves under the title and wraps instead of truncating; the chevron
+/// stays at the end, centred on the row.
 private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey?
@@ -439,12 +466,24 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    /// Only a title on its own: a subtitle's ideal width is its whole
+    /// sentence, which would stack rows that have room.
+    private var stacksWhenTight: Bool {
+        guard subtitle == nil, disabledReason == nil else { return false }
+        return switch accessory {
+        case .value, .valueChevron, .valueMenu, .status: true
+        case .none, .chevron, .menu, .toggle, .loadingToggle: false
+        }
+    }
+
     var body: some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
         let content = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
-            : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
-        HStack(alignment: stacked ? .firstTextBaseline : .center, spacing: AidenSpacing.m) {
+            : stacksWhenTight
+                ? AnyLayout(AidenTitleValueLayout())
+                : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
+        HStack(spacing: AidenSpacing.m) {
             leading()
             content {
                 // The title is offered its width first; the value takes what
@@ -452,14 +491,14 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
                 text
                     .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
                     .layoutPriority(1)
-                if !stacked {
+                if !stacked, !stacksWhenTight {
                     Spacer(minLength: 0)
                 }
-                control(stacked: stacked)
+                control(stacked: stacked || stacksWhenTight)
                 trailing()
             }
-            if accessory.showsChevron {
-                chevron
+            if let symbol = accessory.disclosureSymbol {
+                disclosure(symbol)
             }
         }
         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
@@ -468,8 +507,7 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
         .contentShape(Rectangle())
     }
 
-    /// Title, subtitle and reason. Disabled, the title steps back and the
-    /// reason, the line that matters, keeps the foreground ink.
+    /// Title, subtitle and reason. Disabled, the title steps back to the quieter ink.
     private var text: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
@@ -483,7 +521,7 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
             if let disabledReason {
                 Text(disabledReason)
                     .aidenType(.footnote)
-                    .foregroundStyle(palette.foreground)
+                    .foregroundStyle(palette.secondary)
             }
         }
     }
@@ -491,30 +529,73 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
     @ViewBuilder
     private func control(stacked: Bool) -> some View {
         switch accessory {
-        case .none, .chevron, .toggle:
+        case .none, .chevron, .menu, .toggle:
             EmptyView()
         case .loadingToggle:
             ProgressView()
                 .controlSize(.small)
                 .accessibilityHidden(true)
-        case .value(let value), .valueChevron(let value):
+        case .value(let value), .valueChevron(let value), .valueMenu(let value):
             Text(value)
                 .aidenType(.rowValue)
                 .foregroundStyle(palette.secondary)
                 .lineLimit(stacked ? nil : 1)
                 .multilineTextAlignment(stacked ? .leading : .trailing)
                 .fixedSize(horizontal: false, vertical: stacked)
-        case .chip(let text, let tone):
-            AidenStatusChip(text, tone: tone)
+        case .status(let text, let tone):
+            AidenStatusText(text, tone: tone, step: .rowValue)
         }
     }
 
-    private var chevron: some View {
-        Image(systemName: "chevron.right")
+    private func disclosure(_ symbol: String) -> some View {
+        Image(systemName: symbol)
             .aidenType(.footnote)
             .fontWeight(.semibold)
             .foregroundStyle(AidenSettingsTokens.chevron(palette))
             .accessibilityHidden(true)
+    }
+}
+
+/// A title at the leading edge and its value at the trailing one, or the value
+/// under the title when the two don't fit side by side. One layout rather than
+/// `ViewThatFits`, so the same text views stay put as the text size changes.
+private struct AidenTitleValueLayout: Layout {
+    private func fits(_ subviews: Subviews, in width: CGFloat?) -> Bool {
+        guard let width else { return true }
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
+        return ideal + AidenSpacing.m * CGFloat(max(subviews.count - 1, 0)) <= width
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        if fits(subviews, in: proposal.width) {
+            let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+            let ideal = sizes.map(\.width).reduce(0, +) + AidenSpacing.m * CGFloat(max(sizes.count - 1, 0))
+            let width = proposal.width.map { $0.isFinite ? $0 : ideal } ?? ideal
+            return CGSize(width: width, height: sizes.map(\.height).max() ?? 0)
+        }
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
+        return CGSize(
+            width: proposal.width ?? 0,
+            height: sizes.map(\.height).reduce(0, +) + AidenSpacing.xs * CGFloat(max(sizes.count - 1, 0))
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        if fits(subviews, in: bounds.width) {
+            var trailing = bounds.maxX
+            for index in subviews.indices.reversed() where index > subviews.startIndex {
+                subviews[index].place(at: CGPoint(x: trailing, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+                trailing -= subviews[index].sizeThatFits(.unspecified).width + AidenSpacing.m
+            }
+            subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+            return
+        }
+        let line = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        for subview in subviews {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: line)
+            y += subview.sizeThatFits(line).height + AidenSpacing.xs
+        }
     }
 }
 

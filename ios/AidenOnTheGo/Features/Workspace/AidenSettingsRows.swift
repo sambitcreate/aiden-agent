@@ -4,20 +4,6 @@ import SwiftUI
 // place, and a row that opens a menu of choices. Both draw the kit's row, so
 // they line up with every other row in a grouped card.
 
-/// Starts the separator under a wrapped row at its title, as the kit's own
-/// rows do. A row inside a link or a menu sets the inset on itself, which the
-/// card can't see, so the wrapper sets it again.
-private struct AidenWrappedRowInset: ViewModifier {
-    let hasIcon: Bool
-    @Environment(\.aidenUIFontSize) private var uiFontSize
-    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
-
-    func body(content: Content) -> some View {
-        let column = AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
-        content.aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: hasIcon ? column : nil))
-    }
-}
-
 /// A row that pushes `destination` on the current stack, for a page that
 /// needs its own state rather than a route.
 struct AidenSettingsLinkRow<Destination: View>: View {
@@ -33,7 +19,7 @@ struct AidenSettingsLinkRow<Destination: View>: View {
             AidenSettingsRow(icon: icon, title: title, accessory: value.map { .valueChevron("\($0)") } ?? .chevron)
         }
         .buttonStyle(AidenSettingsRowButtonStyle())
-        .modifier(AidenWrappedRowInset(hasIcon: icon != nil))
+        .aidenSeparatorInset(hasIcon: icon != nil)
     }
 }
 
@@ -49,7 +35,6 @@ struct AidenSettingsMenuRow<Value: Hashable>: View {
     let options: [Value]
     let label: (Value) -> String
     var valueBelowTitle = false
-    @Environment(\.aidenPalette) private var palette
 
     var body: some View {
         Menu {
@@ -62,21 +47,13 @@ struct AidenSettingsMenuRow<Value: Hashable>: View {
             }
         } label: {
             if valueBelowTitle {
-                AidenSettingsRow(icon: icon, title: title, subtitle: "\(label(selection))", accessory: .none) { menuIndicator }
+                AidenSettingsRow(icon: icon, title: title, subtitle: "\(label(selection))", accessory: .menu)
             } else {
-                AidenSettingsRow(icon: icon, title: title, accessory: .value("\(label(selection))")) { menuIndicator }
+                AidenSettingsRow(icon: icon, title: title, accessory: .valueMenu("\(label(selection))"))
             }
         }
         .buttonStyle(AidenSettingsRowButtonStyle())
-        .modifier(AidenWrappedRowInset(hasIcon: icon != nil))
-    }
-
-    private var menuIndicator: some View {
-        Image(systemName: "chevron.up.chevron.down")
-            .aidenType(.footnote)
-            .fontWeight(.semibold)
-            .foregroundStyle(AidenSettingsTokens.chevron(palette))
-            .accessibilityHidden(true)
+        .aidenSeparatorInset(hasIcon: icon != nil)
     }
 }
 

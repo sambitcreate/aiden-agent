@@ -133,8 +133,8 @@ struct AidenHoldToTalkTracker: Equatable, Sendable {
 }
 
 /// The composer's round primary button: Send, Stop or Talk in one place, so
-/// the field never shifts as the state changes. It matches the existing
-/// `AidenComposerSendButton` and `AidenComposerStopButton` and sizes with them.
+/// the field never shifts as the state changes. It sizes with the composer's
+/// other round buttons.
 struct AidenComposerPrimaryAction: View {
     let state: AidenComposerPrimaryActionState
     var onSend: () -> Void = {}
@@ -170,7 +170,7 @@ struct AidenComposerPrimaryAction: View {
         }
         .buttonStyle(AidenComposerPrimaryActionStyle(state: state, isPressed: $isPressed))
         .disabled(!state.isEnabled)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: state)
+        .aidenAnimation(.choose, value: state)
         .onChange(of: state, initial: true) { _, state in
             tracker.stateChanged(acceptsHold: state.acceptsHold)
         }
@@ -271,25 +271,21 @@ private struct AidenComposerPrimaryActionBody<Label: View>: View {
 
     private var foreground: Color {
         guard isEnabled else { return palette.secondary }
-        return switch state {
-        case .stop: palette.danger
-        case .recording: Color(aidenHex: palette.solidFill(.danger).contentHex)
-        case .send, .talk: Color(aidenHex: palette.solidFill(.accent).contentHex)
+        return Color(aidenHex: solid.contentHex)
+    }
+
+    /// Red is only for a live recording. Stop ends a reply and loses nothing,
+    /// so it keeps Send's fill and tells itself apart by its square.
+    private var solid: AidenSolidFill {
+        switch state {
+        case .recording: palette.solidFill(.danger)
+        case .send, .stop, .talk: palette.solidFill(.accent)
         }
     }
 
     private var fill: Color {
         guard isEnabled else { return palette.foreground.opacity(colorScheme == .dark ? 0.18 : 0.12) }
-        switch state {
-        case .stop:
-            return palette.danger.opacity(isPressed ? 0.24 : 0.14)
-        case .recording:
-            let solid = palette.solidFill(.danger)
-            return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
-        case .send, .talk:
-            let solid = palette.solidFill(.accent)
-            return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
-        }
+        return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
     }
 }
 

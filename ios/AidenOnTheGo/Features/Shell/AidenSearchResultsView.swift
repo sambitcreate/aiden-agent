@@ -135,6 +135,12 @@ struct AidenSearchResultsView: View {
                         Text(note)
                             .font(.footnote)
                             .foregroundStyle(palette.secondary)
+                            .listRowInsets(EdgeInsets(
+                                top: AidenSpacing.s,
+                                leading: AidenSpacing.xl,
+                                bottom: AidenSpacing.s,
+                                trailing: AidenSpacing.xl
+                            ))
                     }
                 }
                 .listRowSeparator(.hidden)
@@ -290,13 +296,13 @@ private struct AidenSearchTitleRow<Mark: View>: View {
             }
         }
         .padding(.vertical, min(verticalPadding, 18))
-        .padding(.horizontal, AidenSpacing.l)
+        .padding(.horizontal, AidenSpacing.s)
         .frame(minHeight: 44)
         .overlay(alignment: .bottom) {
             if hasSeparator {
                 Divider()
-                    .padding(.leading, AidenSpacing.l + (markWidth > 0 ? markWidth + AidenSpacing.m : 0))
-                    .padding(.trailing, AidenSpacing.l)
+                    .padding(.leading, AidenSpacing.s + (markWidth > 0 ? markWidth + AidenSpacing.m : 0))
+                    .padding(.trailing, AidenSpacing.s)
             }
         }
         .contentShape(Rectangle())

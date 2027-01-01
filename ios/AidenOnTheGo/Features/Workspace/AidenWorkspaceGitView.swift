@@ -308,7 +308,7 @@ struct AidenWorkspaceGitView: View {
                         if let totals = AidenGitReviewScreen.totals(of: reviewFiles) {
                             AidenLineCounts(additions: totals.additions, deletions: totals.deletions)
                                 .aidenType(.rowValue)
-                                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                         }
                         AidenGroupedCard {
                             if reviewFiles.isEmpty {

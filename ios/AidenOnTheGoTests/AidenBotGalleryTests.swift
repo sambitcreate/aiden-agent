@@ -164,10 +164,9 @@ final class AidenBotGalleryTests: XCTestCase {
                     let wash = tile.washHex
                     XCTAssertGreaterThanOrEqual(Color.contrastRatio(page.foregroundHex, wash), 4.5, "\(label) name")
                     XCTAssertGreaterThanOrEqual(Color.contrastRatio(tile.palette.secondaryHex, wash), 4.5, "\(label) summary")
-                    for tone in [AidenStatusTone.neutral, .warning] {
-                        let chip = Color.mixHex(wash, tone.fillHex(tile.palette), fraction: AidenPalette.statusChipFillOpacity)
+                    for tone in AidenStatusTone.allCases {
                         XCTAssertGreaterThanOrEqual(
-                            Color.contrastRatio(tone.textHex(tile.palette), chip), 4.5, "\(label) \(tone) chip"
+                            Color.contrastRatio(tone.textHex(tile.palette), wash), 4.5, "\(label) \(tone) status"
                         )
                     }
                 }

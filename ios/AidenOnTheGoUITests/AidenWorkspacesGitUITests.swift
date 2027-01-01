@@ -18,7 +18,7 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         XCTAssertFalse(element(containing: "Prototype", in: app).exists, "An archived workspace is in the active list")
         XCTAssertFalse(app.searchFields.firstMatch.exists, "Workspaces still has its own search field")
 
-        let scope = app.segmentedControls["workspaces-scope"]
+        let scope = app.descendants(matching: .any)["workspaces-scope"].firstMatch
         XCTAssertTrue(scope.waitForExistence(timeout: 5), "No Active and Archived control")
         scope.buttons["Archived"].tap()
         XCTAssertTrue(element(containing: "Prototype", in: app).waitForExistence(timeout: 5), "Archived doesn't list Prototype")
@@ -105,13 +105,13 @@ final class AidenWorkspacesGitUITests: XCTestCase {
                 "Workspaces didn't load"
             )
             AidenStateMatrix.capture("15-workspaces-\(appearance.rawValue)", in: self)
-            app.segmentedControls["workspaces-scope"].buttons["Archived"].tap()
+            app.descendants(matching: .any)["workspaces-scope"].firstMatch.buttons["Archived"].tap()
             XCTAssertTrue(element(containing: "Prototype", in: app).waitForExistence(timeout: 5))
             AidenStateMatrix.capture(
                 appearance == .light ? "15-workspaces-archived" : "15-workspaces-archived-dark",
                 in: self
             )
-            app.segmentedControls["workspaces-scope"].buttons["Active"].tap()
+            app.descendants(matching: .any)["workspaces-scope"].firstMatch.buttons["Active"].tap()
             openGit(in: app)
             XCTAssertTrue(
                 app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Uploader.swift")).firstMatch

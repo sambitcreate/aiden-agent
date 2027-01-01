@@ -13,6 +13,30 @@ enum AidenHapticEvent: String, Equatable, Sendable {
     case success
     case warning
     case error
+    /// The finger passed a stop on a slider.
+    case tick
+    /// Something came to rest: a slider's thumb, a long press that took, a
+    /// Deny, an answer sent.
+    case soft
+    /// An end, or a stop that can't be used.
+    case limit
+    /// A code was recognised.
+    case firm
+
+    var feedback: SensoryFeedback {
+        switch self {
+        case .selection: .selection
+        case .actionStarted: .start
+        case .actionStopped: .stop
+        case .success: .success
+        case .warning: .warning
+        case .error: .error
+        case .tick: .impact(weight: .light, intensity: 0.55)
+        case .soft: .impact(flexibility: .soft, intensity: 0.7)
+        case .limit: .impact(flexibility: .rigid, intensity: 0.9)
+        case .firm: .impact(weight: .medium, intensity: 1)
+        }
+    }
 }
 
 @MainActor
@@ -111,21 +135,21 @@ private struct AidenHapticHost: ViewModifier {
     func body(content: Content) -> some View {
         content.sensoryFeedback(trigger: haptics.pulse) { _, pulse in
             guard haptics.shouldDeliverNow(scope: pulse.scope) else { return nil }
-            let feedback: SensoryFeedback = switch pulse.event {
-            case .selection:
-                .selection
-            case .actionStarted:
-                .start
-            case .actionStopped:
-                .stop
-            case .success:
-                .success
-            case .warning:
-                .warning
-            case .error:
-                .error
-            }
-            return feedback
+            return pulse.event.feedback
+        }
+    }
+}
+
+/// The center is optional because some hosts, previews among them, have none.
+private struct AidenHapticTrigger<Value: Equatable>: ViewModifier {
+    let event: AidenHapticEvent
+    let trigger: Value?
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
+    func body(content: Content) -> some View {
+        content.onChange(of: trigger) { _, trigger in
+            guard trigger != nil else { return }
+            haptics?.play(event)
         }
     }
 }
@@ -133,6 +157,13 @@ private struct AidenHapticHost: ViewModifier {
 extension View {
     func aidenHapticHost(_ haptics: AidenHapticCenter) -> some View {
         modifier(AidenHapticHost(haptics: haptics))
+    }
+
+    /// Plays `event` through the haptic center each time `trigger` changes to
+    /// a value; a change to nil is silent. Use it instead of
+    /// `sensoryFeedback`, which skips the in-app switch and audio capture.
+    func aidenHaptic<Value: Equatable>(_ event: AidenHapticEvent, trigger: Value?) -> some View {
+        modifier(AidenHapticTrigger(event: event, trigger: trigger))
     }
 }
 
@@ -231,13 +262,15 @@ enum AidenCodeFontID: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    func font(size: CGFloat, relativeTo style: Font.TextStyle = .body) -> Font {
-        let name = switch self {
-        case .sfMono: "SFMono-Regular"
-        case .menlo: "Menlo-Regular"
-        case .monaco: "Monaco"
+    /// The font at exactly `size`, at every Dynamic Type size. iOS has Menlo by
+    /// name; SF Mono is there only as the system's monospaced design, and
+    /// Monaco isn't there at all, so both take that design rather than fall
+    /// back to a proportional face.
+    func font(size: CGFloat) -> Font {
+        switch self {
+        case .sfMono, .monaco: .system(size: size, design: .monospaced)
+        case .menlo: .custom("Menlo-Regular", fixedSize: size)
         }
-        return .custom(name, size: size, relativeTo: style)
     }
 }
 
@@ -286,6 +319,8 @@ struct AidenPalette: Equatable, Sendable {
     /// The accent for text in an accent-tinted chip, where the raw accent can
     /// miss 4.5:1 on its own tint.
     let accentTextHex: String
+    /// The activity hue for words ("Working").
+    let activityTextHex: String
 
     init(
         canvasHex: String,
@@ -312,12 +347,17 @@ struct AidenPalette: Equatable, Sendable {
             ? Self.defaultLightActivityHex
             : Self.defaultDarkActivityHex)
         func grounds(_ statusHex: String) -> [String] {
-            Self.statusTextGrounds(statusHex, canvasHex: canvasHex, raisedHex: raisedHex)
+            Self.statusTextGrounds(statusHex, canvasHex: canvasHex, sidebarHex: sidebarHex, raisedHex: raisedHex)
         }
         successTextHex = Self.textSafeHex(successHex, on: grounds(successHex))
         warningTextHex = Self.textSafeHex(warningHex, on: grounds(warningHex))
-        dangerTextHex = Self.textSafeHex(dangerHex, on: grounds(dangerHex))
+        // A destructive button is danger text on the soft fill.
+        let softFills = [canvasHex, raisedHex, sidebarHex].map {
+            Color.mixHex($0, foregroundHex, fraction: Self.softFillOpacity)
+        }
+        dangerTextHex = Self.textSafeHex(dangerHex, on: grounds(dangerHex) + softFills)
         accentTextHex = Self.textSafeHex(accentHex, on: grounds(accentHex))
+        activityTextHex = Self.textSafeHex(self.activityHex, on: grounds(self.activityHex))
     }
 
     var canvas: Color { Color(aidenHex: canvasHex) }
@@ -339,6 +379,22 @@ struct AidenPalette: Equatable, Sendable {
     /// Dims what's under a modal surface that lays over it, such as the
     /// drawer. The same in every preset, so the surface reads as raised.
     var scrim: Color { Color.black.opacity(0.32) }
+
+    static let softFillOpacity = 0.08
+    /// The quiet neutral fill of a secondary button, a chosen pill or a
+    /// message bubble. See-through, so it steps off whatever it sits on.
+    var softFill: Color { foreground.opacity(Self.softFillOpacity) }
+    /// `softFill` as it lands on an opaque surface, for contrast checks.
+    func softFillHex(over surfaceHex: String) -> String {
+        Color.mixHex(surfaceHex, foregroundHex, fraction: Self.softFillOpacity)
+    }
+
+    static let cameraScrimOpacity = 0.6
+    /// Behind white words and controls drawn on a live camera picture. White
+    /// text holds 4.5:1 on it even over a white page.
+    static let cameraScrim = Color.black.opacity(cameraScrimOpacity)
+
+    var successText: Color { Color(aidenHex: successTextHex) }
 
     /// The neutral keyboard focus ring for non-text controls, as the desktop's
     /// `--focus-ring` (primary text). Never an accent, and never on text entry.
@@ -456,15 +512,16 @@ extension View {
 /// `warningHex` and `dangerHex` stay as they are for fills, dots and icons.
 /// Text moves each one away from the ground (toward black on a light theme,
 /// toward white on a dark one) one percent at a time, only as far as 4.5:1
-/// needs on both the canvas and the raised surface. A hex that already passes
-/// does not move. A status chip's own tint counts as a ground too, so its
-/// words pass on it. Derived when the palette is made, so a new theme or a
+/// needs on the canvas, the sidebar and the raised surface. A hex that already passes
+/// does not move. The status colour's own soft tint counts as a ground too, for
+/// the marks that still sit on one. Derived when the palette is made, so a new theme or a
 /// contrast adjustment needs no extra constants and a read costs nothing.
 extension AidenPalette {
     static let minimumTextContrast = 4.5
 
     var warningText: Color { Color(aidenHex: warningTextHex) }
     var dangerText: Color { Color(aidenHex: dangerTextHex) }
+    var activityText: Color { Color(aidenHex: activityTextHex) }
 
     func contrastRatio(foregroundHex: String, backgroundHex: String) -> Double {
         Color.contrastRatio(foregroundHex, backgroundHex)
@@ -477,14 +534,15 @@ extension AidenPalette {
     static var statusTextResolutionCount: Int { statusTextResolutions.withLock { $0 } }
     #endif
 
-    /// How strongly a status chip ("Approval", "Failed") tints its capsule.
+    /// How strongly a status colour tints a soft fill behind its own words or mark.
     static let statusChipFillOpacity = 0.12
 
-    /// Where status text is drawn: the canvas, the raised surface, and a status
-    /// chip's tint over each. The canvas comes first.
-    static func statusTextGrounds(_ statusHex: String, canvasHex: String, raisedHex: String) -> [String] {
+    /// Where status text is drawn: the canvas, the raised surface, the
+    /// colour's own soft tint over each, and the sidebar tone, which some
+    /// themes put behind their grouped cards. The canvas comes first.
+    static func statusTextGrounds(_ statusHex: String, canvasHex: String, sidebarHex: String, raisedHex: String) -> [String] {
         let plain = [canvasHex, raisedHex]
-        return plain + plain.map { Color.mixHex($0, statusHex, fraction: statusChipFillOpacity) }
+        return plain + plain.map { Color.mixHex($0, statusHex, fraction: statusChipFillOpacity) } + [sidebarHex]
     }
 
     /// `grounds` starts with the canvas.
@@ -673,7 +731,7 @@ final class AidenAppearanceStore {
         static let lightTranslucentSidebar = "aiden.appearance.lightTranslucentSidebar"
         static let darkTranslucentSidebar = "aiden.appearance.darkTranslucentSidebar"
         static let reduceMotion = "aiden.appearance.reduceMotion"
-        static let uiFontSize = "aiden.appearance.uiFontSize"
+        static let uiFontSize = "aiden.appearance.textSize"
         static let codeFontSize = "aiden.appearance.codeFontSize"
         static let diffMarkers = "aiden.appearance.diffMarkers"
         static let aurora = "aiden.appearance.aurora"
@@ -773,9 +831,13 @@ private struct AidenCodeTypographyEnvironmentKey: EnvironmentKey {
 struct AidenCodeTypography: Equatable, Sendable {
     let font: AidenCodeFontID
     let size: Int
+    /// The reader's text size where the typography was read.
+    fileprivate(set) var dynamicTypeSize = DynamicTypeSize.large
 
-    func swiftUIFont(relativeTo style: Font.TextStyle = .body) -> Font {
-        font.font(size: CGFloat(size), relativeTo: style)
+    /// The code font, grown with the reader's text size.
+    func swiftUIFont(relativeTo style: UIFont.TextStyle = .body) -> Font {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return font.font(size: UIFontMetrics(forTextStyle: style).scaledValue(for: CGFloat(size), compatibleWith: traits))
     }
 }
 
@@ -827,7 +889,11 @@ extension EnvironmentValues {
     }
 
     var aidenCodeTypography: AidenCodeTypography {
-        get { self[AidenCodeTypographyEnvironmentKey.self] }
+        get {
+            var typography = self[AidenCodeTypographyEnvironmentKey.self]
+            typography.dynamicTypeSize = dynamicTypeSize
+            return typography
+        }
         set { self[AidenCodeTypographyEnvironmentKey.self] = newValue }
     }
 }
@@ -874,9 +940,33 @@ struct AidenAppearanceRoot<Content: View>: View {
     }
 }
 
+extension View {
+    /// Draws a surface that is always dark, such as one over the camera, in the
+    /// person's own dark theme whatever the rest of the app shows. It leaves
+    /// the status bar alone: a full-screen presentation that wants light bars
+    /// also sets `.preferredColorScheme(.dark)`.
+    func aidenDarkSurface() -> some View {
+        modifier(AidenDarkSurfaceModifier())
+    }
+}
+
+private struct AidenDarkSurfaceModifier: ViewModifier {
+    @Environment(AidenAppearanceStore.self) private var appearance
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let palette = appearance.palette(for: .dark, systemHighContrast: contrast == .increased)
+        content
+            .environment(\.aidenPalette, palette)
+            .environment(\.aidenThemePreset, appearance.darkPreset)
+            .environment(\.colorScheme, .dark)
+            .tint(palette.accent)
+    }
+}
+
 private struct AidenUITypographyModifier: ViewModifier {
     let font: AidenUIFontID
-    @ScaledMetric(relativeTo: .body) private var scaledSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var scaledSize = CGFloat(AidenSettingsTokens.defaultUIFontSize)
 
     init(font: AidenUIFontID, size: Int) {
         self.font = font

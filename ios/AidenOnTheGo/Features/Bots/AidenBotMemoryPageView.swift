@@ -64,7 +64,12 @@ struct AidenBotMemoryView: View {
                 Section {
                     header
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSettingsTokens.rowHPadding, bottom: 0, trailing: AidenSettingsTokens.rowHPadding))
+                        .listRowInsets(EdgeInsets(
+                            top: 0,
+                            leading: AidenSettingsTokens.captionHPadding,
+                            bottom: 0,
+                            trailing: AidenSettingsTokens.captionHPadding
+                        ))
                 }
                 if memory.readable {
                     group(.user, in: memory)

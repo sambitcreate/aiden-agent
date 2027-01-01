@@ -102,7 +102,7 @@ enum AidenWorkspaceChatRowStates {
     }
 
     enum Mark: Equatable {
-        /// The kit's working spinner (`AidenListRowMark.working`).
+        /// The kit's working spinner (`AidenListRowMark`).
         case working
         /// The soft "Needs you" chip.
         case needsYou

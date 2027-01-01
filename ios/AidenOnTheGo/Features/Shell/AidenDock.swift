@@ -418,9 +418,10 @@ struct AidenDock: View, Equatable {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier("aiden.dock")
-        .gesture(AidenDockHorizontalPanGesture(
-            onChanged: handlePanChanged,
-            onEnded: handlePanEnded,
+        .gesture(AidenHorizontalPan(
+            space: .named(Self.trackCoordinateSpace),
+            onChanged: { handlePanChanged(locationX: $0.x, velocityX: $1) },
+            onEnded: { _ in handlePanEnded() },
             onCancelled: cancelScrub
         ))
         .background {
@@ -703,58 +704,6 @@ extension AidenDock {
     }
 }
 
-/// Horizontal pan recognizer for scrubbing across dock slots. Using UIKit's
-/// `UIPanGestureRecognizer` via `UIGestureRecognizerRepresentable` keeps
-/// horizontal scrubbing completely clear of vertical scrolls, button taps, and
-/// SwiftUI's gesture-synthesized accessibility buttons.
-private struct AidenDockHorizontalPanGesture: UIGestureRecognizerRepresentable {
-    let onChanged: (CGFloat, CGFloat) -> Void
-    let onEnded: () -> Void
-    let onCancelled: () -> Void
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
-            let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y)
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            false
-        }
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let recognizer = UIPanGestureRecognizer()
-        recognizer.maximumNumberOfTouches = 1
-        recognizer.cancelsTouchesInView = true
-        recognizer.delegate = context.coordinator
-        return recognizer
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        switch recognizer.state {
-        case .began, .changed:
-            let location = context.converter.location(in: .named("aiden.dock.track"))
-            let velocityX = recognizer.velocity(in: recognizer.view).x
-            onChanged(location.x, velocityX)
-        case .ended:
-            onEnded()
-        case .cancelled, .failed:
-            onCancelled()
-        default:
-            break
-        }
-    }
-}
-
 /// A dock tab's press: it dims and settles a little, as a system tab does.
 private struct AidenDockItemButtonStyle: ButtonStyle {
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -789,6 +738,7 @@ struct AidenChromeIconButtonStyle: ButtonStyle {
             .aidenChromeGlass(isInteractive: true, in: Circle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .accessibilityShowsLargeContentViewer { configuration.label }
     }
 }
 
@@ -815,6 +765,10 @@ struct AidenChatsFilterPicker: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier("aiden.chatsFilter")
+        // Neither name can wrap or shorten, so at the largest sizes the bar
+        // would be wider than the phone and push the page's edges off it. A held
+        // press shows each name large.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func segment(_ filter: AidenAppTab, title: String) -> some View {
@@ -845,6 +799,7 @@ struct AidenChatsFilterPicker: View {
             .contentShape(Capsule())
         }
         .buttonStyle(AidenDockItemButtonStyle())
+        .accessibilityShowsLargeContentViewer { Text(title) }
         .accessibilityLabel(Text(accessibilityName(of: filter, title: title)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityInputLabels([Text(title)])

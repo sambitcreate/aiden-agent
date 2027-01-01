@@ -232,7 +232,7 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["running"]?.tileStatus, .working)
         XCTAssertEqual(rows["interrupted"]?.tileStatus, .idle)
         XCTAssertEqual(rows["quiet"]?.tileStatus, .idle)
-        XCTAssertEqual(AidenBotTileStatus.needsYou.tone, .warning, "a wait on the person is the one warning chip")
+        XCTAssertEqual(AidenBotTileStatus.needsYou.tone, .warning, "a wait on the person is the one warning")
     }
 
     /// Revision 71: a quiet Bot that finished cleanly within the last day

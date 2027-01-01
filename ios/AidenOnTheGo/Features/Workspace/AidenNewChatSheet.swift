@@ -114,6 +114,7 @@ struct AidenNewChatSheet: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenUIFontSize) private var uiFontSize
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
     @State private var selection: AidenNewChatDestination?
     @State private var pinnedWorkspace: String?
@@ -140,7 +141,7 @@ struct AidenNewChatSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: AidenSpacing.l) {
                     AidenNewWorkMachinePicker(picker: flow.picker)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                     destinationCard(choices, chosen: chosen)
                 }
                 .padding(.horizontal, AidenSpacing.l)
@@ -259,7 +260,9 @@ struct AidenNewChatSheet: View {
             if chosen == .newWorkspace {
                 // The name lines up with the titles above it.
                 let titleInset = AidenSettingsTokens.separatorInset(
-                    iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+                    iconColumn: AidenSettingsTokens.showsRowIcon(at: dynamicTypeSize)
+                        ? AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+                        : nil
                 )
                 TextField("Workspace name", text: $workspaceName)
                     .textFieldStyle(.plain)

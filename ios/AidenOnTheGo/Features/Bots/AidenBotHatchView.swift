@@ -209,7 +209,7 @@ struct AidenBotHatchView: View {
                 Text(AidenBotHatchCopy.nameFooter)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
         .onAppear { nameIsFocused = true }
@@ -224,7 +224,6 @@ struct AidenBotHatchView: View {
                         machine: AidenMachineLook(kind: machine.label.kind, finish: machine.label.finish),
                         title: "\(machine.name)",
                         subtitle: machine.detail.map { "\($0)" },
-                        statusTone: machine.isOffline ? .neutral : nil,
                         isSelected: picker.target?.instanceId == machine.id,
                         isEnabled: machine.canBePicked && canHost(machine.id)
                     ) {
@@ -239,7 +238,7 @@ struct AidenBotHatchView: View {
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
     }

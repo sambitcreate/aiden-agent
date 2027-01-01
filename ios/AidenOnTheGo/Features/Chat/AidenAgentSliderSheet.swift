@@ -280,7 +280,7 @@ struct AidenAgentSliderTrack: View {
         .frame(height: 44)
         .padding(4)
         // A tick each time the thumb reaches another stop, by drag, tap or step.
-        .sensoryFeedback(.selection, trigger: showsCustom ? nil : thumbIndex)
+        .aidenHaptic(.tick, trigger: showsCustom ? nil : thumbIndex)
         .overlay {
             // The neutral keyboard focus ring, only while the track has focus.
             if isFocused {

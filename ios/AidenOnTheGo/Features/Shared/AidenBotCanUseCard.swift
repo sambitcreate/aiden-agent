@@ -14,7 +14,7 @@ enum AidenBotCapabilityAccess: Sendable, CaseIterable {
         }
     }
 
-    /// Asks-first is the one worth a glance, so it alone takes a tinted chip.
+    /// Asks-first is the one worth a glance, so it alone takes a colour.
     var tone: AidenStatusTone? {
         switch self {
         case .asksFirst: .warning
@@ -56,7 +56,7 @@ struct AidenBotCanUseCard: View {
             }
             ForEach(shown) { item in
                 if let access = item.access, let tone = access.tone {
-                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .chip(access.title, tone: tone))
+                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .status(access.title, tone: tone))
                 } else if let access = item.access {
                     AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .value(access.title))
                 } else {

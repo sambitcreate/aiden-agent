@@ -408,7 +408,7 @@ struct AidenBotProfileView: View {
                         Label(loadError, systemImage: "wifi.slash")
                             .aidenType(.footnote)
                             .foregroundStyle(palette.secondary)
-                            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                     }
                     AidenBotActionTiles(tiles)
                     if AidenBotHostFeature.isAdvertised(AidenBotHostFeature.routines, by: coordinator.botFeatures(on: machine)) {

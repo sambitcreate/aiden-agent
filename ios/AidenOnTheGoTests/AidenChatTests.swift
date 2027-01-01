@@ -14046,6 +14046,12 @@ final class AidenChatSummaryPerformanceTests: XCTestCase {
     }
 }
 
+@MainActor
+@Observable
+private final class HapticProbeState {
+    var stop: Int?
+}
+
 final class AidenHapticTests: XCTestCase {
     @MainActor
     private final class RecordingEmitter: AidenHapticEmitting {
@@ -14117,6 +14123,98 @@ final class AidenHapticTests: XCTestCase {
         center.deactivate(scope: scope)
         center.play(.error, scope: scope)
         XCTAssertEqual(center.pulse.sequence, 1)
+    }
+
+    /// Every event passes the same gates, and no two feel alike.
+    @MainActor
+    func testEveryEventIsGatedAndHasItsOwnFeel() throws {
+        let events: [AidenHapticEvent] = [
+            .selection, .actionStarted, .actionStopped, .success, .warning, .error, .tick, .soft, .limit, .firm,
+        ]
+        for (index, event) in events.enumerated() {
+            for other in events[(index + 1)...] {
+                XCTAssertNotEqual(event.feedback, other.feedback, "\(event) and \(other)")
+            }
+        }
+
+        let suiteName = "AidenHapticEventGateTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        var isActive = true
+        var isCapturing = false
+        let center = AidenHapticCenter(
+            defaults: defaults,
+            isApplicationActive: { isActive },
+            isAudioCaptureActive: { isCapturing },
+            supportsHaptics: true
+        )
+        let scope = UUID()
+        for event in events {
+            let before = center.pulse.sequence
+            center.isEnabled = false
+            center.play(event)
+            center.isEnabled = true
+            isActive = false
+            center.play(event)
+            isActive = true
+            isCapturing = true
+            center.play(event)
+            isCapturing = false
+            center.play(event, scope: scope)
+            XCTAssertEqual(center.pulse.sequence, before, "\(event) got past a gate")
+            center.play(event)
+            XCTAssertEqual(center.pulse.sequence, before + 1, "\(event)")
+            XCTAssertEqual(center.pulse.event, event)
+        }
+    }
+
+    /// `aidenHaptic` plays through the center when its trigger changes to a
+    /// value, stays silent when the trigger goes away or the in-app switch is
+    /// off, and does no harm in a host with no center.
+    @MainActor
+    func testTheViewHelperPlaysThroughTheCenterOnEachNewValue() async throws {
+        struct Probe: View {
+            let state: HapticProbeState
+            var body: some View { Color.clear.aidenHaptic(.tick, trigger: state.stop) }
+        }
+        let suiteName = "AidenHapticViewTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let center = AidenHapticCenter(
+            defaults: defaults,
+            isApplicationActive: { true },
+            isAudioCaptureActive: { false },
+            supportsHaptics: true
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "no window scene")
+        let state = HapticProbeState()
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func show(_ stop: Int?) async throws {
+            state.stop = stop
+            try await Task.sleep(for: .milliseconds(150))
+        }
+
+        window.rootViewController = UIHostingController(rootView: Probe(state: state).environment(center))
+        try await show(nil)
+        XCTAssertEqual(center.pulse.sequence, 0, "appearing played")
+        try await show(1)
+        XCTAssertEqual(center.pulse.sequence, 1)
+        XCTAssertEqual(center.pulse.event, .tick)
+        try await show(2)
+        XCTAssertEqual(center.pulse.sequence, 2)
+        try await show(nil)
+        XCTAssertEqual(center.pulse.sequence, 2, "a trigger that went away played")
+        center.isEnabled = false
+        try await show(3)
+        XCTAssertEqual(center.pulse.sequence, 2, "the in-app switch was skipped")
+
+        window.rootViewController = UIHostingController(rootView: Probe(state: state))
+        try await show(nil)
+        center.isEnabled = true
+        try await show(4)
+        XCTAssertEqual(center.pulse.sequence, 2)
     }
 
     @MainActor
@@ -14507,6 +14605,20 @@ final class AidenAppearanceTests: XCTestCase {
         XCTAssertEqual(normalized.darkContrast, 100)
         XCTAssertEqual(normalized.uiFontSize, 18)
         XCTAssertEqual(normalized.codeFontSize, 10)
+    }
+
+    /// A fresh install draws body text at 17pt. A size an old version stored
+    /// is ignored, because the app has no control to change it back.
+    @MainActor
+    func testTextSizeDefaultsToTheSystemBodySizeAndIgnoresAnOldStoredValue() throws {
+        let suiteName = "AidenAppearanceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(AidenAppearanceStore(defaults: defaults).uiFontSize, 17)
+        defaults.set(14, forKey: "aiden.appearance.uiFontSize")
+        XCTAssertEqual(AidenAppearanceStore(defaults: defaults).uiFontSize, 17)
+        XCTAssertEqual(EnvironmentValues().aidenUIFontSize, 17, "a view with no appearance root")
     }
 
     @MainActor

@@ -864,7 +864,13 @@ struct AidenAppShellView: View {
             AidenConnectionNotice(coordinator: coordinator)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            if tabChrome == .dock { chatsHeaderBar(on: .inbox) }
+            if tabChrome == .dock {
+                // A section's heading pins under this bar on the canvas, so the
+                // canvas carries on up behind it: rows blurred by the soft edge
+                // would otherwise show above the heading and stop at its top.
+                chatsHeaderBar(on: .inbox)
+                    .background { palette.canvas.ignoresSafeArea(edges: .top) }
+            }
         }
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
@@ -1110,8 +1116,11 @@ struct AidenAppShellView: View {
                 }
                 .contentShape(Rectangle())
                 .background(alignment: .bottom) {
-                    if route == nil {
-                        AidenBottomChromeFadeBackdrop(preservesAurora: tab == .chats)
+                    if plan.showsTabBar || route == nil {
+                        AidenBottomChromeFadeBackdrop(
+                            ground: route?.isGroupedPage == true ? .page : .canvas,
+                            preservesAurora: route == nil && tab == .chats
+                        )
                     }
                 }
                 .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: plan.showsTabBar)
@@ -1129,13 +1138,11 @@ struct AidenAppShellView: View {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
             .accessibilityFocused($focusedMenuButton, equals: filter)
-            .accessibilityShowsLargeContentViewer()
             .accessibilityIdentifier("aiden.home.menu")
             Spacer(minLength: 0)
             chatsFilterPicker(showing: filter)
             Spacer(minLength: 0)
             composeButton
-                .accessibilityShowsLargeContentViewer()
         }
         .buttonStyle(AidenChromeIconButtonStyle())
         .padding(.horizontal, AidenSpacing.l)
@@ -2054,7 +2061,11 @@ private struct AidenListTab<List: View>: View {
                 .navigationDestination(for: AidenAppRoute.self) { route in
                     screen(route, false)
                         .toolbar(.hidden, for: .tabBar)
-                        .safeAreaBar(edge: .bottom, spacing: 0) { dock(route) }
+                        // The spacing lets the last row scroll clear of the dock's
+                        // fade. A conversation has its composer there instead.
+                        .modifier(AidenPushedPageDock(
+                            spacing: route.isConversation ? 0 : AidenBottomChromeFadeBackdrop.featherHeight
+                        ) { dock(route) })
                         .aidenComposerSoftScrollEdge()
                 }
         }
@@ -2455,11 +2466,36 @@ private struct AidenWindowReader: UIViewRepresentable {
     }
 }
 
-/// Progressive translucent blur + soft canvas veil pushed above the root-list
-/// bottom chrome so scrolled rows dissolve smoothly above the floating pills,
-/// composer, and borderless dock while letting Home's ambient aurora breathe
-/// through. Skipped on pushed screens and under Reduce Transparency.
+/// The dock under a pushed page. It steps aside, keeping its place, while the
+/// page asks a question over a scrim: the bar is drawn over the page, so it
+/// would otherwise stay lit on top of the scrim.
+private struct AidenPushedPageDock<Dock: View>: ViewModifier {
+    let spacing: CGFloat
+    @ViewBuilder let dock: () -> Dock
+    @State private var isCovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(AidenPageScrimPreference.self) { isCovered = $0 }
+            .safeAreaBar(edge: .bottom, spacing: spacing) {
+                dock()
+                    .opacity(isCovered ? 0 : 1)
+                    .allowsHitTesting(!isCovered)
+                    .aidenAnimation(.change, value: isCovered)
+            }
+    }
+}
+
+/// Progressive translucent blur + soft veil pushed above the bottom chrome so
+/// scrolled rows dissolve smoothly above the floating pills, composer, and
+/// borderless dock while letting Home's ambient aurora breathe through.
+/// Skipped under Reduce Transparency.
 private struct AidenBottomChromeFadeBackdrop: View {
+    /// What the page under the chrome is drawn on. A grouped page's ground
+    /// differs from the canvas in some themes, and the wrong one shows as a band.
+    enum Ground { case canvas, page }
+
+    let ground: Ground
     let preservesAurora: Bool
 
     @Environment(\.aidenPalette) private var palette
@@ -2467,7 +2503,7 @@ private struct AidenBottomChromeFadeBackdrop: View {
 
     /// Height the top blur feather extends above the bottom bar; matched by
     /// `.contentMargins(.bottom, featherHeight, for: .scrollContent)` on root
-    /// lists so the final row can always scroll clear of it.
+    /// lists, and by the bar's spacing on pushed pages, so the final row can always scroll clear of it.
     static let featherHeight: CGFloat = 28
 
     var body: some View {
@@ -2475,7 +2511,7 @@ private struct AidenBottomChromeFadeBackdrop: View {
             let tintOpacity: Double = preservesAurora ? 0.58 : 0.78
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
-                palette.canvas.opacity(tintOpacity)
+                (ground == .page ? AidenSettingsTokens.pageBackground(palette) : palette.canvas).opacity(tintOpacity)
             }
             .mask {
                 VStack(spacing: 0) {

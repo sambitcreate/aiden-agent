@@ -486,7 +486,7 @@ private struct AidenHomeDigestRow: View {
     private var chip: some View {
         switch row.status {
         case .needsYou: AidenStatusChip("Needs you", tone: .warning)
-        case .working: AidenStatusChip("Working", tone: .accent)
+        case .working: AidenStatusChip("Working", tone: .working)
         case .failed: AidenStatusChip("Failed", tone: .danger)
         case .update: EmptyView()
         }

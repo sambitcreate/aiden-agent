@@ -39,27 +39,16 @@ enum AidenSearchScope: String, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// A row of scope capsules under the drawer's search field. The chosen scope
-/// is the solid capsule; the rest are soft. Each is a 44pt button that
-/// VoiceOver reads with the selected trait.
+/// The scopes under the search field, as `AidenChoicePill`s.
 struct AidenSearchScopeBar: View {
     @Binding var selection: AidenSearchScope
     var scopes: [AidenSearchScope] = AidenSearchScope.allCases
 
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AidenSpacing.s) {
+            HStack(spacing: AidenSpacing.xs) {
                 ForEach(scopes) { scope in
-                    let isSelected = scope == selection
-                    Button {
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { selection = scope }
-                    } label: {
-                        Text(scope.title)
-                    }
-                    .buttonStyle(AidenCapsuleButtonStyle(kind: isSelected ? .primary : .soft))
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    AidenChoicePill(scope.title, isSelected: scope == selection) { selection = scope }
                 }
             }
         }

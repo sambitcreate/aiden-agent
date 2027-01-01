@@ -152,22 +152,23 @@ struct AidenRunChangesCard: View {
     }
 }
 
-/// "+42 −7" in the palette's own success and danger colours, as the design
-/// draws them, set semibold so the brighter tints stay legible. VoiceOver
-/// reads it in words.
+/// "+42 −7", for VoiceOver in words. Quiet, it's a value like any other in a
+/// row; tinted, the counts take the text-safe success and danger colours.
 struct AidenLineCounts: View {
+    enum Style { case tinted, quiet }
+
     let additions: Int
     let deletions: Int
+    var style: Style = .tinted
     @Environment(\.aidenPalette) private var palette
 
     var body: some View {
         HStack(spacing: AidenSpacing.xs) {
             Text(verbatim: "+\(additions)")
-                .foregroundStyle(palette.success)
+                .foregroundStyle(style == .tinted ? palette.successText : palette.secondary)
             Text(verbatim: "\u{2212}\(deletions)")
-                .foregroundStyle(palette.danger)
+                .foregroundStyle(style == .tinted ? palette.dangerText : palette.secondary)
         }
-        .fontWeight(.semibold)
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(additions) lines added, \(deletions) removed"))

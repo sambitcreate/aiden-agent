@@ -708,7 +708,7 @@ struct AidenAttachmentPickerOverlay: View {
             AidenWindowSizeReader { windowSize = $0 }
                 .frame(width: 0, height: 0)
         }
-        .sensoryFeedback(.selection, trigger: picker.selectionFeedbackSequence)
+        .aidenHaptic(.selection, trigger: picker.selectionFeedbackSequence)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismiss)
         .onChange(of: picker.mode, initial: true) { oldMode, newMode in

@@ -709,10 +709,7 @@ struct AidenComposerAttachButton: View {
                 },
             including: (!isOpen && onLongPress != nil) ? .all : .none
         )
-        .sensoryFeedback(
-            .impact(flexibility: .soft, intensity: 0.7),
-            trigger: longPressFeedbackSequence
-        )
+        .aidenHaptic(.soft, trigger: longPressFeedbackSequence)
         .accessibilityLabel("Add attachment")
         .accessibilityValue(isOpen ? "Open" : "Closed")
         .accessibilityHint(hint)

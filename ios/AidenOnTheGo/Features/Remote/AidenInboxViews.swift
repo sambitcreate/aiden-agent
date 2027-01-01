@@ -62,7 +62,7 @@ struct AidenBetaBadge: View {
     }
 }
 
-/// What a compact Inbox row says on its trailing edge, as the desktop does.
+/// What a compact Inbox row says on its trailing edge.
 struct AidenInboxRowStatus: Equatable {
     enum Tone: Equatable { case warning, danger, working, plain }
 
@@ -78,8 +78,8 @@ struct AidenInboxRowStatus: Equatable {
             let since = chat.inbox.attentionSince ?? chat.inbox.lastAssistantAt ?? chat.updatedAt
             let wait = AidenInboxDuration.text(since: since, now: now)
             switch row.placement.tier {
-            case AidenInbox.Tier.approval: return Self(label: "Approval", tone: .warning, wait: wait)
-            case AidenInbox.Tier.input: return Self(label: "Question", tone: .warning, wait: wait)
+            case AidenInbox.Tier.approval: return Self(label: "Needs approval", tone: .warning, wait: wait)
+            case AidenInbox.Tier.input: return Self(label: "Has a question", tone: .warning, wait: wait)
             default: return Self(label: "Failed", tone: .danger, wait: wait)
             }
         case .working:
@@ -123,14 +123,14 @@ struct AidenInboxRowMachineLine: View {
                 AidenMachineChip(label: machine, namesItselfWithoutColor: true)
                 if differentiateWithoutColor, detail != nil {
                     Text(verbatim: "·")
-                        .font(.subheadline)
+                        .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
                         .accessibilityHidden(true)
                 }
             }
             if let detail {
                 Text(detail)
-                    .font(.subheadline)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
                     .lineLimit(isStacked ? 2 : 1)
             }
@@ -138,13 +138,15 @@ struct AidenInboxRowMachineLine: View {
     }
 }
 
-/// A list row's anatomy, shared by every list in the app: a fixed mark column
-/// centred on the title's line, so every title starts on one edge; the title;
-/// one quieter summary line; and the trailing marks on the summary's baseline.
-/// Whitespace, not hairlines, separates rows. Every measure scales with the text.
-/// An avatar takes a wider column and centres on the whole row.
+/// The anatomy of a list row that has more to show than `AidenTextRow` takes:
+/// the title, one quieter summary line, and the trailing marks on the summary's
+/// baseline. Whitespace, not hairlines, separates rows. Every measure scales
+/// with the text. A mark, where a list needs one, keeps its own column so the
+/// titles share an edge; an avatar's column is wider and centres on the row.
 struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View>: View {
     enum MarkStyle: Equatable {
+        /// No column: the title starts at the page margin.
+        case none
         /// A small status mark or symbol, centred on the title's line.
         case glyph
         /// An avatar this wide, centred on the row.
@@ -162,8 +164,8 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
     @ScaledMetric(relativeTo: .body) private var scaledMarkColumn: CGFloat = 28
     /// The body style's line height, so the mark centres on the first line.
     @ScaledMetric(relativeTo: .body) private var titleLine: CGFloat = 22
-    @ScaledMetric(relativeTo: .body) private var scaledVerticalPadding: CGFloat = 15
-    @ScaledMetric(relativeTo: .subheadline) private var scaledLineGap: CGFloat = 4
+    @ScaledMetric(relativeTo: .body) private var scaledVerticalPadding: CGFloat = 11
+    @ScaledMetric(relativeTo: .subheadline) private var scaledLineGap: CGFloat = 2
 
     // The whitespace grows with the text up to a point. Past the largest
     // standard size it would keep growing at the text's rate, and at the
@@ -175,6 +177,8 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
     var body: some View {
         HStack(alignment: markStyle == .glyph ? .top : .center, spacing: 0) {
             switch markStyle {
+            case .none:
+                EmptyView()
             case .glyph:
                 mark()
                     .frame(width: markColumn, height: titleLine)
@@ -184,7 +188,7 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
                 mark()
                     .frame(width: size, height: size)
                     .clipped()
-                    .padding(.leading, AidenSpacing.s)
+                    .padding(.leading, AidenSpacing.xs)
                     .padding(.trailing, AidenSpacing.m)
             }
             VStack(alignment: .leading, spacing: lineGap) {
@@ -211,42 +215,25 @@ struct AidenListRowLayout<Mark: View, Title: View, Summary: View, Trailing: View
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, AidenSpacing.xs)
-        .padding(.trailing, AidenSpacing.l)
+        // With the list row's own inset these put the words, a glyph or an
+        // avatar on the page margin.
+        .padding(.leading, markStyle == .none ? AidenSpacing.s : AidenSpacing.xs)
+        .padding(.trailing, AidenSpacing.s)
         .padding(.vertical, verticalPadding)
-        .frame(minHeight: 44)
+        .frame(minHeight: hasSummary ? AidenSettingsTokens.twoLineRowMinHeight : AidenSettingsTokens.rowMinHeight)
         .contentShape(Rectangle())
     }
 }
 
-/// The mark in a row's leading column: a spinner while it runs, a filled dot
-/// when unread, else an open circle. Decoration only: the row's spoken name
-/// already says working and unread.
+/// The one mark a row draws for its state: live work, moving. Unread, waiting
+/// and failed are said by the title's weight or a word. Decoration only: the
+/// row's spoken name already says it's working.
 struct AidenListRowMark: View {
-    enum Mark: Equatable { case working, unread, idle }
-    let mark: Mark
-    var isDimmed = false
-
-    @Environment(\.aidenPalette) private var palette
-    @ScaledMetric(relativeTo: .body) private var dot: CGFloat = 9
     @ScaledMetric(relativeTo: .body) private var spinner: CGFloat = 13
 
     var body: some View {
-        Group {
-            switch mark {
-            case .working:
-                AidenWorkingIndicator(size: spinner)
-            case .unread:
-                Circle()
-                    .fill(isDimmed ? palette.secondary : palette.accent)
-                    .frame(width: dot, height: dot)
-            case .idle:
-                Circle()
-                    .strokeBorder(palette.secondary.opacity(0.55), lineWidth: 1.5)
-                    .frame(width: dot, height: dot)
-            }
-        }
-        .accessibilityHidden(true)
+        AidenWorkingIndicator(size: spinner)
+            .accessibilityHidden(true)
     }
 }
 
@@ -302,11 +289,9 @@ struct AidenInboxRowView: View {
     }
 
     private func content(status: AidenInboxRowStatus) -> some View {
-        AidenListRowLayout(isStacked: isStacked, hasSummary: machine != nil || detail != nil) {
-            AidenListRowMark(
-                mark: status.tone == .working ? .working : unread ? .unread : .idle,
-                isDimmed: isDimmed
-            )
+        // Working is said by its section's heading, so the row draws no mark.
+        AidenListRowLayout(isStacked: isStacked, hasSummary: machine != nil || detail != nil, markStyle: .none) {
+            EmptyView()
         } title: {
             title
         } summary: {
@@ -327,8 +312,8 @@ struct AidenInboxRowView: View {
                     .font(.subheadline)
                     .foregroundStyle(palette.secondary)
             }
-            // Never bold: an unread title only steps up to medium, and the mark
-            // beside it carries the rest.
+            // Unread is this step up in weight, never bold, and the row's
+            // spoken "Unread".
             Text(row.summary.title)
                 .font(.body.weight(unread ? .medium : .regular))
                 .foregroundStyle(isDimmed ? palette.secondary : palette.foreground)
@@ -348,7 +333,8 @@ struct AidenInboxRowView: View {
         }
         if let wait = status.wait {
             Text(wait)
-                .font(.caption.monospacedDigit())
+                .aidenType(.footnote)
+                .monospacedDigit()
                 .foregroundStyle(palette.secondary)
                 .lineLimit(1)
                 .fixedSize()
@@ -362,7 +348,7 @@ struct AidenInboxRowView: View {
             AidenStatusChip("\(label)", tone: tone == .danger ? .danger : .warning, isDimmed: isDimmed)
         case .working, .plain:
             Text(label)
-                .font(.caption)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: !isStacked, vertical: false)
@@ -439,19 +425,52 @@ struct AidenInboxSectionHeader: View {
     }
 }
 
-/// A list section's heading, above its card: small, regular and quiet, with
-/// an optional count after it and an optional mark before it. VoiceOver reads
-/// the title and count as one heading. The colour holds 4.5:1 on the canvas in
-/// every theme (`AidenDesignTokenTests`), at any weight.
+/// A list section's heading: regular and quiet, with an optional count after
+/// it and an optional mark before it. With an `action` the heading opens
+/// something (every chat, under Recent) and says so with a chevron. VoiceOver
+/// reads the title and count as one heading. The colour holds 4.5:1 on the
+/// canvas in every theme (`AidenDesignTokenTests`), at any weight.
 struct AidenListSectionHeader<Leading: View>: View {
     let title: String
-    var count: Int? = nil
-    @ViewBuilder var leading: () -> Leading
+    let count: Int?
+    let action: (() -> Void)?
+    let leading: () -> Leading
 
     @Environment(\.aidenPalette) private var palette
 
+    init(
+        title: String,
+        count: Int? = nil,
+        action: (() -> Void)? = nil,
+        @ViewBuilder leading: @escaping () -> Leading
+    ) {
+        self.title = title
+        self.count = count
+        self.action = action
+        self.leading = leading
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
+        Group {
+            if let action {
+                Button(action: action) { heading }
+                    .buttonStyle(AidenPressStyle(scale: 1))
+            } else {
+                heading.accessibilityElement(children: .ignore)
+            }
+        }
+        // A plain list pins its headings while it scrolls. The canvas behind
+        // the words keeps the rows passing under them out of the way.
+        .background(palette.canvas)
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
+        .accessibilityAddTraits(.isHeader)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(palette.canvas)
+    }
+
+    private var heading: some View {
+        HStack(spacing: AidenSpacing.xs) {
             leading()
             // One run of text, so the title and its count wrap and scale together.
             Group {
@@ -461,55 +480,61 @@ struct AidenListSectionHeader<Leading: View>: View {
                     Text(title)
                 }
             }
-            .font(.footnote)
-            .foregroundStyle(palette.secondary)
+            .aidenType(.control)
+            .multilineTextAlignment(.leading)
+            if action != nil { AidenDisclosureMark() }
         }
+        .foregroundStyle(palette.secondary)
         .padding(.horizontal, AidenSpacing.xl)
-        .padding(.bottom, AidenSpacing.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // A plain list pins its headings while it scrolls. The canvas behind
-        // the words keeps the rows passing under them out of the way.
-        .background(palette.canvas)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
-        .accessibilityAddTraits(.isHeader)
-        .listRowInsets(EdgeInsets())
-        .listRowSeparator(.hidden)
-        .listRowBackground(palette.canvas)
+        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
 extension AidenListSectionHeader where Leading == EmptyView {
-    init(title: String, count: Int? = nil) {
-        self.init(title: title, count: count) { EmptyView() }
+    init(title: String, count: Int? = nil, action: (() -> Void)? = nil) {
+        self.init(title: title, count: count, action: action) { EmptyView() }
     }
 }
 
 extension View {
-    /// Puts a list row in its section's card: inset like the Catch Up card,
-    /// no separator, the card's fill (with the selected tint), and a context
-    /// menu preview clipped to the card's corners.
-    /// `hasDisclosure` is for a navigation link: the system draws its chevron
-    /// at the row's trailing inset, so the inset grows by the padding the other
-    /// rows keep inside the card.
+    /// A row of a plain list, straight on the canvas: no card and no separator.
+    /// `isSelected` is for a list beside the page its row opened (iPad), where
+    /// the row takes a soft rounded fill. `hasDisclosure` is for a navigation
+    /// link, whose chevron the system draws at the row's trailing inset.
+    /// `AidenTextRow` and `AidenListRowLayout` put their words on the page
+    /// margin inside it.
+    func aidenListRow(isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
+        modifier(AidenListRowModifier(isSelected: isSelected, hasDisclosure: hasDisclosure))
+    }
+
+    /// The old name, from when a section's rows shared a card. New code uses
+    /// `aidenListRow`; the position no longer changes anything.
     func aidenListCardRow(_ position: AidenListCardPosition?, isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
-        modifier(AidenListCardRow(position: position, isSelected: isSelected, hasDisclosure: hasDisclosure))
+        aidenListRow(isSelected: isSelected, hasDisclosure: hasDisclosure)
     }
 }
 
-private struct AidenListCardRow: ViewModifier {
-    let position: AidenListCardPosition?
+private struct AidenListRowModifier: ViewModifier {
     let isSelected: Bool
     let hasDisclosure: Bool
     @Environment(\.aidenPalette) private var palette
 
     func body(content: Content) -> some View {
         let inset = AidenListRowBackground.cardInset
+        let shape = RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
         content
-            .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: hasDisclosure ? inset + AidenSpacing.l : inset))
+            // The context menu lifts the content without the list row's
+            // background, so the content brings an opaque one of its own.
+            .background {
+                shape
+                    .fill(palette.canvas)
+                    .overlay { AidenListRowBackground.selection(isSelected, palette: palette) }
+            }
+            .contentShape(.contextMenuPreview, shape)
+            .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: hasDisclosure ? inset + AidenSpacing.s : inset))
             .listRowSeparator(.hidden)
-            .listRowBackground(AidenListRowBackground(isSelected: isSelected, palette: palette, card: position))
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+            .listRowBackground(AidenListRowBackground(isSelected: isSelected, palette: palette))
     }
 }
 
@@ -628,17 +653,14 @@ enum AidenListCardPosition: Equatable, Sendable {
     }
 }
 
-/// An Inbox row's ground: the canvas, with a soft accent tint under the row
-/// the detail beside the list is showing, the fill a selected theme card uses.
-/// In a section's card, the raised fill inset like the Catch Up card above
-/// the list. No border: the fill is the selection.
+/// A list row's ground: the canvas, with a soft neutral fill under the row the
+/// page beside the list is showing. No border: the fill is the selection.
 struct AidenListRowBackground: View {
     let isSelected: Bool
     let palette: AidenPalette
-    /// The row's place in its section's card, or nil for a row on the canvas.
-    var card: AidenListCardPosition? = nil
 
-    /// The card's inset from the list's edges, the Catch Up card's.
+    /// How far the selected fill, and a card among the rows, sits from the
+    /// list's edges.
     static let cardInset = AidenSpacing.m
 
     /// The foreground, laid thin over the row's ground. Neutral, so it reads
@@ -652,25 +674,17 @@ struct AidenListRowBackground: View {
         Color.relativeLuminance(palette.canvasHex) > 0.5 ? 0.12 : 0.18
     }
 
+    static func selection(_ isSelected: Bool, palette: AidenPalette) -> some View {
+        RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+            .fill(selectedFill(palette))
+            .opacity(isSelected ? 1 : 0)
+            .aidenAnimation(.choose, value: isSelected)
+    }
+
     var body: some View {
         palette.canvas.overlay {
-            if let card {
-                let shape = UnevenRoundedRectangle(
-                    topLeadingRadius: card.roundsTop ? AidenRadius.control : 0,
-                    bottomLeadingRadius: card.roundsBottom ? AidenRadius.control : 0,
-                    bottomTrailingRadius: card.roundsBottom ? AidenRadius.control : 0,
-                    topTrailingRadius: card.roundsTop ? AidenRadius.control : 0,
-                    style: .continuous
-                )
-                shape
-                    .fill(isSelected ? AnyShapeStyle(Self.selectedFill(palette)) : AnyShapeStyle(Color.clear))
-                    .background(palette.raised, in: shape)
-                    .padding(.horizontal, Self.cardInset)
-            } else if isSelected {
-                RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
-                    .fill(Self.selectedFill(palette))
-                    .padding(.horizontal, AidenSpacing.m)
-            }
+            Self.selection(isSelected, palette: palette)
+                .padding(.horizontal, Self.cardInset)
         }
     }
 }

@@ -11,9 +11,9 @@ final class AidenDesignTokenTests: XCTestCase {
         }
     }
 
-    /// The row the detail beside a list shows stands out from its card and
-    /// from the canvas in every theme, the ink accent's included.
-    func testTheSelectedRowFillStandsOutOnItsCardAndOnTheCanvas() {
+    /// The row the detail beside a list shows stands out from the canvas, and
+    /// from a raised surface (the dock's pill), in every theme.
+    func testTheSelectedRowFillStandsOutOnTheCanvasAndOnARaisedSurface() {
         for (name, p) in allPalettes() {
             let opacity = AidenListRowBackground.selectedFillOpacity(p)
             for ground in [p.raisedHex, p.canvasHex] {
@@ -42,7 +42,7 @@ final class AidenDesignTokenTests: XCTestCase {
         }
     }
 
-    /// The Inbox section headers and their counts are footnote text in
+    /// Section headings and their counts are small text in
     /// `secondary`, on the canvas in both widths, and secondary text also sits on
     /// raised rows. Weight doesn't change contrast, so the colour has to pass.
     func testSecondaryTextMeetsFourPointFiveToOneOnTheListGrounds() {
@@ -111,7 +111,7 @@ final class AidenDesignTokenTests: XCTestCase {
     func testStatusTextMeetsFourPointFiveToOneInEveryTheme() {
         for preset in AidenThemePresetID.allCases { for scheme in [ColorScheme.light, .dark] {
             let p = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-            for hex in [p.successTextHex, p.warningTextHex, p.dangerTextHex] {
+            for hex in [p.successTextHex, p.warningTextHex, p.dangerTextHex, p.activityTextHex] {
                 for ground in [p.canvasHex, p.raisedHex] {
                     XCTAssertGreaterThanOrEqual(
                         p.contrastRatio(foregroundHex: hex, backgroundHex: ground),
@@ -123,17 +123,54 @@ final class AidenDesignTokenTests: XCTestCase {
         } }
     }
 
-    /// "Approval" and "Failed" sit on a 12% tint of their own colour, over the
-    /// canvas or a raised row. The text holds 4.5:1 there too.
-    func testStatusTextMeetsFourPointFiveToOneOnItsOwnChip() {
+    /// A destructive button is danger text on the neutral soft fill, over any
+    /// ground a page has. Its words hold 4.5:1 there, as a soft button's do.
+    func testButtonTextReadsOnTheSoftFillInEveryTheme() {
+        for (name, p) in allPalettes() {
+            for ground in [p.canvasHex, p.raisedHex, AidenSettingsTokens.pageBackgroundHex(p)] {
+                let fill = p.softFillHex(over: ground)
+                XCTAssertGreaterThanOrEqual(Color.contrastRatio(fill, ground), 1.1, "\(name): no button on \(ground)")
+                for text in [p.dangerTextHex, p.foregroundHex] {
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(text, fill), 4.5, "\(name): \(text) on \(fill)")
+                }
+            }
+        }
+    }
+
+    /// A slider's groove shows on the page, whichever tone the page takes in
+    /// that theme, and the accent fill along it stands well off the groove.
+    func testTheTrackShowsOnThePageAndUnderItsFill() {
+        for (name, p) in allPalettes() {
+            let track = AidenSettingsTokens.trackHex(p)
+            for ground in [p.canvasHex, AidenSettingsTokens.pageBackgroundHex(p)] {
+                XCTAssertGreaterThanOrEqual(Color.contrastRatio(track, ground), 1.1, "\(name): \(track) on \(ground)")
+                for increased in [false, true] {
+                    let segments = AidenSegmentColors(p, increasedContrast: increased)
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(segments.trackHex, ground), 1.1, "\(name): segments on \(ground)")
+                }
+            }
+            XCTAssertGreaterThanOrEqual(Color.contrastRatio(p.accentHex, track), 3, name)
+        }
+    }
+
+    /// White words over the camera hold 4.5:1 on the scrim whatever it is
+    /// pointed at; a blank white page is the worst case.
+    func testWhiteTextReadsOnTheCameraScrimOverAWhitePage() {
+        let ground = Color.mixHex("#FFFFFF", "#000000", fraction: AidenPalette.cameraScrimOpacity)
+        XCTAssertGreaterThanOrEqual(Color.contrastRatio("#FFFFFF", ground), 4.5)
+    }
+
+    /// Status text that sits on a 12% tint of its own colour, over the canvas
+    /// or a raised row, holds 4.5:1 there too.
+    func testStatusTextMeetsFourPointFiveToOneOnItsOwnSoftTint() {
         for (name, p) in allPalettes() {
             for (fill, text) in [(p.warningHex, p.warningTextHex), (p.dangerHex, p.dangerTextHex)] {
                 for ground in [p.canvasHex, p.raisedHex] {
-                    let chip = Color.mixHex(ground, fill, fraction: AidenPalette.statusChipFillOpacity)
+                    let tint = Color.mixHex(ground, fill, fraction: AidenPalette.statusChipFillOpacity)
                     XCTAssertGreaterThanOrEqual(
-                        p.contrastRatio(foregroundHex: text, backgroundHex: chip),
+                        p.contrastRatio(foregroundHex: text, backgroundHex: tint),
                         4.5,
-                        "\(name): \(text) on its chip over \(ground)"
+                        "\(name): \(text) on its tint over \(ground)"
                     )
                 }
             }
@@ -146,9 +183,10 @@ final class AidenDesignTokenTests: XCTestCase {
                 (p.successHex, p.successTextHex),
                 (p.warningHex, p.warningTextHex),
                 (p.dangerHex, p.dangerTextHex),
+                (p.activityHex, p.activityTextHex),
             ]
             for (fill, text) in pairs {
-                let passes = AidenPalette.statusTextGrounds(fill, canvasHex: p.canvasHex, raisedHex: p.raisedHex).allSatisfy {
+                let passes = AidenPalette.statusTextGrounds(fill, canvasHex: p.canvasHex, sidebarHex: p.sidebarHex, raisedHex: p.raisedHex).allSatisfy {
                     p.contrastRatio(foregroundHex: fill, backgroundHex: $0) >= 4.5
                 }
                 if passes {
@@ -164,6 +202,7 @@ final class AidenDesignTokenTests: XCTestCase {
                 (p.successHex, p.successTextHex),
                 (p.warningHex, p.warningTextHex),
                 (p.dangerHex, p.dangerTextHex),
+                (p.activityHex, p.activityTextHex),
             ]
             for (fill, text) in pairs {
                 for ground in [p.canvasHex, p.raisedHex] {
@@ -193,6 +232,7 @@ final class AidenDesignTokenTests: XCTestCase {
             _ = palette.successTextHex
             _ = palette.warningText
             _ = palette.dangerTextHex
+            _ = palette.activityText
         }
         XCTAssertEqual(AidenPalette.statusTextResolutionCount, before, "Rows read colours the palette already holds")
         for ground in [palette.canvasHex, palette.raisedHex] {

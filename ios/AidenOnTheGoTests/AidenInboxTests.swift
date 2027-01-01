@@ -489,7 +489,7 @@ final class AidenInboxTests: XCTestCase {
 
     // MARK: Row text
 
-    func testRowStatusSaysWhatTheDesktopSays() throws {
+    func testRowStatusSaysWhatTheChatWaitsOnAndForHowLong() throws {
         let approval = summary("approval", minutesAgo: 1, activity: .active, rowState: .needsApproval,
                                inbox: AidenChatInboxSignals(attentionSince: ago(minutes: 125)))
         let run = summary("run", minutesAgo: 1, activity: .active, rowState: .working,
@@ -498,7 +498,7 @@ final class AidenInboxTests: XCTestCase {
             chats: [approval, run], workspaceNames: ["alpha": "Alpha"], openChatID: nil, now: now
         )
         let needs = AidenInboxRowStatus.make(projection.needsYou[0], section: .needsYou, now: now)
-        XCTAssertEqual(needs.label, "Approval")
+        XCTAssertEqual(needs.label, "Needs approval")
         XCTAssertEqual(needs.tone, .warning)
         XCTAssertEqual(needs.wait, "2h")
         XCTAssertEqual(AidenInboxRowStatus.make(projection.working[0], section: .working, now: now).label, "Working 4m")
@@ -520,7 +520,7 @@ final class AidenInboxTests: XCTestCase {
             row: projection.needsYou[0], section: .needsYou, workspaceName: "Alpha",
             palette: AidenThemeCatalog.palette(preset: .aiden, scheme: .light)
         )
-        XCTAssertEqual(view.accessibilityName(needs), "approval, Alpha, Approval, 2h")
+        XCTAssertEqual(view.accessibilityName(needs), "approval, Alpha, Needs approval, 2h")
         XCTAssertEqual(AidenInboxDuration.text(since: now.addingTimeInterval(-30), now: now), "<1m")
         XCTAssertEqual(AidenInboxDuration.text(since: ago(minutes: 60 * 49), now: now), "2d")
     }

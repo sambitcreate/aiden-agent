@@ -203,7 +203,7 @@ struct AidenInboxTabView: View {
             "\(option.title(needsYouCount: count))"
         }
         .accessibilityIdentifier("aiden.inbox-segments")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.s, trailing: AidenSpacing.l))
+        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.xl, bottom: AidenSpacing.s, trailing: AidenSpacing.xl))
         .listRowSeparator(.hidden)
         .listRowBackground(palette.canvas)
     }
@@ -348,7 +348,7 @@ struct AidenInboxTabView: View {
                     }
                 }
             )
-            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.xs, trailing: AidenSpacing.l))
+            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.xl, bottom: AidenSpacing.xs, trailing: AidenSpacing.xl))
             .listRowSeparator(.hidden)
             .listRowBackground(palette.canvas)
         }
@@ -381,10 +381,9 @@ struct AidenInboxTabView: View {
                 .font(.subheadline.weight(.semibold))
         }
         .font(.subheadline)
-        .padding(.horizontal, 12)
         .frame(minHeight: 44)
         .accessibilityElement(children: .contain)
-        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
         .listRowSeparator(.hidden)
         .listRowBackground(palette.canvas)
     }

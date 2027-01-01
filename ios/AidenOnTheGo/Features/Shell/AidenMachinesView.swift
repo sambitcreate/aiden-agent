@@ -491,6 +491,20 @@ private struct AidenMachineRowView: View {
 
     var body: some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
+        HStack(spacing: 0) {
+            layout(stacked: stacked)
+            if !stacked, row.isSelected {
+                // Beside the row's words, not on their last line, so it
+                // centres with the link's chevron.
+                Image(systemName: "checkmark")
+                    .foregroundStyle(palette.secondary)
+                    .padding(.trailing, AidenSpacing.s)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func layout(stacked: Bool) -> some View {
         AidenListRowLayout(isStacked: stacked, hasSummary: true, markStyle: .avatar(chipSize)) {
             AidenMachineChipImage(kind: row.kind, finish: row.finish, size: chipSize)
         } title: {
@@ -531,11 +545,7 @@ private struct AidenMachineRowView: View {
                 }
             }
         } trailing: {
-            if !stacked, row.isSelected {
-                Image(systemName: "checkmark")
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-            }
+            EmptyView()
         }
     }
 }
