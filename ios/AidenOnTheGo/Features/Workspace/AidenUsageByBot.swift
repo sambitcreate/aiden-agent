@@ -127,15 +127,32 @@ enum AidenUsageBotSection: Equatable {
 @MainActor
 @Observable
 final class AidenUsageBotSpendModel {
-    private enum Request: Equatable { case loading, answered, failed, unsupported }
+    private enum Request: Equatable {
+        case loading, answered, failed, unsupported
 
+        init(_ phase: AidenKeyedRequest<String>.Phase) {
+            self = switch phase {
+            case .asking: .loading
+            case .answered: .answered
+            case .failed: .failed
+            case .unsupported: .unsupported
+            }
+        }
+    }
+
+    /// Where each computer stands, for the section: `asked` without its tokens.
     private var requests: [String: Request] = [:]
     /// Bumped when a computer's saved spend changes, so the section redraws.
     private var revision = 0
 
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let memory: AidenUsageMemory
-    @ObservationIgnored private var sequence: [String: Int] = [:]
+    @ObservationIgnored private var asked = AidenKeyedRequest<String>() {
+        didSet {
+            let shown = asked.phases.mapValues(Request.init)
+            if shown != requests { requests = shown }
+        }
+    }
 
     init(coordinator: AidenRemoteCoordinator, memory: AidenUsageMemory) {
         self.coordinator = coordinator
@@ -185,14 +202,14 @@ final class AidenUsageBotSpendModel {
                 hydratedAny = true
             }
             guard connection?.connectionState == .connected else {
-                requests[instanceId] = nil
+                asked.forget { $0 == instanceId }
                 continue
             }
             switch Self.isOffered(connection) {
             case nil:
                 // Not known yet: its saved spend stays, and the page loads
                 // again once `GET /server` answers (it's part of `loadKey`).
-                requests[instanceId] = nil
+                asked.forget { $0 == instanceId }
                 continue
             case false?:
                 // Nothing to ask; a saved answer from before isn't kept.
@@ -200,7 +217,7 @@ final class AidenUsageBotSpendModel {
                     memory.remember(botSpend: nil, for: instanceId)
                     revision += 1
                 }
-                requests[instanceId] = .unsupported
+                asked.settle(instanceId, asked.begin(instanceId), .unsupported)
                 continue
             case true?:
                 break
@@ -218,13 +235,11 @@ final class AidenUsageBotSpendModel {
     private func fetch(_ instanceId: String) async {
         guard let owner = try? coordinator.ownerContext(for: instanceId),
               let client = try? coordinator.remoteClient(for: owner) else {
-            requests[instanceId] = .failed
+            asked.settle(instanceId, asked.begin(instanceId), .failed)
             return
         }
-        let number = (sequence[instanceId] ?? 0) + 1
-        sequence[instanceId] = number
-        if requests[instanceId] != .answered { requests[instanceId] = .loading }
-        func isCurrent() -> Bool { sequence[instanceId] == number && coordinator.isLive(owner) }
+        let token = asked.begin(instanceId)
+        func isCurrent() -> Bool { asked.isCurrent(instanceId, token) && coordinator.isLive(owner) }
         do {
             async let spendingRequest = client.botSpending()
             async let botsOutcome: Result<[AidenBotSummary], Error> = {
@@ -245,7 +260,7 @@ final class AidenUsageBotSpendModel {
                 if aidenIsCancellation(botsError) { throw botsError }
                 if await coordinator.handleCredentialRevocation(botsError, context: owner) {
                     memory.remember(botSpend: nil, for: instanceId)
-                    requests[instanceId] = nil
+                    asked.forget { $0 == instanceId }
                     revision += 1
                     return
                 }
@@ -261,7 +276,7 @@ final class AidenUsageBotSpendModel {
             let named = AidenUsageBotSpend.named(spending, bots: bots)
             guard isCurrent() else { return }
             memory.remember(botSpend: named, for: instanceId)
-            requests[instanceId] = .answered
+            asked.settle(instanceId, token, .answered)
             revision += 1
             coordinator.readSnapshotCache.enqueueSave(
                 named,
@@ -270,22 +285,22 @@ final class AidenUsageBotSpendModel {
                 deviceId: owner.deviceId
             )
         } catch let error where aidenIsCancellation(error) {
-            if isCurrent(), requests[instanceId] == .loading { requests[instanceId] = nil }
+            if isCurrent() { asked.settle(instanceId, token, .cancelled) }
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: owner) {
                 memory.remember(botSpend: nil, for: instanceId)
-                requests[instanceId] = nil
+                asked.forget { $0 == instanceId }
                 revision += 1
                 return
             }
             guard isCurrent() else { return }
             if case AidenRemoteClientError.server(404, _)? = error as? AidenRemoteClientError {
                 memory.remember(botSpend: nil, for: instanceId)
-                requests[instanceId] = .unsupported
+                asked.settle(instanceId, token, .unsupported)
                 revision += 1
                 return
             }
-            requests[instanceId] = .failed
+            asked.settle(instanceId, token, .failed)
         }
     }
 }
