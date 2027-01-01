@@ -238,7 +238,11 @@ struct AidenAgentSliderDrag: Equatable, Sendable {
             let refused = rail.nearest(to: hold.reach, keeping: hold.refused) { index in
                 !rail.stops[index] && (side == .ahead ? rail.position(of: index) >= edge : rail.position(of: index) <= edge)
             }
-            if side != hold.stopped || refused != hold.refused { effects.append(.limit) }
+            // Felt again only on reaching further, not on the way back.
+            let isFurther = refused.map { refused in
+                hold.refused.map { side == .ahead ? refused > $0 : refused < $0 } ?? true
+            } ?? false
+            if side != hold.stopped || isFurther { effects.append(.limit) }
             hold.stopped = side
             hold.refused = refused
         } else if let stopped = hold.stopped {

@@ -125,6 +125,10 @@ final class AidenAgentSliderDragTests: XCTestCase {
         XCTAssertEqual(drag.handle(.moved(to: 400)), [.limit])
         XCTAssertEqual(drag.hold?.refused, 4)
         XCTAssertEqual(drag.thumb, 298)
+        // Coming back over the first one says it again, but nothing is hit on the way out.
+        XCTAssertEqual(drag.handle(.moved(to: 340)), [])
+        XCTAssertEqual(drag.hold?.refused, 3)
+        XCTAssertEqual(drag.handle(.moved(to: 400)), [.limit])
         XCTAssertEqual(drag.handle(.released(velocity: 900)), [.land(2, refused: 4)])
         XCTAssertEqual(drag.state, .idle)
     }
