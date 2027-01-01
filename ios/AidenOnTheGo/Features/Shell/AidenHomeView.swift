@@ -504,13 +504,22 @@ private struct AidenHomeList: View {
                 icon()
                     .aidenType(.rowTitle)
                     .foregroundStyle(palette.foreground)
-                    .frame(width: 24)
+                    .frame(minWidth: 24)
             } trailing: {
-                AidenDisclosureMark().foregroundStyle(palette.secondary)
+                rowChevron
             }
         }
         .buttonStyle(AidenTextRowButtonStyle())
         .aidenListRow()
+    }
+
+    /// At the accessibility sizes a row's trailing side goes under its words,
+    /// where a chevron would be a line of its own.
+    @ViewBuilder
+    private var rowChevron: some View {
+        if !dynamicTypeSize.isAccessibilitySize {
+            AidenDisclosureMark().foregroundStyle(palette.secondary)
+        }
     }
 
     // MARK: Sections
@@ -567,7 +576,7 @@ private struct AidenHomeList: View {
             (String(localized: "All chats"), String(localized: "All chats"), actions.openAllChats ?? {})
         }
         return Button(action: action) {
-            AidenTextRow(title: title, trailing: { AidenDisclosureMark().foregroundStyle(palette.secondary) })
+            AidenTextRow(title: title, trailing: { rowChevron })
         }
         .buttonStyle(AidenTextRowButtonStyle())
         .accessibilityLabel(spoken)
