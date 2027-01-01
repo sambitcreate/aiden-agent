@@ -28,6 +28,7 @@ DO NOT MERGE SEPARATE FACTS
 Mute and system pause, load and mutation, observation and recovery, approval and question can all coexist. Give each its own machine or value.
 
 SHARED TYPES
+- All in `ios/AidenOnTheGo/Models/AidenStateMachineSupport.swift`. `AidenTaskSlot` holds a machine's task under its token, and `AidenMachineTrace.refused` is the DEBUG-only trace.
 - Plain loads: `AidenReadPhase<Value>` (idle, loading, loaded, failed; keeps the last value).
 - Keyed requests: `AidenKeyedRequest` and `AidenKeyedReadCache`.
 - Optimistic edits: `AidenPendingEdits` (confirmed value plus ordered pending edits; shown value = replay).
@@ -45,7 +46,7 @@ COMMIT ORDER PER CONVERSION
 
 First, before every other wave. One owner. Start only after the foundation agent has committed its current edits to project.pbxproj and check-ios-shipping-target.test.mjs, because both files are modified and uncommitted now.
 
-- [ ] `chat-background-refresh-slots` in project.pbxproj, check-ios-shipping-target.test.mjs
+- [x] `chat-background-refresh-slots` in project.pbxproj, check-ios-shipping-target.test.mjs
 
 ### Wave 1: model-only lanes
 
@@ -76,7 +77,7 @@ After wave 0, in parallel with the foundation kit work and with wave 2, and befo
 - [ ] `bots-generated-avatar` in AidenBotGeneratedAvatarLifecycle.swift
 - [ ] `models-live-activity-content-phase`, `models-live-activity-run-card` in AgentRunActivityAttributes.swift, AidenRemoteLiveActivityManager.swift
 - [ ] `models-foreground-intent-claim` in AidenAppIntents.swift
-- [ ] `models-bot-search-run` in AidenSearchModel.swift
+- [x] `models-bot-search-run` in AidenSearchModel.swift
 - [ ] `io-chat-rename-receipt` in AidenChatCache.swift
 - [ ] `models-app-control-read`, `models-app-proposal-read` in AidenChat.swift
 
