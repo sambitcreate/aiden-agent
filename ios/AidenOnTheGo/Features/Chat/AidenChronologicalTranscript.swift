@@ -162,13 +162,12 @@ extension EnvironmentValues {
 
 /// The step lines of one tool row, or of an open group.
 private struct AidenToolStepBox: View {
-    @Environment(\.aidenPalette) private var palette
     let steps: [AidenAgentStep]
     let active: Bool
     var stoppedStepIDs: Set<String> = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(steps) { step in
                 AidenActivityStepLine(
                     step: step,
@@ -177,14 +176,12 @@ private struct AidenToolStepBox: View {
                 )
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// A run of tool steps as one line: what it did, a chevron, and the latest step
-/// while it runs. Open, it lists the steps. No glass: it's content, not a control layer.
+/// A run of tool steps as one quiet line: what it did, a chevron right after
+/// the text, and the latest step while it runs. Open, it lists plain step lines.
 struct AidenToolStepGroupView: View, Equatable {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -206,7 +203,7 @@ struct AidenToolStepGroupView: View, Equatable {
     var body: some View {
         let _ = toggles
         let isExpanded = expansion.isExpanded(group)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             header(isExpanded: isExpanded)
             if isExpanded {
                 AidenToolStepBox(steps: group.steps.flatMap(\.steps), active: active, stoppedStepIDs: stoppedStepIDs)
@@ -218,42 +215,44 @@ struct AidenToolStepGroupView: View, Equatable {
 
     private func header(isExpanded: Bool) -> some View {
         Button {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            withAidenMotion(.choose, reduceMotion: reduceMotion) {
                 expansion.toggle(group)
                 toggles += 1
             }
         } label: {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(group.summary)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                HStack(spacing: AidenSpacing.xs) {
+                    summaryText
+                        .aidenType(.control)
+                        .multilineTextAlignment(.leading)
                         .aidenActivityShimmer(active && group.isRunning)
-                    if let line = group.runningLine {
-                        Text(line)
-                            .font(.caption)
-                            .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                    AidenDisclosureMark(isExpanded: isExpanded)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if group.failureCount > 0 {
-                    Text("\(group.failureCount) failed")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.danger)
+                .foregroundStyle(palette.secondary)
+                if let line = group.runningLine {
+                    Text(verbatim: line)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .id(group.latestStep?.id ?? line)
+                        .transition(.opacity)
+                        .aidenAnimation(.fade, value: group.latestStep?.id)
                 }
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenPressStyle(scale: 1))
         .accessibilityLabel(group.accessibilityLabel(isExpanded: isExpanded))
         .accessibilityHint(isExpanded ? "Hides the steps" : "Shows the steps")
+    }
+
+    private var summaryText: Text {
+        let base = Text(verbatim: group.summary)
+        guard group.failureCount > 0 else { return base }
+        let failed = Text("\(group.failureCount) failed").foregroundStyle(palette.dangerText)
+        return Text("\(base) · \(failed)")
     }
 }
 
@@ -289,8 +288,7 @@ struct AidenQuestionnaireRecapView: View {
         .textSelection(.enabled)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(palette.raised, in: shape)
-        .overlay(shape.stroke(palette.foreground.opacity(0.08), lineWidth: 0.5))
+        .background(palette.softFill, in: shape)
         .accessibilityElement(children: .combine)
     }
 
@@ -391,11 +389,9 @@ struct AidenWebExtractRecapView: View {
                         .foregroundStyle(palette.secondary)
                 }
                 Text("Guess")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.warning)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(palette.warning.opacity(0.12), in: Capsule())
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.warningText)
             }
         }
     }
@@ -1052,60 +1048,50 @@ struct AidenReasoningCard: View {
     @State private var liveLine = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                withAidenMotion(.choose, reduceMotion: reduceMotion) {
                     isExpanded.toggle()
                 }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: AidenSpacing.xs) {
                     Text(label)
-                        .font(.caption.weight(.semibold))
+                        .aidenType(.control)
                         .aidenActivityShimmer(active)
                         .layoutPriority(1)
-                    ZStack(alignment: .leading) {
-                        if !liveLine.isEmpty {
-                            Text(liveLine)
-                                .id(liveLine)
-                                .transition(.asymmetric(
-                                    insertion: .opacity.combined(with: .offset(y: 4)),
-                                    removal: .opacity
-                                ))
-                        }
+                    AidenDisclosureMark(isExpanded: isExpanded)
+                    if active && !isExpanded && !liveLine.isEmpty {
+                        Text(liveLine)
+                            .id(liveLine)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .transition(.opacity)
+                            .accessibilityHidden(true)
                     }
-                    .font(.caption)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(active && !isExpanded ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: active)
-                    .accessibilityHidden(true)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    Spacer(minLength: 0)
                 }
-                .frame(height: 36)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AidenPressStyle(scale: 1))
+            .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
 
             if isExpanded {
                 ScrollView {
                     Text(text)
-                        .font(.caption)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
                 }
                 .frame(maxHeight: 144, alignment: .top)
-                .padding(.bottom, 10)
+                .padding(.bottom, AidenSpacing.xs)
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 12)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .contain)
         .onChange(of: text, initial: true) { refreshLiveLine() }
         .onChange(of: active) { refreshLiveLine() }
@@ -1115,7 +1101,7 @@ struct AidenReasoningCard: View {
         guard active else { return }
         let line = AidenAgentActivityPresentation.latestReasoningLine(text)
         guard !line.isEmpty, line != liveLine else { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+        withAidenMotion(.fade, reduceMotion: reduceMotion) {
             liveLine = line
         }
     }
@@ -1128,12 +1114,10 @@ struct AidenActivityPhaseCard: View {
 
     var body: some View {
         Text(label)
-            .font(.caption.weight(.semibold))
+            .aidenType(.control)
             .foregroundStyle(palette.secondary)
             .aidenActivityShimmer(active)
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .padding(.horizontal, 12)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
             .accessibilityLabel(label)
     }
 }

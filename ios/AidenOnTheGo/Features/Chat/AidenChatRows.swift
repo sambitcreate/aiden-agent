@@ -611,7 +611,8 @@ struct AidenMessageView: View, Equatable {
                     ? palette.onFillAccent
                     : palette.foreground
             )
-            .padding(usesWorkspaceBubble || usesBotBubble ? 12 : 0)
+            .padding(.vertical, usesBotBubble ? 12 : (usesWorkspaceBubble ? 11 : 0))
+            .padding(.horizontal, usesBotBubble ? 12 : (usesWorkspaceBubble ? AidenSpacing.l : 0))
             .background {
                 if usesBotBubble {
                     AidenBotMessageBubbleShape()
@@ -621,8 +622,8 @@ struct AidenMessageView: View, Equatable {
                             : Color(uiColor: .secondarySystemFill)
                     )
                 } else if usesWorkspaceBubble {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(palette.raised)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(palette.softFill)
                 }
             }
     }

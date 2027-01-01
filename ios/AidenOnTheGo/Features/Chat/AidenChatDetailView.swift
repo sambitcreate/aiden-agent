@@ -882,7 +882,7 @@ struct AidenChatDetailView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: follow.showsJumpButton)
+            .aidenAnimation(.fade, value: follow.showsJumpButton)
             .onAppear { follow.setStreaming(model.isStreaming) }
             .onChange(of: model.isStreaming) { _, streaming in
                 follow.setStreaming(streaming)
@@ -903,7 +903,7 @@ struct AidenChatDetailView: View {
 
     private func messageList(_ proxy: ScrollViewProxy) -> some View {
         AidenTranscriptRowStack(
-            spacing: presentationStyle == .botMessages ? 3 : 18,
+            spacing: presentationStyle == .botMessages ? 3 : AidenSpacing.xxl,
             bottomAnchorID: AidenChatScrollPolicy.transcriptBottomAnchorID,
             // A group that opens or closes changes height under a reader who is
             // following the end, and that would push the line they tapped away.
@@ -967,8 +967,8 @@ struct AidenChatDetailView: View {
                 AidenLiveResponseView(model: model, presentationStyle: presentationStyle)
             }
         }
-        .padding(.horizontal)
-        .padding(.top, 20)
+        .padding(.horizontal, AidenSpacing.xl)
+        .padding(.top, 28)
     }
 
     /// Shows or hides a message footer with a short fade, or at once under Reduce Motion.
@@ -979,7 +979,7 @@ struct AidenChatDetailView: View {
             footerReveal = next
             return
         }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { footerReveal = next }
+        withAidenMotion(.fade, reduceMotion: reduceMotion) { footerReveal = next }
     }
 
     private func performFork(messageID: String, action: AidenChatForkMenuAction, focus: String = "") {
@@ -1672,8 +1672,8 @@ struct AidenChatDetailView: View {
         let scroll = {
             proxy.scrollTo(AidenChatScrollPolicy.transcriptBottomAnchorID, anchor: .bottom)
         }
-        if animated, !reduceMotion {
-            withAnimation(.easeOut(duration: 0.2), scroll)
+        if animated {
+            withAidenMotion(.fade, reduceMotion: reduceMotion, scroll)
         } else {
             scroll()
         }

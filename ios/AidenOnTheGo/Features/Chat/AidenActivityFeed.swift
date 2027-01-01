@@ -66,7 +66,7 @@ struct AidenActivityFeed: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: timeline.steps.last?.id)
+        .aidenAnimation(.fade, value: timeline.steps.last?.id)
         .onAppear {
             if timeline.issueCount > 0 { isExpanded = true }
         }
@@ -76,7 +76,7 @@ struct AidenActivityFeed: View {
     private var header: some View {
         if allowsDisclosure {
             Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                withAidenMotion(.choose, reduceMotion: reduceMotion) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -124,15 +124,14 @@ struct AidenActivityFeed: View {
 
             if timeline.issueCount > 0 {
                 Text(timeline.issueCount == 1 ? "1 issue" : "\(timeline.issueCount) issues")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.warning)
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.warningText)
             }
 
             if allowsDisclosure {
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
+                AidenDisclosureMark(isExpanded: isExpanded)
                     .foregroundStyle(palette.secondary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
         }
     }
@@ -194,30 +193,71 @@ private struct AidenActivityStepLineContent: View {
 
     private var tone: Color {
         switch AidenAgentActivityPresentation.tone(for: step, stoppedByUser: stoppedByUser) {
-        case .danger: palette.danger
-        case .warning: palette.warning
+        case .danger: palette.dangerText
+        case .warning: palette.warningText
         case .normal: palette.secondary
         }
     }
 
+    private var symbol: String {
+        switch step.status {
+        case .failed: return "exclamationmark.circle"
+        case .blocked: return "hand.raised"
+        case .cancelled: return "minus.circle"
+        default: break
+        }
+        switch step.toolName {
+        case "read_file", "list_dir", "find_files": return "doc.text"
+        case "edit_file", "write_file": return "pencil"
+        case "grep", "search_files", "web_search", "web_fetch": return "magnifyingglass"
+        case "run_command", "bash", "shell": return "terminal"
+        default: return "circle"
+        }
+    }
+
+    private var durationText: String? {
+        guard let ms = step.durationMs, ms >= 100 else { return nil }
+        if ms < 1_000 {
+            return String(format: "%.1fs", ms / 1_000)
+        }
+        return AidenTurnElapsed.format(ms / 1_000)
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+            Image(systemName: symbol)
+                .aidenType(.footnote)
+                .imageScale(.small)
+                .frame(width: 16, alignment: .center)
+                .accessibilityHidden(true)
+
             Text(AidenAgentActivityPresentation.line(for: step, stoppedByUser: stoppedByUser))
                 .lineLimit(1)
                 .truncationMode(.tail)
+
             if let file = step.producedFile {
                 Text("File \(file.operation) · \(file.relativePath.components(separatedBy: "/").last ?? file.relativePath)")
-                    .font(.caption2)
+                    .aidenType(.footnote)
                     .underline(pressed)
                     .lineLimit(1)
                     .accessibilityLabel("File \(file.operation): \(file.relativePath)")
             }
+
+            Spacer(minLength: AidenSpacing.xs)
+
             if let changes = step.lineChanges, changes.additions > 0 || changes.deletions > 0 {
-                Text("+\(changes.additions) −\(changes.deletions)")
-                    .font(.caption2.monospaced().weight(.medium))
+                AidenLineCounts(additions: changes.additions, deletions: changes.deletions)
+                    .aidenType(.footnote)
+                    .fixedSize()
+            } else if let durationText {
+                Text(verbatim: durationText)
+                    .aidenType(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize()
             }
         }
-        .font(.caption)
+        .aidenType(.control)
         .foregroundStyle(tone)
         .aidenActivityShimmer(shimmer)
         .accessibilityElement(children: .combine)
@@ -227,31 +267,41 @@ private struct AidenActivityStepLineContent: View {
 private struct AidenActivityShimmerModifier: ViewModifier {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @State private var isOnScreen = true
     let active: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if active && !reduceMotion && !lowPowerMode {
-            content.overlay {
-                GeometryReader { proxy in
-                    TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                        let cycle = context.date.timeIntervalSinceReferenceDate
-                            .truncatingRemainder(dividingBy: 1.8) / 1.8
-                        LinearGradient(
-                            colors: [.clear, .white.opacity(0.42), .clear],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: max(proxy.size.width * 0.55, 36))
-                        .offset(x: (proxy.size.width * 1.55 * cycle) - proxy.size.width * 0.55)
+        let shouldAnimate = active && !reduceMotion && !lowPowerMode && tabPresence.isShowing && isOnScreen
+        Group {
+            if shouldAnimate {
+                content.overlay {
+                    GeometryReader { proxy in
+                        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                            let cycle = context.date.timeIntervalSinceReferenceDate
+                                .truncatingRemainder(dividingBy: 1.8) / 1.8
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.42), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: max(proxy.size.width * 0.55, 36))
+                            .offset(x: (proxy.size.width * 1.55 * cycle) - proxy.size.width * 0.55)
+                        }
                     }
+                    .mask(content)
+                    .allowsHitTesting(false)
                 }
-                .mask(content)
-                .allowsHitTesting(false)
+            } else {
+                content
             }
-        } else {
-            content
         }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isOnScreen != visible { isOnScreen = visible }
+        }
+        .onAppear { isOnScreen = true }
+        .onDisappear { isOnScreen = false }
     }
 }
 

@@ -1,10 +1,9 @@
 import SwiftUI
 
-/// A settled run's work as one line: "Worked 2m 14s · Explored 3 files, …".
+/// A settled run's work as one quiet line: "Worked for 2m 14s, 7 steps".
 /// A tap opens the steps beneath it. The choice lives in the transcript's
 /// shared expansion state, so it survives rows being rebuilt.
 struct AidenRunFoldView<Content: View>: View {
-    @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenToolGroupExpansion) private var sharedExpansion
     @State private var ownExpansion = AidenToolStepGroupExpansion()
@@ -17,61 +16,29 @@ struct AidenRunFoldView<Content: View>: View {
     var body: some View {
         let _ = toggles
         let isExpanded = expansion.isExpanded(id: fold.id, byDefault: false)
-        VStack(alignment: .leading, spacing: 10) {
-            header(isExpanded: isExpanded)
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
+            AidenQuietLine(
+                fold.headline,
+                detail: fold.failureCount > 0 ? String(localized: "\(fold.failureCount) failed") : nil,
+                detailTone: .danger,
+                isExpanded: isExpanded
+            ) {
+                withAidenMotion(.choose, reduceMotion: reduceMotion) {
+                    expansion.toggle(id: fold.id, byDefault: false)
+                    toggles += 1
+                }
+            }
+            .accessibilityIdentifier("aiden.run.fold")
+            .accessibilityLabel(fold.accessibilityLabel(isExpanded: isExpanded))
+            .accessibilityValue("")
+            .accessibilityHint(isExpanded ? String(localized: "Hides the steps") : String(localized: "Shows the steps"))
+
             if isExpanded {
-                VStack(alignment: .leading, spacing: 10) { content() }
-                    .padding(.leading, AidenSpacing.s)
+                VStack(alignment: .leading, spacing: AidenSpacing.m) { content() }
                     .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func header(isExpanded: Bool) -> some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                expansion.toggle(id: fold.id, byDefault: false)
-                toggles += 1
-            }
-        } label: {
-            HStack(spacing: AidenSpacing.xs) {
-                Image(systemName: "checkmark.circle")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-                Text(fold.headline)
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.secondary)
-                    // One line, ending in "…" when it runs long; the label
-                    // VoiceOver reads and the open fold carry the whole line.
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if fold.failureCount > 0 {
-                    Text("\(fold.failureCount) failed")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.dangerText)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    .accessibilityHidden(true)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, AidenSpacing.s)
-            .padding(.vertical, AidenSpacing.xs)
-            .frame(minHeight: 44)
-            .background(palette.foreground.opacity(0.06), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("aiden.run.fold")
-        .accessibilityLabel(fold.accessibilityLabel(isExpanded: isExpanded))
-        .accessibilityHint(isExpanded ? String(localized: "Hides the steps") : String(localized: "Shows the steps"))
     }
 }
 
