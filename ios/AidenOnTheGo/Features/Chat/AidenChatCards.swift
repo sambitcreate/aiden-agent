@@ -7,8 +7,6 @@ import SwiftUI
 /// shows the structured schedule in place of the request.
 struct AidenApprovalCard: View {
     @Environment(\.aidenPalette) private var palette
-    @ScaledMetric(relativeTo: .headline) private var badgeGlyphSize: CGFloat = 20
-    @ScaledMetric(relativeTo: .headline) private var badgeSize: CGFloat = 44
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
@@ -28,7 +26,7 @@ struct AidenApprovalCard: View {
 
     private var broaderScopes: [AidenApprovalScope] { scopes.filter { $0 != .once } }
 
-    private let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    private let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     private var request: String {
@@ -55,25 +53,18 @@ struct AidenApprovalCard: View {
 
     var body: some View {
         let card = scheduleCard
-        VStack(spacing: 0) {
-            Image(systemName: card == nil ? AidenApprovalPresentation.symbol(toolName: toolName, kind: kind) : "calendar.badge.clock")
-                .font(.system(size: min(badgeGlyphSize, 30), weight: .semibold))
-                .foregroundStyle(palette.onFillAccent)
-                .frame(width: min(badgeSize, 64), height: min(badgeSize, 64))
-                .background(palette.fillAccent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .accessibilityHidden(true)
-
+        VStack(alignment: .leading, spacing: 0) {
             Text(card?.title ?? AidenApprovalPresentation.headline(toolName: toolName, kind: kind, summary: summary))
-                .font(.headline)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
 
             if let card {
                 AidenScheduleApprovalDetails(card: card)
-                    .padding(.top, 14)
+                    .padding(.top, 12)
             } else {
                 AidenApprovalFoldingText(
                     text: request,
@@ -82,7 +73,7 @@ struct AidenApprovalCard: View {
                 )
                 .padding(14)
                 .background(palette.canvas, in: wellShape)
-                .padding(.top, 14)
+                .padding(.top, 12)
             }
 
             Group {
@@ -96,94 +87,52 @@ struct AidenApprovalCard: View {
             }
             .font(.footnote)
             .foregroundStyle(palette.secondary)
-            .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 12)
 
             if canRespond {
-                HStack(spacing: 10) {
-                    Button(action: onDeny) {
-                        Text(AidenApprovalPresentation.denyTitle(for: kind))
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(palette.foreground)
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .contentShape(Capsule())
-                            .aidenApprovalActionGlass()
-                    }
-                    .buttonStyle(.plain)
+                VStack(spacing: AidenSpacing.xs) {
+                    HStack(spacing: AidenSpacing.s) {
+                        Button(AidenApprovalPresentation.denyTitle(for: kind), action: onDeny)
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
 
-                    if canAllow {
-                        allowButton
-                    }
-                }
-                .padding(.top, 16)
-            }
-        }
-        .padding(16)
-        // Shadow only the surface: on the whole card it also blurs every glyph inside.
-        .background {
-            shape
-                .fill(palette.raised)
-                .shadow(color: palette.foreground.opacity(0.08), radius: 12, y: 4)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var allowLabel: some View {
-        Text(AidenApprovalPresentation.allowTitle(for: kind))
-            .font(.body.weight(.semibold))
-            .foregroundStyle(palette.onFillAccent)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-    }
-
-    @ViewBuilder
-    private var allowButton: some View {
-        if broaderScopes.isEmpty {
-            Button { onAllow(.once) } label: {
-                allowLabel
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(Capsule())
-                    .aidenApprovalActionGlass(tint: palette.fillAccent)
-            }
-            .buttonStyle(.plain)
-        } else {
-            HStack(spacing: 0) {
-                Button { onAllow(.once) } label: {
-                    allowLabel
-                        .padding(.leading, 8)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Rectangle()
-                    .fill(palette.onFillAccent.opacity(0.25))
-                    .frame(width: 1, height: 22)
-                    .accessibilityHidden(true)
-
-                Menu {
-                    ForEach(broaderScopes, id: \.self) { scope in
-                        Button { onAllow(scope) } label: {
-                            Text(AidenApprovalPresentation.scopeTitle(scope))
-                            if let detail = AidenApprovalPresentation.scopeDetail(scope, toolName: toolName) {
-                                Text(detail)
+                        if canAllow {
+                            Button(AidenApprovalPresentation.allowTitle(for: kind)) {
+                                onAllow(.once)
                             }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                         }
                     }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(palette.onFillAccent)
-                        .frame(width: 44, height: 50)
-                        .contentShape(Rectangle())
+
+                    if canAllow, !broaderScopes.isEmpty {
+                        Menu {
+                            ForEach(broaderScopes, id: \.self) { scope in
+                                Button { onAllow(scope) } label: {
+                                    Text(AidenApprovalPresentation.scopeTitle(scope))
+                                    if let detail = AidenApprovalPresentation.scopeDetail(scope, toolName: toolName) {
+                                        Text(detail)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text("More ways to allow")
+                                .aidenType(.control)
+                                .fontWeight(.medium)
+                                .foregroundStyle(palette.secondary)
+                                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("More ways to allow")
+                        .accessibilityHint("Remember this approval for this chat or always")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("More ways to allow")
-                .accessibilityHint("Remember this approval for this chat or always")
+                .padding(.top, AidenSpacing.l)
             }
-            .aidenApprovalActionGlass(tint: palette.fillAccent)
         }
+        .padding(AidenSpacing.l)
+        .background(palette.raised, in: shape)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -234,7 +183,7 @@ struct AidenApprovalFoldingText: View {
             if isLong {
                 HStack(spacing: 8) {
                     Button(isExpanded ? "Show less" : "Show all") {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        withAidenMotion(.choose, reduceMotion: reduceMotion) {
                             isExpanded.toggle()
                         }
                     }
@@ -278,8 +227,7 @@ private struct AidenScheduleApprovalDetails: View {
     let card: AidenScheduleCardPresentation
 
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    /// Row separators start under the label, past the icon column.
-    private let rowInset: CGFloat = 14 + 22 + 10
+    private let rowInset: CGFloat = 14
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -365,27 +313,21 @@ private struct AidenScheduleApprovalDetails: View {
         let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: row.symbol)
+        return layout {
+            Text(row.label)
                 .font(.subheadline)
-                .foregroundStyle(row.isWarning ? palette.warning : palette.secondary)
-                .frame(width: 22)
-            layout {
-                Text(row.label)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                if !stacked {
-                    Spacer(minLength: 0)
-                }
-                if row == card.access {
-                    accessChip(row)
-                } else {
-                    Text(row.value)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.foreground)
-                        .multilineTextAlignment(stacked ? .leading : .trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                .foregroundStyle(palette.secondary)
+            if !stacked {
+                Spacer(minLength: 0)
+            }
+            if row == card.access {
+                accessLabel(row)
+            } else {
+                Text(row.value)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground)
+                    .multilineTextAlignment(stacked ? .leading : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 14)
@@ -394,15 +336,11 @@ private struct AidenScheduleApprovalDetails: View {
         .accessibilityLabel(row.accessibilityLabel)
     }
 
-    /// Read-only sits on a neutral soft fill; Full access on a warning one. The
-    /// text stays foreground: light-mode warning orange is too faint to read.
-    private func accessChip(_ row: AidenScheduleCardPresentation.Row) -> some View {
+    /// Plain coloured word: Full access uses the text-safe warning colour, read-only stays secondary.
+    private func accessLabel(_ row: AidenScheduleCardPresentation.Row) -> some View {
         Text(row.value)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(palette.foreground)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background((row.isWarning ? palette.warning : palette.secondary).opacity(0.14), in: Capsule())
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(row.isWarning ? palette.warningText : palette.secondary)
     }
 }
 
@@ -758,10 +696,13 @@ struct AidenNativeAppControlPanel: View {
                 }
             } else { Text(panel.fallback).font(.subheadline) }
             if !machine.status.isEmpty { Text(machine.status).font(.caption).accessibilityAddTraits(.updatesFrequently) }
-            HStack {
-                Button("Refresh") { Task { await dispatch(.refreshRequested) } }.disabled(machine.isPending || !available)
+            HStack(spacing: AidenSpacing.s) {
+                Button("Refresh") { Task { await dispatch(.refreshRequested) } }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                    .disabled(machine.isPending || !available)
                 if machine.retryOperation != nil {
                     Button("Check change") { Task { await dispatch(.checkChangeRequested) } }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
                         .disabled(machine.isPending || !available)
                 }
             }
@@ -930,10 +871,11 @@ struct AidenAppProposalCard: View {
                         Text("Finish on your computer.")
                             .font(.caption)
                             .foregroundStyle(palette.secondary)
-                        HStack(spacing: 10) {
+                        HStack(spacing: AidenSpacing.s) {
                             Button("Decline", role: .destructive) {
                                 Task { await dispatch(.submitRequested(decision: "decline", canRespond: canRespond)) }
                             }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger))
                             .disabled(machine.isBusy || !available)
                         }
                     } else {
@@ -976,16 +918,17 @@ struct AidenAppProposalCard: View {
                             }
                         }
 
-                        HStack(spacing: 10) {
-                            Button(view.approveLabel ?? "Approve") {
-                                Task { await dispatch(.submitRequested(decision: "approve", canRespond: canRespond)) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(machine.isBusy || !available)
-
+                        HStack(spacing: AidenSpacing.s) {
                             Button("Decline", role: .cancel) {
                                 Task { await dispatch(.submitRequested(decision: "decline", canRespond: canRespond)) }
                             }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                            .disabled(machine.isBusy || !available)
+
+                            Button(view.approveLabel ?? "Approve") {
+                                Task { await dispatch(.submitRequested(decision: "approve", canRespond: canRespond)) }
+                            }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                             .disabled(machine.isBusy || !available)
                         }
                     }
@@ -998,7 +941,7 @@ struct AidenAppProposalCard: View {
             }
 
             if !machine.errorMessage.isEmpty {
-                Text(machine.errorMessage).font(.caption).foregroundStyle(palette.danger)
+                Text(machine.errorMessage).font(.caption).foregroundStyle(palette.dangerText)
             }
         }
         .padding(14)

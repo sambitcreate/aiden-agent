@@ -1373,6 +1373,10 @@ final class AidenBotSessionModel {
         }
     }
 
+    /// Haptic emitter for approval and question arrival and confirmation.
+    @ObservationIgnored private let haptics: (any AidenHapticEmitting)?
+    @ObservationIgnored private let hapticScope = UUID()
+
     /// Tries a message gets on a connection that keeps failing before it says "Couldn’t send".
     static let maxConnectionAttempts = 3
     /// How long a taken message a snapshot didn't show stays before it goes (FR-m5).
@@ -1401,6 +1405,7 @@ final class AidenBotSessionModel {
         requestLimit: Duration = .seconds(12),
         firstFrameFallbackDelay: Duration = .seconds(4),
         sharedImageBudget: Int = AidenSharedImageBytes.defaultMaxBytes,
+        haptics: (any AidenHapticEmitting)? = nil,
         now: @escaping () -> Date = { Date() }
     ) {
         assert(
@@ -1425,6 +1430,7 @@ final class AidenBotSessionModel {
         self.retryDelays = retryDelays
         self.requestLimit = requestLimit
         self.firstFrameFallbackDelay = firstFrameFallbackDelay
+        self.haptics = haptics
         self.now = now
         if let cacheKey {
             entries = resolvedCache.transcript(for: cacheKey) ?? []
@@ -1442,11 +1448,20 @@ final class AidenBotSessionModel {
         return message
     }
 
+    func setHapticsActive(_ active: Bool) {
+        if active {
+            haptics?.activate(scope: hapticScope)
+        } else {
+            haptics?.deactivate(scope: hapticScope)
+        }
+    }
+
     /// The chat closed: sending and retry timers stop at once, nothing more is
     /// written, and the unsent messages stay for the next visit. The store's own
     /// writer finishes a write already handed to it, so the next launch sees
     /// the latest outbox.
     func release() {
+        setHapticsActive(false)
         if sessionPersistTask != nil {
             flushPendingSessionSnapshot()
         }
@@ -2400,19 +2415,27 @@ final class AidenBotSessionModel {
                     try await transport.answerBotQuestion(botId: botID, waitId: waitID, request: response, idempotencyKey: key)
                 }
                 handleQuestion(.landed(token))
+                haptics?.play(.soft, scope: hapticScope, dedupeKey: "bot-question:\(waitID)")
             } catch {
                 let failure = AidenBotAnswerFailure(error)
                 handleQuestion(.failed(token, failure))
-                if failure != .cancelled { errorMessage = "That answer wasn’t sent. Please try again." }
+                if failure != .cancelled {
+                    errorMessage = "That answer wasn’t sent. Please try again."
+                    haptics?.play(.error, scope: hapticScope)
+                }
             }
         }
     }
 
     @discardableResult
     private func handleQuestion(_ event: QuestionMachine.Event) -> [QuestionMachine.Effect] {
+        let previousWaitID = question?.waitId
         let effects = questionMachine.handle(event)
         if question != questionMachine.card { question = questionMachine.card }
         mark(.answerQuestion, inFlight: questionMachine.isAnswering)
+        if let arrived = question, arrived.waitId != previousWaitID {
+            haptics?.play(.warning, scope: hapticScope, dedupeKey: "bot-question-arrived:\(arrived.waitId)")
+        }
         return effects
     }
 
@@ -2472,6 +2495,8 @@ final class AidenBotSessionModel {
                     try await transport.respondToApproval(id: answer.waitID, decision: answer.decision, scope: answer.scope, idempotencyKey: key)
                 }
                 handleApproval(.landed(token))
+                let hapticEvent: AidenHapticEvent = answer.decision == .allow ? .success : .soft
+                haptics?.play(hapticEvent, scope: hapticScope, dedupeKey: "bot-approval:\(answer.waitID):\(answer.decision.rawValue)")
             } catch {
                 handleApproval(.failed(token, AidenBotAnswerFailure(error, goneCodes: ["approval_expired", "approval_already_resolved"])))
             }
@@ -2480,16 +2505,22 @@ final class AidenBotSessionModel {
 
     @discardableResult
     private func handleApproval(_ event: AidenBotApprovalMachine.Event) -> [AidenBotApprovalMachine.Effect] {
+        let previousWaitID = approval?.waitId
         let effects = approvalMachine.handle(event)
         if approval != approvalMachine.card { approval = approvalMachine.card }
         if approvalAnsweredButton != approvalMachine.answeredButton { approvalAnsweredButton = approvalMachine.answeredButton }
         mark(.answerApproval, inFlight: approvalMachine.isAnswering)
+        if let arrived = approval, arrived.waitId != previousWaitID {
+            haptics?.play(.warning, scope: hapticScope, dedupeKey: "bot-approval-arrived:\(arrived.waitId)")
+        }
         for effect in effects {
             switch effect {
             case .send: break
             case .clearNotice: if approvalSuccessNotice != nil { approvalSuccessNotice = nil }
             case .noteAlwaysRequested: approvalSuccessNotice = "Always allow requested."
-            case .reportNotSent: errorMessage = "That answer wasn’t sent. Please try again."
+            case .reportNotSent:
+                errorMessage = "That answer wasn’t sent. Please try again."
+                haptics?.play(.error, scope: hapticScope)
             }
         }
         return effects

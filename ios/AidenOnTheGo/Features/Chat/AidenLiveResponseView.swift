@@ -236,47 +236,52 @@ struct AidenLiveResponseView: View {
                     .transition(.opacity)
             }
 
-            if let approval = model.pendingApproval, let card = approval.card {
-                // Revision 61: the Mac's own card, answered with exactly its buttons.
-                AidenTypedApprovalCard(
-                    card: card,
-                    canRespond: approval.canRespond,
-                    sendableScopes: Set(approval.scopes),
-                    // Deny still goes from here; only an allow needs schedule write.
-                    allowsHere: approval.hasRequiredWriteCapability,
-                    limitNote: AidenApprovalPresentation.limit(
+            Group {
+                if let approval = model.pendingApproval, let card = approval.card {
+                    // Revision 61: the Mac's own card, answered with exactly its buttons.
+                    AidenTypedApprovalCard(
+                        card: card,
+                        canRespond: approval.canRespond,
+                        sendableScopes: Set(approval.scopes),
+                        // Deny still goes from here; only an allow needs schedule write.
+                        allowsHere: approval.hasRequiredWriteCapability,
+                        limitNote: AidenApprovalPresentation.limit(
+                            kind: approval.kind,
+                            canRespond: approval.canRespond,
+                            hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
+                            canAllow: card.canAllow
+                        )?.text,
+                        answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
+                        onAnswer: { button in
+                            Task { await model.respondToApproval(button: button, approvalID: approval.id) }
+                        }
+                    )
+                    .id(approval.id)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+                } else if model.pendingApproval == nil, let answered = model.approvalAnsweredButton {
+                    AidenApprovalAnsweredLine(button: answered)
+                        .transition(.opacity)
+                } else if let approval = model.pendingApproval {
+                    AidenApprovalCard(
+                        summary: approval.summary,
+                        toolName: approval.toolName,
                         kind: approval.kind,
                         canRespond: approval.canRespond,
                         hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
-                        canAllow: card.canAllow
-                    )?.text,
-                    answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
-                    onAnswer: { button in
-                        Task { await model.respondToApproval(button: button, approvalID: approval.id) }
-                    }
-                )
-                .id(approval.id)
-            } else if model.pendingApproval == nil, let answered = model.approvalAnsweredButton {
-                AidenApprovalAnsweredLine(button: answered)
-                    .transition(.opacity)
-            } else if let approval = model.pendingApproval {
-                AidenApprovalCard(
-                    summary: approval.summary,
-                    toolName: approval.toolName,
-                    kind: approval.kind,
-                    canRespond: approval.canRespond,
-                    hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
-                    canAllow: approval.canAllow,
-                    scopes: approval.scopes,
-                    schedule: approval.schedule,
-                    onDeny: { Task { await model.respondToApproval(.deny, approvalID: approval.id) } },
-                    onAllow: { scope in
-                        Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
-                    }
-                )
-                .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
-                .id(approval.id)
+                        canAllow: approval.canAllow,
+                        scopes: approval.scopes,
+                        schedule: approval.schedule,
+                        onDeny: { Task { await model.respondToApproval(.deny, approvalID: approval.id) } },
+                        onAllow: { scope in
+                            Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
+                        }
+                    )
+                    .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
+                    .id(approval.id)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+                }
             }
+            .aidenAnimation(.choose, value: model.pendingApproval?.id ?? model.approvalAnsweredButton?.label)
 
             if chronologicalRows == nil && !visibleText.isEmpty {
                 AidenMarkdownView(content: visibleText, isStreaming: model.isLiveReplyUnsettled)

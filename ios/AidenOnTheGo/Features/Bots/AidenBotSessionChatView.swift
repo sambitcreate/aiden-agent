@@ -393,10 +393,12 @@ struct AidenBotSessionChatView: View {
             parts.screenAppeared(rowFrameScreen)
             coordinator.setOnScreen(true, view: onScreen, instanceId: openedOn)
             isChatVisible = true
+            model?.setHapticsActive(true)
             model?.setResumeForegroundVisit(active: resumeVisitIsActive)
         }
         .onDisappear {
             isChatVisible = false
+            model?.setHapticsActive(false)
             coordinator.setOnScreen(false, view: onScreen, instanceId: openedOn)
             let hidden = { [parts, attachmentPicker, composerSession] in
                 parts.model?.setResumeForegroundVisit(active: false)
@@ -1252,7 +1254,7 @@ struct AidenBotSessionChatView: View {
             if let count = approval.alwaysCount, model.allowedSupported {
                 Text("You’ve allowed this \(count) times in the last 2 weeks.").font(.footnote).foregroundStyle(palette.secondary)
                 Button("Always allow for \(bot?.name ?? "Bot")") { Task { await model.answerApproval(.allow, scope: .always) } }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                     .disabled(!canRespondToApprovals || !model.canAnswerApproval)
             }
             // The workspace chat's approval card. Allow is hidden when the
@@ -1639,6 +1641,7 @@ struct AidenBotSessionChatView: View {
             // the conversation its last view left running.
             startFailed = false
             model = running
+            running.setHapticsActive(isChatVisible)
             running.setResumeForegroundVisit(active: resumeVisitIsActive)
             await loadSummary()
             return
@@ -1661,8 +1664,10 @@ struct AidenBotSessionChatView: View {
             allowedSupported: ownerConnection?.installation.hasNegotiatedAccess(to: .botAllowed) == true,
             plansSupported: ownerConnection?.installation.hasNegotiatedAccess(to: .botPlans) == true,
             isOwnerRetained: { [coordinator] in coordinator.isRetained(context) },
-            speech: client
+            speech: client,
+            haptics: coordinator.haptics
         )
+        model.setHapticsActive(isChatVisible)
         model.setResumeForegroundVisit(active: resumeVisitIsActive)
         model.routineModelsSupported = { [coordinator] in
             coordinator.botServer(on: context.instanceId)?.supportsBotRoutineModels == true

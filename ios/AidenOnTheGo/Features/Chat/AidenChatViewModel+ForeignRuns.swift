@@ -448,7 +448,8 @@ extension AidenChatViewModel {
             )
             guard coordinator.isLive(context) else { return }
             if result.decision == decision {
-                coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
+                let hapticEvent: AidenHapticEvent = decision == .allow ? .success : .soft
+                coordinator.haptics.play(hapticEvent, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
             } else {
                 retractApprovalAnsweredLine()
             }

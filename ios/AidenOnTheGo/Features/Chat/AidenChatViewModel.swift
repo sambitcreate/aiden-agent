@@ -3134,7 +3134,8 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
+            let hapticEvent: AidenHapticEvent = decision == .allow ? .success : .soft
+            coordinator.haptics.play(hapticEvent, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
                   streamState?.isTerminal != true else { return }

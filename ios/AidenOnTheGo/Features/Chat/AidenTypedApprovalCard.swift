@@ -11,8 +11,6 @@ struct AidenTypedApprovalCard: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     /// Revision 69: a shell card with plain words opens on them; this flips to the command.
     @State private var showsCommand = false
-    @ScaledMetric(relativeTo: .headline) private var badgeGlyphSize: CGFloat = 20
-    @ScaledMetric(relativeTo: .headline) private var badgeSize: CGFloat = 44
 
     let card: AidenApprovalCardModel
     /// False when this phone can't answer (no write access, or another device owns it).
@@ -32,42 +30,18 @@ struct AidenTypedApprovalCard: View {
     var answersEnabled: Bool = true
     let onAnswer: (AidenApprovalCardButton) -> Void
 
-    private let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    private let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-    private var symbol: String {
-        switch card.kind {
-        case .mac:
-            switch card.mac {
-            case .shell: "terminal"
-            case .files: "folder"
-            case .computerUse: "cursorarrow.click.2"
-            case nil: "desktopcomputer"
-            }
-        case .heldChange: "arrow.triangle.2.circlepath"
-        case .batch: "list.bullet.rectangle"
-        case .schedule: "calendar.badge.clock"
-        case .explicit: "hand.raised"
-        case .generic: "checkmark.shield"
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.system(size: min(badgeGlyphSize, 30), weight: .semibold))
-                    .foregroundStyle(palette.onFillAccent)
-                    .frame(width: min(badgeSize, 64), height: min(badgeSize, 64))
-                    .background(palette.fillAccent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .accessibilityHidden(true)
-                Text(card.title)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-            }
+            Text(card.title)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
 
             if !card.arguments.isEmpty {
                 pairs(card.arguments.map { ($0.key, $0.value) })
@@ -141,12 +115,8 @@ struct AidenTypedApprovalCard: View {
                     .padding(.top, 14)
             }
         }
-        .padding(16)
-        .background {
-            shape
-                .fill(palette.raised)
-                .shadow(color: palette.foreground.opacity(0.08), radius: 12, y: 4)
-        }
+        .padding(AidenSpacing.l)
+        .background(palette.raised, in: shape)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiden.approval-card")
     }
@@ -217,10 +187,8 @@ struct AidenTypedApprovalCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
-                if reduceMotion {
+                withAidenMotion(.choose, reduceMotion: reduceMotion) {
                     showsCommand.toggle()
-                } else {
-                    withAnimation(.easeOut(duration: 0.2)) { showsCommand.toggle() }
                 }
             } label: {
                 Image(systemName: "arrow.left.arrow.right")
@@ -240,106 +208,63 @@ struct AidenTypedApprovalCard: View {
     }
 
     private var flipTransition: AnyTransition {
-        reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
+        .opacity
     }
 
     private var buttons: some View {
         let allows = allowsHere ? card.allowButtons(sendable: sendableScopes) : []
-        return HStack(spacing: 10) {
-            Button { onAnswer(card.denyButton) } label: {
-                Text(card.denyButton.label)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(Capsule())
-                    .aidenApprovalActionGlass()
-            }
-            .buttonStyle(.plain)
-
-            if let primary = allows.first {
-                allowControl(primary: primary, others: Array(allows.dropFirst()))
-            }
-        }
-    }
-
-    private func allowLabel(_ button: AidenApprovalCardButton) -> some View {
-        Text(button.label)
-            .font(.body.weight(.semibold))
-            .foregroundStyle(palette.onFillAccent)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-    }
-
-    @ViewBuilder
-    private func allowControl(primary: AidenApprovalCardButton, others: [AidenApprovalCardButton]) -> some View {
-        if others.isEmpty {
-            Button { onAnswer(primary) } label: {
-                allowLabel(primary)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(Capsule())
-                    .aidenApprovalActionGlass(tint: palette.fillAccent)
-            }
-            .buttonStyle(.plain)
-        } else {
-            HStack(spacing: 0) {
-                Button { onAnswer(primary) } label: {
-                    allowLabel(primary)
-                        .padding(.leading, 8)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .contentShape(Rectangle())
+        let primary = allows.first
+        let others = Array(allows.dropFirst())
+        return VStack(spacing: AidenSpacing.xs) {
+            HStack(spacing: AidenSpacing.s) {
+                Button(card.denyButton.label) {
+                    onAnswer(card.denyButton)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
 
-                Rectangle()
-                    .fill(palette.onFillAccent.opacity(0.25))
-                    .frame(width: 1, height: 22)
-                    .accessibilityHidden(true)
+                if let primary {
+                    Button(primary.label) {
+                        onAnswer(primary)
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                }
+            }
 
+            if !others.isEmpty {
                 Menu {
                     ForEach(others, id: \.self) { button in
                         Button(button.label) { onAnswer(button) }
                     }
                 } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(palette.onFillAccent)
-                        .frame(width: 44, height: 50)
+                    Text("More ways to allow")
+                        .aidenType(.control)
+                        .fontWeight(.medium)
+                        .foregroundStyle(palette.secondary)
+                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("More ways to allow")
             }
-            .aidenApprovalActionGlass(tint: palette.fillAccent)
         }
     }
 }
 
 /// Revision 69: Aiden's own tags for a shell command, read by the Mac from the
-/// command text. A risky step sits in a soft red fill, a calm one in grey.
+/// command text. Risky steps use the text-safe danger colour; calm ones stay secondary.
 struct AidenApprovalCardTags: View {
     @Environment(\.aidenPalette) private var palette
     let tags: [AidenApprovalCardTag]
 
     var body: some View {
-        AidenApprovalTagFlow(spacing: 6) {
+        AidenApprovalTagFlow(spacing: 10) {
             ForEach(Array(tags.enumerated()), id: \.offset) { _, tag in
                 let risk = tag.tone == .risk
-                HStack(spacing: 4) {
-                    if risk {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.caption2.weight(.semibold))
-                            .accessibilityHidden(true)
-                    }
-                    Text(tag.label)
-                        .font(.caption)
-                }
-                .foregroundStyle(risk ? palette.dangerText : palette.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(risk ? palette.danger.opacity(0.14) : palette.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityLabel(risk ? "Heads-up: \(tag.label)" : tag.label)
+                Text(risk ? "Heads-up: \(tag.label)" : tag.label)
+                    .aidenType(.footnote)
+                    .fontWeight(risk ? .medium : .regular)
+                    .foregroundStyle(risk ? palette.dangerText : palette.secondary)
+                    .accessibilityLabel(risk ? "Heads-up: \(tag.label)" : tag.label)
             }
         }
         .accessibilityElement(children: .contain)
