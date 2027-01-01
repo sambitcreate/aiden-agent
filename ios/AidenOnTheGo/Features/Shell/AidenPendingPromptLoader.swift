@@ -213,11 +213,10 @@ struct AidenPromptCardMachine: Equatable, Sendable {
             case .prompt(let prompt):
                 state = .idle(read: version)
                 return [.stopRead, .show(prompt, version: version)]
-            case .nothing, .fallbackToStream:
+            // Nobody here stopped a read that is still this card's.
+            case .nothing, .fallbackToStream, .cancelled:
                 state = .failed(version, token)
                 return [.stopRead, .show(nil, version: version), .rest(token)]
-            case .cancelled:
-                return []
             }
         case (.failed(_, let current), .rested(let token)):
             if token == current { state = .idle(read: nil) }

@@ -681,6 +681,19 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("the approval", timeout: 5) { loader.entry(for: row)?.prompt != nil }
     }
 
+    /// A connection that closes stops its requests without the card asking.
+    func testAReadStoppedByItsConnectionGivesItsTurnBack() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let rows = (1...4).map { id("chat-\($0)") }
+        for _ in 1...3 { machine.queueSnapshot(.failure(URLError(.cancelled))) }
+        for row in rows { loader.appear(row, key: "v1") }
+
+        await eventually("the fourth row's turn") { machine.snapshotRequests.contains(rows[3]) }
+        XCTAssertEqual(loader.entry(for: rows[0]), .unavailable, "The card kept its skeleton")
+    }
+
     func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
@@ -906,7 +919,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             (reading, .failedToOpen(1), .idle(read: nil), [.stopRead, .show(nil, version: nil)]),
             (reading, .readEnded(1, .prompt(nil)), .idle(read: "v1"), [.stopRead, .show(nil, version: "v1")]),
             (reading, .readEnded(1, .nothing), .failed("v1", 1), [.stopRead, .show(nil, version: "v1"), .rest(1)]),
-            (reading, .readEnded(1, .cancelled), .reading("v1", 1), []),
+            (reading, .readEnded(1, .cancelled), .failed("v1", 1), [.stopRead, .show(nil, version: "v1"), .rest(1)]),
             (reading, .answerSent, .answering(read: nil, next: "v1"), [.stopRead]),
             (failed, .appeared("v1"), .failed("v1", 1), []),
             (failed, .appeared("v2"), .queued("v2"), [.showLoading, .queue]),
