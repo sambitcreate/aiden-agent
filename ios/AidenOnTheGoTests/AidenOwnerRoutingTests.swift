@@ -846,6 +846,54 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertNil(coordinator.enqueueWorkspaceSave(workspace, name: "Again", on: owner))
     }
 
+    func testASecondRemoveJoinsTheOneOnItsWay() async throws {
+        let workspace = try await laptopsDefault()
+        responder.reply(instanceId: "laptop", method: "DELETE", path: "/workspaces/default", status: 204, json: Data())
+        let owner = try coordinator.ownerContext(for: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/workspaces/default")
+        let first = try XCTUnwrap(coordinator.enqueueWorkspaceRemoval(workspace, on: owner))
+        try await waitUntil("the removal is on its way") { requests("laptop").contains("DELETE /workspaces/default") }
+        // Held too, so the machine has removed it while the removal still runs.
+        let releaseList = responder.hold(instanceId: "laptop", path: "/workspaces")
+        let lists = requests("laptop").filter { $0 == "GET /workspaces" }.count
+
+        XCTAssertEqual(coordinator.enqueueWorkspaceRemoval(workspace, on: owner), first)
+        release()
+        try await waitUntil("the list is read back") {
+            requests("laptop").filter { $0 == "GET /workspaces" }.count == lists + 1
+        }
+        XCTAssertEqual(coordinator.enqueueWorkspaceRemoval(workspace, on: owner), first)
+        listWorkspaces([workspaceObject("other", name: "Other")], on: "laptop")
+        releaseList()
+
+        guard case .success = await first.value else { return XCTFail("Not removed") }
+        XCTAssertEqual(requests("laptop").filter { $0 == "DELETE /workspaces/default" }.count, 1)
+        XCTAssertTrue(coordinator.workspacesBeingRemoved.isEmpty)
+        XCTAssertNil(try shownDefault())
+    }
+
+    /// The removal's end says nothing of the machine once its pairing is gone.
+    func testForgettingAMachineMidRemovalEndsItQuietly() async throws {
+        let workspace = try await laptopsDefault()
+        answerWorkspaceSaves()
+        responder.reply(instanceId: "laptop", method: "DELETE", path: "/workspaces/default", status: 500, json: serverFailure)
+        let owner = try coordinator.ownerContext(for: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/workspaces/default")
+        let removal = try XCTUnwrap(coordinator.enqueueWorkspaceRemoval(workspace, on: owner))
+        try await waitUntil("the removal is on its way") { requests("laptop").contains("DELETE /workspaces/default") }
+        let save = try XCTUnwrap(coordinator.enqueueWorkspaceSave(workspace, permission: .full, on: owner))
+
+        guard case .success = await coordinator.removeInstallationOutcome("laptop") else { return XCTFail("Not forgotten") }
+        release()
+
+        guard case .stale = await removal.value else { return XCTFail("The removal outlived its pairing") }
+        guard case .stale = await save.value else { return XCTFail("The save outlived its pairing") }
+        XCTAssertFalse(requests("laptop").contains("PATCH /workspaces/default"))
+        XCTAssertTrue(coordinator.workspaceSaveNotices.isEmpty)
+        XCTAssertTrue(coordinator.workspacesBeingRemoved.isEmpty)
+        XCTAssertNil(coordinator.enqueueWorkspaceRemoval(workspace, on: owner))
+    }
+
     func testWorkspaceSettingsRemoveFromTheWorkspacesOwnMachine() async throws {
         let workspace = try await laptopsDefault()
         responder.reply(instanceId: "laptop", method: "DELETE", path: "/workspaces/default", status: 204, json: Data())
