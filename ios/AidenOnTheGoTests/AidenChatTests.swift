@@ -1019,6 +1019,117 @@ final class AidenChatTests: XCTestCase {
         XCTAssertNil(player.activeMessageID)
     }
 
+    @MainActor func testReadAloudPlaysEverySegmentThenTellsTheMacItIsDone() async {
+        let mac = ReadAloudMac()
+        let sounds = ReadAloudSounds()
+        let player = AidenReadAloudPlayback(makeSound: sounds.make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        XCTAssertEqual(player.activeMessageID, "first")
+        await readAloudEventually("the first segment") { sounds.made.count == 1 }
+        XCTAssertTrue(mac.requests.contains("POST read-aloud"))
+        sounds.made[0].isPlaying = false
+        await readAloudEventually("the second segment") { sounds.made.count == 2 }
+        XCTAssertEqual(player.activeMessageID, "first", "still reading between segments")
+        sounds.made[1].isPlaying = false
+        await readAloudEventually("the end") { player.activeMessageID == nil }
+        XCTAssertNil(player.errorMessage)
+        await readAloudEventually("the Mac's job to be let go") { mac.requests.last == "POST stop" }
+    }
+
+    @MainActor func testReadAloudStopLetsTheMacsJobGoAndIgnoresItsLateAnswer() async {
+        let mac = ReadAloudMac()
+        mac.holdsAnswers = true
+        let sounds = ReadAloudSounds()
+        let player = AidenReadAloudPlayback(makeSound: sounds.make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the question") { mac.requests == ["GET read-aloud"] }
+        player.stop()
+        XCTAssertNil(player.activeMessageID)
+        mac.holdsAnswers = false
+        await readAloudEventually("the stop") { mac.requests.last == "POST stop" }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(sounds.made.isEmpty)
+        XCTAssertNil(player.errorMessage)
+    }
+
+    @MainActor func testReadAloudAnotherMessageReplacesTheOneBeingRead() async {
+        let mac = ReadAloudMac()
+        let sounds = ReadAloudSounds()
+        let player = AidenReadAloudPlayback(makeSound: sounds.make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the first message") { sounds.made.count == 1 }
+        player.start(client: mac.client, chatID: "chat", messageID: "second") { true }
+        XCTAssertEqual(player.activeMessageID, "second")
+        XCTAssertFalse(sounds.made[0].isPlaying)
+        // The Mac still names the first message as its source, so this one fails.
+        await readAloudEventually("the second to fail") { player.activeMessageID == nil }
+        XCTAssertEqual(player.errorMessage, AidenReadAloudFailure.unavailable.errorDescription)
+    }
+
+    @MainActor func testReadAloudFailureStaysReadableUntilTheNextStart() async {
+        let mac = ReadAloudMac()
+        mac.phase = "failed"
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the failure") { player.activeMessageID == nil }
+        XCTAssertEqual(player.errorMessage, "No voice")
+        player.stop()
+        XCTAssertEqual(player.errorMessage, "No voice")
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        XCTAssertNil(player.errorMessage)
+        player.stop()
+
+        mac.ready = false
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        await readAloudEventually("the setup guidance") { player.errorMessage == AidenReadAloudStatus.setupGuidance }
+        XCTAssertNil(player.activeMessageID)
+    }
+
+    @MainActor func testReadAloudEndsQuietlyWhenItsChatIsNoLongerShown() async {
+        let mac = ReadAloudMac()
+        mac.phase = "failed"
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { false }
+        await readAloudEventually("the end") { player.activeMessageID == nil }
+        XCTAssertNil(player.errorMessage)
+    }
+
+    @MainActor func testReadAloudStopsForAnInterruptionOrALostRouteOnly() async {
+        let mac = ReadAloudMac()
+        mac.holdsAnswers = true
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        func changeRoute(_ reason: AVAudioSession.RouteChangeReason) {
+            NotificationCenter.default.post(
+                name: AVAudioSession.routeChangeNotification, object: nil,
+                userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue]
+            )
+        }
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        changeRoute(.newDeviceAvailable)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(player.activeMessageID, "first")
+        changeRoute(.oldDeviceUnavailable)
+        await readAloudEventually("the lost route to stop it") { player.activeMessageID == nil }
+
+        player.start(client: mac.client, chatID: "chat", messageID: "second") { true }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil)
+        await readAloudEventually("the interruption to stop it") { player.activeMessageID == nil }
+        XCTAssertNil(player.errorMessage)
+    }
+
+    @MainActor private func readAloudEventually(
+        _ what: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        for _ in 0..<800 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("timed out waiting for \(what)", file: file, line: line)
+    }
+
     func testProducedFileProvenanceRejectsForeignPathsAndUnrelatedTools() throws {
         let file = AidenProducedFile(relativePath: "out/report.txt", operation: "written", bytes: 12)
         XCTAssertTrue(file.isValid(toolName: "write_file"))
@@ -18895,5 +19006,94 @@ private struct AidenRecordingTestCard: View {
         } else {
             Text("Another conversation")
         }
+    }
+}
+
+/// A computer that reads message "first" of chat "chat" aloud, in two segments.
+private final class ReadAloudMac: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [String] = []
+    private var isHolding = false
+    var phase = "completed"
+    var ready = true
+    /// While true, no request is answered.
+    var holdsAnswers: Bool {
+        get { lock.withLock { isHolding } }
+        set { lock.withLock { isHolding = newValue } }
+    }
+
+    var requests: [String] { lock.withLock { seen } }
+
+    lazy var client: AidenRemoteClient = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ReadAloudMacURLProtocol.self]
+        ReadAloudMacURLProtocol.mac = self
+        return AidenRemoteClient(
+            endpoint: URL(string: "https://aiden.test:7443/api/aiden/v1")!,
+            credential: "device-credential",
+            session: URLSession(configuration: configuration)
+        )
+    }()
+
+    func answer(_ request: URLRequest) -> Data? {
+        let path = request.url!.path
+        let name = path.contains("/audio/") ? "audio" : request.url!.lastPathComponent
+        let isHeld = lock.withLock { () -> Bool in
+            seen.append("\(request.httpMethod ?? "") \(name)")
+            return isHolding
+        }
+        if isHeld { return nil }
+        let job = #"{"jobId":"job","chatId":"chat","phase":"\#(phase)","totalSegments":2,"readySegments":2,"error":{"message":"No voice"}}"#
+        switch (request.httpMethod, name) {
+        case ("GET", "read-aloud"):
+            return Data(#"""
+            {"enabled":true,"ready":\#(ready),"settingsRevision":"1",
+             "source":{"chatId":"chat","messageId":"first","sourceRevision":"1"},"job":\#(job)}
+            """#.utf8)
+        case ("POST", "read-aloud"):
+            return Data(job.utf8)
+        case ("GET", "audio"):
+            return Data(#"{"bytesBase64":"AQI=","mimeType":"audio/wav","sampleRate":24000,"channels":1,"segmentBytes":2,"nextOffset":2,"complete":true}"#.utf8)
+        default:
+            return Data(#"{"ok":true}"#.utf8)
+        }
+    }
+}
+
+private final class ReadAloudMacURLProtocol: URLProtocol {
+    static weak var mac: ReadAloudMac?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let data = Self.mac?.answer(request) else { return }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]
+        )!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// Every segment a playback was given; each plays until the test ends it.
+@MainActor
+private final class ReadAloudSounds {
+    final class Sound: AidenReadAloudSound {
+        var isPlaying = false
+        func play() -> Bool {
+            isPlaying = true
+            return true
+        }
+
+        func stop() { isPlaying = false }
+    }
+
+    private(set) var made: [Sound] = []
+
+    func make(_ data: Data) -> any AidenReadAloudSound {
+        made.append(Sound())
+        return made.last!
     }
 }

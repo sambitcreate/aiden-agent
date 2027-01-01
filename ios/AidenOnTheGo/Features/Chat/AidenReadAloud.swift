@@ -5,15 +5,30 @@ extension Notification.Name {
     static let aidenStopDictationForReadAloud = Notification.Name("AidenStopDictationForReadAloud")
 }
 
+/// One segment's audio as it plays.
+@MainActor
+protocol AidenReadAloudSound: AnyObject {
+    var isPlaying: Bool { get }
+    func play() -> Bool
+    func stop()
+}
+
+extension AVAudioPlayer: AidenReadAloudSound {}
+
 @MainActor @Observable
 final class AidenReadAloudPlayback {
     private(set) var activeMessageID: String?
     var errorMessage: String?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var player: (any AidenReadAloudSound)?
     @ObservationIgnored private var cancelRemote: (() -> Void)?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let makeSound: @MainActor (Data) throws -> any AidenReadAloudSound
+
+    init(makeSound: @escaping @MainActor (Data) throws -> any AidenReadAloudSound = { try AVAudioPlayer(data: $0) }) {
+        self.makeSound = makeSound
+    }
 
     func stop() {
         generation += 1
@@ -90,7 +105,7 @@ final class AidenReadAloudPlayback {
                     }
                     totalBytes += data.count
                     guard totalBytes <= 32 * 1_024 * 1_024 else { throw AidenReadAloudFailure.invalidAudio }
-                    let audio = try AVAudioPlayer(data: data)
+                    let audio = try self.makeSound(data)
                     self.player = audio
                     guard audio.play() else { throw AidenReadAloudFailure.invalidAudio }
                     var ticks = 0
