@@ -590,11 +590,12 @@ impl DesktopSubagentRuntime {
         self.pi_runtime.set(runtime);
     }
 
-    /// Lets go of the attached [`PiRuntime`] and of what the turns took from it (`crate::quit`).
+    /// Lets go of the attached [`PiRuntime`] and of what the turns left here (`crate::quit`).
     pub fn detach(&self) {
         self.pi_runtime.clear();
         self.model_policies.clear();
         self.supervisors.release();
+        self.stop_hooks.release();
     }
 
     /// TS `cancelChat` -> `backgroundSubagentMain.chatDeleted(chatId)`: stops the chat's
