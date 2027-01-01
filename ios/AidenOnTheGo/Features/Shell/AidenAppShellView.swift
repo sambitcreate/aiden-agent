@@ -1068,6 +1068,9 @@ struct AidenAppShellView: View {
                             onScrubHoverChanged: {
                                 coordinator.haptics.play(.selection, scope: newWork.hapticScope)
                             },
+                            onOpenRecents: {
+                                coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+                            },
                             recents: { tab in
                                 // Read on the tap that opens the list, never as the dock draws.
                                 let archive = coordinator.workspaceArchiveStore
@@ -1101,7 +1104,7 @@ struct AidenAppShellView: View {
                         )
                     }
                 }
-                .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: plan.showsTabBar)
+                .aidenAnimation(.change, value: plan.showsTabBar)
             }
         }
     }

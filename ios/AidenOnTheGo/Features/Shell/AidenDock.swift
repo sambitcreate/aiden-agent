@@ -337,8 +337,12 @@ struct AidenDock: View, Equatable {
     /// clamp doesn't reach, so it stops where the clamp does (xxxLarge).
     private var iconSize: CGFloat { min(scaledIconSize, 27) }
 
-    /// The loupe's flight and snap spring: quick and settled without overshoot.
-    static let selectionSpring = Animation.spring(response: 0.24, dampingFraction: 0.86)
+    /// The loupe's flight and snap curve from `AidenMotion`.
+    static let selectionSpring = AidenMotion.choose.animation(reduceMotion: false) ?? .snappy(duration: 0.22)
+
+    private var selectionAnimation: Animation? {
+        AidenMotion.choose.animation(reduceMotion: reduceMotion)
+    }
 
     private var basePillWidth: CGFloat {
         let slotWidth = slotFrames.values.first?.width ?? Self.targetSlotWidth
@@ -574,7 +578,7 @@ struct AidenDock: View, Equatable {
             loupe.centerX = slotFrames[oldBarTab]?.midX
         }
 
-        let outcome = withAnimation(Self.selectionSpring) {
+        let outcome = withAnimation(selectionAnimation) {
             loupe.handleSelectionChange(
                 targetX: targetX,
                 isShowing: tabPresence.isShowing,
@@ -588,7 +592,7 @@ struct AidenDock: View, Equatable {
         settleTask = Task { @MainActor in
             try? await Task.sleep(for: Self.settleDelay)
             guard !Task.isCancelled, loupe.dragLock != .horizontal else { return }
-            withAnimation(Self.selectionSpring) {
+            withAnimation(selectionAnimation) {
                 loupe.finishSettle()
             }
             settleTask = nil
@@ -603,7 +607,7 @@ struct AidenDock: View, Equatable {
             settleTask = nil
             loupe.hoveredTab = selection.barTab
             if !reduceMotion {
-                withAnimation(Self.selectionSpring) {
+                withAnimation(selectionAnimation) {
                     loupe.lift = 1
                 }
             } else {
@@ -645,7 +649,7 @@ struct AidenDock: View, Equatable {
         if reduceMotion {
             loupe.resetToRest()
         } else {
-            withAnimation(Self.selectionSpring) {
+            withAnimation(selectionAnimation) {
                 loupe.centerX = didChangeTab ? snapX : nil
                 loupe.lift = 0
                 loupe.velocityX = 0
@@ -670,7 +674,7 @@ struct AidenDock: View, Equatable {
         if reduceMotion {
             loupe.resetToRest()
         } else {
-            withAnimation(Self.selectionSpring) {
+            withAnimation(selectionAnimation) {
                 loupe.finishSettle()
             }
         }
@@ -700,7 +704,7 @@ private struct AidenDockItemButtonStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.6 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .aidenAnimation(.press, value: configuration.isPressed)
     }
 }
 
@@ -725,7 +729,7 @@ struct AidenChromeIconButtonStyle: ButtonStyle {
             .contentShape(Circle())
             .aidenChromeGlass(isInteractive: true, in: Circle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .aidenAnimation(.press, value: configuration.isPressed)
             .accessibilityShowsLargeContentViewer { configuration.label }
     }
 }
