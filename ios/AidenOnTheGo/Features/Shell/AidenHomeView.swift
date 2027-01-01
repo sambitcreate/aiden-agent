@@ -436,7 +436,8 @@ private struct AidenHomeList: View {
                         Text(verbatim: bot.words.joined(separator: " · "))
                             .aidenType(.control)
                             .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                            .multilineTextAlignment(.leading)
                     }
                     .frame(minHeight: AidenSettingsTokens.minimumHitSize)
                     .contentShape(Rectangle())
