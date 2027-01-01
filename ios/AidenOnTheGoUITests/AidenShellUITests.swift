@@ -1507,12 +1507,21 @@ final class AidenShellUITests: XCTestCase {
     /// A pretend camera (`AidenDemoPairingCamera`) reads a code and the computer
     /// agrees: the screen says both, then goes.
     func testScanningACodeConnectsAndClosesTheCamera() {
+        let keepsPictures = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"] != nil
         let app = openScanner(camera: "read")
         let status = app.descendants(matching: .any)["pairing-status"]
         XCTAssertTrue(app.descendants(matching: .any)["pairing-viewfinder"].exists, "The frame is missing")
-        XCTAssertTrue(waitForLabel("Connecting to Studio Mac…", on: status), status.label)
+        XCTAssertTrue(waitForLabel("Connecting to Studio Mac…", on: status), status.exists ? status.label : "status disappeared")
+        if keepsPictures {
+            Thread.sleep(forTimeInterval: 0.4)
+            AidenStateMatrix.keepScreenshot("pairing-scan-connecting", in: self)
+        }
         XCTAssertTrue(app.buttons["Cancel"].exists, "An attempt can't be taken back")
-        XCTAssertTrue(waitForLabel("Connected to Studio Mac", on: status), status.label)
+        XCTAssertTrue(waitForLabel("Connected to Studio Mac", on: status), status.exists ? status.label : "status disappeared")
+        if keepsPictures {
+            Thread.sleep(forTimeInterval: 0.35)
+            AidenStateMatrix.keepScreenshot("pairing-scan-connected", in: self)
+        }
         XCTAssertTrue(status.waitForNonExistence(timeout: 5), "The camera stayed up")
         XCTAssertTrue(app.buttons["Pair a computer"].firstMatch.waitForExistence(timeout: 5))
         app.terminate()

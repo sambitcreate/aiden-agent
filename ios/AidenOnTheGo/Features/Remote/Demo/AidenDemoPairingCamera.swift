@@ -69,6 +69,8 @@ struct AidenDemoPairingCamera: Equatable {
         var tries = 0
         var reason: String?
         return AidenPairingAttemptModel(
+            // Long enough for XCUITest's 1 s predicate poll to catch Connected reliably.
+            pace: .init(connected: .milliseconds(1_600)),
             pair: { [scene] _ in
                 tries += 1
                 // A second try lasts, so there is time to take it back.

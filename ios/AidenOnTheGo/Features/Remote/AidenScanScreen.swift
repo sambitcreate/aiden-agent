@@ -314,7 +314,8 @@ private extension AnyTransition {
 // MARK: - The frame
 
 /// Four soft corners at rest. Given a code they run to it and meet around it,
-/// a check draws inside, and it fills once the computer has agreed.
+/// a check draws inside, and the frame and check confirm once the computer has
+/// agreed.
 struct AidenScanFrame: View {
     let resting: AidenScanQuad
     let code: AidenScanQuad?
@@ -322,6 +323,7 @@ struct AidenScanFrame: View {
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let isHeld = code != nil
@@ -341,19 +343,24 @@ struct AidenScanFrame: View {
             AidenScanWindow(quad: quad)
                 .fill(AidenPalette.cameraScrim, style: FillStyle(eoFill: true))
                 .opacity(isHeld ? 1 : 0.55)
+            // Quiet dark fill over the code so the check stays legible on a bright screen.
             AidenScanFrameShape(quad: quad, closed: 1)
-                .fill(isConnected ? palette.success : AidenPalette.cameraScrim)
+                .fill(palette.canvas.opacity(reduceTransparency ? 1 : 0.85))
                 .opacity(isHeld ? 1 : 0)
+            // Subtle success tint once connected, keeping the frame calm.
+            AidenScanFrameShape(quad: quad, closed: 1)
+                .fill(palette.success.opacity(AidenPalette.statusChipFillOpacity))
+                .opacity(isHeld && isConnected ? 1 : 0)
                 .aidenAnimation(.change, value: isConnected)
             AidenScanFrameShape(quad: quad, closed: isHeld ? 1 : 0)
                 .stroke(
-                    isConnected ? palette.success : palette.foreground,
+                    isConnected ? palette.successText : palette.foreground,
                     style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
                 )
                 .aidenAnimation(.change, value: isConnected)
             AidenScanCheck(isDrawn: isHeld)
                 .stroke(
-                    isConnected ? palette.canvas : palette.foreground,
+                    isConnected ? palette.successText : palette.foreground,
                     style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round)
                 )
                 .aidenAnimation(.change, value: isConnected)
