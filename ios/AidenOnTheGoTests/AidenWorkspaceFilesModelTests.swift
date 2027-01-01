@@ -1,0 +1,163 @@
+import XCTest
+@testable import AidenOnTheGo
+
+/// A workspace's files against a demo Mac: the open file and what's typed in
+/// it, the tree, and a folder's pages.
+@MainActor
+final class AidenWorkspaceFilesModelTests: XCTestCase {
+    private static let host = "laptop"
+    private static let root = "/workspaces/ws-1/files"
+    private let notesId = "file_\(String(repeating: "n", count: 43))"
+    private let readmeId = "file_\(String(repeating: "r", count: 43))"
+    private let rotatedId = "file_\(String(repeating: "s", count: 43))"
+    private let folderId = "file_\(String(repeating: "d", count: 43))"
+
+    private struct Mac {
+        let responder: AidenDemoResponder
+        let coordinator: AidenRemoteCoordinator
+        let cache: AidenWorkspaceEnvironmentCache
+        let model: AidenWorkspaceFilesModel
+        let scheduler: AidenHostConnectScheduler
+
+        @MainActor func count(_ request: String) -> Int {
+            responder.requests(instanceId: AidenWorkspaceFilesModelTests.host).filter { $0 == request }.count
+        }
+    }
+
+    private func mac() async throws -> Mac {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "AidenFiles-\(UUID().uuidString)", directoryHint: .isDirectory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let cache = AidenWorkspaceEnvironmentCache(directory: directory)
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: Self.host, name: "Laptop")],
+            responder: responder,
+            workspaceEnvironmentCache: cache,
+            machinePreferences: AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        let scheduler = AidenHostConnectScheduler(
+            registry: coordinator.hosts, pathChanges: AsyncStream { _ in }, maxConcurrentConnects: 2, probeTimeout: 30
+        )
+        await coordinator.start()
+        await scheduler.foregrounded()
+        try await waitUntil("the Mac connects") { coordinator.hosts.connection(for: Self.host)?.connectionState == .connected }
+        reply(responder, Self.root, query: "tree=1", tree(snapshot: "root-1"))
+        reply(responder, "\(Self.root)/\(notesId)", file(notesId, "Notes.md", "notes\n", version: "1"))
+        reply(responder, "\(Self.root)/\(readmeId)", file(readmeId, "README.md", "readme\n", version: "2"))
+        let workspace = AidenWorkspace(
+            id: "ws-1", name: "Workspace", permission: .ask, hasFolder: true, isManagedWorktree: false,
+            branchName: nil, repositoryName: nil, git: nil, createdAt: .now, updatedAt: .now, revision: "r1"
+        )
+        let model = AidenWorkspaceFilesModel(
+            workspace: workspace, owner: try coordinator.ownerContext(for: Self.host), cache: cache
+        )
+        return Mac(responder: responder, coordinator: coordinator, cache: cache, model: model, scheduler: scheduler)
+    }
+
+    private func reply(_ responder: AidenDemoResponder, method: String = "GET", _ path: String, query: String? = nil, status: Int = 200, _ json: String) {
+        responder.reply(instanceId: Self.host, method: method, path: path, query: query, status: status, json: Data(json.utf8))
+    }
+
+    private func tree(snapshot: String) -> String {
+        """
+        {"snapshotId":"\(snapshot)","entries":[
+          {"id":"\(folderId)","displayPath":"src","name":"src","kind":"directory"},
+          {"id":"\(notesId)","displayPath":"Notes.md","name":"Notes.md","kind":"file"},
+          {"id":"\(readmeId)","displayPath":"README.md","name":"README.md","kind":"file"}
+        ],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":""}
+        """
+    }
+
+    private func file(_ id: String, _ path: String, _ content: String, version: Character) -> String {
+        let text = content.replacingOccurrences(of: "\n", with: "\\n")
+        return """
+        {"id":"\(id)","displayPath":"\(path)","content":"\(text)","version":"\(String(repeating: version, count: 64))","truncated":false}
+        """
+    }
+
+    private func failure(_ code: String) -> String {
+        #"{"error":{"code":"\#(code)","message":"No.","requestId":"r","retryable":false}}"#
+    }
+
+    private func entry(_ path: String, in model: AidenWorkspaceFilesModel) throws -> AidenWorkspaceFileEntry {
+        try XCTUnwrap(model.index?.entries.first { $0.displayPath == path })
+    }
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out: \(what)") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // MARK: The open file
+
+    func testASaveKeepsTheFileOpenAndFollowsItsNewHandle() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        let opened = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(mac.model.draft, "notes\n")
+        XCTAssertTrue(mac.model.canEditDocument)
+
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", file(rotatedId, "Notes.md", "edited\n", version: "3"))
+        let saved = await mac.model.save(coordinator: mac.coordinator)
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(mac.model.document?.id, rotatedId)
+        XCTAssertEqual(mac.model.document?.content, mac.model.draft)
+        XCTAssertEqual(try entry("Notes.md", in: mac.model).id, rotatedId, "The tree still opens the old handle")
+        XCTAssertFalse(mac.model.isSaving)
+    }
+
+    func testARefusedSaveKeepsWhatWasTyped() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", status: 409, failure("revision_conflict"))
+
+        let saved = await mac.model.save(coordinator: mac.coordinator)
+
+        XCTAssertFalse(saved)
+        XCTAssertEqual(mac.model.draft, "edited\n")
+        XCTAssertEqual(mac.model.document?.content, "notes\n")
+        XCTAssertEqual(mac.model.errorMessage?.contains("changed on the paired computer"), true)
+    }
+
+    func testASavedCopyIsReadOnlyUntilTheLiveFileArrives() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        let notes = try entry("Notes.md", in: mac.model)
+        _ = await mac.model.open(notes, coordinator: mac.coordinator)
+        reply(mac.responder, "\(Self.root)/\(notesId)", file(notesId, "Notes.md", "newer\n", version: "4"))
+        let release = mac.responder.hold(instanceId: Self.host, path: "\(Self.root)/\(notesId)")
+        let reopening = Task { await mac.model.open(notes, coordinator: mac.coordinator) }
+        try await waitUntil("the saved copy shows") { !mac.model.canEditDocument }
+        XCTAssertEqual(mac.model.draft, "notes\n")
+
+        release()
+        let opened = await reopening.value
+        XCTAssertTrue(opened)
+        XCTAssertTrue(mac.model.canEditDocument)
+        XCTAssertEqual(mac.model.draft, "newer\n")
+    }
+
+    // MARK: The tree
+
+    func testAFolderThatFailsToOpenClosesAgain() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        let folder = try entry("src", in: mac.model)
+        reply(mac.responder, Self.root, query: "tree=1&directory=\(folderId)", status: 500, failure("internal_error"))
+
+        await mac.model.toggle(folder, coordinator: mac.coordinator)
+
+        XCTAssertFalse(mac.model.expanded.contains("src"))
+        XCTAssertTrue(mac.model.loadingFolders.isEmpty)
+        XCTAssertNotNil(mac.model.errorMessage)
+    }
+}

@@ -514,6 +514,8 @@ const testSources = [
   "AidenWorkspaceArtifactsModelTests.swift",
   "AidenWorkspaceHomeTests.swift",
   "AidenWorkspacesListGitTests.swift",
+  "AidenWorkspaceGitModelTests.swift",
+  "AidenWorkspaceFilesModelTests.swift",
 ];
 
 // UI tests never ship. They launch the Debug app against demo machines.
