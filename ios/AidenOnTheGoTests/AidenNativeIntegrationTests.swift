@@ -1426,6 +1426,68 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertTrue(ended)
     }
 
+    /// An approval answered from a notification reaches the run's summary row.
+    @MainActor
+    func testAnApprovalAnsweredElsewhereStopsTheSummaryRowWaiting() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-approval-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.approvalRequired(
+            instanceID: mac,
+            streamID: "s1",
+            target: AgentRunApprovalTarget(approvalID: "a-\(mac)", runID: nil)
+        )
+        let waiting = await eventually("s1 to need approval") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForApproval
+        }
+        XCTAssertTrue(waiting)
+
+        await manager.approvalAnswered(approvalID: "a-\(mac)", decision: .allow)
+        let answered = await eventually("s1 to go back to work") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .thinking
+        }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(summary.content.state.rows.first { $0.streamID == "s2" }?.status, .starting)
+    }
+
+    /// A run the phone took for finished can still be going on the Mac. When
+    /// the chat attaches to it again its row works again.
+    @MainActor
+    func testAFinishedRowWorksAgainOnceItsRunIsAttachedAgain() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-again-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.finish(instanceID: mac, streamID: "s1", status: .failed, message: "Response failed")
+        let finished = await eventually("s1 to read as finished") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.isFinal == true
+        }
+        XCTAssertTrue(finished)
+
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.updateStatus(instanceID: mac, streamID: "s1", state: .running)
+        let working = await eventually("s1 to work again") {
+            summary.content.state.rows.first { $0.streamID == "s1" }.map { !$0.isFinal && $0.status == .responding } == true
+        }
+        XCTAssertTrue(working)
+        XCTAssertEqual(summary.content.state.rows.count, 2)
+    }
+
     // MARK: Background grace
 
     @MainActor
