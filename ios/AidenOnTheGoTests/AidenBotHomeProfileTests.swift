@@ -14,9 +14,7 @@ final class AidenBotHomeProfileTests: XCTestCase {
     @MainActor
     func testFilesShowSkeletonRowsNotASpinnerWhileTheFirstReadIsOnTheWay() throws {
         for reduceMotion in [false, true] {
-            let host = UIHostingController(rootView: List {
-                Section("Files") { AidenBotFilesLoadingRows() }
-            }
+            let host = UIHostingController(rootView: AidenBotRowsSkeleton(label: "Loading files")
             .environment(\.aidenReduceMotion, reduceMotion))
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
@@ -29,11 +27,31 @@ final class AidenBotHomeProfileTests: XCTestCase {
 
             let views = descendants(of: host.view)
             XCTAssertFalse(views.contains { $0 is UIActivityIndicatorView }, "no spinner (Reduce Motion \(reduceMotion))")
-            // The rows stand where the files will be: several list rows, not one centred control.
-            let rows = views.filter { String(describing: type(of: $0)).contains("ListCollectionViewCell") }
-            XCTAssertGreaterThanOrEqual(rows.count, 3, "skeleton rows (Reduce Motion \(reduceMotion))")
+            // The rows stand where the files will be, not one centred control.
+            let height = host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.infinity)).height
+            XCTAssertGreaterThanOrEqual(height, 3 * AidenSettingsTokens.minimumHitSize, "skeleton rows (Reduce Motion \(reduceMotion))")
             window.isHidden = true
         }
+    }
+
+    private func file(_ path: String, kind: AidenWorkspaceFileKind = .file) -> AidenWorkspaceFileEntry {
+        AidenWorkspaceFileEntry(
+            id: path, displayPath: path, name: path.split(separator: "/").last.map(String.init) ?? path,
+            kind: kind, size: nil, language: nil
+        )
+    }
+
+    func testFilesAreListedByFolderWithTheTopFolderFirst() {
+        let entries = [
+            file("trips", kind: .directory), file("trips/lisbon", kind: .directory), file("trips/lisbon/hotel.md"),
+            file("notes.md"), file("trips/plan.md"), file("trips/lisbon/receipts.csv"),
+        ]
+        let groups = AidenBotFileGroup.groups(of: entries, matching: "")
+        XCTAssertEqual(groups.map(\.folder), ["", "trips/lisbon", "trips"])
+        XCTAssertEqual(groups.map { $0.files.map(\.name) }, [["notes.md"], ["hotel.md", "receipts.csv"], ["plan.md"]])
+
+        XCTAssertEqual(AidenBotFileGroup.groups(of: entries, matching: " Lisbon ").flatMap { $0.files.map(\.name) }, ["hotel.md", "receipts.csv"])
+        XCTAssertTrue(AidenBotFileGroup.groups(of: entries, matching: "passport").isEmpty)
     }
 
     // MARK: Fixtures

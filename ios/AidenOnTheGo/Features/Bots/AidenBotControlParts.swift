@@ -140,3 +140,23 @@ struct AidenBotRowsSkeleton: View {
         .accessibilityLabel(label)
     }
 }
+
+private struct AidenBotListCardRow: ViewModifier {
+    @Environment(\.aidenPalette) private var palette
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minHeight: AidenSettingsTokens.rowMinHeight - 2 * AidenSpacing.xs)
+            .listRowInsets(EdgeInsets(
+                top: AidenSpacing.xs, leading: AidenSettingsTokens.rowHPadding,
+                bottom: AidenSpacing.xs, trailing: AidenSettingsTokens.rowHPadding
+            ))
+            .listRowBackground(AidenSettingsTokens.cardFill(palette))
+            .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
+    }
+}
+
+extension View {
+    /// A long list's row, drawn as a grouped card's.
+    func aidenBotListCardRow() -> some View { modifier(AidenBotListCardRow()) }
+}

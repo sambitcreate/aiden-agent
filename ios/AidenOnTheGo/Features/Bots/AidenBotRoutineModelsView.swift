@@ -307,8 +307,7 @@ struct AidenRoutineModelPicker: View {
                     Section(provider.available ? provider.label : "\(provider.label) · Not set up") {
                         ForEach(models) { option in
                             rows(option, of: provider)
-                                .listRowBackground(AidenSettingsTokens.cardFill(palette))
-                                .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
+                                .aidenBotListCardRow()
                         }
                     }
                 }

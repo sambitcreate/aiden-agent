@@ -169,9 +169,46 @@ final class AidenBotWorkUITests: XCTestCase {
         app.terminate()
     }
 
+    func testAFileIsOpenedChangedAndSaved() {
+        let app = openScoutsChat()
+        let more = app.buttons["More for Scout"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15), "The chat has no menu")
+        more.tap()
+        let files = app.buttons["Files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 5), "No Files")
+        files.tap()
+        let packing = app.buttons["Packing list.txt"].firstMatch
+        XCTAssertTrue(packing.waitForExistence(timeout: 10), "No files listed")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("files")
+
+        packing.tap()
+        let words = app.textViews["Contents of Packing list.txt"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 10), "The file didn't open")
+        let save = app.buttons["Save"].firstMatch
+        XCTAssertFalse(save.isEnabled, "Save with nothing changed")
+        Thread.sleep(forTimeInterval: 0.6)
+        shoot("file-edit")
+        // XCUITest's own tap point for a full-page text view misses it; a finger anywhere on it doesn't.
+        words.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "A tap doesn't start writing")
+        words.typeText("Umbrella ")
+        XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout: 3), "A changed file has no Cancel")
+        shoot("file-edit-changed")
+        save.tap()
+        XCTAssertTrue(wait(for: "exists == false", on: app.buttons["Cancel"].firstMatch, timeout: 5), "The change wasn't saved")
+        goBack(in: app)
+
+        XCTAssertTrue(packing.waitForExistence(timeout: 5))
+        packing.tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 10))
+        XCTAssertTrue((words.value as? String ?? "").contains("Umbrella"), "The file lost what was saved")
+        app.terminate()
+    }
+
     // MARK: Helpers
 
-    private func openScoutsPage(_ page: String) -> XCUIApplication {
+    private func openScoutsChat() -> XCUIApplication {
         let app = AidenStateMatrix.launch(
             scenario: .full,
             appearance: Self.look == "dark" ? .dark : .light,
@@ -183,6 +220,11 @@ final class AidenBotWorkUITests: XCTestCase {
         let bot = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Scout")).firstMatch
         XCTAssertTrue(bot.waitForExistence(timeout: 15), "No Bot on the Bots tab")
         bot.tap()
+        return app
+    }
+
+    private func openScoutsPage(_ page: String) -> XCUIApplication {
+        let app = openScoutsChat()
         let header = app.buttons["Scout"].firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 15), "The chat has no header")
         header.tap()

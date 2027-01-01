@@ -358,8 +358,7 @@ struct AidenTimeZoneListView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .listRowBackground(AidenSettingsTokens.cardFill(palette))
-            .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
+            .aidenBotListCardRow()
         }
         .scrollContentBackground(.hidden)
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())

@@ -213,6 +213,9 @@ enum AidenDemoFull {
             ]
             list["conversations"] = [conversation] + (list["conversations"] as? [[String: Any]] ?? [])
         }
+        if let botId = query("botId", in: url) {
+            list["conversations"] = (list["conversations"] as? [[String: Any]])?.filter { $0["botId"] as? String == botId }
+        }
         return data(list)
     }
 
