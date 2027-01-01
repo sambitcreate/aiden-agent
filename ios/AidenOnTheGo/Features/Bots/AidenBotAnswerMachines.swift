@@ -275,3 +275,117 @@ struct AidenBotWaitingCardMachine<Card: AidenBotWaitingCard, Answer: Equatable &
         return []
     }
 }
+
+// MARK: - The plan
+
+/// The plan a Bot shows, and what the person answered. The Mac alone changes a
+/// plan, so an answer shows nothing but its own progress. Each plan has its own
+/// answer: one can still be on its way when the next plan arrives.
+struct AidenBotPlanMachine: Equatable, Sendable {
+    typealias Token = Int
+
+    struct Answer: Equatable, Sendable {
+        let token: Token
+        let decision: AidenBotPlanDecision
+        /// No other plan, or the same one changed, has shown since.
+        var isNewest: Bool
+    }
+
+    /// Where the plan that shows stands.
+    enum State: Equatable, Sendable {
+        case none
+        case waiting
+        case answering
+    }
+
+    enum Event: Equatable, Sendable {
+        case received(AidenRemoteBotPlan?)
+        case answered(AidenBotPlanDecision, newKey: UUID)
+        case landed(Token)
+        case failed(Token, AidenBotAnswerFailure)
+        /// The chat closed, its feed opens again, its access ended or plans came
+        /// or went: no answer on its way counts any more.
+        case letGo
+    }
+
+    enum Effect: Equatable, Sendable {
+        case send(Token, planID: String, AidenBotPlanDecision, key: UUID)
+    }
+
+    private struct KeyedAnswer: Hashable, Sendable {
+        let planID: String
+        let decision: AidenBotPlanDecision
+    }
+
+    private(set) var plan: AidenRemoteBotPlan?
+    private(set) var answers: [String: Answer] = [:]
+    /// The last answer to the plan that shows didn't land.
+    private(set) var didFail = false
+    private var keys: [KeyedAnswer: UUID] = [:]
+    private var lastToken: Token = 0
+
+    var state: State {
+        guard let plan else { return .none }
+        return answers[plan.planId] == nil ? .waiting : .answering
+    }
+
+    func isCurrent(_ token: Token) -> Bool { answers.values.contains { $0.token == token } }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .received(let next):
+            show(next)
+            return []
+
+        case .answered(let decision, let newKey):
+            guard let plan, answers[plan.planId] == nil, plan.allows(decision) else {
+                AidenMachineTrace.refused(event, in: state, by: Self.self)
+                return []
+            }
+            lastToken += 1
+            let keyed = KeyedAnswer(planID: plan.planId, decision: decision)
+            let key = keys[keyed] ?? newKey
+            keys[keyed] = key
+            answers[plan.planId] = Answer(token: lastToken, decision: decision, isNewest: true)
+            didFail = false
+            return [.send(lastToken, planID: plan.planId, decision, key: key)]
+
+        case .landed(let token):
+            if let (planID, answer) = take(token), answer.isNewest {
+                keys[KeyedAnswer(planID: planID, decision: answer.decision)] = nil
+            }
+            return []
+        case .failed(let token, let failure):
+            guard let (planID, answer) = take(token), answer.isNewest else { return [] }
+            if failure == .gone {
+                show(nil)
+                return []
+            }
+            if !failure.keepsKey { keys[KeyedAnswer(planID: planID, decision: answer.decision)] = nil }
+            didFail = true
+            return []
+
+        case .letGo:
+            answers = [:]
+            didFail = false
+            return []
+        }
+    }
+
+    /// The same plan again, as every new connection sends it, changes nothing.
+    private mutating func show(_ next: AidenRemoteBotPlan?) {
+        guard next != plan else { return }
+        if next?.planId != plan?.planId || next?.status != plan?.status {
+            keys = [:]
+            didFail = false
+        }
+        plan = next
+        for planID in answers.keys { answers[planID]?.isNewest = false }
+    }
+
+    private mutating func take(_ token: Token) -> (planID: String, answer: Answer)? {
+        guard let (planID, answer) = answers.first(where: { $0.value.token == token }) else { return nil }
+        answers[planID] = nil
+        return (planID, answer)
+    }
+}

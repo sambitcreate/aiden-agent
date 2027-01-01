@@ -1345,12 +1345,9 @@ final class AidenBotSessionModel {
     private(set) var planError: String?
     private(set) var respondingPlanIds: Set<String> = []
     var plansSupported = false {
-        didSet { if plansSupported != oldValue { invalidatePlanResponses(); if !plansSupported { adoptPlan(nil) } } }
+        didSet { if plansSupported != oldValue { handlePlan(.letGo); if !plansSupported { handlePlan(.received(nil)) } } }
     }
-    @ObservationIgnored private var planGeneration = 0
-    @ObservationIgnored private var planWrites = 0
-    @ObservationIgnored private var planKeys: [String: UUID] = [:]
-    @ObservationIgnored private var planTokens: [String: UUID] = [:]
+    @ObservationIgnored private var planMachine = AidenBotPlanMachine()
     /// Revision 42 (`bot:issues`): the Bot's "Needs you" cards, oldest first.
     private(set) var issues: [AidenRemoteBotIssue] = []
     /// The card an action is on its way for, so its buttons wait.
@@ -1600,7 +1597,7 @@ final class AidenBotSessionModel {
         setResumeForegroundVisit(active: false)
 
         handleApproval(.letGo)
-        invalidatePlanResponses()
+        handlePlan(.letGo)
         cancelUploads()
         backoffTask?.cancel()
         flushTask?.cancel()
@@ -1966,7 +1963,7 @@ final class AidenBotSessionModel {
         // a fresh snapshot under the updated grants.
         resumeCursorRequiresGeneration = feedConnectionGeneration &+ 1
         handleApproval(.letGo)
-        invalidatePlanResponses()
+        handlePlan(.letGo)
         guard let end = endFeedConnection else { return }
         feedReopenRequested = true
         end()
@@ -2079,7 +2076,7 @@ final class AidenBotSessionModel {
             if next?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
             if let next, next.waitId != previous { onHandoffArrived?(next) }
         case let .plan(next):
-            adoptPlan(plansSupported ? next : nil)
+            handlePlan(.received(plansSupported ? next : nil))
         case let .accessRequest(next):
             handleAccessRequest(.received(next))
         case let .issues(next):
@@ -2166,7 +2163,7 @@ final class AidenBotSessionModel {
         handleQuestion(.received(session.question))
         handleApproval(.receivedInSnapshot(session.approval))
         handleHandoff(.received(session.handoff))
-        adoptPlan(plansSupported ? session.plan : nil)
+        handlePlan(.received(plansSupported ? session.plan : nil))
         handleAccessRequest(.received(session.accessRequest))
         issues = session.issues
         issueWrites += 1
@@ -2601,8 +2598,8 @@ final class AidenBotSessionModel {
         lastPersistedSessionSignature = nil
         purgeGeneration += 1
         handleApproval(.letGo)
-        invalidatePlanResponses()
-        adoptPlan(nil)
+        handlePlan(.letGo)
+        handlePlan(.received(nil))
         cancelUploads()
         pendingAttachments = []
         attachmentImages = [:]
@@ -2845,59 +2842,42 @@ final class AidenBotSessionModel {
     func canRespondToPlan(_ shown: AidenRemoteBotPlan) -> Bool {
         plansSupported && isConnected && !released && plan == shown && !respondingPlanIds.contains(shown.planId)
     }
-    private func invalidatePlanResponses() {
-        planGeneration += 1
-        planTokens.removeAll()
-        respondingPlanIds.removeAll()
-        planError = nil
-    }
-    private func adoptPlan(_ next: AidenRemoteBotPlan?) {
-        guard next != plan else { return }
-        if next?.planId != plan?.planId || next?.status != plan?.status {
-            planKeys.removeAll()
-            planError = nil
-        }
-        plan = next
-        planWrites += 1
-    }
     /// Keys belong to one plan and decision. No response writes an optimistic plan status.
     func respondToPlan(_ decision: AidenBotPlanDecision) async -> Bool {
         guard let shown = plan, canRespondToPlan(shown), shown.allows(decision) else { return false }
-        let action = "\(shown.planId):\(decision.rawValue)"
-        let key = planKeys[action] ?? UUID()
-        planKeys[action] = key
-        let token = UUID()
-        planTokens[shown.planId] = token
-        respondingPlanIds.insert(shown.planId)
-        planError = nil
-        let generation = planGeneration
-        let mark = planWrites
-        defer {
-            if planTokens[shown.planId] == token {
-                planTokens[shown.planId] = nil
-                respondingPlanIds.remove(shown.planId)
+        for case let .send(token, planID, decision, key) in handlePlan(.answered(decision, newKey: UUID())) {
+            do {
+                let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.respondBotPlan(
+                        botId: botID, planId: planID, request: AidenBotPlanRespondRequest(decision: decision), idempotencyKey: key
+                    )
+                }
+                guard planMachine.isCurrent(token) else { return false }
+                guard receipt.planId == planID, receipt.status != .pending else { throw AidenRemoteClientError.invalidResponse }
+                handlePlan(.landed(token))
+                return true
+            } catch {
+                handlePlan(.failed(token, Self.planFailure(error)))
             }
         }
-        do {
-            let request = AidenBotPlanRespondRequest(decision: decision)
-            let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.respondBotPlan(botId: botID, planId: shown.planId, request: request, idempotencyKey: key)
-            }
-            guard generation == planGeneration, !released else { return false }
-            guard receipt.planId == shown.planId, receipt.status != .pending else { throw AidenRemoteClientError.invalidResponse }
-            if planWrites == mark { planKeys[action] = nil }
-            return true
-        } catch {
-            guard generation == planGeneration, !released, planWrites == mark, plan == shown else { return false }
-            if case let AidenRemoteClientError.server(status, body) = error, status == 409 && body.code.rawValue == "plan_expired" {
-                adoptPlan(nil)
-                return false
-            }
-            // A received refusal is final for this attempt. Network/5xx/invalid receipts keep the key.
-            if case let AidenRemoteClientError.server(status, _) = error, status < 500 { planKeys[action] = nil }
-            planError = "That answer wasn't sent. Please try again."
-            return false
-        }
+        return false
+    }
+
+    /// A received refusal is final for this attempt. Network, 5xx and invalid receipts keep the key.
+    private static func planFailure(_ error: Error) -> AidenBotAnswerFailure {
+        guard case let AidenRemoteClientError.server(status, body) = error, status < 500 else { return .unknown }
+        return status == 409 && body.code.rawValue == "plan_expired" ? .gone : .refused
+    }
+
+    @discardableResult
+    private func handlePlan(_ event: AidenBotPlanMachine.Event) -> [AidenBotPlanMachine.Effect] {
+        let effects = planMachine.handle(event)
+        if plan != planMachine.plan { plan = planMachine.plan }
+        let responding = Set(planMachine.answers.keys)
+        if respondingPlanIds != responding { respondingPlanIds = responding }
+        let error = planMachine.didFail ? "That answer wasn't sent. Please try again." : nil
+        if planError != error { planError = error }
+        return effects
     }
 
     var canAnswerAccessRequest: Bool {

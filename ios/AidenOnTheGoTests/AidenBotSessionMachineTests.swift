@@ -16,6 +16,7 @@ private protocol BotSessionMachine: Equatable {
 
 extension AidenBotApprovalMachine: BotSessionMachine {}
 extension AidenBotWaitingCardMachine: BotSessionMachine {}
+extension AidenBotPlanMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -231,5 +232,72 @@ final class AidenBotWaitingCardMachineTests: XCTestCase {
             let changedTwice = start.after(.failed(1, .unknown), .answered("no", newKey: UUID()), .failed(2, .unknown))
             XCTAssertEqual(nextKey(changedTwice, "yes") == key, isAccessRequest)
         }
+    }
+}
+
+// MARK: - The plan
+
+final class AidenBotPlanMachineTests: XCTestCase {
+    private typealias Machine = AidenBotPlanMachine
+    private let key = UUID()
+
+    private func plan(_ id: String = "first", status: String = "pending", title: String = "Tidy the files") throws -> AidenRemoteBotPlan {
+        let object: [String: Any] = [
+            "planId": id, "status": status, "title": title, "why": "You asked.", "steps": [["text": "Look", "status": "pending"]],
+            "items": [["line": "Files", "details": []]],
+        ]
+        return try AidenRemoteJSONDecoder.decode(AidenRemoteBotPlan.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    private func answering() throws -> Machine {
+        Machine().after(.received(try plan()), .answered(.approve, newKey: key))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() throws {
+        let stale: [Machine.Event] = [.landed(99), .failed(99, .gone), .failed(99, .refused), .failed(99, .unknown)]
+        expectStale(stale, in: ["none": Machine(), "waiting": Machine().after(.received(try plan())), "answering": try answering()])
+        expectStale([.landed(1), .failed(1, .gone), .failed(1, .refused)], in: ["let go": try answering().after(.letGo)])
+    }
+
+    func testAnAnswerIsRefusedWithoutAPlanBesideAnotherOrWhenThePlanDoesNotOfferIt() throws {
+        expectRefused(.answered(.approve, newKey: UUID()), "answered", in: [
+            "none": Machine(), "answering": try answering(), "waiting": Machine().after(.received(try plan(status: "active"))),
+        ])
+    }
+
+    func testEachEndingOfAnAnswerToThePlanThatStillShows() throws {
+        for (event, shows, fails) in [(Machine.Event.landed(1), true, false), (.failed(1, .gone), false, false), (.failed(1, .refused), true, true), (.failed(1, .unknown), true, true)] {
+            let ended = try answering().after(event)
+            XCTAssertEqual(ended.plan != nil, shows, "\(event)")
+            XCTAssertEqual(ended.didFail, fails, "\(event)")
+            XCTAssertTrue(ended.answers.isEmpty, "\(event)")
+        }
+    }
+
+    func testAnAnswerToAnEarlierPlanEndsWithoutTouchingTheOneThatShows() throws {
+        let changes = [try plan("second"), try plan(status: "active"), try plan(title: "Tidy more files"), nil]
+        for next in changes {
+            for event in [Machine.Event.landed(1), .failed(1, .gone), .failed(1, .refused)] {
+                let ended = try answering().after(.received(next), event)
+                XCTAssertEqual(ended.plan, next)
+                XCTAssertFalse(ended.didFail)
+                XCTAssertTrue(ended.answers.isEmpty)
+            }
+        }
+        let same = try answering().after(.received(try plan()), .failed(1, .gone))
+        XCTAssertNil(same.plan, "the same plan sent again is still the one that was answered")
+    }
+
+    func testWhichAnswersGoAgainUnderTheirKey() throws {
+        func nextKey(_ machine: Machine) -> UUID? {
+            var machine = machine
+            guard case let .send(_, _, _, key)? = machine.handle(.answered(.approve, newKey: UUID())).first else { return nil }
+            return key
+        }
+        XCTAssertEqual(nextKey(try answering().after(.failed(1, .unknown))), key)
+        XCTAssertEqual(nextKey(try answering().after(.letGo)), key, "it may still arrive")
+        XCTAssertNotEqual(nextKey(try answering().after(.failed(1, .refused))), key)
+        XCTAssertNotEqual(nextKey(try answering().after(.landed(1))), key)
+        XCTAssertNotEqual(nextKey(try answering().after(.failed(1, .unknown), .received(nil), .received(try plan()))), key)
     }
 }
