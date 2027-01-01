@@ -570,4 +570,101 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         )
         XCTAssertNil(resurrected, "A response landing after purge must not recreate deleted instance snapshots")
     }
+
+    func testKeepAwakeMovesEachStateOneWay() {
+        typealias Machine = AidenKeepAwakeMachine
+        func status(_ enabled: Bool, supported: Bool = true) -> AidenKeepAwakeStatus {
+            AidenKeepAwakeStatus(revision: "r-\(enabled)", supported: supported, enabled: enabled, active: false)
+        }
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let off = status(false), on = status(true), unsupported = status(false, supported: false)
+        // Token 1 is the computer's, 2 its first read, 3 the save.
+        let unread = machine(after: .computerChanged(1))
+        let loading = machine(after: .computerChanged(1), .readBegan(2))
+        let unavailable = machine(after: .computerChanged(1), .outOfReach)
+        let ready = machine(after: .computerChanged(1), .read(2, off))
+        let saving = machine(after: .computerChanged(1), .read(2, off), .flipped(true, 3))
+        XCTAssertEqual(unread.state, .unread)
+        XCTAssertEqual(loading.state, .loading(2))
+        XCTAssertEqual(unavailable.state, .unavailable)
+        XCTAssertEqual(ready.state, .ready(off, note: nil))
+        XCTAssertEqual(saving.state, .saving(from: off, to: true, 3))
+        XCTAssertEqual([unread, loading, unavailable, ready, saving].map(\.isLoading), [false, true, false, false, false])
+        XCTAssertEqual([unread, loading, unavailable, ready, saving].map(\.isUnavailable), [false, false, true, false, false])
+        XCTAssertTrue(machine(after: .computerChanged(1), .read(2, unsupported)).isUnavailable)
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (unread, .readBegan(4), .loading(4), []),
+            (loading, .readBegan(4), .loading(4), []),
+            (unavailable, .readBegan(4), .unavailable, []),
+            (ready, .readBegan(4), .ready(off, note: nil), []),
+            (saving, .readBegan(4), .saving(from: off, to: true, 3), []),
+            (unread, .foundSavedCopy(4, on), .ready(on, note: nil), []),
+            (loading, .foundSavedCopy(4, on), .ready(on, note: nil), []),
+            (unavailable, .foundSavedCopy(4, on), .ready(on, note: nil), []),
+            (ready, .foundSavedCopy(4, on), .ready(off, note: nil), []),
+            (saving, .foundSavedCopy(4, on), .saving(from: off, to: true, 3), []),
+            (unread, .read(4, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (loading, .read(2, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (unavailable, .read(4, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (ready, .read(4, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (saving, .read(4, on), .saving(from: off, to: true, 3), []),
+            (loading, .readFailed(2), .unavailable, []),
+            (ready, .readFailed(4), .ready(off, note: nil), []),
+            (loading, .readStopped(2), .unread, []),
+            (loading, .readFoundNoRoute(2), .unavailable, [.dropCopy]),
+            (ready, .readFoundNoRoute(4), .unavailable, [.dropCopy]),
+            (saving, .readFoundNoRoute(4), .saving(from: off, to: true, 3), []),
+            (unread, .outOfReach, .unavailable, []),
+            (loading, .outOfReach, .unavailable, []),
+            (ready, .outOfReach, .ready(off, note: nil), []),
+            (ready, .flipped(true, 4), .saving(from: off, to: true, 4), [.save(true, over: off, 4)]),
+            (ready, .flipped(false, 4), .ready(off, note: nil), []),
+            (ready, .flippedOutOfReach(true), .ready(off, note: AidenKeepAwakeModel.notConnected), []),
+            (ready, .flippedOutOfReach(false), .ready(off, note: nil), []),
+            (saving, .saved(3, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (saving, .saveRefused(3), .ready(off, note: AidenKeepAwakeModel.couldNotSave), []),
+            (saving, .saveReread(3, fresh: on, note: nil), .ready(on, note: nil), [.keepCopy(on)]),
+            (saving, .saveReread(3, fresh: nil, note: "Unread"), .ready(off, note: "Unread"), []),
+            (saving, .saveFoundNoRoute(3), .unavailable, [.dropCopy]),
+        ] + [unread, loading, unavailable, ready, saving].map { ($0, .computerChanged(5), .unread, []) }
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        // Token 1 is from before this computer, and 9 is no save of its.
+        let stale: [Machine.Event] = [
+            .foundSavedCopy(1, on), .read(1, on), .readFailed(1), .readStopped(1), .readFoundNoRoute(1),
+            .saved(9, on), .saveRefused(9), .saveReread(9, fresh: on, note: nil), .saveFoundNoRoute(9),
+        ]
+        for from in [unread, loading, unavailable, ready, saving] {
+            for event in stale {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A late \(event) changed \(from.state)")
+            }
+        }
+        // A read from before the save stays old once the save is through.
+        var saved = saving
+        _ = saved.handle(.saved(3, on))
+        XCTAssertEqual(saved.handle(.read(2, off)), [])
+        XCTAssertEqual(saved.state, .ready(on, note: nil))
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        for from in [unread, loading, unavailable, saving] {
+            for event in [Machine.Event.flipped(true, 9), .flippedOutOfReach(true)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
 }
