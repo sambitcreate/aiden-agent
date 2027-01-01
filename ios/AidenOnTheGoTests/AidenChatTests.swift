@@ -20549,3 +20549,86 @@ extension AidenChatTests {
         XCTAssertNil(model.pendingQuestion, "The question's words outlive the chat they came from")
     }
 }
+
+// MARK: - A send the Mac hasn't confirmed
+
+extension AidenChatTests {
+    /// The Mac answers the first turn start as busy and accepts the next.
+    private final class BusyOnceMac: @unchecked Sendable {
+        let turns = AidenRecordedTurnStarts()
+        private let fixture: AidenStreamRecoveryFixture
+
+        init(chat: AidenChat) { fixture = AidenStreamRecoveryFixture(chat: chat) }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            guard request.httpMethod == "POST", request.url?.path.hasSuffix("/turns") == true else { return fixture.response(request) }
+            if turns.record(request) == 1 {
+                return (429, "application/json", Data(#"{"error":{"code":"rate_limited","message":"A turn is already starting","requestId":"busy","retryable":true,"details":{"retryAfterSeconds":4}}}"#.utf8))
+            }
+            return (202, "application/json", Data(#"{"turnId":"turn-recovery","streamId":"stream-recovery","status":"queued","message":{"id":"accepted-message","role":"user","text":"Hello","createdAt":"2026-09-22T00:00:00Z"}}"#.utf8))
+        }
+    }
+
+    /// A chat whose message waits for its automatic resend.
+    @MainActor
+    private func modelWaitingToResend(
+        onCoordinator: (@MainActor (AidenRemoteCoordinator) throws -> Void)? = nil
+    ) async throws -> (AidenChatViewModel, BusyOnceMac, AidenGatedSleep) {
+        let model = try await makeProgressLifecycleModel(mode: .denied, onCoordinator: onCoordinator)
+        let mac = BusyOnceMac(chat: model.chat)
+        AidenChatProgressLifecycleURLProtocol.setResponseOverride { mac.response($0) }
+        let sleeper = AidenGatedSleep()
+        model.rateLimitedSendRetrySleep = { try await sleeper.sleep($0) }
+        await model.load(observeProgress: false)
+        model.draft = "Hello"
+        await model.send()
+        try await waitUntil { sleeper.requested == [.seconds(4)] }
+        XCTAssertTrue(model.isWaitingToRetryRateLimitedSend)
+        return (model, mac, sleeper)
+    }
+
+    @MainActor
+    func testRetryDuringTheBusyWaitReplacesTheResendInsteadOfAddingToIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        let saved = try XCTUnwrap(model.pendingSend)
+        await model.send(retry: true)
+        XCTAssertEqual(mac.turns.count, 2)
+        XCTAssertEqual(mac.turns.values[1].key?.lowercased(), saved.key.uuidString.lowercased())
+        XCTAssertNil(model.pendingSend)
+
+        sleeper.release()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(mac.turns.count, 2, "The wait the person skipped sends nothing when it ends")
+        XCTAssertFalse(model.isWaitingToRetryRateLimitedSend)
+        model.stopProgressObservation()
+    }
+
+    @MainActor
+    func testDismissingAWaitingSendKeepsItFromGoingOut() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let (model, mac, sleeper) = try await modelWaitingToResend()
+        await model.discardPendingSend()
+        XCTAssertNil(model.pendingSend)
+        XCTAssertNil(model.sendRecoveryMessage)
+        XCTAssertFalse(model.isWaitingToRetryRateLimitedSend)
+        sleeper.release()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(mac.turns.count, 1)
+        XCTAssertEqual(model.draft, "Hello")
+        model.stopProgressObservation()
+    }
+
+    /// The record on disk outlives the app that wrote it.
+    func testASavedSendKeepsTheShapeItHasOnDisk() throws {
+        let record = #"{"deviceId":"device-1","request":{"text":"Hello"},"key":"5A0B2F7C-7B0A-4E11-9C55-1D5B6F0C7A11","createdAt":780000000,"attachments":[],"streamId":"stream-1","inputMode":"queue"}"#
+        let saved = try JSONDecoder().decode(AidenChatDraftStore.PendingSend.self, from: Data(record.utf8))
+        XCTAssertEqual(saved.key.uuidString, "5A0B2F7C-7B0A-4E11-9C55-1D5B6F0C7A11")
+        XCTAssertEqual(saved.inputMode, .queue)
+        XCTAssertNil(saved.keepsSelection)
+        XCTAssertEqual(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? NSDictionary,
+            try JSONSerialization.jsonObject(with: Data(record.utf8)) as? NSDictionary
+        )
+    }
+}
