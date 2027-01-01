@@ -1313,6 +1313,7 @@ final class AidenBotSessionModel {
     /// Closes the connection that is open.
     @ObservationIgnored private var endFeedConnection: (() -> Void)?
     @ObservationIgnored private var feedWait = AidenTaskSlot<AidenBotFeedMachine.Token>()
+    @ObservationIgnored private var feedGrace = AidenTaskSlot<AidenBotFeedMachine.Token>()
     @ObservationIgnored private var firstFrameWatch = AidenTaskSlot<AidenBotFeedMachine.Token>()
     @ObservationIgnored private var questionMachine = QuestionMachine()
     @ObservationIgnored private var handoffMachine = HandoffMachine()
@@ -1752,6 +1753,13 @@ final class AidenBotSessionModel {
         if isStreamDown != feedMachine.isDown { isStreamDown = feedMachine.isDown }
         if effects.contains(.endConnection) { endFeedConnection?() }
         if effects.contains(.cancelWait) { feedWait.cancel() }
+        for case let .endGrace(token, duration) in effects {
+            feedGrace.start(token) { [weak self] in
+                try? await Task.sleep(for: duration)
+                guard !Task.isCancelled else { return }
+                self?.handleFeed(.graceEnded(token))
+            }
+        }
         return effects
     }
 

@@ -29,6 +29,8 @@ struct AidenBotFeedMachine: Equatable, Sendable {
         case waited(Token)
         /// The app is back in front, or the network changed.
         case woken(at: Instant, grace: Duration)
+        /// A connection that waits for the network neither fails nor ends.
+        case graceEnded(Token)
         /// What the Mac sends on a new feed differs now.
         case reopened
     }
@@ -41,6 +43,12 @@ struct AidenBotFeedMachine: Equatable, Sendable {
         case readSession
         case wait(Token, seconds: Double)
         case cancelWait
+        case endGrace(Token, after: Duration)
+    }
+
+    private struct Grace: Equatable, Sendable {
+        let token: Token
+        let until: Instant
     }
 
     /// Wakes this close together are one, until the new connection has a frame.
@@ -58,8 +66,8 @@ struct AidenBotFeedMachine: Equatable, Sendable {
     /// `GET /session` stands in for a first frame once in an outage.
     private var hasReadSession = false
     private var lastWake: Instant?
-    /// After a wake, a connection that drops says nothing until then.
-    private var graceUntil: Instant?
+    /// After a wake, the chat says nothing of its connection until then.
+    private var grace: Grace?
     /// Connections before this one may still deliver what the old grants
     /// allowed, so none resumes until it has had a frame.
     private var resumesAfter: Token?
@@ -109,7 +117,7 @@ struct AidenBotFeedMachine: Equatable, Sendable {
             hasReadSession = false
             failures = 0
             isDown = false
-            graceUntil = nil
+            grace = nil
             return []
         case (.failed(let token, let mayReadSession), .open(let current, _)):
             guard token == current else { return [] }
@@ -124,7 +132,7 @@ struct AidenBotFeedMachine: Equatable, Sendable {
                 state = .due
                 return []
             }
-            let isInGrace = graceUntil.map { now < $0 } ?? false
+            let isInGrace = grace.map { now < $0.until } ?? false
             if failures > 0, !isInGrace { isDown = true }
             state = .waiting(token)
             return [.wait(token, seconds: delay(isInGrace: isInGrace))]
@@ -138,13 +146,20 @@ struct AidenBotFeedMachine: Equatable, Sendable {
              (.waited, .stopped), (.waited, .due), (.waited, .open):
             return []
 
-        case (.woken(let now, let grace), _):
+        case (.woken(let now, let duration), _):
             if let lastWake, !hasFrame, now < lastWake.advanced(by: Self.wakeGap) { return [] }
             lastWake = now
             hasFrame = false
-            graceUntil = now.advanced(by: grace)
+            lastToken += 1
+            grace = Grace(token: lastToken, until: now.advanced(by: duration))
             isDown = false
-            return openAgain()
+            return openAgain() + [.endGrace(lastToken, after: duration)]
+        case (.graceEnded(let token), _):
+            guard grace?.token == token else { return [] }
+            grace = nil
+            // With nobody listening there is no connection to speak of.
+            if state != .stopped { isDown = true }
+            return []
         case (.reopened, _):
             resumesAfter = lastToken + 1
             // Between connections nothing has to end: the next one opens with the grants held then.

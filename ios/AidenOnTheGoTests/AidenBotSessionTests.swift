@@ -863,6 +863,48 @@ final class AidenBotSessionTests: XCTestCase {
         await listener.value
     }
 
+    func testAWakeWithNoNetworkSaysReconnectingOnceItsGraceEndsAndHoldsMessages() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        // With no network the new connection neither fails nor delivers anything.
+        transport.queueStream([], staysOpen: true)
+        transport.queueStream([event(seq: 2, .snapshot(try session(seq: 2, entries: [])))], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+
+        // Longer than the half second in which a second wake counts as the same one.
+        model.wakeForForeground(graceDuration: .milliseconds(600))
+        XCTAssertFalse(model.isStreamDown, "nothing flashes while the connection is replaced")
+        try await eventually("Reconnecting") { model.isStreamDown }
+        XCTAssertEqual(transport.streamRequests, 2, "the connection that waits for the network is left to wait")
+        _ = await model.send("Hi")
+        XCTAssertEqual(transport.sendTexts, [], "nothing goes out into a dead connection")
+
+        model.wakeForForeground()
+        XCTAssertFalse(model.isStreamDown)
+        try await eventually("the message") { transport.sendTexts == ["Hi"] && model.seq == 2 }
+        listener.cancel()
+        await listener.value
+    }
+
+    func testTheGraceEndsWhileAReconnectIsRunning() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.queueStream([event(seq: 1, .snapshot(try session(seq: 1, entries: [])))], staysOpen: true)
+        transport.queueStreamFailure(URLError(.networkConnectionLost))
+        transport.queueStream([], staysOpen: true)
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        let listener = Task { await model.listen() }
+        try await eventually("the first connection") { model.seq == 1 }
+
+        // The replacement fails at once, inside the grace; the one after it waits.
+        model.wakeForForeground(graceDuration: .seconds(1))
+        try await eventually("the second try") { transport.streamRequests == 3 }
+        try await eventually("Reconnecting") { model.isStreamDown }
+        listener.cancel()
+        await listener.value
+    }
+
     func testDiskHydrationReconcilesWithLiveSSESnapshotWithoutDuplicateFetch() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-bot-hydrate-\(UUID().uuidString)", directoryHint: .isDirectory)

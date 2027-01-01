@@ -637,7 +637,7 @@ final class AidenBotFeedMachineTests: XCTestCase {
     func testAnOldConnectionChangesNothingInAnyState() {
         let stale: [Machine.Event] = [
             .firstFrameLate(99, hasSession: false), .frame(99), .failed(99, mayReadSession: true), .ended(99, at: now), .waited(99),
-            .stopped(listener: UUID()), .connectionDue(listener: UUID(), hasSession: true),
+            .stopped(listener: UUID()), .connectionDue(listener: UUID(), hasSession: true), .graceEnded(99),
         ]
         for (name, machine) in states { expectStale(stale, in: [name: machine]) }
     }
@@ -701,6 +701,22 @@ final class AidenBotFeedMachineTests: XCTestCase {
         XCTAssertEqual(replacement.after(woken(499)), replacement)
         XCTAssertEqual(replacement.after(woken(500)).state, .open(replacement.token, isEnding: true))
         XCTAssertEqual(replacement.after(.frame(replacement.token), woken(1)).state, .open(replacement.token, isEnding: true))
+    }
+
+    func testTheGraceEndsInABannerUnlessAFrameCameOrNobodyListens() throws {
+        for (name, machine) in states {
+            var machine = machine.after(.frame(machine.token))
+            guard case let .endGrace(token, _)? = machine.handle(woken(10_000)).last else { return XCTFail("\(name): no grace") }
+            XCTAssertFalse(machine.isDown, name)
+            XCTAssertEqual(machine.after(.graceEnded(token)).isDown, name != "stopped", name)
+            let wokenAgain = machine.after(woken(20_000))
+            XCTAssertEqual(wokenAgain.after(.graceEnded(token)), wokenAgain, "\(name): an earlier wake's grace is over")
+
+            machine = machine.after(.ended(machine.token, at: now), due())
+            guard name != "stopped" else { continue }
+            let live = machine.after(.frame(machine.token))
+            XCTAssertEqual(live.after(.graceEnded(token)), live, name)
+        }
     }
 
     func testAReopenedFeedStartsFreshOnItsNextConnectionWheneverThatIs() {
