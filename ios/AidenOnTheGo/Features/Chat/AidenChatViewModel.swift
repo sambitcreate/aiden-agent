@@ -85,11 +85,10 @@ final class AidenChatViewModel {
     @ObservationIgnored var beforeRemovalAttachmentCleanup: (() async -> Void)?
     @ObservationIgnored var beforeConsumerAdmission: (() async -> Void)?
     var isRemoved: Bool { deletionLifetime?.isRemoved == true }
-    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var ownedStream = AidenOwnedStreamMachine()
+    @ObservationIgnored private var streamReader = AidenTaskSlot<AidenOwnedStreamMachine.ReaderID>()
     /// The view that shows this chat has left the screen.
     @ObservationIgnored private var isViewGone = false
-    /// Work a left-behind chat stopped, kept so the view can pick it up again.
-    @ObservationIgnored private var leftBehindWork: LeftBehindWork?
     @ObservationIgnored private var progressObserver = AidenTaskSlot<UInt64>()
     /// Moves on with every start and every stop, so a load that began before a
     /// stop knows not to start an observer, even if none was running.
@@ -104,12 +103,9 @@ final class AidenChatViewModel {
     @ObservationIgnored var visualSnapshotRefreshSleep: @MainActor (Duration) async throws -> Void = {
         try await Task.sleep(for: $0)
     }
-    @ObservationIgnored private var gapRecoveryStreamID: String?
     var activeStreamID: String? {
         didSet {
-            if activeStreamID != gapRecoveryStreamID {
-                gapRecoveryStreamID = nil
-            }
+            handleOwnedStream(.streamChanged(activeStreamID))
             guard let activeStreamID else { return }
             // This device's own run is accounted for, so the roster announcing
             // its turn later never re-reads the transcript for it.
@@ -270,10 +266,9 @@ final class AidenChatViewModel {
             if reportsChanges { onChatActivityChanged(chat.id, isActive ? .active : .idle) }
         }
     }
-    private var networkWaitStreamID: String?
     /// The live stream lost its transport while the device is offline and is
     /// parked until the path returns. No error is shown in this state.
-    var isWaitingForNetwork: Bool { networkWaitStreamID != nil && networkWaitStreamID == activeStreamID }
+    private(set) var isWaitingForNetwork = false
     private(set) var liveText = "" {
         didSet { if liveText != oldValue { scheduleStreamingScrollTrigger() } }
     }
@@ -585,7 +580,7 @@ final class AidenChatViewModel {
     deinit {
         pendingStreamingScrollTriggerTask?.cancel()
         pendingStreamingRevealTask?.cancel()
-        streamTask?.cancel()
+        streamReader.task?.cancel()
         progressObserver.task?.cancel()
         titleRefresh.task?.cancel()
         visualSnapshotRefresh.task?.cancel()
@@ -631,7 +626,7 @@ final class AidenChatViewModel {
         runInputReceiptTask?.cancel()
         runInputReceipt = nil
         transcriptGeneration &+= 1
-        streamTask?.cancel()
+        streamReader.task?.cancel()
         terminalReconciliation.task?.cancel()
         titleRefresh.task?.cancel()
         stopVisualSnapshotRefresh()
@@ -651,7 +646,6 @@ final class AidenChatViewModel {
         pendingApproval = nil
         pendingQuestion = nil
         streamState = nil
-        networkWaitStreamID = nil
         clearRecoveryWarning()
         if let removedStreamID {
             Task { await liveActivities.updateStatus(instanceID: instanceId, streamID: removedStreamID, state: .cancelled) }
@@ -3646,17 +3640,29 @@ final class AidenChatViewModel {
     ) {
         guard !isRemoved else { return }
         terminalReconciliation.cancel()
-        streamTask?.cancel()
+        streamReader.cancel()
         activeStreamID = stream.streamId
         lastLocalTurnId = stream.turnId
         if streamState == nil { streamState = .reconciling }
-        streamTask = Task { [weak self] in
-            await self?.consume(stream, context: context, feedbackPolicy: feedbackPolicy)
+        let reader = UUID()
+        handleOwnedStream(.readerStarted(reader))
+        streamReader.start(reader) { [weak self] in
+            await self?.consume(stream, as: reader, context: context, feedbackPolicy: feedbackPolicy)
+            self?.streamReader.finish(reader)
+            self?.handleOwnedStream(.readerReturned(reader))
         }
+    }
+
+    @discardableResult
+    private func handleOwnedStream(_ event: AidenOwnedStreamMachine.Event) -> [AidenOwnedStreamMachine.Effect] {
+        let effects = ownedStream.handle(event)
+        if isWaitingForNetwork != ownedStream.isWaitingForNetwork { isWaitingForNetwork = ownedStream.isWaitingForNetwork }
+        return effects
     }
 
     private func consume(
         _ original: AidenChatCache.ActiveStream,
+        as reader: AidenOwnedStreamMachine.ReaderID,
         context: AidenRemoteRequestContext,
         feedbackPolicy: AidenStreamFeedbackPolicy
     ) async {
@@ -3665,7 +3671,7 @@ final class AidenChatViewModel {
         var recovery = AidenStreamNetworkRecovery(path: networkPath ?? AidenNetworkAvailability())
         let streamID = original.streamId
         let onWaiting: (Bool) async -> Void = { [weak self] waiting in
-            await self?.setWaitingForNetwork(waiting, streamID: streamID)
+            await self?.setWaitingForNetwork(waiting, reader: reader, streamID: streamID)
         }
         while !Task.isCancelled && coordinator.isLive(context) && activeStreamID == stream.streamId {
             do {
@@ -3784,27 +3790,13 @@ final class AidenChatViewModel {
         }
     }
 
-    /// What a left-behind chat stopped doing. The cached stream record stays,
-    /// so a fresh model for this chat restores the run as it does after a relaunch.
-    private enum LeftBehindWork {
-        case stream(AidenChatCache.ActiveStream, AidenStreamFeedbackPolicy)
-        case reconciliation(streamID: String)
-
-        var streamID: String {
-            switch self {
-            case .stream(let stream, _): stream.streamId
-            case .reconciliation(let streamID): streamID
-            }
-        }
-    }
-
     /// Ends a failed retry loop once nothing would ever come back for it. A
     /// loop holds the model, so without this an unreachable machine keeps a
     /// closed chat and its requests going for good. Runs without suspending:
-    /// the view coming back must find either a running loop or `leftBehindWork`.
-    private func stopIfLeftBehind(_ work: LeftBehindWork) -> Bool {
+    /// the view coming back must find either a running loop or what it left behind.
+    private func stopIfLeftBehind(_ work: AidenOwnedStreamMachine.LeftBehindWork) -> Bool {
         guard isLeftBehind else { return false }
-        leftBehindWork = work
+        handleOwnedStream(.leftBehind(work))
         Task { [liveActivities, instanceId] in
             await liveActivities.markStale(instanceID: instanceId, streamID: work.streamID)
         }
@@ -3818,35 +3810,39 @@ final class AidenChatViewModel {
         if !isReadOnlyFixture {
             coordinator.setOnScreen(present, view: self, instanceId: owner.instanceId)
         }
-        guard present, let work = leftBehindWork else { return }
-        leftBehindWork = nil
-        guard !isRemoved, activeStreamID == work.streamID, let context = liveOwner else { return }
-        switch work {
-        case .stream(let stream, let feedbackPolicy):
-            startStreaming(stream, context: context, feedbackPolicy: feedbackPolicy)
-        case .reconciliation(let streamID):
-            scheduleTerminalReconciliation(expectedStreamID: streamID, context: context)
+        guard present else { return }
+        for case .resume(let work) in handleOwnedStream(.viewReturned) {
+            guard !isRemoved, let context = liveOwner else { return }
+            switch work {
+            case .stream(let stream, let feedbackPolicy):
+                startStreaming(stream, context: context, feedbackPolicy: feedbackPolicy)
+            case .reconciliation(let streamID):
+                scheduleTerminalReconciliation(expectedStreamID: streamID, context: context)
+            }
         }
     }
 
     /// Await the stream loop and any reconciliation after it, without starting
     /// or cancelling either.
     func waitForStreamWork() async {
-        await streamTask?.value
+        await streamReader.task?.value
         await terminalReconciliation.task?.value
     }
 
-    private func setWaitingForNetwork(_ waiting: Bool, streamID: String) async {
-        if waiting {
-            guard !isRemoved, activeStreamID == streamID else { return }
-            networkWaitStreamID = streamID
-            // Losing the network is not an error: drop any recovery warning so
-            // the composer shows no banner while the run waits.
-            clearRecoveryWarning()
-            await liveActivities.markStale(instanceID: instanceId, streamID: streamID)
-        } else if networkWaitStreamID == streamID {
-            networkWaitStreamID = nil
+    private func setWaitingForNetwork(
+        _ waiting: Bool,
+        reader: AidenOwnedStreamMachine.ReaderID,
+        streamID: String
+    ) async {
+        guard waiting else {
+            handleOwnedStream(.networkReturned(reader))
+            return
         }
+        guard !isRemoved, handleOwnedStream(.networkLost(reader)).contains(.showNetworkLost) else { return }
+        // Losing the network is not an error: drop any recovery warning so
+        // the composer shows no banner while the run waits.
+        clearRecoveryWarning()
+        await liveActivities.markStale(instanceID: instanceId, streamID: streamID)
     }
 
     private func apply(
@@ -3865,7 +3861,7 @@ final class AidenChatViewModel {
         // end of the reply jump. A snapshot replaces or suppresses live text,
         // so buffered fragments must be dropped rather than flushed first.
         if event.type == .done {
-            if gapRecoveryStreamID != event.streamId {
+            if !ownedStream.missedEvents(of: event.streamId) {
                 finishStreamingReveal()
             }
         } else if event.type != .textDelta, event.type != .heartbeat, event.type != .snapshot {
@@ -3895,7 +3891,7 @@ final class AidenChatViewModel {
         guard let payload = event.payload else { return }
         switch event.type {
         case .snapshot:
-            let alreadyInGapRecovery = gapRecoveryStreamID == event.streamId
+            let alreadyInGapRecovery = ownedStream.missedEvents(of: event.streamId)
             let isReset = payload.reason == .reset && !hasSequenceGap && !alreadyInGapRecovery
             replaceLiveText("")
             reasoning = ""
@@ -3904,7 +3900,7 @@ final class AidenChatViewModel {
                 await reconcileChat(context: context)
                 break
             }
-            gapRecoveryStreamID = event.streamId
+            handleOwnedStream(.eventsMissed(streamID: event.streamId))
             if !alreadyInGapRecovery {
                 tools = []
                 activityTimeline = nil
@@ -3926,7 +3922,7 @@ final class AidenChatViewModel {
                     )
                     break
                 }
-                if gapRecoveryStreamID == event.streamId,
+                if ownedStream.missedEvents(of: event.streamId),
                    pendingApproval != nil || pendingQuestion != nil {
                     await restorePendingApproval(
                         streamID: event.streamId,
@@ -3947,7 +3943,7 @@ final class AidenChatViewModel {
                 await publishLiveActivityStatus(streamID: event.streamId, state: state)
             }
         case .textDelta:
-            if gapRecoveryStreamID == event.streamId {
+            if ownedStream.missedEvents(of: event.streamId) {
                 if pendingApproval == nil, pendingQuestion == nil {
                     streamState = .running
                 }
@@ -3959,7 +3955,7 @@ final class AidenChatViewModel {
                 await liveActivities.appendResponse(payload.text ?? "", instanceID: instanceId, streamID: event.streamId)
             }
         case .reasoningDelta:
-            guard gapRecoveryStreamID != event.streamId else { break }
+            guard !ownedStream.missedEvents(of: event.streamId) else { break }
             reasoning += payload.text ?? ""
             if AidenQuietOpenChat.publishesAmbientProgress(isChatForegrounded: isAmbientSurfaceQuiet) {
                 await liveActivities.reasoning(instanceID: instanceId, streamID: event.streamId)
@@ -4030,7 +4026,7 @@ final class AidenChatViewModel {
         case .done:
             pendingApproval = nil
             pendingQuestion = nil
-            if gapRecoveryStreamID == event.streamId,
+            if ownedStream.missedEvents(of: event.streamId),
                let messageId = payload.messageId,
                chat.messages.contains(where: { $0.id == messageId }) {
                 clearLiveOutput()

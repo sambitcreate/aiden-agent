@@ -387,3 +387,110 @@ final class AidenApprovalCardMachineTests: XCTestCase {
         XCTAssertEqual(machine(after: .shown(second), .answered(allow), .taken).state, .empty)
     }
 }
+
+final class AidenOwnedStreamMachineTests: XCTestCase {
+    private typealias Machine = AidenOwnedStreamMachine
+
+    private let reader = UUID()
+    private let left = AidenOwnedStreamMachine.LeftBehindWork.reconciliation(streamID: "s1")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("none", Machine()),
+            ("idle", machine(after: .streamChanged("s1"))),
+            ("reading", machine(after: .streamChanged("s1"), .readerStarted(reader))),
+            ("waiting", machine(after: .streamChanged("s1"), .readerStarted(reader), .networkLost(reader))),
+            ("left behind", machine(after: .streamChanged("s1"), .readerStarted(reader), .leftBehind(left))),
+        ]
+    }
+
+    func testAnotherReaderOrRunChangesNothingInAnyState() {
+        let other = UUID()
+        for (name, start) in states() {
+            for event in [Machine.Event.readerReturned(other), .networkLost(other), .networkReturned(other),
+                          .eventsMissed(streamID: "s2"), .leftBehind(.reconciliation(streamID: "s2"))] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAReaderThatStoppedCannotSpeakForItsRun() {
+        for (name, start) in states() where !["reading", "waiting"].contains(name) {
+            for event in [Machine.Event.readerReturned(reader), .networkLost(reader), .networkReturned(reader)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+    }
+
+    func testWhatAStateCannotTakeIsRecordedAndChangesNothing() {
+        for (name, event) in [("none", Machine.Event.readerStarted(reader)), ("reading", .networkReturned(reader))] {
+            let start = states().first { $0.name == name }!.machine
+            var machine = start
+            XCTAssertEqual(machine.handle(event), [], name)
+            XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, name)
+        }
+    }
+
+    func testNothingOutlivesTheRunItBelongsTo() {
+        for (name, start) in states() {
+            for next in ["s2", nil] {
+                var machine = start
+                _ = machine.handle(.eventsMissed(streamID: "s1"))
+                _ = machine.handle(.streamChanged(next))
+                XCTAssertEqual(machine.state, next.map { .owned($0, missedEvents: false, .idle) } ?? .none, name)
+                XCTAssertEqual(machine.handle(.viewReturned), [], name)
+            }
+        }
+    }
+
+    func testNamingTheSameRunAgainKeepsWhatIsKnownOfIt() {
+        for (name, start) in states() where name != "none" {
+            var machine = start
+            _ = machine.handle(.eventsMissed(streamID: "s1"))
+            let before = machine
+            _ = machine.handle(.streamChanged("s1"))
+            XCTAssertEqual(machine, before, name)
+            XCTAssertTrue(machine.missedEvents(of: "s1"), name)
+            _ = machine.handle(.readerStarted(UUID()))
+            XCTAssertTrue(machine.missedEvents(of: "s1"), name)
+        }
+    }
+
+    func testAReaderWaitsForTheNetworkAndReadsOn() {
+        var machine = states()[2].machine
+        XCTAssertEqual(machine.handle(.networkLost(reader)), [.showNetworkLost])
+        XCTAssertTrue(machine.isWaitingForNetwork)
+        XCTAssertEqual(machine.handle(.networkReturned(reader)), [])
+        XCTAssertEqual(machine, states()[2].machine)
+
+        _ = machine.handle(.networkLost(reader))
+        _ = machine.handle(.readerStarted(UUID()))
+        XCTAssertFalse(machine.isWaitingForNetwork)
+        XCTAssertEqual(machine.handle(.networkLost(reader)), [], "The reader it replaced")
+    }
+
+    func testLeftBehindWorkIsPickedUpOnce() {
+        var machine = states()[4].machine
+        _ = machine.handle(.readerReturned(reader))
+        XCTAssertEqual(machine.handle(.viewReturned), [.resume(left)])
+        XCTAssertEqual(machine.handle(.viewReturned), [])
+        XCTAssertEqual(machine, states()[1].machine)
+    }
+}

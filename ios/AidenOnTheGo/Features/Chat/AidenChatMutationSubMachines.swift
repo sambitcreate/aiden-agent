@@ -384,3 +384,131 @@ struct AidenQuestionSnapshotFence: Equatable {
             && streamState == token.expectedState
     }
 }
+
+// MARK: - Owned Stream
+
+/// The run this phone is reading. Everything here belongs to that one run and
+/// goes with it. What the run itself is doing is the chat's `streamState`.
+struct AidenOwnedStreamMachine: Equatable, Sendable {
+    typealias ReaderID = UUID
+
+    /// What the chat stopped doing for a run because nobody was there to see
+    /// it. The cached stream record stays, so a fresh model for this chat
+    /// restores the run as it does after a relaunch.
+    enum LeftBehindWork: Equatable, Sendable {
+        case stream(AidenChatCache.ActiveStream, AidenStreamFeedbackPolicy)
+        case reconciliation(streamID: String)
+
+        var streamID: String {
+            switch self {
+            case .stream(let stream, _): stream.streamId
+            case .reconciliation(let streamID): streamID
+            }
+        }
+    }
+
+    enum Work: Equatable, Sendable {
+        /// Not read yet, or read to its end and waiting for its transcript.
+        case idle
+        case reading(ReaderID)
+        case waitingForNetwork(ReaderID)
+        case leftBehind(LeftBehindWork)
+    }
+
+    enum State: Equatable, Sendable {
+        case none
+        /// Once events were missed, what arrives is no longer the whole reply.
+        case owned(String, missedEvents: Bool, Work)
+    }
+
+    enum Event: Equatable, Sendable {
+        case streamChanged(String?)
+        case readerStarted(ReaderID)
+        case readerReturned(ReaderID)
+        case networkLost(ReaderID)
+        case networkReturned(ReaderID)
+        case eventsMissed(streamID: String)
+        case leftBehind(LeftBehindWork)
+        case viewReturned
+    }
+
+    enum Effect: Equatable, Sendable {
+        case showNetworkLost
+        case resume(LeftBehindWork)
+    }
+
+    private(set) var state: State = .none
+
+    var isWaitingForNetwork: Bool {
+        if case .owned(_, _, .waitingForNetwork) = state { return true }
+        return false
+    }
+
+    func missedEvents(of streamID: String) -> Bool {
+        if case .owned(streamID, missedEvents: true, _) = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        guard !isStale(event) else { return [] }
+        switch (event, state) {
+        case (.streamChanged(nil), _):
+            state = .none
+            return []
+        case (.streamChanged(let id?), .none):
+            state = .owned(id, missedEvents: false, .idle)
+            return []
+        case (.streamChanged(let id?), .owned(let current, _, _)):
+            if id != current { state = .owned(id, missedEvents: false, .idle) }
+            return []
+        // A new reader takes over from the last one, or from where it stopped.
+        case (.readerStarted(let reader), .owned(let id, let missed, _)):
+            state = .owned(id, missedEvents: missed, .reading(reader))
+            return []
+        case (.readerReturned, .owned(let id, let missed, _)):
+            state = .owned(id, missedEvents: missed, .idle)
+            return []
+        case (.networkLost(let reader), .owned(let id, let missed, _)):
+            state = .owned(id, missedEvents: missed, .waitingForNetwork(reader))
+            return [.showNetworkLost]
+        case (.networkReturned(let reader), .owned(let id, let missed, .waitingForNetwork)):
+            state = .owned(id, missedEvents: missed, .reading(reader))
+            return []
+        case (.eventsMissed, .owned(let id, _, let work)):
+            state = .owned(id, missedEvents: true, work)
+            return []
+        case (.leftBehind(let work), .owned(let id, let missed, _)):
+            state = .owned(id, missedEvents: missed, .leftBehind(work))
+            return []
+        case (.viewReturned, .owned(let id, let missed, .leftBehind(let work))):
+            state = .owned(id, missedEvents: missed, .idle)
+            return [.resume(work)]
+        case (.viewReturned, .none), (.viewReturned, .owned):
+            return []
+        case (.readerStarted, .none), (.readerReturned, .none), (.networkLost, .none),
+             (.networkReturned, .none), (.networkReturned, .owned),
+             (.eventsMissed, .none), (.leftBehind, .none):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+
+    /// From a reader that was replaced or is done, or about another run.
+    private func isStale(_ event: Event) -> Bool {
+        switch event {
+        case .streamChanged, .readerStarted, .viewReturned: false
+        case .readerReturned(let reader), .networkLost(let reader), .networkReturned(let reader):
+            switch state {
+            case .owned(_, _, .reading(reader)), .owned(_, _, .waitingForNetwork(reader)): false
+            case .none, .owned: true
+            }
+        case .eventsMissed(let streamID): !owns(streamID)
+        case .leftBehind(let work): !owns(work.streamID)
+        }
+    }
+
+    private func owns(_ streamID: String) -> Bool {
+        if case .owned(streamID, _, _) = state { return true }
+        return false
+    }
+}
