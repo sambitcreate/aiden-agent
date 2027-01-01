@@ -132,16 +132,14 @@ final class AidenChatScreenParts: AidenTranscriptPlace {
 @MainActor
 final class AidenChatScreen {
     private(set) var parts: AidenChatScreenParts?
-    private var appearances = 0
-    /// Set from the shell's swap until a view of this screen comes back.
-    private(set) var isRebuilding = false
+    private var lifetime = AidenChatScreenLifetimeMachine()
     /// What a hidden screen lets go of once its chat has left every tab,
     /// from the view that hid it.
     private var letGo: (@MainActor () -> Void)?
     /// What a view that left during a swap would have done had it not been
     /// a swap, for the backstop.
     private var heldHide: (@MainActor () -> Void)?
-    private var backstop: Task<Void, Never>?
+    private var backstopSlot = AidenTaskSlot<AidenChatScreenLifetimeMachine.Token>()
     /// Home's Send, for the chat's model once a view makes it.
     private var launchSend: AidenLaunchSend?
     /// One-shot ask to focus the chat's composer once its initial draft loads
@@ -166,7 +164,8 @@ final class AidenChatScreen {
         self.pause = pause
     }
 
-    var isShowing: Bool { appearances > 0 }
+    var isShowing: Bool { lifetime.isShowing }
+    var isRebuilding: Bool { lifetime.isRebuilding }
 
     /// The parts the first view made, or `make`'s.
     func parts(_ make: () -> AidenChatScreenParts) -> AidenChatScreenParts {
@@ -208,16 +207,11 @@ final class AidenChatScreen {
     /// The shell is about to swap its containers. A screen on screen now gets
     /// a new view, so the old one leaving isn't the reader leaving.
     func rebuilding() {
-        guard isShowing else { return }
-        isRebuilding = true
+        _ = apply(.rebuilding)
     }
 
     func appeared() {
-        appearances += 1
-        isRebuilding = false
-        heldHide = nil
-        backstop?.cancel()
-        backstop = nil
+        _ = apply(.appeared)
     }
 
     /// A view of this screen left. With no view left it's hidden at once,
@@ -229,40 +223,49 @@ final class AidenChatScreen {
         hidden: @escaping @MainActor () -> Void,
         left: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
-        appearances = max(0, appearances - 1)
         letGo = left
-        guard appearances == 0 else { return nil }
-        guard isRebuilding else {
-            hidden()
-            leaveIfClosed()
-            return nil
-        }
-        heldHide = hidden
-        let backstop = Task { @MainActor [pause] in
-            await pause(Self.rebuildBackstop)
-            guard !Task.isCancelled else { return }
-            self.endRebuild()
-        }
-        self.backstop = backstop
-        return backstop
-    }
-
-    /// The swap never brought a view back: what it held runs now.
-    private func endRebuild() {
-        guard isRebuilding, appearances == 0 else { return }
-        isRebuilding = false
-        heldHide?()
-        heldHide = nil
-        leaveIfClosed()
+        return apply(.disappeared(isKept: isKept), hidden: hidden)
     }
 
     /// The paths changed. A hidden screen whose chat is on no tab lets go
     /// and the shell forgets it.
     func leaveIfClosed() {
-        guard !isShowing, !isRebuilding, !isOpen() else { return }
-        letGo?()
-        letGo = nil
-        onLeft()
+        _ = apply(.pathsChecked(isKept: isKept))
+    }
+
+    private var isKept: Bool { isOpen() || hasLaunchSend }
+
+    @discardableResult
+    private func apply(
+        _ event: AidenChatScreenLifetimeMachine.Event,
+        hidden: (@MainActor () -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        var startedBackstop: Task<Void, Never>?
+        for effect in lifetime.handle(event) {
+            switch effect {
+            case .cancelBackstop:
+                heldHide = nil
+                backstopSlot.cancel()
+            case .startBackstop(let token):
+                heldHide = hidden
+                startedBackstop = backstopSlot.start(token) { [weak self, pause] in
+                    await pause(Self.rebuildBackstop)
+                    guard !Task.isCancelled, let self else { return }
+                    _ = self.backstopSlot.finish(token)
+                    _ = self.apply(.backstopFired(token: token, isKept: self.isKept))
+                }
+            case .runHidden:
+                hidden?()
+            case .runHeldHide:
+                heldHide?()
+                heldHide = nil
+            case .runLeft:
+                letGo?()
+                letGo = nil
+                onLeft()
+            }
+        }
+        return startedBackstop
     }
 }
 
@@ -287,10 +290,9 @@ struct AidenChatDetailView: View {
     @State private var isConfirmingBotDelete = false
     @Environment(\.dismiss) private var dismissChat
     @Environment(\.aidenConversationMachine) private var conversationMachine
-    @State private var workspaceFileReference: String?
-    @State private var showsWorkspaceFile = false
-    /// The latest run's Review or Commit, opened over the chat.
-    @State private var runGitSheet: AidenRunGitSheet?
+    @State private var workspaceFilePresentation = AidenWorkspaceFilePresentationMachine()
+    /// The latest run's Git review, opened over the chat.
+    @State private var showsRunGit = false
     @State private var progressSheet: AidenProgressSheet?
     @State private var follow: AidenTranscriptFollowController
     /// The one settled message whose footer a tap has shown.
@@ -310,11 +312,8 @@ struct AidenChatDetailView: View {
     @State private var backgroundJobs = AidenBackgroundJobsModel()
     @State private var showsBackgroundJobs = false
     @State private var isChoosingContinueWorkspace = false
-    @State private var showsSessionSheet = false
-    /// Runs once the sheet has closed, so what it opens has the screen to itself.
-    @State private var pendingSessionAction: AidenSessionAction?
-    @State private var isRenaming = false
-    @State private var renameTitle = ""
+    @State private var sessionSheetHandoff = AidenSheetHandoff<Bool, AidenSessionAction>()
+    @State private var renamePrompt = AidenRenamePromptMachine()
     let autoStartVoice: Bool
     let autoStartCamera: Bool
     let allowsMutations: Bool
@@ -395,19 +394,14 @@ struct AidenChatDetailView: View {
         model.ownerWorkspace
     }
 
-    /// Review, and Commit with `git:write`, under the latest run's edits: a
-    /// workspace chat with a folder on a Mac that shares Git, between runs.
-    /// Once the Mac reports a clean working tree (after a commit, here or on
-    /// the Mac) the card has nothing left to offer and goes.
+    /// Opens Git review under the latest run's edits: a workspace chat with a
+    /// folder on a Mac that shares Git, between runs. Once the Mac reports a
+    /// clean working tree the row has nothing left to offer and goes.
     private var runChangesActions: AidenRunChangesActions? {
         guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
               !model.isStreaming, workspace?.git?.uncommitted != 0,
               let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
-        let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
-        return AidenRunChangesActions(
-            onReview: { runGitSheet = .review },
-            onCommit: canCommit ? { runGitSheet = .commit } : nil
-        )
+        return AidenRunChangesActions(onReview: { showsRunGit = true })
     }
 
     /// `./relative` links open the chat's workspace file only in a workspace
@@ -538,8 +532,7 @@ struct AidenChatDetailView: View {
         .environment(\.openURL, OpenURLAction { url in
             let raw = url.relativeString
             if AidenWorkspaceFileLink.path(raw) != nil, opensWorkspaceFileLinks {
-                workspaceFileReference = raw
-                showsWorkspaceFile = true
+                workspaceFilePresentation.handle(.open(reference: raw))
                 return .handled
             }
             if url.isFileURL || raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../") || raw.hasPrefix("~/") { return .discarded }
@@ -549,19 +542,28 @@ struct AidenChatDetailView: View {
 
     private var chatPresentedStack: some View {
         chatConfiguredStack
-        .sheet(isPresented: $showsWorkspaceFile) {
+        .sheet(isPresented: Binding(
+            get: { workspaceFilePresentation.isPresented },
+            set: { if !$0 { workspaceFilePresentation.handle(.dismiss) } }
+        )) {
             if let coordinator, let workspace {
-                NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
+                NavigationStack {
+                    AidenWorkspaceFilesView(
+                        coordinator: coordinator,
+                        workspace: workspace,
+                        owner: model.owner,
+                        initialReference: workspaceFilePresentation.reference
+                    )
+                }
             }
         }
-        .sheet(item: $runGitSheet) { sheet in
+        .sheet(isPresented: $showsRunGit) {
             if let coordinator, let workspace {
                 NavigationStack {
                     AidenWorkspaceGitView(
                         coordinator: coordinator,
                         workspace: workspace,
-                        context: model.owner,
-                        opensCommitWhenReady: sheet == .commit
+                        context: model.owner
                     )
                 }
             }
@@ -578,20 +580,43 @@ struct AidenChatDetailView: View {
             )
         }
         .sheet(item: $forkSummaryRequest) { request in
-            AidenForkSummarySheet { focus in
-                performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
-            }
-        }
-        .sheet(isPresented: $showsSessionSheet, onDismiss: runPendingSessionAction) {
-            AidenSessionSheet(
-                config: sessionSheetConfig,
-                actions: AidenSessionActions { pendingSessionAction = $0 }
+            AidenForkSummarySheet(
+                supportsSummary: model.forkAvailability?.supportsSummary == true,
+                onForkHere: {
+                    performFork(messageID: request.id, action: .forkHere)
+                },
+                onFork: { focus in
+                    performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
+                }
             )
         }
-        .alert("Rename chat", isPresented: $isRenaming) {
-            TextField("Chat title", text: $renameTitle)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { Task { await model.rename(to: renameTitle) } }
+        .sheet(isPresented: Binding(
+            get: { sessionSheetHandoff.shown != nil },
+            set: { if !$0 { _ = sessionSheetHandoff.handle(.closed(then: nil)) } }
+        ), onDismiss: runPendingSessionAction) {
+            AidenSessionSheet(
+                config: sessionSheetConfig,
+                actions: AidenSessionActions { action in
+                    _ = sessionSheetHandoff.handle(.closed(then: action))
+                }
+            )
+        }
+        .alert("Rename chat", isPresented: Binding(
+            get: { renamePrompt.isPresented },
+            set: { if !$0 { renamePrompt.handle(.dismiss) } }
+        )) {
+            TextField("Chat title", text: Binding(
+                get: { renamePrompt.title },
+                set: { renamePrompt.handle(.edit($0)) }
+            ))
+            Button("Cancel", role: .cancel) { renamePrompt.handle(.dismiss) }
+            Button("Save") {
+                if let title = renamePrompt.trimmedTitle {
+                    Task { await model.rename(to: title) }
+                }
+                renamePrompt.handle(.dismiss)
+            }
+            .disabled(renamePrompt.trimmedTitle == nil)
         }
     }
 
@@ -857,7 +882,7 @@ struct AidenChatDetailView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: follow.showsJumpButton)
+            .aidenAnimation(.fade, value: follow.showsJumpButton)
             .onAppear { follow.setStreaming(model.isStreaming) }
             .onChange(of: model.isStreaming) { _, streaming in
                 follow.setStreaming(streaming)
@@ -878,7 +903,7 @@ struct AidenChatDetailView: View {
 
     private func messageList(_ proxy: ScrollViewProxy) -> some View {
         AidenTranscriptRowStack(
-            spacing: presentationStyle == .botMessages ? 3 : 18,
+            spacing: presentationStyle == .botMessages ? 3 : AidenSpacing.xxl,
             bottomAnchorID: AidenChatScrollPolicy.transcriptBottomAnchorID,
             // A group that opens or closes changes height under a reader who is
             // following the end, and that would push the line they tapped away.
@@ -942,8 +967,8 @@ struct AidenChatDetailView: View {
                 AidenLiveResponseView(model: model, presentationStyle: presentationStyle)
             }
         }
-        .padding(.horizontal)
-        .padding(.top, 20)
+        .padding(.horizontal, AidenSpacing.xl)
+        .padding(.top, 28)
     }
 
     /// Shows or hides a message footer with a short fade, or at once under Reduce Motion.
@@ -954,7 +979,7 @@ struct AidenChatDetailView: View {
             footerReveal = next
             return
         }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { footerReveal = next }
+        withAidenMotion(.fade, reduceMotion: reduceMotion) { footerReveal = next }
     }
 
     private func performFork(messageID: String, action: AidenChatForkMenuAction, focus: String = "") {
@@ -1115,34 +1140,45 @@ struct AidenChatDetailView: View {
             )
         }
         if let message = model.sendRecoveryMessage {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(message).font(.footnote).accessibilityAddTraits(.updatesFrequently)
-                HStack {
-                    Button("Retry message") { Task { await model.send(retry: true) } }.disabled(!model.canRetrySend)
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                Text(message)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.foreground)
+                    .accessibilityAddTraits(.updatesFrequently)
+                HStack(spacing: AidenSpacing.s) {
+                    Button("Retry message") { Task { await model.send(retry: true) } }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                        .disabled(!model.canRetrySend)
                     Button("I checked — dismiss") { Task { await model.discardPendingSend() } }
-                }.font(.footnote)
-            }.padding(12).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+            }
+            .padding(.horizontal, AidenSpacing.xs)
+            .padding(.bottom, AidenSpacing.xs)
+            .transition(.opacity)
         }
         if model.isSettingUpWorktree {
             AidenNewWorktreeSetupRow { model.cancelWorktreeSetup() }
+                .transition(.opacity)
         }
         if simulators.deviceCount > 0 || backgroundJobs.runningCount > 0 || showsNewWorktreeChip {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 if simulators.deviceCount > 0 {
                     AidenSimulatorDeviceButton(count: simulators.deviceCount) {
                         simulatorViewer = simulators.makeViewer(client: model.simulatorsClient)
                     }
                 }
                 AidenBackgroundJobsChip(running: backgroundJobs.runningCount) {
+                    backgroundJobs.haptics = coordinator?.haptics
                     showsBackgroundJobs = true
                 }
                 if showsNewWorktreeChip {
                     AidenNewWorktreeChip(isOn: $model.startsInNewWorktree)
                         .disabled(model.isStarting)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, simulators.deviceCount > 0 ? 0 : 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, AidenSpacing.xs)
         }
         AidenChatProgressControls(
             taskProgress: model.taskProgress,
@@ -1274,8 +1310,9 @@ struct AidenChatDetailView: View {
         coordinator != nil && (botToolsModel != nil || model.chat.botId == nil)
     }
 
-    /// The chat header: the title over a status line in the middle, and
-    /// the other side's avatar on the right.
+    /// The chat header: for Bots, the face in the middle and More on the right;
+    /// for Workspace chats, a leading plain title over status and a trailing
+    /// native More menu (including no-workspace chats).
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let coordinator, let botToolsModel {
@@ -1288,20 +1325,30 @@ struct AidenChatDetailView: View {
                 AidenChatTitleCapsule(
                     title: model.chat.displayTitle,
                     status: workspaceTitleStatus,
+                    style: .plain,
                     accessibilityHint: "Shows this chat’s actions"
                 ) {
-                    showsSessionSheet = true
+                    _ = sessionSheetHandoff.handle(.opened(true))
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) { workspaceAvatarButton }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarTrailing) { workspaceMoreMenu }
         }
     }
 
     /// What the agent is doing, or where the chat lives.
     private var workspaceTitleStatus: AidenChatTitleStatus? {
-        AidenChatTitleStatus.workspace(
+        let lastFailed = !model.isStreaming
+            && model.chat.messages.last(where: { $0.role == .assistant })?.outcome?.status == .failed
+        let liveStart = model.isStreaming
+            ? AidenTurnElapsed.liveStart(timeline: model.activityTimeline, messages: model.chat.messages)
+            : nil
+        return AidenChatTitleStatus.workspace(
             isStreaming: model.isStreaming,
             streamState: model.streamState,
+            hasPendingQuestion: model.pendingQuestion != nil,
+            lastOutcomeFailed: lastFailed,
+            liveStart: liveStart,
             runningToolName: model.tools.last(where: { $0.status == nil })?.name,
             hasLiveText: !model.liveText.isEmpty,
             workspaceName: workspace.flatMap { $0.noWorkspace ? nil : $0.name },
@@ -1310,29 +1357,27 @@ struct AidenChatDetailView: View {
         )
     }
 
-    /// The workspace as the chat's avatar. Like the title, it opens this chat's
-    /// actions, and keeps "More" as its name. A chat with no workspace has no
-    /// avatar and no More button: its title opens the same actions. A bar draws
-    /// a Label's title unless its icon is an Image, so the avatar is the label.
-    @ViewBuilder
-    private var workspaceAvatarButton: some View {
-        if let workspace, !workspace.noWorkspace {
-            Button {
-                showsSessionSheet = true
-            } label: {
-                AidenWorkspaceInitialsAvatar(name: workspace.name, size: 34)
-                    .contentShape(Circle())
-            }
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("More")
-            .accessibilityHint("\(workspace.name). Shows this chat’s actions")
-            .accessibilityIdentifier("chat-avatar")
+    /// Native More menu for Workspace chats (including chats without a folder).
+    private var workspaceMoreMenu: some View {
+        Menu {
+            AidenSessionMenuContent(
+                config: sessionSheetConfig,
+                actions: AidenSessionActions { runSessionAction($0) }
+            )
+        } label: {
+            Label("More", systemImage: AidenChromeSymbols.overflowMenu)
+                .font(.body.weight(.semibold))
+                .contentShape(Circle())
         }
+        .buttonBorderShape(.circle)
+        .accessibilityLabel("More")
+        .accessibilityHint("Shows this chat’s actions")
+        .accessibilityIdentifier("chat-avatar")
     }
 
     private var sessionSheetButton: some View {
         Button {
-            showsSessionSheet = true
+            _ = sessionSheetHandoff.handle(.opened(true))
         } label: {
             // A title as well as the symbol, for the side rail's overflow.
             Label("More", systemImage: AidenChromeSymbols.overflowMenu)
@@ -1366,15 +1411,21 @@ struct AidenChatDetailView: View {
     }
 
     private func runPendingSessionAction() {
-        guard let action = pendingSessionAction else { return }
-        pendingSessionAction = nil
+        for effect in sessionSheetHandoff.handle(.left) {
+            switch effect {
+            case .open(let action):
+                runSessionAction(action)
+            }
+        }
+    }
+
+    private func runSessionAction(_ action: AidenSessionAction) {
         switch action {
         case .rename:
-            renameTitle = model.chat.displayTitle
-            isRenaming = true
+            renamePrompt.handle(.begin(title: model.chat.displayTitle))
         case .fork:
             if let messageID = model.latestForkableMessageID {
-                performFork(messageID: messageID, action: .forkHere)
+                forkSummaryRequest = AidenForkSummaryRequest(id: messageID)
             }
         case .readAloud:
             if let messageID = model.readAloud.activeMessageID ?? model.readAloudCandidateID {
@@ -1384,8 +1435,7 @@ struct AidenChatDetailView: View {
             if let coordinator, let botToolsModel {
                 openBotFiles(coordinator: coordinator, model: botToolsModel)
             } else {
-                workspaceFileReference = nil
-                showsWorkspaceFile = true
+                workspaceFilePresentation.handle(.open(reference: nil))
             }
         case .profile:
             if let coordinator, let botToolsModel {
@@ -1425,10 +1475,14 @@ struct AidenChatDetailView: View {
     /// A Bot chat opened as a chat runs like a Workspace chat: its live reply
     /// says what it is doing, and otherwise the line says what the Bot is for.
     private func legacyBotTitleStatus(_ bot: AidenBotDetail?) -> AidenChatTitleStatus {
-        if model.isStreaming || model.streamState == .waitingForApproval,
+        if model.isStreaming || model.streamState == .waitingForApproval || model.pendingQuestion != nil,
            let live = AidenChatTitleStatus.workspace(
                isStreaming: model.isStreaming,
                streamState: model.streamState,
+               hasPendingQuestion: model.pendingQuestion != nil,
+               liveStart: model.isStreaming
+                   ? AidenTurnElapsed.liveStart(timeline: model.activityTimeline, messages: model.chat.messages)
+                   : nil,
                runningToolName: model.tools.last(where: { $0.status == nil })?.name,
                hasLiveText: !model.liveText.isEmpty,
                workspaceName: nil
@@ -1629,8 +1683,8 @@ struct AidenChatDetailView: View {
         let scroll = {
             proxy.scrollTo(AidenChatScrollPolicy.transcriptBottomAnchorID, anchor: .bottom)
         }
-        if animated, !reduceMotion {
-            withAnimation(.easeOut(duration: 0.2), scroll)
+        if animated {
+            withAidenMotion(.fade, reduceMotion: reduceMotion, scroll)
         } else {
             scroll()
         }

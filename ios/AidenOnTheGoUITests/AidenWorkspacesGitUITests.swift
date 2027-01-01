@@ -409,9 +409,8 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         let git = app.buttons["git"].firstMatch
         XCTAssertTrue(git.waitForExistence(timeout: 10), "No Git on the workspace page")
         git.tap()
-        XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Git did not open")
         let branch = app.buttons["git-branch"].firstMatch
-        XCTAssertTrue(branch.waitForExistence(timeout: 10))
+        XCTAssertTrue(branch.waitForExistence(timeout: 10), "Git did not open")
         XCTAssertTrue(branch.label.contains("feature/mobile"), "Git doesn't name its branch: \(branch.label)")
     }
 

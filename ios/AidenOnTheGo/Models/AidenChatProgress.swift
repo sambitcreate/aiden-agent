@@ -216,9 +216,14 @@ struct AidenAgentRosterNavigationMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (state, event) {
-        case (.roster, .selectTurn(let turnID)), (.detail, .selectTurn(let turnID)):
+        case (.roster(let current), .selectTurn(let turnID)):
+            guard current != turnID else { return [] }
             state = .roster(turnID: turnID)
             if let turnID, !turnID.isEmpty { return [.loadTurn(turnID)] }
+            return []
+        case (.detail(let current, _), .selectTurn(let turnID)):
+            state = .roster(turnID: turnID)
+            if let turnID, !turnID.isEmpty, turnID != current { return [.loadTurn(turnID)] }
             return []
         case (.unavailable, .selectTurn):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
@@ -290,59 +295,43 @@ struct AidenChatProgressControls: View {
                 && AidenProgressPresentation.showsTaskChip(taskProgress))
                 || (canReadTasks && showsUnavailableTaskChip)
                 || (canReadAgents && AidenProgressPresentation.showsAgentChip(agentRoster)) {
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
                     if canReadTasks, let statusLine = AidenRunStatusLine.text(taskProgress, isRunning: isRunning) {
-                        // The task the run is on, as a line over the composer;
-                        // Details opens the same sheet as the chip.
+                        // The task the run is on, as a quiet line over the composer;
+                        // Details opens the same sheet as the task line.
                         AidenRunStatusLineView(text: statusLine, isStale: taskIsStale, openDetails: openTasks)
                     } else if let taskProgress,
                        canReadTasks,
                        taskProgress.isAvailable,
                        AidenProgressPresentation.showsTaskChip(taskProgress) {
-                        Button(action: openTasks) {
-                            AidenProgressChipLabel(
-                                systemImage: "checklist",
-                                title: taskTitle(taskProgress),
-                                stale: taskIsStale
-                            )
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        AidenQuietLine(
+                            taskTitle(taskProgress),
+                            detail: taskIsStale ? String(localized: "Last known") : nil,
+                            action: openTasks
+                        )
                         .accessibilityLabel(Text(taskAccessibilityLabel(taskProgress)))
                         .accessibilityHint(Text("Opens task progress"))
-                        .buttonStyle(.plain)
                     } else if showsUnavailableTaskChip {
                         // An unavailable projection keeps a reachable affordance
                         // so the sheet can explain why; unsupported servers stay
                         // hidden entirely.
-                        Button(action: openTasks) {
-                            AidenProgressChipLabel(
-                                systemImage: "checklist",
-                                title: String(localized: "Tasks unavailable"),
-                                stale: taskIsStale
-                            )
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        AidenQuietLine(
+                            String(localized: "Tasks unavailable"),
+                            detail: taskIsStale ? String(localized: "Last known") : nil,
+                            action: openTasks
+                        )
                         .accessibilityLabel(Text("Task progress unavailable"))
                         .accessibilityHint(Text("Opens task progress details"))
-                        .buttonStyle(.plain)
                     }
                     if let agentRoster, canReadAgents, AidenProgressPresentation.showsAgentChip(agentRoster) {
-                        Button(action: openAgents) {
-                            AidenProgressChipLabel(
-                                systemImage: "person.2",
-                                title: agentTitle(agentRoster),
-                                stale: agentIsStale
-                            )
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        AidenQuietLine(
+                            agentTitle(agentRoster),
+                            detail: agentIsStale ? String(localized: "Last known") : nil,
+                            action: openAgents
+                        )
                         .accessibilityLabel(Text(agentAccessibilityLabel(agentRoster)))
                         .accessibilityHint(Text("Opens delegated agents"))
-                        .buttonStyle(.plain)
                     }
-                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 4)
                 .padding(.bottom, 6)
@@ -401,42 +390,6 @@ struct AidenChatProgressControls: View {
     }
 }
 
-struct AidenProgressChipLabel: View {
-    @Environment(\.aidenPalette) private var palette
-
-    let systemImage: String
-    let title: String
-    let stale: Bool
-    /// Deterministic chrome override for tests and hosted previews; nil
-    /// follows the system Reduce Transparency setting.
-    var reduceTransparency: Bool? = nil
-
-    var body: some View {
-        Label {
-            HStack(spacing: 4) {
-                Text(title)
-                    .lineLimit(1)
-                if stale {
-                    Text("· Last known")
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-        } icon: {
-            Image(systemName: systemImage)
-                .foregroundStyle(palette.accent)
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(palette.foreground)
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .aidenChromeGlass(
-            isInteractive: true,
-            in: Capsule(),
-            reduceTransparency: reduceTransparency
-        )
-    }
-}
-
 enum AidenProgressSheet: String, Identifiable {
     case tasks
     case agents
@@ -486,7 +439,7 @@ struct AidenChatProgressSheet: View {
         }
         .onChange(of: model.agentRoster?.epoch) { _, _ in sendRoster(.epochChanged) }
         .onChange(of: model.chat.id) { _, _ in sendRoster(.chatChanged) }
-        .onChange(of: model.canReadAgentRoster, initial: true) { _, readable in
+        .onChange(of: model.canReadAgentRoster) { _, readable in
             sendRoster(.readabilityChanged(readable))
         }
         .presentationDetents([.medium, .large])

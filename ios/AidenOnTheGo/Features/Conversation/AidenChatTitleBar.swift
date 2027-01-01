@@ -1,10 +1,10 @@
 import SwiftUI
 
-// A chat's top bar: the conversation's name over one status
-// line on a glass capsule in the middle of the bar, and the other side's avatar
-// on the right. Workspace chats and Bot chats (durable and legacy) share it.
+// A chat's top bar: for Workspace chats, a plain leading title over a coloured
+// status word and place; for Bot chats, a glass capsule under the Bot's face.
 
-/// The line under a chat's title.
+/// The line under a chat's title: an optional coloured status word followed by
+/// an optional secondary place ("Working 45m · Aiden Agent").
 struct AidenChatTitleStatus: Equatable {
     enum Tone: Equatable {
         /// Where the chat lives, or what the Bot is for.
@@ -13,24 +13,54 @@ struct AidenChatTitleStatus: Equatable {
         case accent
         /// It can't go on without the person, or can't answer at all.
         case warning
+        /// The last reply failed.
+        case danger
     }
 
-    let text: String
+    let word: String?
+    let place: String?
     let tone: Tone
-    /// Shows the typing dots before the text.
+    /// True while a live run is active (enables ticking elapsed time when `startedAt` is set).
     let isActive: Bool
+    /// When the live run started, so a leaf view ticks elapsed time in place
+    /// without invalidating the transcript.
+    let startedAt: Date?
 
-    init(_ text: String, tone: Tone = .secondary, isActive: Bool = false) {
-        self.text = text
+    /// The joined status string, read by VoiceOver and tests.
+    var text: String {
+        switch (word, place) {
+        case let (word?, place?): "\(word) · \(place)"
+        case let (word?, nil): word
+        case let (nil, place?): place
+        case (nil, nil): ""
+        }
+    }
+
+    init(_ text: String, tone: Tone = .secondary, isActive: Bool = false, startedAt: Date? = nil) {
+        if tone == .secondary {
+            self.word = nil
+            self.place = text
+        } else {
+            self.word = text
+            self.place = nil
+        }
         self.tone = tone
         self.isActive = isActive
+        self.startedAt = startedAt
     }
 
-    /// A new kind of status drops into place; text changing within one kind
-    /// (one tool step to the next) does not.
+    init(word: String?, place: String?, tone: Tone = .secondary, isActive: Bool = false, startedAt: Date? = nil) {
+        self.word = word
+        self.place = place
+        self.tone = tone
+        self.isActive = isActive
+        self.startedAt = startedAt
+    }
+
+    /// A new kind of status fades into place; text changing within one kind
+    /// does not.
     var kind: String { "\(tone)-\(isActive)" }
 
-    /// The dots already say "in progress", so a trailing ellipsis would say it twice.
     private static func withoutEllipsis(_ text: String) -> String {
         var trimmed = text.trimmingCharacters(in: .whitespaces)
         if trimmed.hasSuffix("…") { trimmed.removeLast() }
@@ -38,32 +68,46 @@ struct AidenChatTitleStatus: Equatable {
         return trimmed.trimmingCharacters(in: .whitespaces)
     }
 
-    /// A Workspace chat: what the agent is doing while a reply is in progress,
-    /// otherwise the workspace it works in, and the machine when several are
-    /// paired (else the branch).
+    /// A Workspace chat: a calm status word while working, waiting, or failed,
+    /// followed by where the chat lives (workspace, and machine when several
+    /// are paired or else branch).
     static func workspace(
         isStreaming: Bool,
         streamState: AidenStreamState?,
-        runningToolName: String?,
-        hasLiveText: Bool,
+        hasPendingQuestion: Bool = false,
+        lastOutcomeFailed: Bool = false,
+        liveStart: Date? = nil,
+        runningToolName: String? = nil,
+        hasLiveText: Bool = false,
         workspaceName: String?,
         branch: String? = nil,
         machine: String? = nil
     ) -> AidenChatTitleStatus? {
-        if isStreaming || streamState == .waitingForApproval {
-            let activity = AidenActivityMarkKind.liveResponse(
-                streamState: streamState,
-                runningToolName: runningToolName,
-                hasLiveText: hasLiveText
-            )
-            if streamState == .waitingForApproval {
-                return AidenChatTitleStatus(withoutEllipsis(activity.label), tone: .warning)
-            }
-            return AidenChatTitleStatus(withoutEllipsis(activity.label), tone: .accent, isActive: true)
-        }
+        _ = runningToolName
+        _ = hasLiveText
         let parts = [workspaceName, nonEmpty(machine) ?? branch].compactMap(nonEmpty)
-        guard !parts.isEmpty else { return nil }
-        return AidenChatTitleStatus(parts.joined(separator: " · "))
+        let place = parts.isEmpty ? nil : parts.joined(separator: " · ")
+
+        if hasPendingQuestion {
+            return AidenChatTitleStatus(word: String(localized: "Has a question"), place: place, tone: .warning)
+        }
+        if streamState == .waitingForApproval {
+            return AidenChatTitleStatus(word: String(localized: "Needs approval"), place: place, tone: .warning)
+        }
+        if isStreaming {
+            return AidenChatTitleStatus(
+                word: String(localized: "Working"),
+                place: place,
+                tone: .accent,
+                isActive: true,
+                startedAt: liveStart
+            )
+        }
+        if lastOutcomeFailed {
+            return AidenChatTitleStatus(word: String(localized: "Failed"), place: place, tone: .danger)
+        }
+        guard let place else { return nil }
+        return AidenChatTitleStatus(word: nil, place: place, tone: .secondary)
     }
 
     private static func nonEmpty(_ text: String?) -> String? {
@@ -74,8 +118,8 @@ struct AidenChatTitleStatus: Equatable {
     }
 
     /// A Bot chat: what it is doing while it works, why it can't answer when it
-    /// can't, and otherwise what it is for, after
-    /// the machine when several are paired.
+    /// can't, and otherwise what it is for, after the machine when several are
+    /// paired.
     static func bot(
         state: AidenBotSessionStateKind?,
         statusWord: String?,
@@ -108,57 +152,21 @@ struct AidenChatTitleStatus: Equatable {
     }
 }
 
-/// Three dots that grow and brighten in a 0.7-second wave while the other side
-/// works. Reduce Motion holds them still.
-struct AidenTypingDots: View {
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-
-    private static let period = 0.7
-    /// Each dot runs a beat behind the one before it.
-    private static let offsets: [Double] = [0.4, 0.2, 0]
-
-    var body: some View {
-        if reduceMotion {
-            dots(scales: [1, 1, 1])
-        } else {
-            TimelineView(.animation) { context in
-                let time = context.date.timeIntervalSinceReferenceDate / Self.period
-                dots(scales: Self.offsets.map { Self.scale(at: time + $0) })
-            }
-        }
-    }
-
-    /// Grows over the first 40% of the cycle, shrinks over the next 40%, rests for 20%.
-    static func scale(at time: Double) -> Double {
-        let phase = time - time.rounded(.down)
-        let rise: Double
-        if phase < 0.4 { rise = phase / 0.4 } else if phase < 0.8 { rise = 1 - (phase - 0.4) / 0.4 } else { rise = 0 }
-        return 1 + 0.5 * rise
-    }
-
-    private func dots(scales: [Double]) -> some View {
-        HStack(spacing: 2.5) {
-            ForEach(scales.indices, id: \.self) { index in
-                Circle()
-                    .frame(width: 3, height: 3)
-                    .scaleEffect(scales[index])
-                    .opacity(0.75 + 0.25 * (scales[index] - 1) / 0.5)
-            }
-        }
-        .frame(width: 16, height: 8)
-        .accessibilityHidden(true)
-    }
-}
-
-/// The title and its status line on a glass capsule, for a toolbar's principal
-/// slot. Tapping it opens the chat's details.
+/// The title and its status line. Workspace chats use `.plain` (leading aligned
+/// in the bar with no glass pill); Bot chats keep `.capsule` under their 52pt
+/// face. Tapping opens the chat's actions or the Bot's profile.
 struct AidenChatTitleCapsule: View {
+    enum Style: Equatable {
+        case plain
+        case capsule
+    }
+
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     let title: String
     let status: AidenChatTitleStatus?
+    var style: Style = .capsule
     let accessibilityHint: LocalizedStringKey
     /// The state the Bot's header avatar is showing. Its face is hidden from
     /// VoiceOver, so a finished or failed turn is spoken here instead.
@@ -176,36 +184,9 @@ struct AidenChatTitleCapsule: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 0) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                if let status {
-                    statusLine(status)
-                        .id(status.kind)
-                        .transition(
-                            reduceMotion
-                                ? .identity
-                                : .asymmetric(
-                                    insertion: .opacity.combined(with: .offset(y: -4)),
-                                    removal: .opacity.combined(with: .offset(y: 4))
-                                )
-                        )
-                }
-            }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: status?.kind)
-            .padding(.horizontal, 14)
-            .frame(minWidth: 120, minHeight: 44)
-            .background {
-                if reduceTransparency {
-                    Capsule().fill(palette.raised)
-                }
-            }
-            .modifier(AidenChatTitleGlass(enabled: !reduceTransparency))
-            .contentShape(Capsule())
+            labelContent
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenPressStyle(scale: style == .plain ? 1 : 0.98))
         // The nav bar has a fixed height: past this size the large content viewer reads it.
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .accessibilityShowsLargeContentViewer()
@@ -217,22 +198,111 @@ struct AidenChatTitleCapsule: View {
         .accessibilityIdentifier("chat-title-capsule")
     }
 
-    private func statusLine(_ status: AidenChatTitleStatus) -> some View {
-        HStack(spacing: 4) {
-            if status.isActive { AidenTypingDots() }
-            Text(status.text)
+    @ViewBuilder
+    private var labelContent: some View {
+        let stack = VStack(alignment: style == .plain ? .leading : .center, spacing: 0) {
+            Text(title)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.foreground)
                 .lineLimit(1)
+            if let status {
+                AidenChatTitleStatusLine(status: status)
+                    .id(status.kind)
+                    .transition(.opacity)
+            }
         }
-        .font(.caption)
-        .foregroundStyle(color(for: status.tone))
+        .aidenAnimation(.fade, value: status?.kind)
+
+        switch style {
+        case .plain:
+            stack
+                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                .contentShape(Rectangle())
+        case .capsule:
+            stack
+                .padding(.horizontal, 14)
+                .frame(minWidth: 120, minHeight: AidenSettingsTokens.minimumHitSize)
+                .background {
+                    if reduceTransparency {
+                        Capsule().fill(palette.raised)
+                    }
+                }
+                .modifier(AidenChatTitleGlass(enabled: !reduceTransparency))
+                .contentShape(Capsule())
+        }
+    }
+}
+
+/// Renders the coloured status word (with an optional leaf-view elapsed timer)
+/// followed by the quieter place text.
+private struct AidenChatTitleStatusLine: View {
+    @Environment(\.aidenPalette) private var palette
+    let status: AidenChatTitleStatus
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let word = status.word {
+                if status.isActive, let startedAt = status.startedAt {
+                    AidenTitleWorkingWord(word: word, startedAt: startedAt, color: color(for: status.tone))
+                } else {
+                    Text(verbatim: word)
+                        .foregroundStyle(color(for: status.tone))
+                        .lineLimit(1)
+                }
+                if let place = status.place {
+                    Text(verbatim: " · \(place)")
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            } else if let place = status.place {
+                Text(verbatim: place)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .aidenType(.footnote)
     }
 
     private func color(for tone: AidenChatTitleStatus.Tone) -> Color {
         switch tone {
         case .secondary: palette.secondary
-        case .accent: palette.accent
+        case .accent: palette.activityText
         case .warning: palette.warningText
+        case .danger: palette.dangerText
         }
+    }
+}
+
+/// Leaf view that ticks the working elapsed duration in place without
+/// invalidating the parent bar or transcript. Pauses when the tab is hidden.
+private struct AidenTitleWorkingWord: View {
+    @Environment(\.aidenTabPresence) private var tabPresence
+    let word: String
+    let startedAt: Date
+    let color: Color
+
+    var body: some View {
+        if tabPresence.isShowing {
+            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                label(at: context.date)
+            }
+        } else {
+            label(at: Date())
+        }
+    }
+
+    private func label(at date: Date) -> some View {
+        let elapsed = max(0, date.timeIntervalSince(startedAt))
+        let formatted = elapsed >= 1 ? "\(word) \(AidenTurnElapsed.format(elapsed))" : word
+        return Text(verbatim: formatted)
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .aidenValueTransition()
     }
 }
 
@@ -283,33 +353,5 @@ struct AidenChatStackedTitle: View {
             // Tucked up against the face, which reaches past the bar's edge.
             .padding(.top, -10)
             .padding(.bottom, 6)
-    }
-}
-
-/// A workspace drawn as a chat avatar: its initials on the accent fill.
-struct AidenWorkspaceInitialsAvatar: View {
-    @Environment(\.aidenPalette) private var palette
-
-    let name: String
-    var size: CGFloat = 32
-
-    static func initials(for name: String) -> String {
-        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-        let letters = words.prefix(2).compactMap(\.first)
-        guard !letters.isEmpty else { return "#" }
-        return String(letters).uppercased()
-    }
-
-    var body: some View {
-        Circle()
-            .fill(palette.fillAccent.gradient)
-            .overlay {
-                Text(Self.initials(for: name))
-                    .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
-                    .foregroundStyle(palette.onFillAccent)
-                    .minimumScaleFactor(0.6)
-            }
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
     }
 }

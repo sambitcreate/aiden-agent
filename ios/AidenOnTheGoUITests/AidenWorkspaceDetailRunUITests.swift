@@ -118,16 +118,16 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
 
             let fold = app.buttons["aiden.run.fold"].firstMatch
             XCTAssertTrue(fold.waitForExistence(timeout: 10), "The run's work isn't folded")
-            XCTAssertTrue(fold.label.hasPrefix("Worked 2m 14s"), "The fold doesn't say how long the run worked: \(fold.label)")
+            XCTAssertTrue(fold.label.hasPrefix("Worked for 2m 14s"), "The fold doesn't say how long the run worked: \(fold.label)")
             XCTAssertTrue(fold.label.hasSuffix("collapsed"))
             XCTAssertTrue(
                 app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Uploads now retry")).firstMatch.exists,
                 "The answer isn't in view"
             )
-            let footers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked for"))
+            let footers = app.staticTexts.matching(identifier: "aiden.message.workedFor")
             XCTAssertEqual(footers.count, 0, "The reply still repeats how long it worked")
 
-            let review = app.buttons["Review"].firstMatch
+            let review = app.buttons["aiden.run.changes"].firstMatch
             XCTAssertTrue(review.waitForExistence(timeout: 5), "The run's changes aren't offered")
             AidenStateMatrix.capture("08-workspace-run-\(appearance.rawValue)", in: self)
 

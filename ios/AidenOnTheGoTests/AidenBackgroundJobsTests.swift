@@ -47,7 +47,7 @@ final class AidenBackgroundJobsTests: XCTestCase {
         )
         XCTAssertNil(AidenBackgroundJobCopy.addresses(job("job_00000001")))
         XCTAssertNil(AidenBackgroundJobCopy.chip(running: 0), "nothing shows while nothing runs")
-        XCTAssertEqual(AidenBackgroundJobCopy.chip(running: 2), "2 in background")
+        XCTAssertEqual(AidenBackgroundJobCopy.chip(running: 2), "2 running in the background")
         XCTAssertEqual(AidenBackgroundJobCopy.chipAccessibilityLabel(running: 1), "1 background job running")
     }
 

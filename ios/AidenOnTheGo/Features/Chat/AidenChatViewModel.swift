@@ -304,6 +304,17 @@ final class AidenChatViewModel {
     /// Revision 61: the tapped button, whose `answered` line shows at once in
     /// the card's place until the Mac confirms or the answer fails.
     private(set) var approvalAnsweredButton: AidenApprovalCardButton?
+    /// Approval IDs whose arrival rise/fade has already played, so a reconnect
+    /// or scroll recycle never replays `.aidenArrive` for the same approval.
+    @ObservationIgnored private var arrivedApprovalIDs: Set<String> = []
+
+    func hasApprovalArrived(_ id: String) -> Bool {
+        arrivedApprovalIDs.contains(id)
+    }
+
+    func markApprovalArrived(_ id: String) {
+        arrivedApprovalIDs.insert(id)
+    }
 
     private func handleApprovalCard(_ event: AidenApprovalCardMachine.Event) {
         approvalCard.handle(event)
@@ -3134,7 +3145,8 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
+            let hapticEvent: AidenHapticEvent = decision == .allow ? .success : .soft
+            coordinator.haptics.play(hapticEvent, scope: hapticScope, dedupeKey: "approval-response:\(approval.id):\(decision.rawValue)")
         } catch let error where aidenIsCancellation(error) {
             guard !isRemoved, coordinator.isLive(context), activeStreamID == streamID,
                   streamState?.isTerminal != true else { return }
@@ -3199,7 +3211,7 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
+            coordinator.haptics.play(.soft, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             guard coordinator.isLive(context), activeStreamID == streamID,

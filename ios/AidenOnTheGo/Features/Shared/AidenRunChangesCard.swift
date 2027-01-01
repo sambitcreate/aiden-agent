@@ -16,7 +16,7 @@ struct AidenRunChangedFile: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The sums a run-changes card shows in its header.
+/// The sums a run-changes row shows.
 struct AidenRunChangesSummary: Equatable, Sendable {
     let fileCount: Int
     let additions: Int
@@ -37,118 +37,67 @@ struct AidenRunChangesSummary: Equatable, Sendable {
     }
 }
 
-/// The card at the end of a run that changed files: "3 files changed +42
-/// −7", the first few files with their counts, and Review and Commit.
-/// The card sits on the raised card fill; Commit is the one solid button and
-/// Review is soft beside it, as in the design.
+/// One calm row under the latest run that changed files: "2 files changed",
+/// line counts in text-safe colours, and a chevron opening Git review.
 struct AidenRunChangesCard: View {
     let files: [AidenRunChangedFile]
-    var visibleLimit = 3
-    var isCommitting = false
-    var onOpenFile: ((AidenRunChangedFile) -> Void)?
     let onReview: () -> Void
-    var onCommit: (() -> Void)?
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         files: [AidenRunChangedFile],
-        visibleLimit: Int = 3,
-        isCommitting: Bool = false,
-        onOpenFile: ((AidenRunChangedFile) -> Void)? = nil,
-        onReview: @escaping () -> Void,
-        onCommit: (() -> Void)? = nil
+        onReview: @escaping () -> Void
     ) {
         self.files = files
-        self.visibleLimit = visibleLimit
-        self.isCommitting = isCommitting
-        self.onOpenFile = onOpenFile
         self.onReview = onReview
-        self.onCommit = onCommit
     }
 
     var body: some View {
         let summary = AidenRunChangesSummary(files)
-        let shown = Array(files.prefix(max(visibleLimit, 0)))
-        VStack(alignment: .leading, spacing: AidenSpacing.m) {
-            HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
-                Image(systemName: "doc.on.doc")
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-                Text(summary.fileCount == 1 ? "1 file changed" : "\(summary.fileCount) files changed")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                AidenLineCounts(additions: summary.additions, deletions: summary.deletions)
-            }
-            .aidenType(.rowTitle)
-            .accessibilityElement(children: .combine)
-
-            VStack(spacing: 0) {
-                ForEach(shown) { file in fileRow(file) }
-                if files.count > shown.count {
-                    Text("and \(files.count - shown.count) more")
-                        .aidenType(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                }
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: AidenSpacing.s) { buttons }
-                VStack(spacing: AidenSpacing.s) { buttons }
-            }
-        }
-        .padding(AidenSpacing.l)
-        .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-        .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder private func fileRow(_ file: AidenRunChangedFile) -> some View {
-        let row = HStack(spacing: AidenSpacing.s) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: file.name)
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let folder = file.folder {
-                    Text(verbatim: folder)
-                        .aidenType(.footnote)
-                        .foregroundStyle(palette.secondary)
+        let title = summary.fileCount == 1 ? "1 file changed" : "\(summary.fileCount) files changed"
+        Button(action: onReview) {
+            HStack(spacing: AidenSpacing.s) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                        Text(title)
+                            .aidenType(.rowTitle)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.foreground)
+                            .fixedSize(horizontal: false, vertical: true)
+                        AidenLineCounts(additions: summary.additions, deletions: summary.deletions)
+                            .aidenType(.footnote)
+                    }
+                    Spacer(minLength: AidenSpacing.s)
+                } else {
+                    Text(title)
+                        .aidenType(.rowTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
                         .lineLimit(1)
-                        .truncationMode(.head)
+                    Spacer(minLength: AidenSpacing.s)
+                    AidenLineCounts(additions: summary.additions, deletions: summary.deletions)
+                        .aidenType(.footnote)
                 }
+                Image(systemName: "chevron.right")
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(AidenSettingsTokens.chevron(palette))
+                    .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            AidenLineCounts(additions: file.additions, deletions: file.deletions)
-                .aidenType(.footnote)
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.vertical, AidenSpacing.m)
+            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.rowMinHeight, alignment: .leading)
+            .background(
+                AidenSettingsTokens.cardFill(palette),
+                in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         }
-        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-        .contentShape(Rectangle())
-        if let onOpenFile {
-            Button { onOpenFile(file) } label: { row }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-        } else {
-            row.accessibilityElement(children: .combine)
-        }
-    }
-
-    @ViewBuilder private var buttons: some View {
-        Button("Review", action: onReview)
-            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
-        if let onCommit {
-            Button(action: onCommit) {
-                ZStack {
-                    Text("Commit").opacity(isCommitting ? 0 : 1)
-                    if isCommitting { ProgressView().controlSize(.small) }
-                }
-            }
-            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-            .disabled(isCommitting)
-            .accessibilityValue(isCommitting ? Text("Committing") : Text(""))
-        }
+        .buttonStyle(AidenPressStyle(scale: 0.99))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Reviews the changes")
     }
 }
 
@@ -180,12 +129,8 @@ struct AidenLineCounts: View {
         files: [
             AidenRunChangedFile(path: "ios/AidenOnTheGo/Features/Shared/AidenRunChangesCard.swift", additions: 120, deletions: 0),
             AidenRunChangedFile(path: "README.md", additions: 4, deletions: 2),
-            AidenRunChangedFile(path: "docs/plans/ios.md", additions: 12, deletions: 5),
-            AidenRunChangedFile(path: "package.json", additions: 1, deletions: 1),
         ],
-        onOpenFile: { _ in },
-        onReview: {},
-        onCommit: {}
+        onReview: {}
     )
     .padding()
 }

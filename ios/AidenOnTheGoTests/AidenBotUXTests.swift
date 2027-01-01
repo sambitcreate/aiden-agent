@@ -502,6 +502,53 @@ extension AidenBotUXTests {
         }
     }
 
+    func testBotApprovalConfirmationEmitsSuccessOnAllowAndSoftOnDenyOnce() async throws {
+        final class SpyHaptics: AidenHapticEmitting {
+            struct Record: Equatable { let event: AidenHapticEvent; let dedupeKey: String? }
+            var activeScopes: Set<UUID> = []
+            var records: [Record] = []
+            func activate(scope: UUID) { activeScopes.insert(scope) }
+            func deactivate(scope: UUID) { activeScopes.remove(scope) }
+            func emit(_ event: AidenHapticEvent, scope: UUID?, dedupeKey: String?) {
+                if let scope, !activeScopes.contains(scope) { return }
+                records.append(Record(event: event, dedupeKey: dedupeKey))
+            }
+        }
+
+        let haptics = SpyHaptics()
+        let (model, transport) = try await loadedModel(
+            approval: botApprovalObject(card: try card("botAlways"), alwaysCount: 4),
+            haptics: haptics
+        )
+        model.setHapticsActive(true)
+
+        // Allow confirmed -> .success once AFTER Mac confirms (not before).
+        let allowOnce = try XCTUnwrap(model.approval?.card?.allowButtons.first)
+        let gate = UXGate()
+        transport.gate = gate
+        let allowTask = Task { await model.answerApproval(button: allowOnce) }
+        await gate.entered()
+        XCTAssertTrue(haptics.records.filter { $0.event == .success }.isEmpty, "Must not fire before confirmation")
+        await gate.release()
+        await allowTask.value
+        XCTAssertEqual(haptics.records.filter { $0.event == .success }.count, 1)
+
+        // Second approval arrives -> .warning; Deny confirmed -> .soft once.
+        _ = await model.apply(frame(2, .approval(try approval("wait-deny-1"))))
+        XCTAssertEqual(haptics.records.filter { $0.event == .warning }.count, 1)
+        let denyButton = try XCTUnwrap(model.approval?.card?.denyButton)
+        await model.answerApproval(button: denyButton)
+        XCTAssertEqual(haptics.records.filter { $0.event == .soft }.count, 1)
+
+        // Failed confirmation emits .error and never .success/.soft.
+        _ = await model.apply(frame(3, .approval(try approval("wait-fail-1"))))
+        transport.failure = URLError(.timedOut)
+        let allowAgain = try XCTUnwrap(model.approval?.card?.allowButtons.first)
+        await model.answerApproval(button: allowAgain)
+        XCTAssertEqual(haptics.records.filter { $0.event == .success }.count, 1)
+        XCTAssertEqual(haptics.records.filter { $0.event == .error }.count, 1)
+    }
+
     // MARK: One approval's answer against what the Mac sends meanwhile
 
     private func approval(_ waitID: String? = nil) throws -> AidenRemoteBotApproval {
@@ -819,10 +866,13 @@ extension AidenBotUXTests {
          "entries": entries, "hasOlder": false, "question": NSNull(), "approval": approval]
     }
 
-    fileprivate func loadedModel(approval: Any = NSNull()) async throws -> (AidenBotSessionModel, UXTransport) {
+    fileprivate func loadedModel(
+        approval: Any = NSNull(),
+        haptics: (any AidenHapticEmitting)? = nil
+    ) async throws -> (AidenBotSessionModel, UXTransport) {
         let samples = try XCTUnwrap(fixture()["botSessionEntries"] as? [[String: Any]])
         let transport = UXTransport(snapshot: try decode(AidenBotSession.self, sessionObject(entries: samples, approval: approval)))
-        let model = AidenBotSessionModel(botID: "bot_fixture_01", transport: transport, owner: .noMachine)
+        let model = AidenBotSessionModel(botID: "bot_fixture_01", transport: transport, owner: .noMachine, haptics: haptics)
         await model.load()
         XCTAssertEqual(model.entries.count, 7)
         return (model, transport)

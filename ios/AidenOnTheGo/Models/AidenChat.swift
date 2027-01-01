@@ -3869,17 +3869,6 @@ enum AidenApprovalPresentation {
         }
     }
 
-    /// The SF Symbol in the card's icon tile.
-    static func symbol(toolName: String, kind: AidenApprovalKind) -> String {
-        guard kind == .action else { return "calendar.badge.clock" }
-        switch toolName {
-        case "run_command", "bash": return "terminal"
-        case "edit_file", "edit": return "pencil"
-        case "write_file", "write": return "doc.badge.plus"
-        default: return "lock.shield"
-        }
-    }
-
     /// A short file name for the title, only when the host summary names one path.
     private static func fileName(toolName: String, summary: String) -> String? {
         guard let prefix = actionPrefixes[toolName],

@@ -208,7 +208,7 @@ struct AidenComposerSurface<
         if let error = session.voiceErrorMessage, !session.isRecording {
             Text(error)
                 .font(.caption)
-                .foregroundStyle(.red)
+                .foregroundStyle(palette.dangerText)
         }
     }
 
@@ -424,19 +424,26 @@ struct AidenComposerIdleActionButton: View {
 /// Stop stays its own control, apart from the busy pill.
 struct AidenComposerStopButton: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @AidenComposerActionSize private var actionSize
     let label: String
     let isEnabled: Bool
     let action: () -> Void
 
     var body: some View {
+        let solid = palette.solidFill(.accent)
         Button(action: action) {
             Image(systemName: "stop.fill")
                 .font(.body.weight(.semibold))
                 .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
-                .foregroundStyle(palette.danger)
+                .foregroundStyle(isEnabled ? Color(aidenHex: solid.contentHex) : palette.secondary)
                 .frame(width: actionSize, height: actionSize)
-                .background(palette.danger.opacity(0.14), in: Circle())
+                .background(
+                    isEnabled
+                        ? Color(aidenHex: solid.fillHex)
+                        : palette.foreground.opacity(colorScheme == .dark ? 0.18 : 0.12),
+                    in: Circle()
+                )
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
@@ -487,7 +494,7 @@ struct AidenComposerAttachButton: View {
                 .foregroundStyle(palette.foreground)
                 .frame(width: actionSize, height: actionSize)
                 .rotationEffect(.degrees(isOpen ? 45 : 0))
-                .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.1), value: isOpen)
+                .aidenAnimation(.choose, value: isOpen)
                 .opacity(isBusy ? 0.48 : 1)
                 .overlay(alignment: .bottomTrailing) {
                     if isBusy, showsSpinner {
@@ -600,7 +607,7 @@ struct AidenComposerListeningBar: View {
                 .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: session.isRecording)
+        .aidenAnimation(.fade, value: session.isRecording)
     }
 }
 

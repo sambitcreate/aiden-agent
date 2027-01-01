@@ -2038,26 +2038,8 @@ final class AidenChatTests: XCTestCase {
         )
         let host = UIHostingController(rootView: controls.frame(width: 320))
         let size = host.sizeThatFits(in: CGSize(width: 320, height: 200))
-        // Chip buttons keep a 44pt hit target even though the capsule
-        // visual stays compact; the row adds its 6pt bottom padding on top.
+        // Quiet line buttons keep a 44pt hit target plus the row's 6pt bottom padding.
         XCTAssertGreaterThanOrEqual(size.height, 50)
-
-        // The Reduce Transparency chrome path renders the same chip title and
-        // icon through the deterministic override rather than the read-only
-        // system environment.
-        for reduceTransparency in [true, false] {
-            let renderer = ImageRenderer(content:
-                AidenProgressChipLabel(
-                    systemImage: "checklist",
-                    title: "Step 1 of 2 · Working",
-                    stale: false,
-                    reduceTransparency: reduceTransparency
-                )
-                .frame(width: 320)
-            )
-            renderer.scale = 2
-            XCTAssertNotNil(renderer.cgImage)
-        }
     }
 
     @MainActor
@@ -12647,9 +12629,8 @@ final class AidenChatTests: XCTestCase {
                 retryExhausted: false
             )),
             .init(
-                title: "Generation failed",
+                title: "The reply stopped",
                 detail: "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer.",
-                symbol: "exclamationmark.triangle",
                 isFailure: true
             )
         )
@@ -12671,6 +12652,25 @@ final class AidenChatTests: XCTestCase {
             )).detail,
             "The model provider could not complete this response."
         )
+        // Retryable categories append the carry-on hint; non-retryable ones do not.
+        for retryable in ["network", "timeout", "service_unavailable", "rate_limit", "interrupted"] {
+            let detail = AidenMessageOutcomePresentation.make(.init(
+                status: .failed,
+                category: retryable,
+                attempts: 1,
+                retryExhausted: true
+            )).detail ?? ""
+            XCTAssertTrue(detail.hasSuffix("Send a message to carry on from here."), "\(retryable) should suggest carrying on")
+        }
+        for nonRetryable in ["authentication", "quota", "invalid_request", "context_window", "output_limit", "context_management"] {
+            let detail = AidenMessageOutcomePresentation.make(.init(
+                status: .failed,
+                category: nonRetryable,
+                attempts: 1,
+                retryExhausted: false
+            )).detail ?? ""
+            XCTAssertFalse(detail.contains("Send a message to carry on from here."), "\(nonRetryable) must not suggest carrying on")
+        }
         XCTAssertEqual(
             AidenMessageOutcomePresentation.make(.init(
                 status: .cancelled,

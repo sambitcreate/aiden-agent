@@ -7,11 +7,10 @@ import SwiftUI
 /// shows the structured schedule in place of the request.
 struct AidenApprovalCard: View {
     @Environment(\.aidenPalette) private var palette
-    @ScaledMetric(relativeTo: .headline) private var badgeGlyphSize: CGFloat = 20
-    @ScaledMetric(relativeTo: .headline) private var badgeSize: CGFloat = 44
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let summary: String
     var toolName: String = ""
@@ -28,7 +27,7 @@ struct AidenApprovalCard: View {
 
     private var broaderScopes: [AidenApprovalScope] { scopes.filter { $0 != .once } }
 
-    private let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    private let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     private var request: String {
@@ -55,25 +54,18 @@ struct AidenApprovalCard: View {
 
     var body: some View {
         let card = scheduleCard
-        VStack(spacing: 0) {
-            Image(systemName: card == nil ? AidenApprovalPresentation.symbol(toolName: toolName, kind: kind) : "calendar.badge.clock")
-                .font(.system(size: min(badgeGlyphSize, 30), weight: .semibold))
-                .foregroundStyle(palette.onFillAccent)
-                .frame(width: min(badgeSize, 64), height: min(badgeSize, 64))
-                .background(palette.fillAccent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .accessibilityHidden(true)
-
+        VStack(alignment: .leading, spacing: 0) {
             Text(card?.title ?? AidenApprovalPresentation.headline(toolName: toolName, kind: kind, summary: summary))
-                .font(.headline)
+                .aidenType(.rowTitle)
+                .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
 
             if let card {
                 AidenScheduleApprovalDetails(card: card)
-                    .padding(.top, 14)
+                    .padding(.top, 12)
             } else {
                 AidenApprovalFoldingText(
                     text: request,
@@ -82,7 +74,7 @@ struct AidenApprovalCard: View {
                 )
                 .padding(14)
                 .background(palette.canvas, in: wellShape)
-                .padding(.top, 14)
+                .padding(.top, 12)
             }
 
             Group {
@@ -96,94 +88,65 @@ struct AidenApprovalCard: View {
             }
             .font(.footnote)
             .foregroundStyle(palette.secondary)
-            .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 12)
 
             if canRespond {
-                HStack(spacing: 10) {
-                    Button(action: onDeny) {
-                        Text(AidenApprovalPresentation.denyTitle(for: kind))
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(palette.foreground)
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .contentShape(Capsule())
-                            .aidenApprovalActionGlass()
-                    }
-                    .buttonStyle(.plain)
+                VStack(spacing: AidenSpacing.xs) {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: AidenSpacing.s) {
+                            if canAllow {
+                                Button(AidenApprovalPresentation.allowTitle(for: kind)) {
+                                    onAllow(.once)
+                                }
+                                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                            }
+                            Button(AidenApprovalPresentation.denyTitle(for: kind), action: onDeny)
+                                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                        }
+                    } else {
+                        HStack(spacing: AidenSpacing.s) {
+                            Button(AidenApprovalPresentation.denyTitle(for: kind), action: onDeny)
+                                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
 
-                    if canAllow {
-                        allowButton
-                    }
-                }
-                .padding(.top, 16)
-            }
-        }
-        .padding(16)
-        // Shadow only the surface: on the whole card it also blurs every glyph inside.
-        .background {
-            shape
-                .fill(palette.raised)
-                .shadow(color: palette.foreground.opacity(0.08), radius: 12, y: 4)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var allowLabel: some View {
-        Text(AidenApprovalPresentation.allowTitle(for: kind))
-            .font(.body.weight(.semibold))
-            .foregroundStyle(palette.onFillAccent)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-    }
-
-    @ViewBuilder
-    private var allowButton: some View {
-        if broaderScopes.isEmpty {
-            Button { onAllow(.once) } label: {
-                allowLabel
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(Capsule())
-                    .aidenApprovalActionGlass(tint: palette.fillAccent)
-            }
-            .buttonStyle(.plain)
-        } else {
-            HStack(spacing: 0) {
-                Button { onAllow(.once) } label: {
-                    allowLabel
-                        .padding(.leading, 8)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Rectangle()
-                    .fill(palette.onFillAccent.opacity(0.25))
-                    .frame(width: 1, height: 22)
-                    .accessibilityHidden(true)
-
-                Menu {
-                    ForEach(broaderScopes, id: \.self) { scope in
-                        Button { onAllow(scope) } label: {
-                            Text(AidenApprovalPresentation.scopeTitle(scope))
-                            if let detail = AidenApprovalPresentation.scopeDetail(scope, toolName: toolName) {
-                                Text(detail)
+                            if canAllow {
+                                Button(AidenApprovalPresentation.allowTitle(for: kind)) {
+                                    onAllow(.once)
+                                }
+                                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                             }
                         }
                     }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(palette.onFillAccent)
-                        .frame(width: 44, height: 50)
-                        .contentShape(Rectangle())
+
+                    if canAllow, !broaderScopes.isEmpty {
+                        Menu {
+                            ForEach(broaderScopes, id: \.self) { scope in
+                                Button { onAllow(scope) } label: {
+                                    Text(AidenApprovalPresentation.scopeTitle(scope))
+                                    if let detail = AidenApprovalPresentation.scopeDetail(scope, toolName: toolName) {
+                                        Text(detail)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text("More ways to allow")
+                                .aidenType(.control)
+                                .fontWeight(.medium)
+                                .foregroundStyle(palette.secondary)
+                                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("More ways to allow")
+                        .accessibilityHint("Remember this approval for this chat or always")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("More ways to allow")
-                .accessibilityHint("Remember this approval for this chat or always")
+                .padding(.top, AidenSpacing.l)
             }
-            .aidenApprovalActionGlass(tint: palette.fillAccent)
         }
+        .padding(AidenSpacing.l)
+        .background(palette.raised, in: shape)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -233,13 +196,17 @@ struct AidenApprovalFoldingText: View {
 
             if isLong {
                 HStack(spacing: 8) {
-                    Button(isExpanded ? "Show less" : "Show all") {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    Button {
+                        withAidenMotion(.choose, reduceMotion: reduceMotion) {
                             isExpanded.toggle()
                         }
+                    } label: {
+                        Text(isExpanded ? "Show less" : "Show all")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(palette.secondary)
+                            .frame(minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
                     .buttonStyle(.plain)
 
                     Spacer(minLength: 0)
@@ -278,8 +245,7 @@ private struct AidenScheduleApprovalDetails: View {
     let card: AidenScheduleCardPresentation
 
     private let wellShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    /// Row separators start under the label, past the icon column.
-    private let rowInset: CGFloat = 14 + 22 + 10
+    private let rowInset: CGFloat = 14
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -365,27 +331,21 @@ private struct AidenScheduleApprovalDetails: View {
         let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: row.symbol)
+        return layout {
+            Text(row.label)
                 .font(.subheadline)
-                .foregroundStyle(row.isWarning ? palette.warning : palette.secondary)
-                .frame(width: 22)
-            layout {
-                Text(row.label)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                if !stacked {
-                    Spacer(minLength: 0)
-                }
-                if row == card.access {
-                    accessChip(row)
-                } else {
-                    Text(row.value)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.foreground)
-                        .multilineTextAlignment(stacked ? .leading : .trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                .foregroundStyle(palette.secondary)
+            if !stacked {
+                Spacer(minLength: 0)
+            }
+            if row == card.access {
+                accessLabel(row)
+            } else {
+                Text(row.value)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground)
+                    .multilineTextAlignment(stacked ? .leading : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 14)
@@ -394,15 +354,11 @@ private struct AidenScheduleApprovalDetails: View {
         .accessibilityLabel(row.accessibilityLabel)
     }
 
-    /// Read-only sits on a neutral soft fill; Full access on a warning one. The
-    /// text stays foreground: light-mode warning orange is too faint to read.
-    private func accessChip(_ row: AidenScheduleCardPresentation.Row) -> some View {
+    /// Plain coloured word: Full access uses the text-safe warning colour, read-only stays secondary.
+    private func accessLabel(_ row: AidenScheduleCardPresentation.Row) -> some View {
         Text(row.value)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(palette.foreground)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background((row.isWarning ? palette.warning : palette.secondary).opacity(0.14), in: Capsule())
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(row.isWarning ? palette.warningText : palette.secondary)
     }
 }
 
@@ -414,10 +370,8 @@ private struct AidenScheduleApprovalDetails: View {
 struct AidenQuestionCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var headerGlyphSize: CGFloat = 15
-    @ScaledMetric(relativeTo: .subheadline) private var headerBadgeSize: CGFloat = 32
-    @ScaledMetric(relativeTo: .callout) private var choiceGlyphSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .callout) private var choiceGlyphWidth: CGFloat = 20
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     /// The workspace chat whose run the card can stop.
     var model: AidenChatViewModel? = nil
@@ -428,6 +382,7 @@ struct AidenQuestionCard: View {
     let onSubmit: (AidenQuestionRespondRequest) -> Void
 
     @State private var draft: AidenQuestionComposerDraft
+    @State private var slideForward = true
 
     init(
         model: AidenChatViewModel? = nil,
@@ -468,125 +423,171 @@ struct AidenQuestionCard: View {
         )
     }
 
+    private var questionTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let insertionOffset: CGFloat = slideForward ? 16 : -16
+        return .asymmetric(
+            insertion: .offset(x: insertionOffset).combined(with: .opacity),
+            removal: .offset(x: -insertionOffset).combined(with: .opacity)
+        )
+    }
+
+    private func move(to index: Int) {
+        guard index != draft.activeIndex else { return }
+        slideForward = index > draft.activeIndex
+        withAidenMotion(.change, reduceMotion: reduceMotion) {
+            draft.move(to: index, questions: prompt.questions)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "questionmark.bubble")
-                            .font(.system(size: min(headerGlyphSize, 24), weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                            .frame(width: min(headerBadgeSize, 52), height: min(headerBadgeSize, 52))
-                            .background(palette.accent.opacity(0.12), in: Circle())
-                            .accessibilityHidden(true)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Aiden needs your input")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.foreground)
-
-                            Text(hint)
-                                .font(.caption)
-                                .foregroundStyle(palette.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        if let stopButton {
-                            stopButton
-                        } else if let stop {
-                            // The card greys out while an answer is on its way. The run
-                            // can still be stopped, so Stop answers only to itself.
-                            AidenComposerStopButton(label: stop.label, isEnabled: stop.isEnabled, action: stop.action)
-                                .environment(\.isEnabled, true)
-                        }
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(Array(prompt.questions.enumerated()), id: \.offset) { index, question in
-                                Button { draft.move(to: index, questions: prompt.questions) } label: {
-                                    Text("\(index + 1). \(question.header)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(index == draft.activeIndex ? palette.foreground : palette.secondary)
-                                        .padding(.horizontal, 12)
-                                        .frame(minHeight: 44)
-                                        .background(index == draft.activeIndex ? palette.canvas : .clear,
-                                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                    if prompt.questions.count > 1 {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                                ForEach(Array(prompt.questions.enumerated()), id: \.offset) { index, question in
+                                    Button { move(to: index) } label: {
+                                        Text("\(index + 1). \(question.header)")
+                                            .aidenType(.footnote)
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(index == draft.activeIndex ? palette.foreground : palette.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                                            .padding(.horizontal, AidenSpacing.m)
+                                            .padding(.vertical, AidenSpacing.xs)
+                                            .background(
+                                                index == draft.activeIndex ? palette.softFill : .clear,
+                                                in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(index == draft.activeIndex ? .isSelected : [])
+                                    .accessibilityLabel("Question \(index + 1) of \(prompt.questions.count), \(question.header)")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(index == draft.activeIndex ? .isSelected : [])
-                                .accessibilityLabel("Question \(index + 1) of \(prompt.questions.count), \(question.header)")
+                            }
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: AidenSpacing.xs) {
+                                    ForEach(Array(prompt.questions.enumerated()), id: \.offset) { index, question in
+                                        Button { move(to: index) } label: {
+                                            Text("\(index + 1). \(question.header)")
+                                                .aidenType(.footnote)
+                                                .fontWeight(.semibold)
+                                                .foregroundStyle(index == draft.activeIndex ? palette.foreground : palette.secondary)
+                                                .padding(.horizontal, AidenSpacing.m)
+                                                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                                                .background(
+                                                    index == draft.activeIndex ? palette.softFill : .clear,
+                                                    in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(index == draft.activeIndex ? .isSelected : [])
+                                        .accessibilityLabel("Question \(index + 1) of \(prompt.questions.count), \(question.header)")
+                                    }
+                                }
                             }
                         }
                     }
+
                     ForEach(Array(prompt.questions.enumerated()).filter { $0.offset == draft.activeIndex }, id: \.offset) { index, question in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 6) {
-                                Text(question.header)
-                                    .font(.caption2.weight(.semibold))
+                        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                            HStack(alignment: .top, spacing: AidenSpacing.s) {
+                                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                                    Text(question.question)
+                                        .aidenType(.rowTitle)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(palette.foreground)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityAddTraits(.isHeader)
+
+                                    HStack(spacing: AidenSpacing.xs) {
+                                        Text(question.header)
+                                        if question.multiSelect {
+                                            Text("· Select all that apply")
+                                        }
+                                    }
+                                    .aidenType(.footnote)
                                     .foregroundStyle(palette.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(palette.canvas, in: Capsule())
-                                if question.multiSelect {
-                                    Text("Select all that apply")
-                                        .font(.caption2)
+                                    .accessibilityHidden(!question.multiSelect)
+
+                                    Text(hint)
+                                        .aidenType(.footnote)
                                         .foregroundStyle(palette.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                if let stopButton {
+                                    stopButton
+                                } else if let stop {
+                                    // The card greys out while an answer is on its way. The run
+                                    // can still be stopped, so Stop answers only to itself.
+                                    AidenComposerStopButton(label: stop.label, isEnabled: stop.isEnabled, action: stop.action)
+                                        .environment(\.isEnabled, true)
                                 }
                             }
-                            .accessibilityHidden(true)
-
-                            Text(question.question)
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(palette.foreground)
-                                .fixedSize(horizontal: false, vertical: true)
 
                             ForEach(question.options, id: \.label) { option in
                                 let selected = draft.selections[index]?.contains(option.label) == true
                                 let label = AidenQuestionAnswerDraft.recommendedLabel(option.label)
+                                let detailText: String = {
+                                    if label.recommended {
+                                        return option.description.isEmpty
+                                            ? String(localized: "Recommended")
+                                            : String(localized: "Recommended · \(option.description)")
+                                    }
+                                    return option.description
+                                }()
                                 Button {
-                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                                    let before = draft.selections
+                                    withAidenMotion(.fade, reduceMotion: reduceMotion) {
                                         draft.toggle(option.label, questions: prompt.questions)
                                     }
+                                    if draft.selections != before {
+                                        haptics?.play(.selection)
+                                    }
                                 } label: {
-                                    HStack(alignment: .top, spacing: 10) {
-                                        Image(systemName: question.multiSelect
-                                              ? (selected ? "checkmark.square.fill" : "square")
-                                              : (selected ? "checkmark.circle.fill" : "circle"))
-                                            .font(.system(size: min(choiceGlyphSize, 28)))
-                                            .foregroundStyle(selected ? palette.accent : palette.secondary)
-                                            .frame(width: min(choiceGlyphWidth, 34))
-                                            .accessibilityHidden(true)
+                                    HStack(alignment: .center, spacing: AidenSpacing.m) {
+                                        if question.multiSelect {
+                                            Image(systemName: selected ? "checkmark.square.fill" : "square")
+                                                .aidenType(.rowTitle)
+                                                .foregroundStyle(selected ? palette.foreground : palette.secondary)
+                                                .accessibilityHidden(true)
+                                        }
                                         VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text(label.text)
-                                                    .font(.callout)
-                                                    .foregroundStyle(palette.foreground)
-                                                if label.recommended {
-                                                    Text("Recommended")
-                                                        .font(.caption2.weight(.semibold))
-                                                        .foregroundStyle(palette.accent)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(palette.accent.opacity(0.12), in: Capsule())
-                                                }
+                                            Text(label.text)
+                                                .aidenType(.rowTitle)
+                                                .fontWeight(selected ? .semibold : .regular)
+                                                .foregroundStyle(palette.foreground)
+                                            if !detailText.isEmpty {
+                                                Text(detailText)
+                                                    .aidenType(.footnote)
+                                                    .foregroundStyle(palette.secondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
                                             }
-                                            Text(option.description)
-                                                .font(.caption)
-                                                .foregroundStyle(palette.secondary)
-                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                         Spacer(minLength: 0)
+                                        if !question.multiSelect {
+                                            Image(systemName: "checkmark")
+                                                .aidenType(.control)
+                                                .fontWeight(.semibold)
+                                                .foregroundStyle(palette.foreground)
+                                                .opacity(selected ? 1 : 0)
+                                                .accessibilityHidden(true)
+                                        }
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .contentShape(Rectangle())
+                                    .padding(.horizontal, AidenSpacing.m)
+                                    .padding(.vertical, AidenSpacing.s)
+                                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                                    .background(
+                                        selected ? palette.softFill : .clear,
+                                        in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
-                                .background(
-                                    selected ? palette.accent.opacity(0.10) : palette.canvas,
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                )
                                 .accessibilityLabel(label.recommended
                                     ? String(localized: "\(label.text), recommended")
                                     : label.text)
@@ -599,130 +600,87 @@ struct AidenQuestionCard: View {
 
                             if draft.customOpen.contains(index) {
                                 TextField(
-                                    String(localized: "Type your answer"),
+                                    String(localized: "Type your own answer"),
                                     text: binding(for: index),
                                     axis: .vertical
                                 )
-                                    .font(.callout)
+                                    .aidenType(.control)
                                     .lineLimit(1...4)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .padding(.horizontal, AidenSpacing.m)
+                                    .padding(.vertical, AidenSpacing.s)
+                                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
                                     .accessibilityLabel(String(localized: "Custom answer"))
                                     .accessibilityHint(String(localized: "Overrides the selected options for this question"))
                             } else {
                                 Button {
                                     draft.customOpen.insert(index)
                                 } label: {
-                                    Label("Type something.", systemImage: "text.cursor")
-                                        .font(.caption.weight(.medium))
+                                    Text("Type your own answer")
+                                        .aidenType(.control)
                                         .foregroundStyle(palette.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8)
+                                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                                        .padding(.horizontal, AidenSpacing.m)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityHint(String(localized: "Shows a field for a custom answer"))
                             }
                         }
+                        .id(index)
+                        .transition(questionTransition)
                         .accessibilityElement(children: .contain)
                     }
                 }
-                .padding(12)
+                .padding(AidenSpacing.m)
             }
             .scrollBounceBehavior(.basedOnSize)
-            // Skip and Submit sit under the scroll area, so a long question never
-            // pushes them out of the card.
+            Divider()
+                .opacity(0.4)
+            // Skip and Send answer sit under the scroll area, so a long question
+            // never pushes them out of the card.
             actions
                 .padding(.horizontal, AidenSpacing.m)
-                .padding(.bottom, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
         }
-        .frame(maxHeight: 360)
+        .frame(maxHeight: dynamicTypeSize.isAccessibilitySize ? 540 : 360)
         .aidenComposerGlass()
-        .shadow(color: palette.foreground.opacity(0.08), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Aiden needs your input"))
+        .accessibilityIdentifier("aiden.question-card")
     }
 
     @ViewBuilder
     private var actions: some View {
         if !prompt.canRespond {
             Label("This paired device cannot respond to prompts.", systemImage: "lock.fill")
-                .font(.caption)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
         } else {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-
-                Button {
+            let isLast = draft.activeIndex >= prompt.questions.count - 1
+            HStack(spacing: AidenSpacing.s) {
+                Button("Skip") {
                     onSubmit(AidenQuestionRespondRequest(cancelled: true, answers: []))
-                } label: {
-                    Text("Skip")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.foreground)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .aidenApprovalActionGlass()
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, 5)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                 .accessibilityHint(String(localized: "Dismisses the prompt without answers"))
 
-                Button {
-                    if draft.activeIndex < prompt.questions.count - 1 {
-                        draft.move(to: draft.activeIndex + 1, questions: prompt.questions)
+                Button(isLast ? "Send answer" : "Next") {
+                    if !isLast {
+                        move(to: draft.activeIndex + 1)
                     } else {
                         onSubmit(AidenQuestionRespondRequest(cancelled: false, answers: answers))
                     }
-                } label: {
-                    Text(draft.activeIndex < prompt.questions.count - 1 ? "Next" : "Submit")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.onFillAccent)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .aidenApprovalActionGlass(tint: palette.fillAccent)
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, 5)
-                .disabled(draft.activeIndex == prompt.questions.count - 1 && answers.isEmpty)
-                .opacity(draft.activeIndex == prompt.questions.count - 1 && answers.isEmpty ? 0.5 : 1)
-                .accessibilityHint(draft.activeIndex < prompt.questions.count - 1
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                .disabled(isLast && answers.isEmpty)
+                .accessibilityHint(!isLast
                     ? String(localized: "Moves to the next question and keeps your answers")
                     : answers.isEmpty
                     ? String(localized: "Select an option or type an answer first")
                     : String(localized: "Sends your answers to your computer"))
             }
         }
-    }
-}
-
-struct AidenApprovalActionGlassModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.aidenPalette) private var palette
-
-    let tint: Color?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if !reduceTransparency {
-            if let tint {
-                content.glassEffect(.regular.tint(tint).interactive(), in: Capsule())
-            } else {
-                content.glassEffect(.regular.interactive(), in: Capsule())
-            }
-        } else if let tint {
-            content.background(tint, in: Capsule())
-        } else {
-            content
-                .background(palette.canvas, in: Capsule())
-                .overlay(Capsule().stroke(palette.foreground.opacity(0.14), lineWidth: 0.5))
-        }
-    }
-}
-
-extension View {
-    func aidenApprovalActionGlass(tint: Color? = nil) -> some View {
-        modifier(AidenApprovalActionGlassModifier(tint: tint))
     }
 }
 
@@ -733,12 +691,8 @@ struct AidenNativeAppControlPanel: View {
     var cache: AidenAppControlCache? = nil
     let load: ((AidenAppControlPanel) async throws -> AidenAppControlSnapshot)?
     let apply: ((AidenAppControlPanel, AidenAppControlOperation) async throws -> AidenAppControlReceipt)?
-    @State private var localSnapshot: AidenAppControlSnapshot?
-    @State private var pending = false
-    @State private var status = ""
-    @State private var confirmation: AidenAppControlOperation?
-    @State private var retryOperation: AidenAppControlOperation?
-    private var snapshot: AidenAppControlSnapshot? { if let cache { return cache.snapshots[panel.id] }; return localSnapshot }
+    @State private var machine = AidenAppControlPanelMachine()
+    private var snapshot: AidenAppControlSnapshot? { if let cache { return cache.snapshots[panel.id] }; return machine.snapshot }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(snapshot?.title ?? "Aiden settings").font(.headline)
@@ -749,11 +703,11 @@ struct AidenNativeAppControlPanel: View {
                         if let options = row.options {
                             Picker(row.label, selection: Binding(get: { row.value.label }, set: { propose(row, .text($0)) })) {
                                 ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
-                            }.disabled(pending || row.disabledReason != nil || snapshot.policy == "disabled")
+                            }.disabled(!machine.canInteract || row.disabledReason != nil || snapshot.policy == "disabled")
                         } else if case .boolean(let flag) = row.value {
                             Toggle(row.label, isOn: Binding(get: { flag }, set: { propose(row, .boolean($0)) }))
                                 .aidenSwitchStyle()
-                                .disabled(pending || row.disabledReason != nil || snapshot.policy == "disabled")
+                                .disabled(!machine.canInteract || row.disabledReason != nil || snapshot.policy == "disabled")
                         }
                         Text(row.description).font(.caption).foregroundStyle(palette.secondary)
                         Text(row.scope).font(.caption2).foregroundStyle(palette.secondary)
@@ -761,40 +715,89 @@ struct AidenNativeAppControlPanel: View {
                     }
                 }
             } else { Text(panel.fallback).font(.subheadline) }
-            if !status.isEmpty { Text(status).font(.caption).accessibilityAddTraits(.updatesFrequently) }
-            HStack {
-                Button("Refresh") { Task { await refresh() } }.disabled(pending || !available)
-                if retryOperation != nil { Button("Check change") { if let operation = retryOperation { Task { await commit(operation) } } }.disabled(pending || !available) }
+            if !machine.status.isEmpty { Text(machine.status).font(.caption).accessibilityAddTraits(.updatesFrequently) }
+            HStack(spacing: AidenSpacing.s) {
+                Button("Refresh") { Task { await dispatch(.refreshRequested) } }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                    .disabled(machine.isPending || !available)
+                if machine.retryOperation != nil {
+                    Button("Check change") { Task { await dispatch(.checkChangeRequested) } }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                        .disabled(machine.isPending || !available)
+                }
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .task(id: available) { localSnapshot = nil; confirmation = nil; if available { await refresh() } else { cache?.remove(panel) } }
-        .onDisappear { cache?.remove(panel) }
-        .confirmationDialog("Change this preference on the paired computer?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
-            Button("Apply change") { if let operation = confirmation { confirmation = nil; Task { await commit(operation) } } }
-            Button("Cancel", role: .cancel) { confirmation = nil }
-        } message: { Text(snapshot?.rows.first { $0.id == confirmation?.control }?.scope ?? "Paired computer") }
+        .task(id: available) { await dispatch(.availabilityChanged(available, cachedSnapshot: cache?.snapshots[panel.id])) }
+        .onDisappear { _ = machine.handle(.disappeared); cache?.remove(panel) }
+        .confirmationDialog(
+            "Change this preference on the paired computer?",
+            isPresented: Binding(
+                get: { machine.confirmation != nil },
+                set: { if !$0 { _ = machine.handle(.confirmationDismissed) } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Apply change") { Task { await dispatch(.applyConfirmed) } }
+            Button("Cancel", role: .cancel) { _ = machine.handle(.confirmationDismissed) }
+        } message: { Text(snapshot?.rows.first { $0.id == machine.confirmation?.control }?.scope ?? "Paired computer") }
     }
     private func propose(_ row: AidenAppControlRow, _ value: AidenAppControlValue) {
-        guard !pending, row.disabledReason == nil, value != row.value else { return }
-        confirmation = AidenAppControlOperation(control: row.id, value: value, expectedRevision: row.revision, operationId: UUID().uuidString)
+        guard !machine.isPending, row.disabledReason == nil, value != row.value else { return }
+        _ = machine.handle(.proposed(AidenAppControlOperation(
+            control: row.id,
+            value: value,
+            expectedRevision: row.revision,
+            operationId: UUID().uuidString
+        )))
     }
-    @MainActor private func refresh() async {
-        do { guard available, let load else { return }; let value = try await load(panel); if cache == nil { localSnapshot = value } }
-        catch is CancellationError { return }
-        catch { localSnapshot = nil; status = "Current settings are unavailable. Reconnect, or turn on paired chat controls in Aiden Agent on your computer." }
+    @MainActor private func dispatch(_ event: AidenAppControlPanelMachine.Event) async {
+        let effects = machine.handle(event)
+        for effect in effects {
+            switch effect {
+            case .clearCache:
+                cache?.remove(panel)
+            case .load(let token):
+                await runLoad(token: token)
+            case .apply(let operation, let token):
+                await runApply(operation: operation, token: token)
+            }
+        }
     }
-    @MainActor private func commit(_ operation: AidenAppControlOperation) async {
-        guard !pending, available, let apply else { return }
-        pending = true; retryOperation = operation
-        defer { pending = false }
+    @MainActor private func runLoad(token: AidenAppControlPanelMachine.Token) async {
+        guard available, let load else {
+            _ = machine.handle(.loadCancelled(token: token))
+            return
+        }
+        do {
+            let value = try await load(panel)
+            _ = machine.handle(.loaded(token: token, value))
+        } catch is CancellationError {
+            _ = machine.handle(.loadCancelled(token: token))
+        } catch {
+            _ = machine.handle(.loadFailed(
+                token: token,
+                message: "Current settings are unavailable. Reconnect, or turn on paired chat controls in Aiden Agent on your computer."
+            ))
+        }
+    }
+    @MainActor private func runApply(operation: AidenAppControlOperation, token: AidenAppControlPanelMachine.Token) async {
+        guard available, let apply else {
+            _ = machine.handle(.applyCancelled(token: token))
+            return
+        }
         do {
             let receipt = try await apply(panel, operation)
-            if receipt.status == "outcome_unknown" { status = "The change could not be confirmed. Refresh its current value; checking the change will not repeat it." }
-            else { retryOperation = nil; status = receipt.warning ?? (receipt.effective == "now" ? "Saved." : "Saved. Applies to subsequent agent work.") }
-            await refresh()
-        } catch { localSnapshot = nil; status = "The change could not be confirmed. Check the change after reconnecting." }
+            await dispatch(.applied(token: token, receipt))
+        } catch is CancellationError {
+            _ = machine.handle(.applyCancelled(token: token))
+        } catch {
+            _ = machine.handle(.applyFailed(
+                token: token,
+                message: "The change could not be confirmed. Check the change after reconnecting."
+            ))
+        }
     }
 }
 
@@ -807,26 +810,16 @@ struct AidenAppProposalCard: View {
     let load: ((AidenAppProposalRef) async throws -> AidenAppProposalView)?
     let respond: ((AidenAppProposalRef, AidenAppProposalDecision) async throws -> AidenAppProposalView)?
 
-    @State private var localView: AidenAppProposalView?
-    @State private var selectedScopeId: String?
-    @State private var secretValues: [String: String] = [:]
-    @State private var busy = false
-    @State private var errorMessage = ""
+    @State private var machine = AidenAppProposalCardMachine()
 
     private var view: AidenAppProposalView? {
         if let cache { return cache.views[proposal.id] }
-        return localView
+        return machine.view
     }
 
     private var activeScope: AidenAppProposalScopeOption? {
-        guard let options = view?.scopeOptions, !options.isEmpty else { return nil }
-        if let selectedScopeId, let match = options.first(where: { $0.id == selectedScopeId }) {
-            return match
-        }
-        if let defaultId = view?.defaultScopeId, let match = options.first(where: { $0.id == defaultId }) {
-            return match
-        }
-        return options.first
+        guard let view else { return nil }
+        return AidenAppProposalCardMachine.activeScope(for: view, selectedScopeId: machine.selectedScopeId)
     }
 
     private static func defaultOutcomeLabel(for status: String) -> String {
@@ -904,23 +897,24 @@ struct AidenAppProposalCard: View {
                         Text("Finish on your computer.")
                             .font(.caption)
                             .foregroundStyle(palette.secondary)
-                        HStack(spacing: 10) {
+                        HStack(spacing: AidenSpacing.s) {
                             Button("Decline", role: .destructive) {
-                                Task { await submit(decision: "decline", for: view) }
+                                Task { await dispatch(.submitRequested(decision: "decline", canRespond: canRespond)) }
                             }
-                            .disabled(busy || !available)
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger))
+                            .disabled(!machine.canInteract || !available)
                         }
                     } else {
                         if let options = view.scopeOptions, !options.isEmpty {
                             Picker("Scope", selection: Binding(
                                 get: { activeScope?.id ?? options[0].id },
-                                set: { selectedScopeId = $0 }
+                                set: { _ = machine.handle(.scopeSelected($0)) }
                             )) {
                                 ForEach(options) { option in
                                     Text(option.label).tag(option.id)
                                 }
                             }
-                            .disabled(busy)
+                            .disabled(!machine.canInteract)
                             if let desc = activeScope?.description, !desc.isEmpty {
                                 Text(desc).font(.caption2).foregroundStyle(palette.secondary)
                             }
@@ -934,14 +928,14 @@ struct AidenAppProposalCard: View {
                                         SecureField(
                                             field.placeholder ?? field.label,
                                             text: Binding(
-                                                get: { secretValues[field.key] ?? "" },
-                                                set: { secretValues[field.key] = $0 }
+                                                get: { machine.secretValues[field.key] ?? "" },
+                                                set: { _ = machine.handle(.secretChanged(key: field.key, value: $0)) }
                                             )
                                         )
                                         .textFieldStyle(.roundedBorder)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled()
-                                        .disabled(busy)
+                                        .disabled(!machine.canInteract)
                                         if let desc = field.description, !desc.isEmpty {
                                             Text(desc).font(.caption2).foregroundStyle(palette.secondary)
                                         }
@@ -950,17 +944,18 @@ struct AidenAppProposalCard: View {
                             }
                         }
 
-                        HStack(spacing: 10) {
-                            Button(view.approveLabel ?? "Approve") {
-                                Task { await submit(decision: "approve", for: view) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(busy || !available)
-
+                        HStack(spacing: AidenSpacing.s) {
                             Button("Decline", role: .cancel) {
-                                Task { await submit(decision: "decline", for: view) }
+                                Task { await dispatch(.submitRequested(decision: "decline", canRespond: canRespond)) }
                             }
-                            .disabled(busy || !available)
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
+                            .disabled(!machine.canInteract || !available)
+
+                            Button(view.approveLabel ?? "Approve") {
+                                Task { await dispatch(.submitRequested(decision: "approve", canRespond: canRespond)) }
+                            }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                            .disabled(!machine.canInteract || !available)
                         }
                     }
                 }
@@ -971,71 +966,68 @@ struct AidenAppProposalCard: View {
                     .foregroundStyle(palette.secondary)
             }
 
-            if !errorMessage.isEmpty {
-                Text(errorMessage).font(.caption).foregroundStyle(palette.danger)
+            if !machine.errorMessage.isEmpty {
+                Text(machine.errorMessage).font(.caption).foregroundStyle(palette.dangerText)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .task(id: "\(proposal.id):\(available)") {
-            errorMessage = ""
-            if available {
-                await refresh()
-            } else {
-                secretValues.removeAll()
-                localView = nil
-                cache?.remove(proposal)
-            }
+            await dispatch(.availabilityChanged(available, cachedView: cache?.views[proposal.id]))
         }
-        .onChange(of: view?.status) { _, newStatus in
-            if let newStatus, newStatus != "pending" {
-                secretValues.removeAll()
+        .onChange(of: cache?.views[proposal.id], initial: true) { _, updated in
+            if let updated {
+                _ = machine.handle(.externalViewChanged(updated))
             }
         }
         .onDisappear {
-            secretValues.removeAll()
+            _ = machine.handle(.disappeared)
             cache?.remove(proposal)
         }
     }
 
-    @MainActor private func refresh() async {
-        guard available, let load else { return }
-        do {
-            let loaded = try await load(proposal)
-            if cache == nil { localView = loaded }
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = "Could not load proposal."
+    @MainActor private func dispatch(_ event: AidenAppProposalCardMachine.Event) async {
+        let effects = machine.handle(event)
+        for effect in effects {
+            switch effect {
+            case .clearCache:
+                cache?.remove(proposal)
+            case .load(let token):
+                await runLoad(token: token)
+            case .submit(let payload, let token):
+                await runSubmit(payload: payload, token: token)
+            }
         }
     }
 
-    @MainActor private func submit(decision: String, for view: AidenAppProposalView) async {
-        guard !busy, available, canRespond, let respond else { return }
-        busy = true
-        errorMessage = ""
-        let submittedSecrets: [String: String]? = decision == "approve"
-            ? secretValues.filter { !$0.value.isEmpty }
-            : nil
-        let payload = AidenAppProposalDecision(
-            decision: decision,
-            digest: activeScope?.digest ?? view.digest,
-            scopeId: activeScope?.id,
-            secrets: (submittedSecrets?.isEmpty == false) ? submittedSecrets : nil
-        )
-        defer {
-            busy = false
+    @MainActor private func runLoad(token: AidenAppProposalCardMachine.Token) async {
+        guard available, let load else {
+            _ = machine.handle(.loadCancelled(token: token))
+            return
+        }
+        do {
+            let loaded = try await load(proposal)
+            _ = machine.handle(.loaded(token: token, loaded))
+        } catch is CancellationError {
+            _ = machine.handle(.loadCancelled(token: token))
+        } catch {
+            _ = machine.handle(.loadFailed(token: token, message: "Could not load proposal."))
+        }
+    }
+
+    @MainActor private func runSubmit(payload: AidenAppProposalDecision, token: AidenAppProposalCardMachine.Token) async {
+        guard available, canRespond, let respond else {
+            _ = machine.handle(.submitCancelled(token: token))
+            return
         }
         do {
             let updated = try await respond(proposal, payload)
-            secretValues.removeAll()
-            if cache == nil { localView = updated }
+            _ = machine.handle(.submitted(token: token, updated))
         } catch is CancellationError {
-            return
+            _ = machine.handle(.submitCancelled(token: token))
         } catch {
-            secretValues.removeAll()
-            errorMessage = error.localizedDescription
+            _ = machine.handle(.submitFailed(token: token, message: error.localizedDescription))
         }
     }
 }

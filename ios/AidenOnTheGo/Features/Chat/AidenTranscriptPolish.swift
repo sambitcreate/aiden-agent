@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
@@ -53,43 +54,62 @@ enum AidenTurnElapsed {
 /// Per-message timestamp text: time only today, "Yesterday" plus time, then
 /// month/day (and year when it differs) plus time.
 enum AidenMessageTimestamp {
+    private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
+
     static func label(
         for date: Date,
         now: Date = .now,
         calendar: Calendar = .current,
         locale: Locale = .current
     ) -> String {
-        let time = formatter(template: "jmm", calendar: calendar, locale: locale).string(from: date)
+        let time = formatted(date, template: "jmm", calendar: calendar, locale: locale)
         if calendar.isDate(date, inSameDayAs: now) { return time }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) {
             return "Yesterday \(time)"
         }
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        return formatter(
+        return formatted(
+            date,
             template: sameYear ? "MMMdjmm" : "yMMMdjmm",
             calendar: calendar,
             locale: locale
-        ).string(from: date)
+        )
     }
 
     static func accessibilityLabel(for date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.dateStyle = .long
-        formatter.timeStyle = .short
-        return "Sent \(formatter.string(from: date))"
+        let key = "a11y|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        return "Sent " + formatterCache.withLock { cache in
+            let formatter = cache[key] ?? {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = calendar.timeZone
+                created.locale = locale
+                created.dateStyle = .long
+                created.timeStyle = .short
+                if cache.count >= 32 { cache.removeAll() }
+                cache[key] = created
+                return created
+            }()
+            return formatter.string(from: date)
+        }
     }
 
-    private static func formatter(template: String, calendar: Calendar, locale: Locale) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate(template)
-        return formatter
+    private static func formatted(_ date: Date, template: String, calendar: Calendar, locale: Locale) -> String {
+        let key = "\(template)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        return formatterCache.withLock { cache in
+            let formatter = cache[key] ?? {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = calendar.timeZone
+                created.locale = locale
+                created.setLocalizedDateFormatFromTemplate(template)
+                if cache.count >= 32 { cache.removeAll() }
+                cache[key] = created
+                return created
+            }()
+            return formatter.string(from: date)
+        }
     }
 }
 

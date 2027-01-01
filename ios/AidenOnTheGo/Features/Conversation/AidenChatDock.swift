@@ -207,6 +207,7 @@ struct AidenChatDock: View {
     private let session: AidenComposerSession
     private let config: AidenComposerConfig
     private let actions: AidenDockActions
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     private let slots: AidenDockSlots
 
     init(
@@ -234,10 +235,13 @@ struct AidenChatDock: View {
             // between them keeps the field and its keyboard.
             if content.keepsComposer {
                 composer
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
             } else {
                 replacement
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
             }
         }
+        .aidenAnimation(.change, value: content.keepsComposer)
         .padding(.horizontal, AidenSpacing.l)
         .padding(.vertical, AidenSpacing.s)
         .onChange(of: content) { previous, current in

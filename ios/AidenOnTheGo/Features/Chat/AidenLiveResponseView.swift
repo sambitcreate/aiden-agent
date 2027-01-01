@@ -87,15 +87,14 @@ struct AidenLiveResponseView: View {
                 visibleText: visibleText,
                 visibleActivitySteps: visibleActivitySteps
             )
-            if model.isStreaming {
+            if model.isStreaming && presentationStyle == .botMessages {
                 liveFooter
                     .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // A short fold the bottom scroll anchor follows, so a reader at the
-        // latest message stays there and nobody sees a blank row go.
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isStreaming)
+        // A short fade the bottom scroll anchor follows, so settling never jumps.
+        .aidenAnimation(.fade, value: model.isStreaming)
     }
 
     /// "Working for" sits where the settled footer would, at the footer's height.
@@ -122,24 +121,24 @@ struct AidenLiveResponseView: View {
         // The settled message's spacing, so rows don't shift when it settles.
         VStack(alignment: .leading, spacing: 10) {
             if model.isStreaming && model.isWaitingForNetwork {
-                HStack(spacing: 8) {
+                HStack(spacing: AidenSpacing.s) {
                     Image(systemName: "wifi.slash")
                         .accessibilityHidden(true)
                     Text("Waiting for network")
                 }
-                .font(.callout)
+                .aidenType(.control)
                 .foregroundStyle(palette.secondary)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Aiden is waiting for the network to return")
                 .transition(.opacity)
             } else if chronologicalRows == nil && model.isStreaming && model.reasoning.isEmpty && model.activityTimeline?.steps.isEmpty != false {
                 let activity = activity
-                HStack(spacing: 8) {
+                HStack(spacing: AidenSpacing.s) {
                     AidenActivityMark(mark: activity.mark, size: 20, color: palette.foreground)
                     Text(activity.label)
                         .foregroundStyle(palette.secondary)
                 }
-                .font(.callout)
+                .aidenType(.control)
                 .accessibilityElement(children: .combine)
                 .transition(.opacity)
             }
@@ -237,47 +236,54 @@ struct AidenLiveResponseView: View {
                     .transition(.opacity)
             }
 
-            if let approval = model.pendingApproval, let card = approval.card {
-                // Revision 61: the Mac's own card, answered with exactly its buttons.
-                AidenTypedApprovalCard(
-                    card: card,
-                    canRespond: approval.canRespond,
-                    sendableScopes: Set(approval.scopes),
-                    // Deny still goes from here; only an allow needs schedule write.
-                    allowsHere: approval.hasRequiredWriteCapability,
-                    limitNote: AidenApprovalPresentation.limit(
+            Group {
+                if let approval = model.pendingApproval, let card = approval.card {
+                    // Revision 61: the Mac's own card, answered with exactly its buttons.
+                    AidenTypedApprovalCard(
+                        card: card,
+                        canRespond: approval.canRespond,
+                        sendableScopes: Set(approval.scopes),
+                        // Deny still goes from here; only an allow needs schedule write.
+                        allowsHere: approval.hasRequiredWriteCapability,
+                        limitNote: AidenApprovalPresentation.limit(
+                            kind: approval.kind,
+                            canRespond: approval.canRespond,
+                            hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
+                            canAllow: card.canAllow
+                        )?.text,
+                        answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
+                        onAnswer: { button in
+                            Task { await model.respondToApproval(button: button, approvalID: approval.id) }
+                        }
+                    )
+                    .id(approval.id)
+                    .transition(model.hasApprovalArrived(approval.id) ? .identity : .aidenArrive(reduceMotion: reduceMotion))
+                    .onAppear { model.markApprovalArrived(approval.id) }
+                } else if model.pendingApproval == nil, let answered = model.approvalAnsweredButton {
+                    AidenApprovalAnsweredLine(button: answered)
+                        .transition(.opacity)
+                } else if let approval = model.pendingApproval {
+                    AidenApprovalCard(
+                        summary: approval.summary,
+                        toolName: approval.toolName,
                         kind: approval.kind,
                         canRespond: approval.canRespond,
                         hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
-                        canAllow: card.canAllow
-                    )?.text,
-                    answersEnabled: !(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping),
-                    onAnswer: { button in
-                        Task { await model.respondToApproval(button: button, approvalID: approval.id) }
-                    }
-                )
-                .id(approval.id)
-            } else if model.pendingApproval == nil, let answered = model.approvalAnsweredButton {
-                AidenApprovalAnsweredLine(button: answered)
-                    .transition(.opacity)
-            } else if let approval = model.pendingApproval {
-                AidenApprovalCard(
-                    summary: approval.summary,
-                    toolName: approval.toolName,
-                    kind: approval.kind,
-                    canRespond: approval.canRespond,
-                    hasRequiredWriteCapability: approval.hasRequiredWriteCapability,
-                    canAllow: approval.canAllow,
-                    scopes: approval.scopes,
-                    schedule: approval.schedule,
-                    onDeny: { Task { await model.respondToApproval(.deny, approvalID: approval.id) } },
-                    onAllow: { scope in
-                        Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
-                    }
-                )
-                .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
-                .id(approval.id)
+                        canAllow: approval.canAllow,
+                        scopes: approval.scopes,
+                        schedule: approval.schedule,
+                        onDeny: { Task { await model.respondToApproval(.deny, approvalID: approval.id) } },
+                        onAllow: { scope in
+                            Task { await model.respondToApproval(.allow, approvalID: approval.id, scope: scope) }
+                        }
+                    )
+                    .disabled(!model.isConnected || model.isReadOnlyPresentation || model.isRespondingToApproval || model.isStopping)
+                    .id(approval.id)
+                    .transition(model.hasApprovalArrived(approval.id) ? .identity : .aidenArrive(reduceMotion: reduceMotion))
+                    .onAppear { model.markApprovalArrived(approval.id) }
+                }
             }
+            .aidenAnimation(.choose, value: model.pendingApproval?.id ?? model.approvalAnsweredButton?.label)
 
             if chronologicalRows == nil && !visibleText.isEmpty {
                 AidenMarkdownView(content: visibleText, isStreaming: model.isLiveReplyUnsettled)

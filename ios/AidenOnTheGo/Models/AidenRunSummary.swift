@@ -7,8 +7,12 @@ import Foundation
 struct AidenRunFold: Equatable {
     /// The run's scope plus a fixed suffix, apart from its tool groups' IDs.
     let id: String
-    /// "Worked 2m 14s · Explored 3 files, edited 2 files, ran 2 commands".
+    /// Visible quiet headline ("Worked for 2m 14s, 7 steps"), or the activity
+    /// summary alone when the Mac reported no duration.
     let headline: String
+    /// Full activity summary ("Explored 3 files, edited 2 files, ran 2 commands")
+    /// preserved for VoiceOver so detail is never lost.
+    let detailSummary: String
     let failureCount: Int
     /// The rows the line hides, in order.
     let folded: [AidenChronologicalRow]
@@ -44,21 +48,30 @@ struct AidenRunFold: Equatable {
         guard steps.count >= AidenToolStepGroup.minimumStepCount || (!steps.isEmpty && hasProse) else { return nil }
 
         let summary = AidenAgentActivityPresentation.summary(toolSteps: steps, running: false, separatesStopped: true)
+        let stepCountLabel = steps.count == 1
+            ? String(localized: "1 step")
+            : String(localized: "\(steps.count) steps")
         let headline = workedSeconds.map {
-            String(localized: "Worked \(AidenTurnElapsed.format($0)) · \(summary)", comment: "A settled run's folded line: its time, then what it did")
+            String(
+                localized: "Worked for \(AidenTurnElapsed.format($0)), \(stepCountLabel)",
+                comment: "A settled run's folded line: its time, then step count"
+            )
         } ?? summary
         return AidenRunFold(
             id: scope.isEmpty ? "run" : "\(scope)/run",
             headline: headline,
+            detailSummary: summary,
             failureCount: steps.filter { $0.status == .failed }.count,
             folded: folded,
             rest: Array(rows[(lastToolIndex + 1)...])
         )
     }
 
-    /// One element: the headline, how many failed, and whether it is open.
+    /// One element: the headline, the full summary when different, how many
+    /// failed, and whether it is open.
     func accessibilityLabel(isExpanded: Bool) -> String {
         var parts = [headline]
+        if detailSummary != headline { parts.append(detailSummary) }
         if failureCount > 0 { parts.append(String(localized: "\(failureCount) failed")) }
         parts.append(isExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
         return parts.joined(separator: ", ")
