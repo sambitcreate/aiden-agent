@@ -1746,7 +1746,8 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
             cancelWorkspaceSaves(instanceId: installationId)
         }
         syncSelectedConnection()
-        if previousInstallationId != defaultInstanceId {
+        let selectionMoved = previousInstallationId != defaultInstanceId
+        if selectionMoved {
             advanceActivationGeneration()
             settleArrivingMachine()
         } else {
@@ -1760,7 +1761,9 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
             askForPairing()
             return .needsPairing
         }
-        selectedConnection?.apply(.connectFollows)
+        // The next machine may have been connected all along. Its connect only
+        // checks it again then, as it does for a machine picked by hand.
+        selectedConnection?.apply(selectionMoved ? .arrivedAfterRemoval : .connectFollows)
         return .connectNext
     }
 

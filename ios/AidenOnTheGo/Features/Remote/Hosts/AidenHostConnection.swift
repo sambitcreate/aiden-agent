@@ -584,6 +584,7 @@ final class AidenHostConnection {
         }
     }
 
+    #if DEBUG
     func adopt(connectionState: AidenRemoteConnectionState) {
         if lifecycle.adopt(connectionState: connectionState) {
             delegate?.hostConnectionNeedsPairing(self)
@@ -593,6 +594,7 @@ final class AidenHostConnection {
     func adopt(connectionIssue: AidenConnectionIssue?) {
         lifecycle.adopt(connectionIssue: connectionIssue)
     }
+    #endif
 
     func adopt(server: AidenServer?) {
         self.server = server

@@ -1505,6 +1505,28 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         }
     }
 
+    func testARevokedSelectionKeepsAConnectedArrivalConnected() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        await scheduler(for: coordinator).foregrounded()
+        let studio = try connection("studio", in: coordinator)
+        let next = try XCTUnwrap(coordinator.installationStore.installations.first { $0.id != "studio" })
+        guard try connection(next.id, in: coordinator).connectionState == .connected else {
+            return XCTFail("\(next.id) isn't connected")
+        }
+        let asked = serverRequests(next.id)
+        let release = responder.hold(instanceId: next.id, path: "/server")
+
+        let revoking = Task { await coordinator.hostConnectionWasRevoked(studio, over: .interactive) }
+        try await waitUntil("the arriving machine's check") { self.serverRequests(next.id) == asked + 1 }
+
+        XCTAssertEqual(coordinator.defaultInstanceId, next.id)
+        XCTAssertEqual(coordinator.connectionState, .connected, "It never stopped being connected")
+        release()
+        await revoking.value
+        XCTAssertEqual(coordinator.connectionState, .connected)
+    }
+
     func testARevokedSelectionNeverShowsAStaleArrival() async throws {
         let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
         await coordinator.start()

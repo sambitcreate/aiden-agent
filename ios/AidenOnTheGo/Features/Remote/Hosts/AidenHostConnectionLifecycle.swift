@@ -292,7 +292,8 @@ struct AidenHostConnectionLifecycle: Equatable {
         return []
     }
 
-    /// Adopts an externally provided connection state. Revoked connections only
+    #if DEBUG
+    /// Puts a test's machine in a state without the connect that leads there. Revoked connections only
     /// accept `.needsPairing`. Returns true when `.needsPairing` is adopted so
     /// the owner can notify `hostConnectionNeedsPairing`.
     @discardableResult
@@ -306,6 +307,7 @@ struct AidenHostConnectionLifecycle: Equatable {
     mutating func adopt(connectionIssue: AidenConnectionIssue?) {
         self.connectionIssue = connectionIssue
     }
+    #endif
 
     mutating func advanceGeneration() {
         generation &+= 1
