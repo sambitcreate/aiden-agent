@@ -958,9 +958,9 @@ final class AidenUnifiedInboxStore {
         over connection: AidenHostConnection,
         force: Bool = false
     ) async -> (result: AidenHomePollResult, clearedHint: Bool) {
-        let unknown = Set(machine.model.chats.map(\.workspaceId))
-            .subtracting(connection.workspaces.map(\.id))
-            .subtracting(machine.workspacesAskedAbout)
+        let unknown = machine.workspaceLookups.unanswered(
+            Set(machine.model.chats.map(\.workspaceId)).subtracting(connection.workspaces.map(\.id))
+        )
         guard force || !unknown.isEmpty else { return (.loaded, true) }
         do {
             try await connection.refreshWorkspacesForPoll()
@@ -970,21 +970,16 @@ final class AidenUnifiedInboxStore {
             return (.failed(error), false)
         } catch AidenRemoteClientError.server(let statusCode, _) where statusCode >= 500 {
             // The machine is there and the rows are read, so this poll did its job.
-            for id in unknown {
-                machine.workspaceReadsFailed[id, default: 0] += 1
-                if machine.workspaceReadsFailed[id, default: 0] >= AidenInboxPollPolicy.workspaceReadLimit {
-                    machine.workspacesAskedAbout.insert(id)
-                }
-            }
+            machine.workspaceLookups.record(.unavailable, for: unknown)
             return (.loaded, false)
         } catch AidenRemoteClientError.server(_, _) {
             // Refused rather than down: asking again would get the same answer.
-            machine.workspacesAskedAbout.formUnion(unknown)
+            machine.workspaceLookups.record(.answered, for: unknown)
             return (.loaded, true)
         } catch {
             return (.failed(error), false)
         }
-        machine.workspacesAskedAbout.formUnion(unknown)
+        machine.workspaceLookups.record(.answered, for: unknown)
         return (.loaded, true)
     }
 
@@ -1274,6 +1269,48 @@ struct AidenInboxHintMachine: Equatable, Sendable {
     }
 }
 
+/// Which workspaces a machine was asked about because a chat named one its
+/// list doesn't hold.
+struct AidenInboxWorkspaceLookups: Equatable, Sendable {
+    enum Lookup: Equatable, Sendable {
+        /// The machine couldn't say, this many times.
+        case failing(Int)
+        /// Asking again would get the same answer.
+        case settled
+    }
+
+    enum Outcome: Equatable, Sendable {
+        /// The list was read, or the machine refused to give it.
+        case answered
+        case unavailable
+    }
+
+    private(set) var lookups: [String: Lookup] = [:]
+
+    func unanswered(_ ids: Set<String>) -> Set<String> {
+        ids.filter { lookups[$0] != .settled }
+    }
+
+    mutating func record(_ outcome: Outcome, for ids: Set<String>) {
+        for id in ids {
+            switch (lookups[id], outcome) {
+            case (.settled, _):
+                break
+            case (nil, .answered), (.failing, .answered):
+                lookups[id] = .settled
+            case (nil, .unavailable):
+                lookups[id] = Self.failed(1)
+            case (.failing(let times), .unavailable):
+                lookups[id] = Self.failed(times + 1)
+            }
+        }
+    }
+
+    private static func failed(_ times: Int) -> Lookup {
+        times < AidenInboxPollPolicy.workspaceReadLimit ? .failing(times) : .settled
+    }
+}
+
 /// An Inbox banner, and the machine whose model holds it.
 struct AidenInboxMachineNotice: Equatable {
     let instanceId: String
@@ -1322,8 +1359,7 @@ private final class Machine {
     var savedWorkspaceNames: [String: String] = [:]
     /// Reads back what this phone saved, once, when the machine is first seen.
     var savedRows: Task<Void, Never>?
-    var workspacesAskedAbout: Set<String> = []
-    var workspaceReadsFailed: [String: Int] = [:]
+    var workspaceLookups = AidenInboxWorkspaceLookups()
     /// Read with each poll; the poll's `settle()` brings them to the Inbox.
     var bots: [AidenBotSummary] = []
     var botsETag: String?

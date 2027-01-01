@@ -2756,5 +2756,28 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         _ = hints.handle(.ready(1))
         XCTAssertEqual(hints.handle(.lost(1)), [.wakePoller, .backOff(1, failures: 1)], "A stream that was ready starts over")
     }
+
+    func testAWorkspaceIsLookedUpUntilItsMachineSaysOrHasFailedTooOften() {
+        var lookups = AidenInboxWorkspaceLookups()
+        XCTAssertEqual(lookups.unanswered(["a", "b"]), ["a", "b"])
+
+        lookups.record(.answered, for: ["a"])
+        XCTAssertEqual(lookups.unanswered(["a", "b"]), ["b"])
+        lookups.record(.unavailable, for: ["a"])
+        XCTAssertEqual(lookups.lookups["a"], .settled, "An answer isn't undone by a later failure")
+
+        for times in 1..<AidenInboxPollPolicy.workspaceReadLimit {
+            lookups.record(.unavailable, for: ["b"])
+            XCTAssertEqual(lookups.lookups["b"], .failing(times))
+            XCTAssertEqual(lookups.unanswered(["b"]), ["b"])
+        }
+        var answered = lookups
+        answered.record(.answered, for: ["b"])
+        XCTAssertEqual(answered.unanswered(["b"]), [])
+
+        lookups.record(.unavailable, for: ["b"])
+        XCTAssertEqual(lookups.lookups["b"], .settled)
+        XCTAssertEqual(lookups.unanswered(["b", "c"]), ["c"])
+    }
 }
 #endif
