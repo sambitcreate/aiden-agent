@@ -38,11 +38,12 @@ private final class AidenUnreliableKeychain: KeychainStoring {
 }
 
 /// A machine that takes the connection and doesn't answer until `refuse()`,
-/// which breaks the handshake.
+/// which ends the handshake.
 @MainActor
 private final class AidenSilentMachine {
     private let listener: NWListener
     private var callers: [NWConnection] = []
+    private var isRefusing = false
     private(set) var endpoint = URL(fileURLWithPath: "/")
 
     var isBeingAsked: Bool { !callers.isEmpty }
@@ -56,7 +57,9 @@ private final class AidenSilentMachine {
         machine.listener.newConnectionHandler = { [weak machine] caller in
             MainActor.assumeIsolated {
                 caller.start(queue: .main)
-                machine?.callers.append(caller)
+                guard let machine else { return }
+                machine.callers.append(caller)
+                if machine.isRefusing { machine.refuse() }
             }
         }
         let port = await withCheckedContinuation { continuation in
@@ -75,9 +78,18 @@ private final class AidenSilentMachine {
         return machine
     }
 
+    /// Takes calls without a word, until `refuse()`.
+    func goSilent() {
+        isRefusing = false
+        callers = []
+    }
+
+    /// Turns down whoever is asking, and a client that tries again.
     func refuse() {
+        isRefusing = true
         for caller in callers {
-            caller.send(content: Data("no".utf8), isComplete: true, completion: .contentProcessed { _ in
+            // A TLS alert. Anything else, and the client waits out its timeout.
+            caller.send(content: Data([0x15, 3, 3, 0, 2, 2, 40]), isComplete: true, completion: .contentProcessed { _ in
                 caller.cancel()
             })
         }
@@ -1275,6 +1287,7 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         defer { newcomer.stop() }
 
         for pair in pairings(with: newcomer, in: coordinator) {
+            newcomer.goSilent()
             let pairing = Task { await pair() }
             try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
             newcomer.refuse()
@@ -1303,6 +1316,7 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         defer { newcomer.stop() }
 
         for pair in pairings(with: newcomer, in: coordinator) {
+            newcomer.goSilent()
             let pairing = Task { await pair() }
             try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
             pairing.cancel()
