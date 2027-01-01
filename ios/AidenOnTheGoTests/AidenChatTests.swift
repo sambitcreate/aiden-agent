@@ -12552,9 +12552,8 @@ final class AidenChatTests: XCTestCase {
         )
     }
 
-    /// Pins today's answer: Save stays off until the message leaves.
     @MainActor
-    func testTheGallerySavesOncePerAskAndStaysOffWhileItsMessageIsUp() async {
+    func testTheGallerySavesOncePerAskAndCanSaveAgainWhileItsMessageIsUp() async {
         let toast = AidenManualPauses()
         let saving = AidenManualPauses()
         let saver = AidenGallerySaver(toastPause: { await toast.pause() })
@@ -12572,10 +12571,24 @@ final class AidenChatTests: XCTestCase {
         XCTAssertEqual(asked, ["first"])
         XCTAssertEqual(endings, [.saved])
         XCTAssertEqual(saver.toastMessage, "Saved to Photos")
+        XCTAssertFalse(saver.isSaving)
+
+        // The next save takes the message down, and the first one's time
+        // running out says nothing about the second one's.
+        guard let second = saver.save({ await saving.pause(); return 2 }, onEnd: { ending, _, _ in endings.append(ending) }) else {
+            return XCTFail("Save stayed off while the message was up")
+        }
+        await saving.waitForPending(1)
         XCTAssertTrue(saver.isSaving)
+        XCTAssertNil(saver.toastMessage)
+        saving.releaseAll()
+        await toast.waitForPending(2)
+        toast.releaseFirst()
+        await first?.value
+        XCTAssertEqual(saver.toastMessage, "Saved 2 images to Photos")
 
         toast.releaseAll()
-        await first?.value
+        await second.value
         XCTAssertNil(saver.toastMessage)
         XCTAssertFalse(saver.isSaving)
     }
@@ -17577,14 +17590,16 @@ final class AidenGallerySaveMachineTests: XCTestCase {
         }
     }
 
-    func testASaveAskedForWhileOneIsUpChangesNothing() {
-        for (name, start) in states() where name != "idle" {
+    func testASaveAskedForStartsUnlessOneIsRunning() {
+        let next = UUID()
+        for (name, start) in states() {
             var machine = start
-            XCTAssertEqual(machine.handle(.saveAsked(UUID())), [], name)
-            XCTAssertEqual(machine, start, name)
+            let isRunning = name == "saving"
+            XCTAssertEqual(machine.handle(.saveAsked(next)), isRunning ? [] : [.startSave(next)], name)
+            XCTAssertEqual(machine.state, .saving(isRunning ? id : next), name)
             XCTAssertEqual(
                 AidenMachineTrace.take(from: Machine.self),
-                [.init(machine: "AidenGallerySaveMachine", state: name, event: "saveAsked")]
+                isRunning ? [.init(machine: "AidenGallerySaveMachine", state: name, event: "saveAsked")] : []
             )
         }
     }

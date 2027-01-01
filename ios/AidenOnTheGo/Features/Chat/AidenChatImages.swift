@@ -454,10 +454,10 @@ struct AidenGallerySaveMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
-        case (.saveAsked(let id), .idle):
+        case (.saveAsked(let id), .idle), (.saveAsked(let id), .showingMessage):
             state = .saving(id)
             return [.startSave(id)]
-        case (.saveAsked, .saving), (.saveAsked, .showingMessage):
+        case (.saveAsked, .saving):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
 
@@ -540,7 +540,7 @@ final class AidenGallerySaver {
         switch machine.state {
         case .idle: (isBusy, message) = (false, nil)
         case .saving: (isBusy, message) = (true, nil)
-        case .showingMessage(_, let text): (isBusy, message) = (true, text)
+        case .showingMessage(_, let text): (isBusy, message) = (false, text)
         }
         if isSaving != isBusy { isSaving = isBusy }
         if toastMessage != message { toastMessage = message }
