@@ -307,7 +307,7 @@ final class AidenWorkspaceFilesModel {
             size: nil,
             language: nil
         )
-        _ = await open(entry, showsSavedCopy: true, coordinator: coordinator)
+        _ = await open(entry, showsSavedCopy: false, coordinator: coordinator)
     }
 
     private enum FileAnswer: Sendable {

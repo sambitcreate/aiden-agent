@@ -186,6 +186,22 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
         XCTAssertEqual(mac.model.document?.content, "edited\n")
     }
 
+    /// "Reload from computer" trades the typed words for the Mac's. Without
+    /// the Mac's there is nothing to trade them for.
+    func testAReloadThatFailsKeepsWhatWasTyped() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, "\(Self.root)/\(notesId)", status: 500, failure("internal_error"))
+
+        await mac.model.reloadDocument(coordinator: mac.coordinator)
+
+        XCTAssertEqual(mac.model.draft, "edited\n")
+        XCTAssertNotNil(mac.model.errorMessage)
+        XCTAssertTrue(mac.model.canEditDocument)
+    }
+
     // MARK: The tree
 
     func testACancelledReadLeavesTheSavedTreeMarkedAsSaved() async throws {
