@@ -1,201 +1,372 @@
 import SwiftUI
 
-/// Native form over safe host-produced labels and typed conditions. Closing
-/// keeps the draft; only Discard draft or a confirmed save removes it.
+/// One watch: what to look at, what counts and what to do about it. Back keeps
+/// what was typed; only Discard draft or a confirmed save removes it.
 struct AidenBotWatchEditorView: View {
     @Bindable var model: AidenBotWatchModel
+    let botName: String
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var confirmingDelete = false
     @State private var confirmingRun = false
     @State private var confirmingDiscard = false
+    /// What the page still shows while it leaves, after its draft is gone.
+    @State private var last: (draft: AidenBotWatchDraft, baseline: AidenBotWatch?)?
+
+    private var draft: AidenBotWatchDraft { model.draft ?? last?.draft ?? AidenBotWatchDraft() }
+    private var watch: AidenBotWatch? { model.draft == nil ? last?.baseline : model.baseline }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if !model.canWrite {
-                    Section { Text("Connect to your paired computer with Bot write access to make changes. Your draft is kept.") }
-                }
-                if model.uncertain {
-                    Section("Waiting for confirmation") {
-                        Text("The computer may have accepted this request. Your draft stays frozen until its outcome is known.")
-                        Button("Check computer") { Task { await model.load() } }
-                        Button("Retry same request") { Task { await model.retryPending() } }
-                            .disabled(!model.canWrite || model.isBusy)
-                    }
-                }
-                if let conflict = model.conflict {
-                    Section("Changed on your computer") {
-                        Text("Your draft is kept. Review the latest saved version before using its revision.")
-                        Text(conflict.name).font(.headline)
-                        Text(conflict.prompt)
-                        Text(conflict.source.label).font(.footnote).foregroundStyle(palette.secondary)
-                        Text("Every \(conflict.everyMinutes) minutes · \(conflict.enabled ? "Enabled" : "Paused")")
-                        switch conflict.condition {
-                        case let .email(sender, subject, unread):
-                            if let sender { Text("Sender contains: \(sender)") }
-                            if let subject { Text("Subject contains: \(subject)") }
-                            Text(unread ? "Unread messages only" : "Read and unread messages")
-                        case let .calendar(minutes, timezone):
-                            Text("Next \(minutes) minutes · \(timezone)")
-                        }
-                        Button("Keep draft and use latest revision") { model.useLatestRevision() }
-                            .disabled(!model.canEditDraft)
-                    }
-                }
-                if model.wasRemoved {
-                    Section { Text("This watch was removed on your computer. Your draft is kept for reference.") }
-                }
-                Section {
-                    TextField("Name", text: binding(\.name, default: ""))
-                        .accessibilityIdentifier("watch.name")
-                }
-                .disabled(!model.canEditDraft)
-                sourceSection
-                conditionSection
-                Section("How often") {
-                    Picker("Check every", selection: binding(\.everyMinutes, default: 30)) {
-                        ForEach(model.selectedTemplate?.intervals ?? AidenBotWatchWire.intervals, id: \.self) {
-                            Text("\($0) minutes").tag($0)
-                        }
-                    }
-                }
-                .disabled(!model.canEditDraft)
-                Section("What should the Bot do?") {
-                    TextField("For example, tell me when an important message arrives.", text: binding(\.prompt, default: ""), axis: .vertical)
-                        .lineLimit(3...10)
-                        .accessibilityIdentifier("watch.prompt")
-                }
-                .disabled(!model.canEditDraft)
-                Section {
-                    Button("Test check", systemImage: "checkmark.circle") { Task { await model.testDraft() } }
-                        .disabled(!model.canTestDraft)
-                } footer: {
-                    Text("A test reads a bounded preview. It doesn’t run the Bot or change the saved baseline. To test edited conditions, discover and choose a source first.")
-                }
-                if let result = model.testResult { AidenBotWatchTestSection(result: result) }
-                if let watch = model.baseline {
-                    savedState(watch)
-                }
-                Section {
-                    Button("Discard draft", role: .destructive) { confirmingDiscard = true }
-                        .disabled(model.isBusy || model.uncertain)
-                }
+        AidenLargeTitlePage(watch.map { "\($0.name)" } ?? "New watch") {
+            trouble
+            if let watch { power(watch) }
+            AidenSettingsSection("Name") {
+                AidenBotFieldRow("For example, Important mail", text: binding(\.name))
+                    .accessibilityLabel("Name")
+                    .accessibilityIdentifier("watch.name")
             }
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas)
-            .navigationTitle(model.baseline == nil ? "New Watch" : "Watch")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(model.isBusy) }
-                ToolbarItem(placement: .confirmationAction) {
+            .disabled(!model.canEditDraft)
+            AidenSettingsSection("What should \(botName) do?") {
+                AidenBotFieldRow(
+                    "For example, tell me when an important message arrives.", text: binding(\.prompt), lines: 3...12
+                )
+                .accessibilityLabel("What should \(botName) do?")
+                .accessibilityIdentifier("watch.prompt")
+            }
+            .disabled(!model.canEditDraft)
+            kinds
+            sources
+            conditions
+            test
+            if let watch { checks(watch) }
+            if watch != nil {
+                AidenDangerTextRow("Delete watch") { confirmingDelete = true }
+                    .disabled(!canActOnSaved)
+            }
+            if model.hasChanges {
+                AidenDangerTextRow("Discard draft") { confirmingDiscard = true }
+                    .disabled(model.isBusy || model.uncertain)
+                    .transition(.opacity)
+            }
+        }
+        .aidenAnimation(.settle, value: draft.templateID)
+        .aidenAnimation(.settle, value: model.sources?.choices.map(\.id))
+        .aidenAnimation(.change, value: model.testResult)
+        .aidenAnimation(.change, value: model.conflict?.revision)
+        .aidenAnimation(.change, value: model.uncertain)
+        .aidenAnimation(.change, value: model.confirmation)
+        .aidenAnimation(.fade, value: model.hasChanges)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationBarBackButtonHidden(model.isBusy)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if model.isBusy {
+                    ProgressView().accessibilityLabel("Working")
+                } else {
                     Button("Save") { Task { await model.saveDraft() } }
-                        .disabled(!model.canSave)
+                        .aidenBotBarButton()
+                        .disabled(!model.canSave || watch != nil && !model.hasChanges)
                         .accessibilityIdentifier("watch.save")
                 }
             }
-            .interactiveDismissDisabled(model.isBusy)
-            .onChange(of: model.draft == nil) { _, absent in if absent { dismiss() } }
-            .confirmationDialog("Delete this watch?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete watch", role: .destructive) {
-                    if let watch = model.baseline { Task { await model.remove(watch) } }
-                }
-            } message: { Text("Future checks stop. Work already admitted on your computer may still finish.") }
-            .confirmationDialog("Run this watch now?", isPresented: $confirmingRun, titleVisibility: .visible) {
-                Button("Run now") { if let watch = model.baseline { Task { await model.run(watch) } } }
-            } message: { Text("Runs the saved watch under the Bot’s current access and limits. Unsaved draft changes are not used.") }
-            .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard draft", role: .destructive) { model.discardDraft(); dismiss() }
+        }
+        .onChange(of: model.draft, initial: true) { _, draft in
+            if let draft { last = (draft, model.baseline) } else { dismiss() }
+        }
+        .aidenConfirmCover(isPresented: confirmingDelete, onDismiss: { confirmingDelete = false }) {
+            AidenBotWatchDeleteCard(onCancel: { confirmingDelete = false }) {
+                confirmingDelete = false
+                if let watch { Task { await model.remove(watch) } }
             }
-            .alert("Watches", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
-                Button("OK", role: .cancel) { model.message = nil }
-            } message: { Text(model.message ?? "") }
+        }
+        .aidenConfirmCover(isPresented: confirmingRun, onDismiss: { confirmingRun = false }) {
+            AidenConfirmCard(
+                title: "Run this watch now?",
+                message: "Runs the saved watch under the Bot’s current access and limits. Unsaved draft changes are not used.",
+                confirmTitle: "Run now",
+                isDestructive: false,
+                onCancel: { confirmingRun = false },
+                onConfirm: {
+                    confirmingRun = false
+                    if let watch { Task { await model.run(watch) } }
+                }
+            )
+        }
+        .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard draft", role: .destructive) { model.discardDraft() }
+        }
+        .alert("Watches", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            Button("OK", role: .cancel) { model.message = nil }
+        } message: {
+            Text(model.message ?? "")
         }
     }
 
-    private var sourceSection: some View {
-        Section("Source") {
-            Picker("Watch", selection: Binding(get: { model.draft?.templateID ?? .mailMessages }, set: model.selectTemplate)) {
-                ForEach(model.list?.templates ?? []) { template in Text(template.title).tag(template.id) }
+    // MARK: What stands in the way
+
+    @ViewBuilder
+    private var trouble: some View {
+        if !model.canWrite {
+            AidenBotPageNote("Connect to your paired computer with Bot write access to make changes. Your draft is kept.")
+        }
+        if model.uncertain {
+            AidenBotPendingCard(
+                title: "Waiting for confirmation",
+                detail: "The computer may have accepted this request. Your draft stays frozen until its outcome is known.",
+                checkTitle: "Check computer",
+                retryTitle: "Retry same request",
+                canRetry: model.canWrite && !model.isBusy,
+                check: { Task { await model.load() } },
+                retry: { Task { await model.retryPending() } }
+            )
+        }
+        if let conflict = model.conflict { self.conflict(conflict) }
+        if model.wasRemoved {
+            AidenBotPageNote("This watch was removed on your computer. Your draft is kept for reference.", tone: .danger)
+        }
+    }
+
+    private func conflict(_ latest: AidenBotWatch) -> some View {
+        AidenSettingsSection(
+            "Changed on your computer",
+            footer: "Your draft is kept. Review the latest saved version before using its revision."
+        ) {
+            AidenSettingsRow(title: "\(latest.name)", subtitle: "\(latest.prompt)")
+            AidenSettingsRow(
+                title: "Every \(latest.everyMinutes) minutes", subtitle: "\(latest.source.label)",
+                accessory: .value(latest.enabled ? "On" : "Paused")
+            )
+            switch latest.condition {
+            case let .email(sender, subject, unread):
+                if let sender { AidenSettingsRow(title: "Sender contains", accessory: .value("\(sender)")) }
+                if let subject { AidenSettingsRow(title: "Subject contains", accessory: .value("\(subject)")) }
+                AidenSettingsRow(title: unread ? "Unread messages only" : "Read and unread messages")
+            case let .calendar(minutes, timezone):
+                AidenSettingsRow(title: "Next \(minutes) minutes", accessory: .value("\(timezone)"))
             }
+            AidenSettingsRow(title: "Keep draft and use latest revision", action: {
+                haptics?.play(.soft)
+                model.useLatestRevision()
+            })
             .disabled(!model.canEditDraft)
-            if let template = model.selectedTemplate {
-                Text(template.available ? template.description : template.unavailableReason ?? template.description)
-                    .font(.footnote).foregroundStyle(palette.secondary)
+        }
+        .transition(.opacity)
+    }
+
+    // MARK: What to look at
+
+    private var kinds: some View {
+        AidenSettingsSection("What to watch") {
+            ForEach(model.list?.templates ?? []) { template in
+                AidenRadioListRow(
+                    title: "\(template.title)",
+                    subtitle: "\(template.available ? template.description : template.unavailableReason ?? template.description)",
+                    isSelected: draft.templateID == template.id,
+                    isEnabled: template.available
+                ) {
+                    if draft.templateID != template.id { model.selectTemplate(template.id) }
+                }
             }
-            if let current = model.baseline {
-                LabeledContent("Saved source", value: current.source.label)
-            }
-            Button(model.sources == nil ? "Discover sources" : "Refresh sources", systemImage: "arrow.clockwise") {
-                Task { await model.discover() }
-            }
-            .disabled(!model.canEditDraft || model.selectedTemplate?.available != true)
-            if model.sources != nil {
-                Picker("Account and resource", selection: binding(\.sourceChoiceID, default: nil)) {
-                    Text(model.baseline == nil ? "Choose a source" : "Keep saved source").tag(String?.none)
+        }
+        .disabled(!model.canEditDraft)
+    }
+
+    private var sources: some View {
+        let isUsable = model.canEditDraft && model.selectedTemplate?.available == true
+        return VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenSettingsSection("Where") {
+                if let watch {
+                    AidenRadioListRow(
+                        title: "\(watch.source.resourceLabel)",
+                        subtitle: "Saved · \(watch.source.providerLabel) · \(watch.source.accountLabel)",
+                        isSelected: draft.sourceChoiceID == nil && watch.templateId == draft.templateID,
+                        isEnabled: watch.templateId == draft.templateID
+                    ) { model.draft?.sourceChoiceID = nil }
+                }
+                if model.sources != nil {
                     ForEach(model.eligibleSources) { source in
-                        Text(source.label).tag(Optional(source.id)).disabled(!source.available)
+                        AidenRadioListRow(
+                            title: "\(source.resourceLabel)",
+                            subtitle: source.available
+                                ? "\(source.providerLabel) · \(source.accountLabel)"
+                                : "\(source.unavailableReason ?? "Unavailable")",
+                            isSelected: draft.sourceChoiceID == source.id,
+                            isEnabled: source.available
+                        ) { model.draft?.sourceChoiceID = source.id }
                     }
                 }
-                .disabled(!model.canEditDraft || model.selectedTemplate?.available != true)
-                ForEach(model.eligibleSources.filter { !$0.available }) { source in
-                    Text("\(source.label): \(source.unavailableReason ?? "Unavailable")")
-                        .font(.footnote).foregroundStyle(palette.secondary)
-                }
-                ForEach(Array((model.sources?.unavailableReasons ?? []).enumerated()), id: \.offset) { _, reason in
-                    Text(reason).font(.footnote).foregroundStyle(palette.secondary)
-                }
+                AidenSettingsRow(title: model.sources == nil ? "Find sources" : "Look again", action: {
+                    Task { await model.discover() }
+                })
+            }
+            .disabled(!isUsable)
+            if let found = model.sources {
                 if model.eligibleSources.isEmpty {
-                    Text("No sources found. Connect or repair this provider on your paired computer.")
-                        .font(.footnote).foregroundStyle(palette.secondary)
+                    AidenBotPageNote("No sources found. Connect or repair this provider on your paired computer.")
                 }
+                ForEach(Array(found.unavailableReasons.enumerated()), id: \.offset) { _, reason in AidenBotPageNote(reason) }
+            } else if watch == nil {
+                AidenBotPageNote("Your computer looks for the accounts it can check. Choose one before saving.")
             }
         }
     }
 
-    @ViewBuilder private var conditionSection: some View {
-        if model.draft?.templateID == .mailMessages {
-            Section("Match messages") {
-                TextField("Sender contains (optional)", text: binding(\.sender, default: ""))
+    // MARK: What counts
+
+    private var conditions: some View {
+        AidenSettingsSection(draft.templateID == .mailMessages ? "Only messages that" : "How far ahead") {
+            if draft.templateID == .mailMessages {
+                AidenBotFieldRow("Sender contains (optional)", text: binding(\.sender))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Subject contains (optional)", text: binding(\.subject, default: ""))
-                Toggle("Unread only", isOn: binding(\.unreadOnly, default: false))
-                    .aidenSwitchStyle()
-            }
-            .disabled(!model.canEditDraft)
-        } else {
-            Section("Upcoming window") {
-                Stepper("Next \(model.draft?.lookAheadMinutes ?? 60) minutes", value: binding(\.lookAheadMinutes, default: 60), in: 15...1440, step: 15)
-                Picker("Time zone", selection: binding(\.timezone, default: TimeZone.current.identifier)) {
-                    ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0).tag($0) }
+                AidenBotFieldRow("Subject contains (optional)", text: binding(\.subject))
+                AidenSettingsRow(title: "Are unread", accessory: .toggle(binding(\.unreadOnly)))
+            } else {
+                Stepper(value: choosing(\.lookAheadMinutes), in: 15...1440, step: 15) {
+                    Text("Next \(draft.lookAheadMinutes) minutes")
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(palette.foreground)
+                        .aidenValueTransition(Double(draft.lookAheadMinutes))
                 }
+                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .padding(.vertical, AidenSettingsTokens.rowVPadding)
+                .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+                .aidenSeparatorInset(hasIcon: false)
+                .aidenAnimation(.change, value: draft.lookAheadMinutes)
+                NavigationLink {
+                    AidenTimeZoneListView(selection: binding(\.timezone))
+                } label: {
+                    AidenSettingsRow(title: "Time zone", accessory: .valueChevron("\(draft.timezone)"))
+                }
+                .buttonStyle(AidenSettingsRowButtonStyle())
             }
-            .disabled(!model.canEditDraft || model.selectedTemplate?.available != true)
+            AidenSettingsMenuRow(
+                title: "Check every",
+                selection: choosing(\.everyMinutes),
+                options: model.selectedTemplate?.intervals ?? AidenBotWatchWire.intervals,
+                label: { "\($0) minutes" }
+            )
+        }
+        .disabled(!model.canEditDraft || model.selectedTemplate?.available != true)
+    }
+
+    private var test: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
+            AidenSettingsSection(
+                footer: "A test reads a bounded preview. It doesn’t run the Bot or change the saved baseline. To test edited conditions, find and choose a source first."
+            ) {
+                AidenSettingsRow(title: "Test check", action: { Task { await model.testDraft() } })
+                    .disabled(!model.canTestDraft)
+            }
+            if let result = model.testResult {
+                AidenBotWatchTestSection(result: result)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+            }
         }
     }
 
-    private func savedState(_ watch: AidenBotWatch) -> some View {
-        Section("Saved watch") {
-            LabeledContent("Status", value: watch.state.label)
-            if let stamp = watch.lastCheckAt { LabeledContent("Last checked", value: date(stamp)) }
-            if let stamp = watch.nextCheckAt { LabeledContent("Next check", value: date(stamp)) }
-            if let stamp = watch.lastRunAt { LabeledContent("Last run", value: date(stamp)) }
-            if let error = watch.lastError { Text(error).foregroundStyle(palette.secondary) }
-            Button(watch.enabled ? "Pause watch" : "Resume watch", systemImage: watch.enabled ? "pause" : "play") {
-                Task { await model.setEnabled(watch, !watch.enabled) }
+    // MARK: The saved watch
+
+    private var canActOnSaved: Bool { model.canEditDraft && model.conflict == nil && !model.wasRemoved }
+
+    private func power(_ watch: AidenBotWatch) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenGroupedCard {
+                AidenSettingsRow(
+                    title: "On",
+                    subtitle: "\(watch.state.label)",
+                    accessory: .toggle(Binding(
+                        get: { watch.enabled },
+                        set: { enabled in Task { await model.setEnabled(watch, enabled) } }
+                    ))
+                )
             }
-            Button("Run now", systemImage: "play.circle") { confirmingRun = true }
-            Button("Delete watch", role: .destructive) { confirmingDelete = true }
+            .disabled(!canActOnSaved)
+            if let problem = watch.lastError { AidenBotPageNote(problem, tone: .danger) }
         }
-        .disabled(!model.canEditDraft || model.conflict != nil || model.wasRemoved)
     }
 
-    private func binding<T>(_ keyPath: WritableKeyPath<AidenBotWatchDraft, T>, default fallback: T) -> Binding<T> {
-        Binding(get: { model.draft?[keyPath: keyPath] ?? fallback }, set: { model.draft?[keyPath: keyPath] = $0 })
+    private func checks(_ watch: AidenBotWatch) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenGroupedCard {
+                if let stamp = watch.lastCheckAt { AidenSettingsRow(title: "Last checked", accessory: .value("\(date(stamp))")) }
+                if let stamp = watch.nextCheckAt { AidenSettingsRow(title: "Next check", accessory: .value("\(date(stamp))")) }
+                if let stamp = watch.lastRunAt { AidenSettingsRow(title: "Last run", accessory: .value("\(date(stamp))")) }
+                AidenSettingsRow(title: "Run now", action: { confirmingRun = true })
+            }
+            .disabled(!canActOnSaved)
+            if let said = model.confirmation, said.showsWords {
+                AidenBotPageNote(said.words)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
+            }
+        }
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<AidenBotWatchDraft, T>) -> Binding<T> {
+        Binding(get: { draft[keyPath: keyPath] }, set: { model.draft?[keyPath: keyPath] = $0 })
+    }
+
+    /// A choice made by tapping, which is felt.
+    private func choosing<T: Equatable>(_ keyPath: WritableKeyPath<AidenBotWatchDraft, T>) -> Binding<T> {
+        Binding {
+            draft[keyPath: keyPath]
+        } set: { value in
+            guard draft[keyPath: keyPath] != value else { return }
+            haptics?.play(.selection)
+            model.draft?[keyPath: keyPath] = value
+        }
     }
 
     private func date(_ milliseconds: Int) -> String {
         Date(timeIntervalSince1970: Double(milliseconds) / 1000).formatted(date: .abbreviated, time: .shortened)
     }
+}
+
+/// Every time zone, by name.
+struct AidenTimeZoneListView: View {
+    @Binding var selection: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @State private var query = ""
+
+    private var names: [String] {
+        let all = TimeZone.knownTimeZoneIdentifiers
+        guard !query.isEmpty else { return all }
+        return all.filter { spaced($0).localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        List(names, id: \.self) { name in
+            Button {
+                if name != selection { haptics?.play(.selection) }
+                selection = name
+                dismiss()
+            } label: {
+                HStack {
+                    Text(spaced(name))
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(palette.foreground)
+                    Spacer(minLength: AidenSpacing.s)
+                    if name == selection {
+                        Image(systemName: "checkmark").foregroundStyle(palette.accent).accessibilityLabel("Selected")
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .listRowBackground(AidenSettingsTokens.cardFill(palette))
+            .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
+        }
+        .scrollContentBackground(.hidden)
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        .searchable(text: $query, prompt: "Find a city")
+        .navigationTitle("Time zone")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func spaced(_ name: String) -> String { name.replacingOccurrences(of: "_", with: " ") }
 }

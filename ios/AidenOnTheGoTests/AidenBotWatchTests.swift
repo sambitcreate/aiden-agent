@@ -828,7 +828,7 @@ final class AidenBotWatchTests: XCTestCase {
         for run in [{ await model.testSaved(watch) }, { await model.run(watch) }] {
             await host.holdRead(); let job = Task { await run() }
             while await host.heldRead == nil { await Task.yield() }
-            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.isLoading); XCTAssertNotNil(model.message)
+            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.isLoading)
             await host.releaseRead(try list()); await job.value
             XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading)
         }
@@ -913,10 +913,28 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertTrue(actions.isEmpty)
     }
 
+    func testAWatchOnlyLookedAtLeavesNoDraftBehind() async throws {
+        let (model, _) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        XCTAssertTrue(model.open(watch)); model.leave()
+        XCTAssertNil(model.draft)
+        XCTAssertTrue(model.open(watch)); model.draft?.prompt = "Typed words"; model.leave()
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+        model.discardDraft(); model.begin(); model.leave()
+        XCTAssertNil(model.draft, "An empty new watch is not a draft")
+    }
+
+    func testAChangeThatWorkedIsNoAlertAndAProblemIs() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false)
+        XCTAssertNil(model.message); XCTAssertEqual(model.confirmation?.words, "Watch paused."); XCTAssertEqual(model.confirmation?.haptic, .soft)
+    }
+
     func testNativeEditorMountsWithAccessibleFieldsAndKeepsDraftAcrossReconnectState() async throws {
         let (model, _) = try await setup()
         model.begin(); model.draft?.name = "Preserved name"
-        let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model))
+        let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model, botName: "Scout"))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller; window.makeKeyAndVisible()
         controller.view.layoutIfNeeded()
