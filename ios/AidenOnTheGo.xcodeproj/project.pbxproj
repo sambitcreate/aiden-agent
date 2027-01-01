@@ -46,6 +46,7 @@
 		E0A100000000000000000007 /* bot-routine-models.json in Resources */ = {isa = PBXBuildFile; fileRef = E0A100000000000000000107 /* bot-routine-models.json */; };
 		E0A100000000000000000006 /* AidenBotRoutineModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A100000000000000000106 /* AidenBotRoutineModelsTests.swift */; };
 		E0A100000000000000000005 /* AidenBotRoutineModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A100000000000000000105 /* AidenBotRoutineModelsView.swift */; };
+		C0A75F4B8565ABCB3B4CEBB5 /* AidenBotRoutineModelDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A79E815BA511BE482D819E /* AidenBotRoutineModelDirectoryView.swift */; };
 		E0A100000000000000000004 /* AidenBotResumeModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A100000000000000000104 /* AidenBotResumeModel.swift */; };
 		E0A100000000000000000003 /* AidenBotRoutineModelsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A100000000000000000103 /* AidenBotRoutineModelsModel.swift */; };
 		E0A100000000000000000002 /* AidenBotRoutineControlStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A100000000000000000102 /* AidenBotRoutineControlStore.swift */; };
@@ -554,6 +555,7 @@
 		E0A100000000000000000107 /* bot-routine-models.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../protocol/aiden-remote/v1/fixtures/bot-routine-models.json; sourceTree = SOURCE_ROOT; };
 		E0A100000000000000000106 /* AidenBotRoutineModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotRoutineModelsTests.swift; sourceTree = "<group>"; };
 		E0A100000000000000000105 /* AidenBotRoutineModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotRoutineModelsView.swift; sourceTree = "<group>"; };
+		C0A79E815BA511BE482D819E /* AidenBotRoutineModelDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotRoutineModelDirectoryView.swift; sourceTree = "<group>"; };
 		E0A100000000000000000104 /* AidenBotResumeModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotResumeModel.swift; sourceTree = "<group>"; };
 		E0A100000000000000000103 /* AidenBotRoutineModelsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotRoutineModelsModel.swift; sourceTree = "<group>"; };
 		E0A100000000000000000102 /* AidenBotRoutineControlStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotRoutineControlStore.swift; sourceTree = "<group>"; };
@@ -1347,6 +1349,7 @@
 				C0A100000000000000000012 /* AidenBotWatchModel.swift */,
 				D0A100000000000000000015 /* AidenBotOpenWorkEditorView.swift */,
 				E0A100000000000000000105 /* AidenBotRoutineModelsView.swift */,
+				C0A79E815BA511BE482D819E /* AidenBotRoutineModelDirectoryView.swift */,
 				D0A100000000000000000014 /* AidenBotOpenWorkView.swift */,
 				F0A100000000000000000103 /* AidenBotPeersModel.swift */,
 				B6B100000000000000000005 /* AidenBotDisableTool.swift */,
@@ -2020,6 +2023,7 @@
 				D0A100000000000000000006 /* AidenBotOpenWorkDraftStore.swift in Sources */,
 				D0A100000000000000000005 /* AidenBotOpenWorkEditorView.swift in Sources */,
 				E0A100000000000000000005 /* AidenBotRoutineModelsView.swift in Sources */,
+				C0A75F4B8565ABCB3B4CEBB5 /* AidenBotRoutineModelDirectoryView.swift in Sources */,
 				D0A100000000000000000004 /* AidenBotOpenWorkView.swift in Sources */,
 				F0A100000000000000000003 /* AidenBotPeersModel.swift in Sources */,
 				B6B000000000000000000005 /* AidenBotDisableTool.swift in Sources */,
