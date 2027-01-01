@@ -207,7 +207,9 @@ fn unsent_words_for_a_paired_bot_outlive_the_app() {
             h.update(|s, _| drop(crate::composer::drafts::save_on_quit(s)));
         } else {
             clock.advance(400);
-            h.update(|s, tx| drop(poll_remote_bot(s, tx)));
+            h.update(|s, tx| {
+                poll_remote_bot(s, tx);
+            });
         }
         assert_eq!(after_a_restart(&h), "Not yet sent");
     }

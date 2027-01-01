@@ -46,6 +46,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Text selected inside a fork's summary card can be quoted as if it were a reply. `features/transcript/src/fork_summary.rs`
 - The card of a grabbed element does not close on a click beside it. `features/composer`
 - A message with design comments, sent just before another chat is opened, is not sent: Aiden says so, and it stays as the draft of its own chat. `D/hosts/composer.rs`
+- Quotes, review comments, grabbed page elements and the chosen skill of an unsent message are gone after a restart; its words and files stay (Electron loses the files too). `D/composer/draft_files.rs`
 - Words typed for a Bot that another device deletes stay in the drafts file until the next start. `D/composer/drafts.rs`
 - Drafts of new chats that Electron never sent are not taken over. `D/launch/electron_data.rs`
 - A Temporary draft can be moved to a project, and is then refused when sent (as in Electron). `D/workspaces.rs`

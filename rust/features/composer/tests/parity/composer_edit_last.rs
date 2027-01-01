@@ -496,7 +496,7 @@ fn a_recalled_message_brings_its_quotes_back_as_chips() {
         text: "Retry forever.".to_owned(),
         truncated: false,
     };
-    let sent = format_text_quotes_for_prompt(&[quote.clone()], "Why forever?");
+    let sent = format_text_quotes_for_prompt(std::slice::from_ref(&quote), "Why forever?");
     let only_quote = format_text_quotes_for_prompt(&[quote], "");
     let mut h = mount_chat(&[message("u1", "user", &sent, 1), message("u2", "user", &only_quote, 2)], false);
     h.press("ArrowUp");
