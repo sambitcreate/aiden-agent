@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import UIKit
 import XCTest
@@ -1363,6 +1364,141 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
+    }
+}
+
+final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
+    private typealias Machine = AidenBotGeneratedAvatarMachine
+    private let image = UIImage()
+    private let context = AidenRemoteRequestContext(instanceId: "mac", deviceId: "phone", generation: 1)
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func upload(_ revision: String) -> AidenBotGeneratedAvatarUploadAttempt {
+        .init(context: context, botID: "b", expectedRevision: revision, candidateDigest: SHA256.hash(data: Data()), idempotencyKey: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!)
+    }
+
+    private func removal(_ revision: String) -> AidenBotGeneratedAvatarDeleteAttempt {
+        .init(context: context, botID: "b", expectedRevision: revision)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { machine.handle($0) }
+        return machine
+    }
+
+    private var withCandidate: [Machine.Event] { [.picked, .prepared(1, Data(), image)] }
+
+    private func machineWithCandidate(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        (withCandidate + events).forEach { machine.handle($0) }
+        return machine
+    }
+
+    /// Every load, pick and change state, and the ones that overlap.
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("idle", machine()),
+            ("loading", machine(after: .loadBegan)),
+            ("loading behind", machine(after: .loadBegan, .connectionLost)),
+            ("loading dropped", machine(after: .loadBegan, .cancelled)),
+            ("load failed", machine(after: .loadBegan, .loadFailed(1, "m"))),
+            ("preparing", machine(after: .picked)),
+            ("unusable", machine(after: .picked, .prepareFailed(1, "m"))),
+            ("ready", machineWithCandidate(after: .connectionLost)),
+            ("ready and loading", machineWithCandidate(after: .loadBegan)),
+            ("ready and load failed", machineWithCandidate(after: .loadBegan, .loadFailed(2, "m"))),
+            ("uploading", machineWithCandidate(after: .uploadBegan)),
+            ("upload sent", machineWithCandidate(after: .uploadBegan, .uploadSent(2, upload("r")))),
+            ("upload cancelled", machineWithCandidate(after: .uploadBegan, .uploadSent(2, upload("r")), .cancelled)),
+            ("upload unanswered", machineWithCandidate(after: .uploadBegan, .uploadSent(2, upload("r")), .changeEnded(2))),
+            ("removing", machine(after: .removalBegan)),
+            ("removal sent", machine(after: .removalBegan, .removalSent(1, removal("r")))),
+            ("removal unanswered", machine(after: .removalBegan, .removalSent(1, removal("r")), .changeEnded(1))),
+        ]
+    }
+
+    func testAnythingFromAnotherReadPickOrChangeChangesNothingInAnyState() {
+        let stale: [Machine.Event] = [
+            .loadFailed(99, "x"), .loadEnded(99), .prepared(99, Data(), image), .prepareFailed(99, "x"), .prepareCancelled(99),
+            .notSent(99, "x"), .changeEnded(99), .candidateOutdated(99, "x"), .uploadSent(99, upload("x")), .removalSent(99, removal("x")),
+            .uploadLanded(upload("x"), confirmed: true), .uploadUnconfirmed(upload("x"), "x"), .uploadSuperseded(upload("x"), "x"), .uploadRefused(upload("x")),
+            .removed(99, removal("r")), .removalUnconfirmed(99, removal("r"), "x"), .removalSuperseded(99, removal("r"), "x"), .removalRefused(removal("x")),
+        ]
+        for (name, start) in states {
+            for event in stale {
+                var machine = start
+                machine.handle(event)
+                XCTAssertEqual(machine, start, "\(event) in \(name)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testOneChangeAtATimeAndOnlyACandidateIsUploaded() {
+        for (name, start) in states {
+            for (event, value) in [("loadBegan", Machine.Event.loadBegan), ("uploadBegan", .uploadBegan), ("removalBegan", .removalBegan)] {
+                var machine = start
+                machine.handle(value)
+                if start.change == .none, event != "uploadBegan" || start.candidate != nil {
+                    XCTAssertNotEqual(machine, start, "\(event) in \(name)"); XCTAssertTrue(machine.isBusy)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+                } else {
+                    XCTAssertEqual(machine, start, "\(event) in \(name)")
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), [event], name)
+                }
+            }
+        }
+    }
+
+    func testAnAttemptForTheOtherKindOfChangeIsRefused() {
+        var uploading = machineWithCandidate(after: .uploadBegan); let before = uploading
+        uploading.handle(.removalSent(2, removal("r"))); XCTAssertEqual(uploading, before)
+        var removing = self.machine(after: .removalBegan); let start = removing
+        removing.handle(.uploadSent(1, upload("r"))); XCTAssertEqual(removing, start)
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), ["removalSent", "uploadSent"])
+    }
+
+    func testResetAndCancelLeaveNoCandidateAndNoNoticeInAnyState() {
+        for (name, start) in states {
+            var cancelled = start; cancelled.handle(.cancelled)
+            XCTAssertNil(cancelled.candidate, name); XCTAssertNil(cancelled.notice, name); XCTAssertNil(cancelled.unansweredUpload, name)
+            XCTAssertEqual(cancelled.unansweredRemoval, start.unansweredRemoval, name); XCTAssertEqual(cancelled.isBusy, start.change != .none, name)
+            var reset = start; reset.handle(.reset)
+            XCTAssertEqual(reset.phase, .idle, name); XCTAssertNil(reset.candidate); XCTAssertNil(reset.notice); XCTAssertNil(reset.unansweredUpload); XCTAssertNil(reset.unansweredRemoval)
+            let held = [start.readToken, start.changeToken, start.preparingToken].compactMap { $0 }
+            reset.handle(.picked); XCTAssertFalse(held.contains(reset.preparingToken ?? 0), "\(name): a token is never used twice")
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testACandidateStaysThroughAReadHoweverItEnds() {
+        for end in [Machine.Event.loadEnded(2), .loadFailed(2, "m")] {
+            var machine = machineWithCandidate(after: .loadBegan); XCTAssertEqual(machine.phase, .loading)
+            machine.handle(end); XCTAssertNotNil(machine.candidate); XCTAssertFalse(machine.isBusy)
+        }
+    }
+
+    func testARetryOfAnUnansweredUploadEndsTheWayTheMacSays() {
+        let sent = upload("r"); let start = machineWithCandidate(after: .uploadBegan, .uploadSent(2, sent), .uploadUnconfirmed(sent, "m"), .changeEnded(2))
+        XCTAssertEqual(start.unansweredUpload, sent); XCTAssertEqual(start.phase, .ready); XCTAssertEqual(start.notice, "m")
+        var landed = start; landed.handle(.uploadLanded(sent, confirmed: false)); XCTAssertNil(landed.candidate); XCTAssertNil(landed.unansweredUpload); XCTAssertNil(landed.notice); XCTAssertEqual(landed.phase, .idle)
+        var superseded = start; superseded.handle(.uploadSuperseded(sent, "n")); XCTAssertNil(superseded.candidate); XCTAssertNil(superseded.unansweredUpload); XCTAssertEqual(superseded.notice, "n")
+        var refused = start; refused.handle(.uploadRefused(sent)); XCTAssertNotNil(refused.candidate); XCTAssertNil(refused.unansweredUpload)
+        var repicked = start; repicked.handle(.picked); XCTAssertNil(repicked.unansweredUpload, "Another photo is another request")
+    }
+
+    func testARemovalKeepsItsAttemptUntilTheMacAnswers() {
+        let sent = removal("r"); var machine = machineWithCandidate(after: .removalBegan, .removalSent(2, sent))
+        XCTAssertEqual(machine.phase, .reverting)
+        machine.handle(.removalUnconfirmed(2, sent, "m")); XCTAssertEqual(machine.unansweredRemoval, sent); XCTAssertEqual(machine.notice, "m"); XCTAssertNotNil(machine.candidate)
+        var superseded = machine; superseded.handle(.removalSuperseded(2, sent, "n")); XCTAssertNil(superseded.unansweredRemoval); XCTAssertNotNil(superseded.candidate)
+        machine.handle(.removed(2, sent)); XCTAssertNil(machine.unansweredRemoval); XCTAssertNil(machine.candidate); XCTAssertNil(machine.notice)
+        machine.handle(.changeEnded(2)); XCTAssertEqual(machine.phase, .idle)
     }
 }
 
