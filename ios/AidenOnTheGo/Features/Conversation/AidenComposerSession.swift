@@ -146,6 +146,10 @@ struct AidenComposerHoldMachine: Equatable, Sendable {
             lastHoldID += 1
             state = .starting(lastHoldID, released: false)
             return [.startRecording(lastHoldID)]
+        case (.holdBegan(.busy), .starting(let id, released: true)), (.holdBegan(.listening), .starting(let id, released: true)):
+            // The finger is back before the microphone was ready: the same recording goes on.
+            state = .starting(id, released: false)
+            return []
         case (.holdBegan(.busy), _), (.holdBegan(.listening), _):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
@@ -293,6 +297,7 @@ final class AidenComposerSession {
 
     /// Hold-to-talk: dictates into `text` while the button is held. Letting go
     /// before the microphone is ready still ends the recording once it is.
+    /// Holding again before that takes the same recording back up.
     /// A hold whose release never arrived (an interruption ended the
     /// recording first) doesn't block the next one: only a busy mic does.
     func beginHoldToTalk() async { await send(.holdBegan(mic)) }

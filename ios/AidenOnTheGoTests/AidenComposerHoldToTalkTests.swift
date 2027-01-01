@@ -192,6 +192,26 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         XCTAssertTrue(session.isRecording)
     }
 
+    func testHoldingAgainWhileTheMicStartsKeepsRecordingUntilThatHoldEnds() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.holdsStart = true
+        let session = AidenComposerSession(voice: voice)
+        let first = Task { await session.beginHoldToTalk() }
+        while !voice.isBusy { await Task.yield() }
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isHoldingToTalk)
+        await session.beginHoldToTalk()
+        XCTAssertTrue(session.isHoldingToTalk, "the finger is down again")
+
+        voice.finishStarting()
+        await first.value
+
+        XCTAssertTrue(session.isRecording, "the recording ended under the finger that took it up")
+        XCTAssertEqual(voice.starts, 1)
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isRecording)
+    }
+
     // MARK: The hold's own states
 
     func testEveryHoldStateAnswersEveryEvent() {
@@ -224,6 +244,8 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
             (starting, .tapped, .starting(1, released: true), []),
             (starting, .left, .none, []),
             (released, .holdBegan(.idle), .starting(2, released: false), [.startRecording(2)]),
+            (released, .holdBegan(.busy), .starting(1, released: false), []),
+            (released, .holdBegan(.listening), .starting(1, released: false), []),
             (released, .startReturned(1, .listening), .none, [.stopRecording]),
             (released, .startReturned(1, .busy), .none, []),
             (released, .startReturned(1, .idle), .none, []),
