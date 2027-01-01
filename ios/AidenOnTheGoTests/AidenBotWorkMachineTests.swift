@@ -8,6 +8,7 @@ import XCTest
 
 extension AidenBotFileDocumentMachine: BotPageMachine {}
 extension AidenBotChatToolsMachine: BotPageMachine {}
+extension AidenBotRoutinesMachine: BotPageMachine {}
 
 // MARK: - A Bot's file
 
@@ -109,5 +110,69 @@ final class AidenBotChatToolsMachineTests: XCTestCase {
         XCTAssertEqual(try live().after(.asked, .stopped(2)).state, try live().state)
         XCTAssertEqual(try live().after(.asked, .revoked(2)).state, .settled(.none))
         XCTAssertEqual(try live().after(.reset).state, .settled(.none))
+    }
+}
+
+// MARK: - A Bot's routines
+
+final class AidenBotRoutinesMachineTests: XCTestCase {
+    private typealias Machine = AidenBotRoutinesMachine
+
+    private func routine(_ id: String, enabled: Bool = true, revision: Int = 1) -> AidenBotRoutine {
+        // Every value here is built from literals.
+        try! AidenRemoteJSONDecoder.decode(AidenBotRoutine.self, from: JSONSerialization.data(withJSONObject: [
+            "id": id, "botId": "bot_scout", "name": id, "message": "What's on?",
+            "schedule": ["kind": "daily", "time": "08:00"], "timezone": "UTC", "label": "Every day at 8:00 AM",
+            "enabled": enabled, "updatedAt": "2026-12-01T08:00:00.000Z", "revision": "revision_\(revision)",
+        ] as [String: Any]))
+    }
+
+    private var brief: AidenBotRoutine { routine("brief") }
+    private var off: AidenBotRoutine { routine("brief", enabled: false, revision: 2) }
+    private var loaded: Machine { Machine().after(.asked, .loaded(1, [brief])) }
+
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectIgnored([.savedCopy(99, [off]), .loaded(99, [off]), .failed(99, "No"), .stopped(99)], in: [
+            "cold": Machine(), "reading": Machine().after(.asked), "loaded": loaded, "again": loaded.after(.asked),
+            "failed": Machine().after(.asked, .failed(1, "No")),
+        ])
+    }
+
+    func testASwitchShowsAtOnceOnePerRoutineAndGoesBackWhenRefused() {
+        var machine = loaded
+        XCTAssertEqual(machine.handle(.flipped(id: "brief", on: false)), [.send(brief, on: false)])
+        XCTAssertFalse(machine.isOn(brief))
+        expectRefused(.flipped(id: "brief", on: true), "flipped", in: ["loaded": machine])
+        expectRefused(.flipped(id: "gone", on: true), "flipped", in: ["loaded": machine])
+        expectRefused(.flipped(id: "brief", on: true), "flipped", in: ["cold": Machine(), "failed": Machine().after(.asked, .failed(1, "No"))])
+        XCTAssertTrue(machine.after(.flipStopped(id: "brief")).isOn(brief))
+        XCTAssertEqual(machine.handle(.flipFailed(id: "brief", "Not saved")), [.read(2)])
+        XCTAssertTrue(machine.isOn(brief))
+        XCTAssertEqual(machine.message, "Not saved")
+        XCTAssertEqual(machine.after(.loaded(2, [brief])).message, "Not saved", "the read it caused doesn't clear it")
+        XCTAssertNil(machine.after(.loaded(2, [brief]), .asked, .loaded(3, [brief])).message)
+    }
+
+    func testWhatShowedStaysThroughAFailureAndACalledOffRead() {
+        let failed = loaded.after(.asked, .failed(2, "No"))
+        XCTAssertEqual(failed.routines, [brief])
+        XCTAssertEqual(failed.message, "No")
+        XCTAssertEqual(loaded.after(.asked, .stopped(2)), loaded.after(.asked, .stopped(2)))
+        XCTAssertEqual(loaded.after(.asked, .stopped(2)).routines, [brief])
+        XCTAssertEqual(Machine().after(.asked, .failed(1, "No")).state, .failed)
+        XCTAssertEqual(Machine().after(.asked, .failed(1, "No"), .asked).state, .cold(.init(token: 2)))
+    }
+
+    func testASavedRoutineKeepsItsPlaceAndANewOneGoesLast() {
+        let two = Machine().after(.asked, .loaded(1, [brief, routine("review")]))
+        XCTAssertEqual(two.after(.saved(off)).routines.map(\.id), ["brief", "review"])
+        XCTAssertEqual(two.after(.saved(routine("new"))).routines.map(\.id), ["brief", "review", "new"])
+    }
+
+    func testASavedCopyNeverReplacesTheComputersAnswer() {
+        let saved = Machine().after(.asked, .savedCopy(1, [brief]))
+        XCTAssertEqual(saved.routines, [brief])
+        XCTAssertEqual(saved.after(.loaded(1, [off])).routines, [off])
+        XCTAssertEqual(loaded.after(.asked, .savedCopy(2, [off])).routines, [brief])
     }
 }
