@@ -137,7 +137,10 @@ enum AidenDemoBotProfile {
         return [
             "revision": "catalog_demo_profile",
             "providers": [["id": "provider_demo", "label": "Demo provider", "available": true,
-                           "models": [["id": "model_demo", "label": "Demo model", "available": true, "supportsImages": true]]]],
+                           "models": [
+                               ["id": "model_demo", "label": "Demo model", "available": true, "supportsImages": true],
+                               ["id": "model_demo_fast", "label": "Demo model Fast", "available": true, "supportsImages": true],
+                           ]]],
             "fileScopes": [
                 ["id": "scope_home", "label": "Its own folder", "available": true, "kind": "bot_home"],
             ],

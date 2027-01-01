@@ -216,6 +216,14 @@ final class AidenBotAdvancedMachineTests: XCTestCase {
         XCTAssertEqual(machine.editing?.catalog.revision, "two")
     }
 
+    /// A list pushed over the page closing starts its task again.
+    func testComingBackToThePageKeepsWhatWasChanged() throws {
+        var machine = try renamed(try editing())
+        XCTAssertEqual(machine.handle(.started(pairing)), [.read(2)])
+        XCTAssertEqual(machine.editing?.draft.name, "Renamed")
+        XCTAssertTrue(try XCTUnwrap(machine.editing).isDirty)
+    }
+
     func testASaveElsewhereOnThePageKeepsWhatWasChangedHere() throws {
         let machine = try renamed(try editing()).after(.botSaved(try BotPageFixtures.bot(["purpose": "Plans trips"])))
         XCTAssertEqual(machine.editing?.draft.name, "Renamed")

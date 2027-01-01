@@ -85,6 +85,9 @@ struct AidenBotAdvancedMachine: Equatable, Sendable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
+        // A page over this one closed: what was changed here is still unsaved.
+        case (.started(let next), _) where next == pairing:
+            return [read()]
         case (.started(let next), _):
             pairing = next
             state = .cold(nil)

@@ -86,6 +86,32 @@ final class AidenBotProfileUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Coming back from the list of models starts the page's task again, which
+    /// must leave what was just picked alone.
+    func testAPickedModelIsStillThereToSaveAfterItsListCloses() {
+        let app = AidenStateMatrix.launch(scenario: .full, appearance: .light, extraArguments: ["-AidenDemoBotPause"])
+        AidenStateMatrix.openArea("Bots", in: app)
+        let scout = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scout")).firstMatch
+        XCTAssertTrue(scout.waitForExistence(timeout: 15), "No Scout on the Bots tab")
+        scout.press(forDuration: 1.0)
+        let advanced = app.buttons["Advanced"].firstMatch
+        XCTAssertTrue(advanced.waitForExistence(timeout: 5), "No Advanced in the Bot's menu")
+        advanced.tap()
+
+        let model = app.buttons["Model"].firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 15), "No Model row")
+        model.tap()
+        let fast = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Demo model Fast")).firstMatch
+        XCTAssertTrue(fast.waitForExistence(timeout: 5), "No second model")
+        fast.tap()
+
+        XCTAssertTrue(model.waitForExistence(timeout: 5), "The list did not close")
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(model.value as? String, "Demo model Fast", "The pick was lost when the list closed")
+        XCTAssertTrue(app.buttons["Save"].firstMatch.isEnabled, "Nothing is left to save")
+        app.terminate()
+    }
+
     func testCaptureTheProfileLight() { capture(.light) }
     func testCaptureTheProfileDark() { capture(.dark) }
 
