@@ -229,6 +229,10 @@ pub fn persist_managed_worktree_snapshot(
     std::fs::create_dir_all(dir.join("files")).map_err(|error| {
         ManagedWorktreeSnapshotError::new(ManagedWorktreeSnapshotErrorCode::SnapshotInvalid, error.to_string())
     })?;
+    // The copies got their names by a rename: only the folder's own sync keeps those after a power loss.
+    std::fs::File::open(dir.join("files")).and_then(|files| files.sync_all()).map_err(|error| {
+        ManagedWorktreeSnapshotError::new(ManagedWorktreeSnapshotErrorCode::SnapshotInvalid, error.to_string())
+    })?;
     persist_json_file(&dir.join("manifest.json"), snapshot)
 }
 

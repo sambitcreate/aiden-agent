@@ -92,6 +92,28 @@ fn the_coloured_preview_shows_the_draft_and_gives_the_editor_back() {
     assert!(app.has_text_containing("let b = 1;"), "an unknown file is plain");
 }
 
+/// rust-only: a file of the same name in another workspace opens in the editor (`previewPath` is about one file)
+#[test]
+fn the_coloured_preview_stays_with_its_workspace() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("First").with_workspace("Second"));
+    let second = format!("{}-2", aiden_e2e::E2E_WORKSPACE_ID);
+    let folder = app.with_app(|s| s.workspaces.iter().find(|w| w.id == second).and_then(|w| w.folder_path.clone()));
+    fs::write(app.workspace_dir().join("main.rs"), "fn first() {}\n").expect("a file");
+    fs::write(Path::new(&folder.expect("a folder")).join("main.rs"), "fn second() {}\n").expect("a file");
+    app.finish_lm_studio_onboarding();
+    app.with_app(|s| s.enter_workspace(aiden_e2e::E2E_WORKSPACE_ID));
+    open_files(&mut app);
+    open(&mut app, "main.rs");
+    app.click_button("Preview syntax highlighting");
+    assert!(app.h.by_key(FILE_EDITOR_KEY).is_none());
+
+    app.with_app(|s| s.enter_workspace(&second));
+    open_files(&mut app);
+    open(&mut app, "main.rs");
+    assert_eq!(editor_text(&app), "fn second() {}\n");
+    assert!(app.h.by_key(FILE_EDITOR_KEY).is_some(), "the editor");
+}
+
 /// rust-only: a file of the size limit opens without holding the window
 #[test]
 fn a_file_at_the_size_limit_is_drawn_a_screen_at_a_time() {

@@ -8,7 +8,7 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::{ScheduledSettingsHost, ScheduledViewHost};
 use aiden_worktrees::git_remover::remove_directory;
 
-use crate::terminal::hosting::{app_executable, is_running, open_terminal, show_workspace};
+use crate::terminal::hosting::{app_executable, is_running, open_terminal, run, show_workspace};
 
 #[test]
 fn settings_storage_measures_profile_and_reviews_cleanup() {
@@ -34,6 +34,30 @@ fn settings_storage_measures_profile_and_reviews_cleanup() {
     app.wait_until("the cleanup outcome", |a| a.has_text_containing("Freed "));
     assert!(!log_file.exists(), "Clear logs removes Aiden's log file");
     assert!(foreign_file.exists(), "Clear logs leaves files Aiden did not write");
+}
+
+/// "Clear it through the live store so pending debounced writes cannot recreate what this just
+/// reported as freed" (storage-usage-main.ts:132): an open terminal writes only what comes after.
+#[test]
+fn cleared_terminal_output_stays_gone_while_its_terminal_goes_on() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    open_terminal(&mut app);
+    run(&mut app, "echo secret-$((40 + 2))", "secret-42");
+    let history = aiden_desktop::terminal::history_file_path(&app.paths().user_data, aiden_e2e::E2E_WORKSPACE_ID);
+    let written = |history: &std::path::Path| std::fs::read_to_string(history).unwrap_or_default();
+    app.wait_until("the saved output", |_| written(&history).contains("secret-42"));
+
+    open_storage(&mut app);
+    app.click_button("Clear…");
+    app.wait_until("the logs review", |a| a.has_text("Clear logs and diagnostics?"));
+    app.click_button("Clear logs");
+    app.wait_until("the cleanup outcome", |a| a.has_text_containing("Freed "));
+    assert!(!written(&history).contains("secret-42"));
+
+    app.h.update(|s, _| s.terminal.panes[0].write_input(b"echo later-$((50 + 1))\n"));
+    app.wait_until("the new output", |_| written(&history).contains("later-51"));
+    assert!(!written(&history).contains("secret-42"), "{}", written(&history));
 }
 
 /// Offscreen screenshot for review when `AIDEN_SNAP_DIR` is set; a no-op otherwise.

@@ -48,6 +48,22 @@ impl TranscriptUi {
         self.turn_checkpoints.insert(turn_id.to_owned(), TurnCheckpointUi { step, note: None });
     }
 
+    /// The rollback of `turn_id` ended while its chat was not on screen: its footer, if this
+    /// window still has it, no longer says that files are being put back.
+    pub fn rollback_ended_off_screen(&mut self, turn_id: &str, step: RollbackStep) {
+        if let Some(shown) = self.turn_checkpoints.get_mut(turn_id)
+            && shown.step == RollbackStep::RollingBack
+        {
+            shown.step = step;
+        }
+    }
+
+    /// The key of the Rollback button of `turn_id`.
+    #[must_use]
+    pub fn rollback_button_key(turn_id: &str) -> String {
+        format!("turn-checkpoint-{turn_id}-rollback")
+    }
+
     /// Says `note` under the turn, the rollback staying where it is.
     pub fn set_turn_checkpoint_note(&mut self, turn_id: &str, note: Option<String>) {
         self.turn_checkpoints.entry(turn_id.to_owned()).or_default().note = note;

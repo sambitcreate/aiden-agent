@@ -878,7 +878,7 @@ fn push_input(capability: &aiden_git::PushCapability, remote: &str, destination:
     }
 }
 
-fn make_remote(root: &TempRoot, name: &str) -> PathBuf {
+pub(crate) fn make_remote(root: &TempRoot, name: &str) -> PathBuf {
     let dir = root.dir(name);
     fixture_git(&dir, &root.home(), &["init", "-q", "--bare", "--initial-branch=main"]);
     dir

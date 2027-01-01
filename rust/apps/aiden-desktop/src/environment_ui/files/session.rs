@@ -258,6 +258,8 @@ impl App {
         ui.clear_editor();
         ui.files.awaited = None;
         ui.files.shown = false;
+        // `previewPath` is about a file of the folder that was left.
+        ui.files.code_preview = CodePreview::default();
         let session = folder.as_ref().and_then(|folder| ui.files.sessions.remove(folder)).unwrap_or_default();
         ui.files_workspace_folder = folder;
         ui.files.query = session.query;

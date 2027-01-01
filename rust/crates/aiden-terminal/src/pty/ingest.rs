@@ -1,7 +1,7 @@
 //! What a session does with its shell's output, whichever way the shell runs: save it to history,
 //! show it, and answer what the program asked the terminal.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use aiden_core::Clock;
 
@@ -33,7 +33,7 @@ pub(super) struct Ingest {
     pub(super) clock: Arc<dyn Clock>,
     pub(super) wake: Arc<WakePacer>,
     watch: Arc<ForegroundWatch>,
-    history: Arc<Mutex<HistoryLog>>,
+    history: HistoryLog,
     saved: Decoder,
     shown: Decoder,
     pending_control_seq: String,
@@ -44,7 +44,7 @@ impl Ingest {
         shared: Arc<Mutex<SharedSession>>,
         clock: Arc<dyn Clock>,
         wake: Arc<WakePacer>,
-        history: Arc<Mutex<HistoryLog>>,
+        history: HistoryLog,
         watch: Arc<ForegroundWatch>,
     ) -> Self {
         let (saved, shown) = (Decoder::default(), Decoder::default());
@@ -56,7 +56,7 @@ impl Ingest {
         let sanitized = sanitize_terminal_history_chunk(&self.pending_control_seq, &self.saved.decode(bytes));
         self.pending_control_seq = sanitized.pending_control_sequence;
         if !sanitized.visible_text.is_empty() {
-            self.history.lock().unwrap_or_else(PoisonError::into_inner).append(&sanitized.visible_text);
+            self.history.append(&sanitized.visible_text);
         }
     }
 

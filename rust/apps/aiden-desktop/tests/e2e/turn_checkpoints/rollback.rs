@@ -213,13 +213,13 @@ fn others_in_the_worktree_and_later_changes_refuse() {
     assert_eq!(read(&folder, "notes.txt"), BEFORE);
 }
 
-/// Everything is ready for the write; then a chat starts in the worktree. The last check sees it.
-#[test]
-fn a_chat_that_comes_in_right_before_the_write_stops_it() {
+/// The app over [`in_worktree`], its Git waiting before `command` of a rollback once `armed` is there:
+/// `ready` says that it waits, `go` lets it on.
+fn held_before(command: &str) -> (tempfile::TempDir, AppHarness, String, PathBuf) {
     let programs = tempfile::tempdir().unwrap();
     let at = programs.path().display().to_string();
     let script = format!(
-        "#!/bin/sh\nif [ -e '{at}/armed' ] && [ \"$1\" = read-tree ]; then\n  : > '{at}/ready'\n  tries=0\n  \
+        "#!/bin/sh\nif [ -e '{at}/armed' ] && [ \"$1\" = {command} ]; then\n  : > '{at}/ready'\n  tries=0\n  \
          while [ ! -e '{at}/go' ] && [ $tries -lt 400 ]; do tries=$((tries + 1)); sleep 0.05; done\nfi\n\
          exec /usr/bin/git \"$@\"\n"
     );
@@ -228,12 +228,17 @@ fn a_chat_that_comes_in_right_before_the_write_stops_it() {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (mut app, id, folder) = in_worktree(Options::default().with_programs(programs.path().to_path_buf()));
     change_files(&mut app, "Change it");
-
-    let file = |name: &str| programs.path().join(name);
-    std::fs::write(file("armed"), "").unwrap();
+    std::fs::write(programs.path().join("armed"), "").unwrap();
     confirm(&mut app);
-    app.wait_until("the write is ready", |_| file("ready").exists());
+    app.wait_until("the write is ready", |_| programs.path().join("ready").exists());
     assert!(app.has_text("Rolling back\u{2026}"));
+    (programs, app, id, folder)
+}
+
+/// Everything is ready for the write; then a chat starts in the worktree. The last check sees it.
+#[test]
+fn a_chat_that_comes_in_right_before_the_write_stops_it() {
+    let (programs, mut app, id, folder) = held_before("read-tree");
     // The chat's own next message waits for the files.
     app.send("Now");
     app.wait_until("the message to wait", |a| {
@@ -241,8 +246,55 @@ fn a_chat_that_comes_in_right_before_the_write_stops_it() {
     });
     let new = NewChat { workspace_id: Some(id), ..NewChat::default() };
     app.state().services.chats.create(new).expect("another chat");
-    std::fs::write(file("go"), "").unwrap();
+    std::fs::write(programs.path().join("go"), "").unwrap();
     app.wait_until("the refusal", |a| a.has_text(SHARED));
     assert_eq!(read(&folder, "notes.txt"), AFTER);
     assert_eq!(read(&folder, "docs/new.txt"), "new\n");
+}
+
+/// Refused while Settings covers the chat: back in it, the footer offers Rollback again.
+#[test]
+fn a_rollback_refused_behind_another_page_does_not_stay_at_rolling_back() {
+    let (programs, mut app, id, _folder) = held_before("read-tree");
+    let chat = open_id(&app);
+    app.click_button("Settings");
+    app.wait_until("Settings", |a| a.state().open_chat_id().is_none());
+    let new = NewChat { workspace_id: Some(id), ..NewChat::default() };
+    app.state().services.chats.create(new).expect("another chat");
+    std::fs::write(programs.path().join("go"), "").unwrap();
+    app.wait_until("the refusal", |a| a.has_text(SHARED));
+    app.wait_for_toasts_to_clear();
+    open_chat(&mut app, &chat);
+    // The reason was a toast over Settings, as in main when the footer is gone.
+    app.wait_until("the footer", |a| a.button("Rollback").is_some());
+    assert!(!app.has_text("Rolling back\u{2026}"));
+}
+
+/// The keyboard is where it was before the second step took its place.
+#[test]
+fn a_refused_rollback_gives_the_keyboard_back() {
+    let (programs, mut app, id, _folder) = held_before("read-tree");
+    let new = NewChat { workspace_id: Some(id), ..NewChat::default() };
+    app.state().services.chats.create(new).expect("another chat");
+    std::fs::write(programs.path().join("go"), "").unwrap();
+    app.wait_until("the refusal", |a| a.has_text(SHARED));
+    app.wait_until("the keyboard on Rollback", |a| {
+        a.h.focused().is_some_and(|key| key.starts_with("turn-checkpoint-") && key.ends_with("-rollback"))
+    });
+}
+
+/// Quitting in the middle of the write waits until every file is back and the chat says so.
+#[test]
+fn quitting_waits_for_the_files_that_are_being_put_back() {
+    let (programs, app, _, folder) = held_before("checkout-index");
+    assert_eq!(read(&folder, "notes.txt"), AFTER, "not written yet");
+    let chat = open_id(&app);
+    let go = programs.path().join("go");
+    let slow = std::thread::spawn(move || {
+        aiden_e2e::pause(std::time::Duration::from_secs(3));
+        std::fs::write(go, "").unwrap();
+    });
+    let app = app.relaunch_with(|_| assert_eq!(read(&folder, "notes.txt"), BEFORE, "written before the quit ended"));
+    slow.join().unwrap();
+    assert!(checkpoints(&app, &chat)[0].get("rolledBackAt").is_some());
 }

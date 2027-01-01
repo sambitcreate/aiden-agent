@@ -133,6 +133,50 @@ fn the_split_layout_comments_on_the_side_that_was_picked() {
     send_as(&mut app, &chat, &sent);
 }
 
+/// rust-only: the second Shift-click goes from the first click too, upwards and downwards (`handleLineSelect`)
+#[test]
+fn every_shift_click_goes_from_the_first_click() {
+    let (mut app, _) = reviewed_header();
+    click_number(&mut app, "/df0.n5/", "nn", false);
+    for (row, lines) in [("/df0.n3/", "L3-L5"), ("/df0.n4/", "L4-L5"), ("/df0.c5/", "L5-L6"), ("/df0.n3/", "L3-L5")] {
+        click_number(&mut app, row, "nn", true);
+        assert_eq!(label(&app), Some(lines), "{row}");
+    }
+    click_number(&mut app, "/df0.n4/", "nn", false);
+    assert_eq!(label(&app), Some("L4"));
+}
+
+/// rust-only: a file of the same name and with the same change in another workspace is another file
+#[test]
+fn another_workspaces_same_change_has_none_of_the_comments() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("First").with_workspace("Second"));
+    let second = format!("{}-2", aiden_e2e::E2E_WORKSPACE_ID);
+    let folders: Vec<std::path::PathBuf> = app.with_app(|s| {
+        let folder = |id: &str| s.workspaces.iter().find(|w| w.id == id).and_then(|w| w.folder_path.clone());
+        [aiden_e2e::E2E_WORKSPACE_ID, &second].map(|id| folder(id).unwrap().into()).into()
+    });
+    for folder in &folders {
+        fixture_workspace(folder);
+        std::fs::write(folder.join("limits.h"), AFTER).unwrap();
+    }
+    app.finish_lm_studio_onboarding();
+    app.with_app(|s| s.enter_workspace(aiden_e2e::E2E_WORKSPACE_ID));
+    open_review(&mut app);
+    open_diff(&mut app, "limits.h");
+    click_number(&mut app, "/df0.n3/", "nn", false);
+    app.type_text("Rename this");
+    app.click_key(CARD.add);
+    app.pump();
+    assert_eq!(tinted(&app), 1);
+    click_number(&mut app, "/df0.n4/", "nn", false);
+
+    app.with_app(|s| s.enter_workspace(&second));
+    app.pump();
+    open_review(&mut app);
+    open_diff(&mut app, "limits.h");
+    assert_eq!((tinted(&app), label(&app)), (0, None));
+}
+
 /// rust-only: a comment nobody can take stays, and Escape and Cancel let the lines go
 #[test]
 fn a_comment_without_a_message_box_stays_open_until_it_is_cancelled() {

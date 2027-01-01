@@ -1310,11 +1310,16 @@ impl App {
         self.environment_ui.tools_open && self.environment_ui.active_tab == EnvironmentTab::Terminal
     }
 
-    /// Closes one tool tab; closing the last real tab returns to `NewTab`.
+    /// The person closes one tool tab, which waits while Git works. Closing the last real tab returns
+    /// to `NewTab`.
     pub fn close_environment_tab(&mut self, tab: EnvironmentTab) {
-        if self.environment_ui.git_busy {
-            return;
+        if !self.environment_ui.git_busy {
+            self.drop_environment_tab(tab);
         }
+    }
+
+    /// `tab` leaves the panel, whatever Git does: nothing is left in it.
+    pub(crate) fn drop_environment_tab(&mut self, tab: EnvironmentTab) {
         if tab == EnvironmentTab::Review {
             self.git.panel.forget_request();
         }

@@ -82,13 +82,15 @@ pub(super) fn toggle(s: &mut App, tx: &mut Tx) {
 }
 
 impl EnvironmentUi {
-    /// The preview has the editor's text now.
-    fn sync_colours(&mut self) {
-        let Some(path) = &self.open_file else { return };
+    /// The preview has the editor's text now. True when that is another text.
+    fn sync_colours(&mut self) -> bool {
+        let Some(path) = &self.open_file else { return false };
         let mut colours = self.files.code_preview.colours.borrow_mut();
-        if colours.path != *path || colours.text != self.file_editor.text {
+        let changed = colours.path != *path || colours.text != self.file_editor.text;
+        if changed {
             colours.show(path, &self.file_editor.text);
         }
+        changed
     }
 
     /// Once a frame: reads the next piece of the previewed text. True when lines on screen got
@@ -105,11 +107,12 @@ impl EnvironmentUi {
         if !on_screen {
             return Stepped::default();
         }
-        self.sync_colours();
+        let changed = self.sync_colours();
         if self.files.code_preview.settled() {
-            return Stepped::default();
+            return Stepped { redraw: changed, again: None };
         }
-        self.files.code_preview.colours.borrow_mut().step()
+        let stepped = self.files.code_preview.colours.borrow_mut().step();
+        Stepped { redraw: stepped.redraw || changed, ..stepped }
     }
 }
 

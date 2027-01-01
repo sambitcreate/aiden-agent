@@ -90,7 +90,7 @@ fn a_bots_browser_has_no_profile_choice_annotations_devtools_capture_recording_o
     let full = menu(&mut workspace);
     let only_there = [
         "Open DevTools",
-        "Capture screenshot",
+        "Capture screenshot (\u{21e7} to record)",
         "Record browser",
         "Float browser over chat",
         "Open separate preview window",
@@ -157,4 +157,47 @@ fn a_page_the_bot_uses_names_it() {
     used.agent_controlling = true;
     let h = mount(BrowserPanelVariant::Bot, vec![used]);
     assert!(says(&h, "Planner is using this browser"));
+}
+
+/// rust-only: BrowserMoreMenu's "Capture screenshot (\u{21e7} to record)" (`onCapture(shift)`): Shift records, and while
+/// the page is recorded only "Stop recording" is there. A page that failed to load has no picture to take.
+#[test]
+fn shift_on_capture_screenshot_records_the_page() {
+    const CAPTURE: &str = "Capture screenshot (\u{21e7} to record)";
+    let mut h = mount(BrowserPanelVariant::Workspace, vec![page("tab-1", "Article")]);
+    for (mods, records) in [(rune::Mods::default(), false), (rune::Mods::SHIFT, true)] {
+        menu(&mut h);
+        h.rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+        let item = h.by_role("menuitem", CAPTURE).expect("the row");
+        h.click_node(&item);
+        h.rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+        let asked = h.state().commands.last().expect("a command");
+        assert_eq!(matches!(asked, BrowserPanelCommand::Record { start: true, .. }), records, "{asked:?}");
+        assert_eq!(matches!(asked, BrowserPanelCommand::Screenshot { .. }), !records, "{asked:?}");
+    }
+    h.update(|s, _| s.state.tabs[0].recording = true);
+    let items = menu(&mut h);
+    assert!(!items.iter().any(|item| item == CAPTURE) && items.iter().any(|item| item == "Stop recording"));
+}
+
+/// In a narrow window the row scrolls: Close can always be reached (`overflow-x: auto`).
+#[test]
+fn the_device_toolbar_fits_a_narrow_panel() {
+    let mut tab = page("tab-1", "Article");
+    tab.viewport.mode = aiden_browser::types::BrowserViewportMode::Responsive;
+    let mut h = mount(BrowserPanelVariant::Workspace, vec![tab]);
+    let rect = |h: &Harness<Host>, key: &str| h.by_key(key).expect("a control").info.rect;
+    for width in [390.0, 300.0] {
+        h.set_viewport((width, 800.0), 1.0);
+        h.settle();
+        assert!(rect(&h, "browser-device-toolbar")[2] <= width);
+        h.update(|_, tx| tx.scroll_into_view("browser-close-device-toolbar"));
+        h.settle();
+        let [x, _, w, _] = rect(&h, "browser-close-device-toolbar");
+        assert!(x >= 0.0 && x + w <= width, "Close at {x} in {width}");
+        h.click("browser-close-device-toolbar");
+        let asked = h.state().commands.last();
+        assert!(matches!(asked, Some(BrowserPanelCommand::Viewport { .. })), "{asked:?}");
+        h.update(|s, _| s.commands.clear());
+    }
 }

@@ -53,10 +53,14 @@ pub(crate) fn browser_more_menu<H: BrowserHost>(
         // NOTE O-browser5a2: `pageItem("Open DevTools", …)`.
         entries.push(MenuEntry::Item(MenuItem::new("devtools", "Open DevTools").disabled(!has_url)));
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Item(MenuItem::new("screenshot", "Capture screenshot").disabled(!has_url)));
+        let can_capture = has_url && tab.is_some_and(|tb| tb.error.is_none() && !tb.crashed);
+        if !recording {
+            let capture = MenuItem::new("screenshot", "Capture screenshot (\u{21e7} to record)");
+            entries.push(MenuEntry::Item(capture.disabled(!can_capture)));
+        }
         entries.push(MenuEntry::Item(
             MenuItem::new("record", if recording { "Stop recording" } else { "Record browser" })
-                .disabled(!recording && !has_url),
+                .disabled(!recording && !can_capture),
         ));
         entries.push(MenuEntry::Item(
             MenuItem::new("float", if floating { "Return to Environment" } else { "Float browser over chat" })
@@ -142,6 +146,10 @@ pub(crate) fn browser_more_menu<H: BrowserHost>(
                         BrowserPanelCommand::Reload { tab_id: tb.id.clone(), ignore_cache: true },
                         tx,
                     ),
+                    // `onCapture(shift)`.
+                    "screenshot" if tx.mods().shift => {
+                        h.on_browser_command(BrowserPanelCommand::Record { tab_id: tb.id.clone(), start: true }, tx)
+                    }
                     "screenshot" => h.on_browser_command(BrowserPanelCommand::Screenshot { tab_id: tb.id.clone() }, tx),
                     "devtools" => h.on_browser_command(BrowserPanelCommand::DevTools { tab_id: tb.id.clone() }, tx),
                     "record" => h.on_browser_command(
