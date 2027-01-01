@@ -25,6 +25,7 @@ extension AidenBotProfileRouteMachine: BotPageMachine {}
 extension AidenBotsHomeListMachine: BotPageMachine {}
 extension AidenBotTemplateStartMachine: BotPageMachine {}
 extension AidenBotsHomeSheetMachine: BotPageMachine {}
+extension AidenBotRouteMachine: BotPageMachine {}
 
 private extension XCTestCase {
     /// Nothing changes, and it isn't worth a trace.
@@ -587,5 +588,45 @@ final class AidenBotsHomeSheetMachineTests: XCTestCase {
     func testSendingWithNoNewBotSheetChangesNothing() {
         expectIgnored([.sent], in: ["closed": Machine(), "templates": Machine().after(.opened(.templates))])
         expectIgnored([.closed], in: ["closed": Machine()])
+    }
+}
+
+// MARK: - A Bot's route
+
+final class AidenBotRouteMachineTests: XCTestCase {
+    private typealias Machine = AidenBotRouteMachine
+
+    private func noChat(canStart: Bool = true) -> Machine {
+        Machine().after(.asked, .foundNoChat(1, name: "Scout", canStart: canStart))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectIgnored([.foundSession(99), .foundNoChat(99, name: "Scout", canStart: true), .foundNothing(99, "Gone")], in: [
+            "loading": Machine().after(.asked), "session": Machine().after(.asked, .foundSession(1)),
+            "noChat": noChat(), "starting": noChat().after(.startAsked), "unavailable": Machine().after(.asked, .foundNothing(1, "Gone")),
+        ])
+    }
+
+    func testAFirstChatIsStartedOnceAndOnlyWhereItCanBe() {
+        expectRefused(.startAsked, "startAsked", in: ["loading": Machine(), "session": Machine().after(.asked, .foundSession(1))])
+        expectRefused(.startAsked, "startAsked", in: ["noChat": noChat(canStart: false)])
+        expectRefused(.startAsked, "startAsked", in: ["noChat": noChat().after(.startAsked)])
+        var machine = noChat()
+        XCTAssertEqual(machine.handle(.startAsked), [.start])
+        XCTAssertEqual(machine.state, .noChat(name: "Scout", start: .starting))
+        XCTAssertEqual(machine.after(.startFailed).state, .noChat(name: "Scout", start: .ready))
+        XCTAssertEqual(
+            machine.after(.asked, .foundNoChat(2, name: "Scout", canStart: true)).state, .noChat(name: "Scout", start: .starting),
+            "a read meanwhile doesn't offer it a second time"
+        )
+        XCTAssertEqual(machine.handle(.started), [.read(2)])
+        XCTAssertEqual(machine.state, .loading)
+    }
+
+    func testWhatWasFoundStaysThroughAnotherRead() {
+        var machine = Machine().after(.asked, .foundSession(1))
+        XCTAssertEqual(machine.handle(.asked), [.read(2)])
+        XCTAssertEqual(machine.state, .session)
+        expectIgnored([.started, .startFailed], in: ["session": machine])
     }
 }

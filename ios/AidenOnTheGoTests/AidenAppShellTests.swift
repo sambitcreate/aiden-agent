@@ -1712,7 +1712,7 @@ final class AidenAppShellTests: XCTestCase {
 
         await model.load(coordinator: coordinator)
 
-        XCTAssertEqual(model.state, .noChat(name: "Scout", canStart: true))
+        XCTAssertEqual(model.state, .noChat(name: "Scout", start: .ready))
         XCTAssertFalse(responder.requests(instanceId: "studio").contains { $0.hasPrefix("POST") })
     }
 

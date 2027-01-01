@@ -1216,9 +1216,9 @@ final class AidenOwnerRoutingTests: XCTestCase {
         let model = AidenBotRouteModel(id: id("bot_scout", on: "laptop"), chatCache: cache)
 
         await model.load(coordinator: coordinator)
-        guard case .noChat(let name, let canStart) = model.state else { return XCTFail("\(model.state)") }
+        guard case .noChat(let name, let start) = model.state else { return XCTFail("\(model.state)") }
         XCTAssertEqual(name, "Scout")
-        XCTAssertTrue(canStart)
+        XCTAssertEqual(start, .ready)
 
         responder.reply(instanceId: "laptop", path: "/bot-conversations", status: 200, json: json(["conversations": [[
             "chatId": "chat_new", "botId": "bot_scout", "title": "Scout", "activityState": "idle",
