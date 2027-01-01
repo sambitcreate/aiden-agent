@@ -178,6 +178,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shell/AidenUnifiedInboxStore.swift",
   "AidenOnTheGo/Features/Shell/AidenAmbientActivity.swift",
   "AidenOnTheGo/Features/Shell/AidenHomeView.swift",
+  "AidenOnTheGo/Features/Shell/AidenHomeComposerModel.swift",
   "AidenOnTheGo/Features/Shell/AidenInboxTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenRunningAccessory.swift",
   "AidenOnTheGo/Features/Remote/AidenRemoteCoordinator.swift",
