@@ -4821,10 +4821,11 @@ struct AidenAppProposalDecision: Encodable, Equatable, Sendable {
         }
     }
 
+    /// The answer to a decision, which is newer than any read that is out.
     func update(_ view: AidenAppProposalView) {
-        if tracked[view.id] != nil && views[view.id] != view {
-            views[view.id] = view
-        }
+        guard tracked[view.id] != nil else { return }
+        reads[view.id] = nil
+        if views[view.id] != view { views[view.id] = view }
     }
 
     func remove(_ ref: AidenAppProposalRef) {

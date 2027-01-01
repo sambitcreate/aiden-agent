@@ -1039,6 +1039,29 @@ final class AidenChatTests: XCTestCase {
         XCTAssertTrue(cache.views.isEmpty)
     }
 
+    /// A card decides while an older read of it is on its way. The read comes
+    /// back with the proposal still pending, or fails.
+    @MainActor func testADecidedProposalIsNotUndoneByAReadFromBeforeIt() async throws {
+        for (fails, refreshes) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cache = AidenAppProposalCache()
+            _ = try await cache.load(proposalRef("p"), read: { self.proposalView($0.id) })
+            let pause = AidenManualPauses()
+            let older: (AidenAppProposalRef) async throws -> AidenAppProposalView = { ref in
+                await pause.pause()
+                if fails { throw AidenRemoteClientError.invalidResponse }
+                return self.proposalView(ref.id)
+            }
+            let read = Task {
+                if refreshes { await cache.refresh(read: older) } else { _ = try? await cache.load(proposalRef("p"), read: older) }
+            }
+            await pause.waitForPending(1)
+            cache.update(proposalView("p", status: "approved"))
+            pause.releaseAll()
+            await read.value
+            XCTAssertEqual(cache.views["p"]?.status, "approved", "fails: \(fails), refreshes: \(refreshes)")
+        }
+    }
+
     func testChatControlsSharedFixtureAndMalformedAdditiveFallback() throws {
         struct Controls: Decodable { let panel: AidenAppControlPanel; let snapshot: AidenAppControlSnapshot; let operation: AidenAppControlOperation; let receipt: AidenAppControlReceipt }
         struct Fixture: Decodable { let appControls: Controls }
