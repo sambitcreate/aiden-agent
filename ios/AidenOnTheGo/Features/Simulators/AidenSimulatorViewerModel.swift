@@ -230,6 +230,8 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
 
     struct Live: Equatable, Sendable {
         let deviceId: String
+        /// A frame has arrived. The picture stays while the stream reopens.
+        var isShowing = false
         var stream: Stream = .open
         var input: Input = .waitingForStream
         var streamRetries = AidenSimulatorRetryBudget()
@@ -237,11 +239,11 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
     }
 
     enum State: Equatable, Sendable {
-        /// Not on screen, or the app is in the background.
-        case away
-        /// Nothing to stream. The run is the one that failed, if one did.
-        case still(RunID?)
-        case booting(RunID, deviceId: String)
+        /// Not on screen, or the app is in the background. It keeps what it said.
+        case away(Phase)
+        /// On screen with nothing to stream, saying why.
+        case still(Phase)
+        case booting(RunID, AidenSimulatorDevice)
         case live(RunID, Live)
     }
 
@@ -300,51 +302,55 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
         case alert(String)
     }
 
-    private(set) var state: State = .away
-    private(set) var phase: Phase = .idle
+    private(set) var state: State = .away(.idle)
     private var lastRunID: RunID = 0
 
     var run: RunID? {
         switch state {
-        case .away: nil
-        case .still(let id): id
+        case .away, .still: nil
         case .booting(let id, _), .live(let id, _): id
+        }
+    }
+
+    var phase: Phase {
+        switch state {
+        case .away(let phase), .still(let phase): phase
+        case .booting(_, let device): .starting(device.name)
+        case .live(_, let live): live.isShowing ? .streaming : .connecting
         }
     }
 
     mutating func handle(_ event: Event) -> [Effect] {
         if let id = event.run, id != run { return [] }
         switch (event, state) {
+        // Starting it again is the person's to ask.
+        case (.activate, .away(.shutDown(let name))):
+            state = .still(.shutDown(name))
+            return []
         case (.activate(let target), .away):
-            // Starting it again is the person's to ask.
-            if case .shutDown = phase {
-                state = .still(nil)
-                return []
-            }
             return begin(target)
         case (.activate, .still), (.activate, .booting), (.activate, .live):
             return []
         case (.restart(let target), .still), (.restart(let target), .booting), (.restart(let target), .live):
             return begin(target)
         // It starts on whatever is picked when the viewer comes back.
-        case (.restart, .away):
-            if case .shutDown = phase { phase = .idle }
+        case (.restart, .away(.shutDown)):
+            state = .away(.idle)
             return []
-        case (.deactivate, .away):
+        case (.restart, .away), (.deactivate, .away):
             return []
         case (.deactivate, .still), (.deactivate, .booting):
-            state = .away
+            state = .away(phase)
             return [.liftFinger, .release]
         case (.deactivate, .live):
-            state = .away
-            if phase == .streaming || phase == .connecting { phase = .idle }
+            state = .away(.idle)
             return [.liftFinger, .release]
 
-        case (.booted(let id), .booting(_, let deviceId)):
-            return goLive(id, deviceId)
-        case (.bootRefused(let id, let message), .booting),
-             (.streamUnavailable(let id, let message), .live):
-            return fail(id, message)
+        case (.booted(let id), .booting(_, let device)):
+            return goLive(id, device.id)
+        case (.bootRefused(_, let message), .booting), (.streamUnavailable(_, let message), .live):
+            state = .still(.failed(message))
+            return []
 
         case (.bytesArrived(let id), .live(_, var live)):
             guard live.input == .waitingForStream else { return [] }
@@ -353,15 +359,16 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
             return [.openInput(id, deviceId: live.deviceId)]
         case (.frameArrived(let id, let now), .live(_, var live)) where live.stream == .open:
             live.streamRetries.succeeded(at: now)
+            live.isShowing = true
             state = .live(id, live)
-            phase = .streaming
             return [.showFrame]
         // One from the connection that dropped. It would count as the next one working.
         case (.frameArrived, .live):
             return []
         case (.streamEnded(let id, let failure, let now), .live(_, var live)) where live.stream == .open:
             guard failure == .disconnected, live.streamRetries.ended(at: now) < 1 else {
-                return [.dropStream] + fail(id, AidenSimulatorViewerCopy.message(for: failure))
+                state = .still(.failed(AidenSimulatorViewerCopy.message(for: failure)))
+                return [.dropStream]
             }
             live.streamRetries.spend()
             live.stream = .reopening
@@ -413,31 +420,31 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
 
         case (.listingFailed(let message), .booting), (.listingFailed(let message), .live):
             return [.alert(message)]
-        case (.listingFailed(let message), .away), (.listingFailed(let message), .still):
-            phase = .failed(message)
+        case (.listingFailed(let message), .away):
+            state = .away(.failed(message))
+            return []
+        case (.listingFailed(let message), .still):
+            state = .still(.failed(message))
             return []
         case (.shutDown(let device, isPicked: false), _):
             return [.markShutDown(device)]
-        case (.shutDown(let device, isPicked: true), _):
-            if state != .away { state = .still(nil) }
-            phase = .shutDown(device.name)
+        case (.shutDown(let device, isPicked: true), .away):
+            state = .away(.shutDown(device.name))
             return [.release, .clearFrame, .markShutDown(device)]
-
-        // The connection that failed is still winding down.
-        case (.bytesArrived, .still), (.frameArrived, .still), (.streamEnded, .still), (.inputOpened, .still),
-             (.screenReported, .still), (.inputEnded, .still):
-            return []
+        case (.shutDown(let device, isPicked: true), _):
+            state = .still(.shutDown(device.name))
+            return [.release, .clearFrame, .markShutDown(device)]
 
         case (.booted, .away), (.booted, .still), (.booted, .live),
              (.bootRefused, .away), (.bootRefused, .still), (.bootRefused, .live),
-             (.bytesArrived, .away), (.bytesArrived, .booting),
-             (.frameArrived, .away), (.frameArrived, .booting),
-             (.streamEnded, .away), (.streamEnded, .booting), (.streamEnded, .live),
+             (.bytesArrived, .away), (.bytesArrived, .still), (.bytesArrived, .booting),
+             (.frameArrived, .away), (.frameArrived, .still), (.frameArrived, .booting),
+             (.streamEnded, .away), (.streamEnded, .still), (.streamEnded, .booting), (.streamEnded, .live),
              (.streamUnavailable, .away), (.streamUnavailable, .still), (.streamUnavailable, .booting),
              (.streamDue, .away), (.streamDue, .still), (.streamDue, .booting), (.streamDue, .live),
-             (.inputOpened, .away), (.inputOpened, .booting), (.inputOpened, .live),
-             (.screenReported, .away), (.screenReported, .booting), (.screenReported, .live),
-             (.inputEnded, .away), (.inputEnded, .booting), (.inputEnded, .live),
+             (.inputOpened, .away), (.inputOpened, .still), (.inputOpened, .booting), (.inputOpened, .live),
+             (.screenReported, .away), (.screenReported, .still), (.screenReported, .booting), (.screenReported, .live),
+             (.inputEnded, .away), (.inputEnded, .still), (.inputEnded, .booting), (.inputEnded, .live),
              (.inputUnavailable, .away), (.inputUnavailable, .still), (.inputUnavailable, .booting), (.inputUnavailable, .live),
              (.inputDue, .away), (.inputDue, .still), (.inputDue, .booting):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
@@ -449,16 +456,13 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
         lastRunID += 1
         switch target {
         case .nothing(let message):
-            state = .still(nil)
-            phase = .failed(message)
+            state = .still(.failed(message))
         case .openOnMac:
-            state = .still(nil)
-            phase = .openOnMac
+            state = .still(.openOnMac)
         case .device(let device) where device.booted:
             return [.release, .resetInput] + goLive(lastRunID, device.id)
         case .device(let device):
-            state = .booting(lastRunID, deviceId: device.id)
-            phase = .starting(device.name)
+            state = .booting(lastRunID, device)
             return [.release, .resetInput, .boot(lastRunID, device)]
         }
         return [.release, .resetInput]
@@ -466,14 +470,7 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
 
     private mutating func goLive(_ id: RunID, _ deviceId: String) -> [Effect] {
         state = .live(id, Live(deviceId: deviceId))
-        phase = .connecting
         return [.openStream(id, deviceId: deviceId)]
-    }
-
-    private mutating func fail(_ id: RunID, _ message: String) -> [Effect] {
-        state = .still(id)
-        phase = .failed(message)
-        return []
     }
 }
 

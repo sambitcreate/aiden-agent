@@ -1205,7 +1205,7 @@ final class AidenSimulatorMachineTests: XCTestCase {
         AidenSimulatorDevice(id: "phone", name: "iPhone", platform: .ios, version: "26.0", booted: false, kind: .iphone)
     }
 
-    /// One viewer in each state, all but the first two on run 1.
+    /// One viewer in each state. Those that stream or boot are on run 1.
     private var everyViewer: [String: Viewer] {
         let live: [Viewer.Event] = [.activate(.device(phone))]
         let connecting = live + [.bytesArrived(1)]
@@ -1248,10 +1248,6 @@ final class AidenSimulatorMachineTests: XCTestCase {
         ]
         let answers: [String: [String: [Viewer.Effect]]] = [
             "booting": ["booted": [openStream], "bootRefused": []],
-            "failed": [
-                "bytesArrived": [], "frameArrived": [], "streamEnded": [], "inputOpened": [],
-                "screenReported": [], "inputEnded": [],
-            ],
             "waiting for bytes": live.merging(["bytesArrived": [openInput]]) { $1 },
             "connecting input": live.merging([
                 "inputOpened": [.inputOpened], "screenReported": [.setScreen(screen)],
@@ -1296,7 +1292,7 @@ final class AidenSimulatorMachineTests: XCTestCase {
 
     func testEveryViewerStateStartsOverLeavesAndShutsDown() {
         for (label, start) in everyViewer {
-            let isAway = start.state == .away
+            let isAway = label == "away"
             var machine = start
             let wasRun = start.run
             let restarted = machine.handle(.restart(.device(phone)))
@@ -1316,8 +1312,9 @@ final class AidenSimulatorMachineTests: XCTestCase {
 
             machine = start
             XCTAssertEqual(machine.handle(.deactivate), isAway ? [] : [.liftFinger, .release], label)
-            XCTAssertEqual(machine.state, .away, label)
-            XCTAssertEqual(machine.phase, [.connecting, .streaming].contains(start.phase) ? .idle : start.phase, label)
+            XCTAssertEqual(
+                machine.state, .away([.connecting, .streaming].contains(start.phase) ? .idle : start.phase), label
+            )
 
             machine = start
             XCTAssertEqual(machine.handle(.shutDown(phone, isPicked: true)), [.release, .clearFrame, .markShutDown(phone)], label)
