@@ -7,7 +7,7 @@ use aiden_composer_core::keys::{
 };
 use aiden_feature_bots_pages::chat_pane::BotChatPaneAction;
 use aiden_feature_bots_pages::remote_bot_chat_view::RemoteBotChatAction;
-use rune::{El, Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, Tx};
 
 use super::composer_sync::{LOCAL_BOX, REMOTE_BOX};
 use super::ui::{DesktopBotsRoute, handle_bot_pane_action, handle_remote_bot_action, parse_bots_route};
@@ -42,8 +42,9 @@ fn card(app: &App) -> Option<Card> {
 }
 
 /// A dialog, a menu or a drawer is open on a Bots page: the chat's, the side panel's, the sidebar's or
-/// a bubble head's (`typingRedirectBlockedByOverlay`, `renderer/lib/composer-type-focus.ts:130`). A new
-/// layer that a Bots page draws is added here, or to the part of the page that draws it.
+/// a bubble head's (`typingRedirectBlockedByOverlay`, `renderer/lib/composer-type-focus.ts:130`). What
+/// owns the keyboard is asked for by [`crate::commands::approval_keys::heard_last`]; this also holds
+/// while the keyboard is elsewhere.
 fn covered(app: &App) -> bool {
     let bots = &app.bots_ui;
     let pane = &bots.chat_pane;
@@ -110,9 +111,4 @@ pub(crate) fn handle_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         None => handle_bot_pane_action(app, BotChatPaneAction::ApprovalShortcut { wait_id, allow }),
     }
     true
-}
-
-/// The page hears the two keys before a focused control in it does.
-pub(super) fn heard_first(page: El) -> El {
-    page.on_key_preview(|app: &mut App, ev: &KeyEvent, tx: &mut Tx| handle_key(app, ev, tx))
 }

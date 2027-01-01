@@ -29,7 +29,7 @@ pub fn hear_user_input(app: &App, root: El) -> El {
             // An element has one key preview, so the chat's approval keys and the window's area keys
             // (F6) are heard here too, before a focused control. (On the shell's root they would
             // replace its own keys.)
-            crate::commands::approval_keys::handle_key(app, key, tx) || crate::commands::area_key(app, key, tx)
+            crate::commands::approval_keys::heard_first(app, key, tx) || crate::commands::area_key(app, key, tx)
         });
     // Rune skips a frame that would look the same, and Live reads a frame as it is drawn. This one
     // point of near-clear paint changes with every look, so a still window draws for it.

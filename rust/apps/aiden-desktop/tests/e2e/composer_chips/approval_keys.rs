@@ -212,3 +212,38 @@ fn the_approval_keys_answer_a_chat_from_the_whole_window() {
     app.press(ALLOW);
     app.wait_until("the file", |a| a.workspace_dir().join("allowed.txt").exists());
 }
+
+/// rust-only (`typingRedirectBlockedByOverlay`, renderer/lib/composer-type-focus.ts:130; the dialog,
+/// renderer/components/queued-messages.tsx:207): the editor of a queued message keeps both keys,
+/// whichever of its controls has the keyboard, and when none has
+#[test]
+fn the_approval_keys_do_not_answer_through_the_editor_of_a_queued_message() {
+    let mut app = launched_asking();
+    waiting_command(&mut app);
+    for words in ["Queued first", "Queued second"] {
+        app.fill(COMPOSER_INPUT_KEY, words);
+        app.click_button("Queue message");
+        app.wait_until(words, |a| a.state().composer_snap.queued.iter().any(|q| q.text == words));
+    }
+    app.click_button("Edit queued message 2");
+    app.wait_until("the editor", |a| a.role("dialog", "Edit queued message").is_some());
+
+    for control in ["queued-edit-input", "queued-edit-move-up"] {
+        app.h.focus(control);
+        assert!(app.h.focused().is_some_and(|key| key.contains(control)), "{control} has the keyboard");
+        leaves_the_card(&mut app, DENY);
+        leaves_the_card(&mut app, ALLOW);
+    }
+    app.h.update(|_, tx| tx.blur());
+    leaves_the_card(&mut app, DENY);
+    leaves_the_card(&mut app, ALLOW);
+    assert!(app.role("dialog", "Edit queued message").is_some(), "the editor is still open");
+
+    app.fill("queued-edit-input", "Edited second");
+    app.click_button("Save changes");
+    app.wait_until("the edit", |a| a.state().composer_snap.queued.iter().any(|q| q.text == "Edited second"));
+    assert!(app.role("dialog", "Edit queued message").is_none());
+    app.press(DENY);
+    app.wait_until("the answer", |a| a.button("Allow once").is_none());
+    assert!(!app.workspace_dir().join("allowed.txt").exists());
+}
