@@ -405,6 +405,39 @@ final class AidenForeignRunObserverTests: XCTestCase {
         await second?.value
         XCTAssertEqual(observer.phase, .idle)
     }
+
+    /// This phone's own reply ends a recovery. A later run still gets one.
+    func testARecoveryAnOwnReplyEndedLeavesRoomForTheNextOne() async throws {
+        let observer = AidenForeignRunObserver()
+        observer.settleSleep = { _ in }
+        var hasActiveStream = false
+        observer.reconcileSleep = { _ in }
+        var runs = ["run-1", "run-2"], reads = 0
+        let quick = try [startedEvent(runId: "run-2"), endedEvent(runId: "run-2", sequence: 2)]
+        let host = makeHost(
+            hasActiveStream: { hasActiveStream },
+            openEventStream: { _, _ in
+                let run = runs.removeFirst()
+                if run == "run-1" { return try self.playRun(run) }
+                return AsyncThrowingStream { next in quick.forEach { next.yield($0) }; next.finish() }
+            },
+            reconcileChat: { _ in
+                reads += 1
+                return reads > 2
+            },
+            onEndedQuietlyLive: { _, _ in hasActiveStream = true }
+        )
+        await observer.startObservation(context: sampleContext, reason: .load, host: host)?.value
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(reads, 1, "Nothing is read over this phone's own reply")
+
+        hasActiveStream = false
+        observer.settleSleep = { _ in try await Task.sleep(for: .seconds(60)) }
+        await observer.startObservation(context: sampleContext, reason: .announcedTurn, host: host)?.value
+        XCTAssertEqual(reads, 2)
+        try await settle("the second run's answer") { reads == 3 }
+        try await settle("the recovery to end") { observer.reconcileTask == nil }
+    }
 }
 
 final class AidenForeignRunMachineTests: XCTestCase {

@@ -651,6 +651,7 @@ final class AidenForeignRunObserver {
         let sleep = reconcileSleep
         let recoveryID = UUID()
         recovery.start(recoveryID) { [weak self] in
+            defer { self?.recovery.finish(recoveryID) }
             for attempt in 0..<Self.maxReconcileAttempts {
                 let delay = AidenTerminalReconciliation.retryDelayMilliseconds(attempt: attempt)
                 do {
@@ -663,12 +664,10 @@ final class AidenForeignRunObserver {
                 host.bumpTranscriptGeneration()
                 if await host.reconcileChat(context) {
                     guard !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }
-                    self.recovery.finish(recoveryID)
                     host.onClearLiveOutput()
                     return
                 }
             }
-            self?.recovery.finish(recoveryID)
         }
     }
 }
