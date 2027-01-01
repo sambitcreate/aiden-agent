@@ -105,77 +105,60 @@ extension AidenChatViewModel {
     func prefetchComposerSuggestionData() {
         switch composerSuggestionQuery?.kind {
         case .skill:
-            ensureSkillCatalog()
+            ensureSuggestions(.skills)
         case .mention:
-            ensureMentionAgents()
-            ensureMentionFiles()
+            if canMentionAgents, agentRoster == nil { ensureSuggestions(.agents) }
+            if canMentionFiles { ensureSuggestions(.files) }
         case nil:
-            // A fresh palette open may retry a failed read.
-            skillCatalogRetryPending = true
-            mentionAgentsRetryPending = true
-            mentionFilesRetryPending = true
-        }
-    }
-
-    private func ensureSkillCatalog() {
-        guard skillCatalogRetryPending, !skillCatalogLoaded, skillCatalogTask == nil,
-              let context = liveOwner else { return }
-        skillCatalogRetryPending = false
-        skillCatalogTask = Task { [weak self] in
-            guard let self else { return }
-            defer { skillCatalogTask = nil }
-            do {
-                let catalog = try await coordinator.remoteClient(for: context).chatSkills(chatId: chat.id)
-                guard coordinator.isLive(context) else { return }
-                skillCatalog = catalog.skills
-                skillCatalogLoaded = true
-            } catch let error where aidenIsCancellation(error) {
-            } catch {
-                _ = await coordinator.handleCredentialRevocation(error, context: context)
+            for source in AidenSuggestionSource.allCases {
+                suggestionLoads[source, default: .init()].handle(.paletteClosed)
             }
         }
     }
 
-    private func ensureMentionAgents() {
-        guard canMentionAgents, mentionAgentsRetryPending, !mentionAgentsLoaded,
-              mentionAgentsTask == nil, agentRoster == nil,
-              let context = liveOwner else { return }
-        mentionAgentsRetryPending = false
-        mentionAgentsTask = Task { [weak self] in
-            guard let self else { return }
-            defer { mentionAgentsTask = nil }
-            do {
-                let roster = try await coordinator.remoteClient(for: context).agentRoster(chatId: chat.id)
-                guard coordinator.isLive(context) else { return }
-                mentionAgents = roster.isAvailable ? roster.agents : []
-                mentionAgentsLoaded = true
-            } catch let error where aidenIsCancellation(error) {
-            } catch {
-                _ = await coordinator.handleCredentialRevocation(error, context: context)
+    private func ensureSuggestions(_ source: AidenSuggestionSource) {
+        guard let context = liveOwner else { return }
+        for effect in suggestionLoads[source, default: .init()].handle(.wanted(UUID())) {
+            switch effect {
+            case .read(let token):
+                suggestionReads[source, default: .init()].start(token) { [weak self] in
+                    await self?.readSuggestions(source, token: token, context: context)
+                }
             }
         }
     }
 
-    private func ensureMentionFiles() {
-        guard canMentionFiles, mentionFilesRetryPending, !mentionFilesLoaded,
-              mentionFilesTask == nil,
-              let context = liveOwner else { return }
-        mentionFilesRetryPending = false
-        mentionFilesTask = Task { [weak self] in
-            guard let self else { return }
-            defer { mentionFilesTask = nil }
-            do {
-                let client = try coordinator.remoteClient(for: context)
+    private func readSuggestions(
+        _ source: AidenSuggestionSource,
+        token: UUID,
+        context: AidenRemoteRequestContext
+    ) async {
+        defer { suggestionReads[source]?.finish(token) }
+        do {
+            let client = try coordinator.remoteClient(for: context)
+            let publish: () -> Void
+            switch source {
+            case .skills:
+                let catalog = try await client.chatSkills(chatId: chat.id)
+                publish = { self.skillCatalog = catalog.skills }
+            case .agents:
+                let roster = try await client.agentRoster(chatId: chat.id)
+                publish = { self.mentionAgents = roster.isAvailable ? roster.agents : [] }
+            case .files:
                 let index = chat.isBotChat
                     ? try await client.botConversationFiles(chatId: chat.id)
                     : try await client.workspaceFiles(workspaceId: chat.workspaceId)
-                guard coordinator.isLive(context) else { return }
-                mentionFiles = index.entries
-                mentionFilesLoaded = true
-            } catch let error where aidenIsCancellation(error) {
-            } catch {
-                _ = await coordinator.handleCredentialRevocation(error, context: context)
+                publish = { self.mentionFiles = index.entries }
             }
+            if coordinator.isLive(context), suggestionLoads[source]?.isReading(token) == true {
+                publish()
+                suggestionLoads[source]?.handle(.landed(token))
+                return
+            }
+        } catch let error where aidenIsCancellation(error) {
+        } catch {
+            _ = await coordinator.handleCredentialRevocation(error, context: context)
         }
+        suggestionLoads[source]?.handle(.failed(token))
     }
 }

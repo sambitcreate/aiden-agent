@@ -764,3 +764,64 @@ final class AidenLiveProjectionTests: XCTestCase {
         XCTAssertNil(projection.value)
     }
 }
+
+final class AidenSuggestionLoadMachineTests: XCTestCase {
+    private typealias Machine = AidenSuggestionLoadMachine
+    private let token = UUID()
+    private let other = UUID()
+
+    /// Every state, and how it is reached.
+    private func machines() -> [(Machine.State, Machine)] {
+        let paths: [[Machine.Event]] = [
+            [],
+            [.wanted(token)],
+            [.wanted(token), .paletteClosed],
+            [.wanted(token), .failed(token)],
+            [.wanted(token), .landed(token)],
+        ]
+        let states: [Machine.State] = [
+            .due, .reading(token, closedSince: false), .reading(token, closedSince: true), .failed, .loaded,
+        ]
+        return zip(states, paths).map { state, path in
+            var machine = Machine()
+            path.forEach { machine.handle($0) }
+            XCTAssertEqual(machine.state, state)
+            return (state, machine)
+        }
+    }
+
+    func testOnlyADueSourceIsRead() {
+        for (state, start) in machines() {
+            var machine = start
+            let effects = machine.handle(.wanted(other))
+            XCTAssertEqual(effects, state == .due ? [.read(other)] : [], "\(state)")
+            XCTAssertEqual(machine.state, state == .due ? .reading(other, closedSince: false) : state)
+        }
+    }
+
+    func testClosingThePaletteMakesAFailedSourceDueAgain() {
+        let expected: [Machine.State] = [
+            .due, .reading(token, closedSince: true), .reading(token, closedSince: true), .due, .loaded,
+        ]
+        for ((state, start), result) in zip(machines(), expected) {
+            var machine = start
+            XCTAssertEqual(machine.handle(.paletteClosed), [], "\(state)")
+            XCTAssertEqual(machine.state, result, "\(state)")
+        }
+    }
+
+    func testAReadEndsOnlyItself() {
+        let landed: [Machine.State] = [.due, .loaded, .loaded, .failed, .loaded]
+        let failed: [Machine.State] = [.due, .failed, .due, .failed, .loaded]
+        for (index, (state, start)) in machines().enumerated() {
+            for (event, result) in [
+                (Machine.Event.landed(token), landed[index]), (.failed(token), failed[index]),
+                (.landed(other), state), (.failed(other), state),
+            ] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(event) from \(state)")
+                XCTAssertEqual(machine.state, result, "\(event) from \(state)")
+            }
+        }
+    }
+}

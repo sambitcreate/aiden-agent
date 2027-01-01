@@ -796,3 +796,64 @@ struct AidenLiveProjection<Value: Equatable & Sendable>: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Composer suggestions
+
+/// What the composer can suggest from the Mac.
+enum AidenSuggestionSource: CaseIterable, Sendable {
+    case skills, agents, files
+}
+
+/// One source's read: made once, when the palette first wants it. After a
+/// failure it waits until the palette has closed and opens again.
+struct AidenSuggestionLoadMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case due
+        /// `closedSince` when the palette closed while this was being read, so
+        /// the next time it opens is a new one.
+        case reading(UUID, closedSince: Bool)
+        case failed
+        case loaded
+    }
+
+    enum Event: Equatable, Sendable {
+        case wanted(UUID)
+        case paletteClosed
+        case landed(UUID)
+        case failed(UUID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case read(UUID)
+    }
+
+    private(set) var state: State = .due
+
+    func isReading(_ token: UUID) -> Bool {
+        if case .reading(token, _) = state { return true }
+        return false
+    }
+
+    @discardableResult
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case .wanted(let token):
+            guard state == .due else { return [] }
+            state = .reading(token, closedSince: false)
+            return [.read(token)]
+        case .paletteClosed:
+            switch state {
+            case .due, .loaded: break
+            case .reading(let token, _): state = .reading(token, closedSince: true)
+            case .failed: state = .due
+            }
+        case .landed(let token):
+            guard isReading(token) else { return [] }
+            state = .loaded
+        case .failed(let token):
+            guard case .reading(token, let closedSince) = state else { return [] }
+            state = closedSince ? .due : .failed
+        }
+        return []
+    }
+}

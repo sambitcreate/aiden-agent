@@ -555,9 +555,7 @@ final class AidenChatViewModel {
         stagingPick.task?.cancel()
         stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
-        skillCatalogTask?.cancel()
-        mentionAgentsTask?.cancel()
-        mentionFilesTask?.cancel()
+        suggestionReads.values.forEach { $0.task?.cancel() }
         // uploadRevocationTask is left running on purpose: it hands a revoked
         // credential to the coordinator, which must purge the upload whether
         // or not this chat is still open. attachmentCleanupTasks hold self
@@ -2965,17 +2963,10 @@ final class AidenChatViewModel {
 
     var skillCatalog: [AidenRemoteSkillCatalogEntry] = []
     var selectedSkill: AidenRemoteSkillCatalogEntry?
-    var skillCatalogLoaded = false
-    var skillCatalogRetryPending = true
     var mentionAgents: [AidenRemoteChatAgent]?
-    var mentionAgentsLoaded = false
-    var mentionAgentsRetryPending = true
     var mentionFiles: [AidenWorkspaceFileEntry] = []
-    var mentionFilesLoaded = false
-    var mentionFilesRetryPending = true
-    @ObservationIgnored var skillCatalogTask: Task<Void, Never>?
-    @ObservationIgnored var mentionAgentsTask: Task<Void, Never>?
-    @ObservationIgnored var mentionFilesTask: Task<Void, Never>?
+    @ObservationIgnored var suggestionLoads: [AidenSuggestionSource: AidenSuggestionLoadMachine] = [:]
+    @ObservationIgnored var suggestionReads: [AidenSuggestionSource: AidenTaskSlot<UUID>] = [:]
 
     private func consumeRunInputDraft(_ text: String) {
         let remaining = AidenRunInputPresentation.consumedDraft(submitted: text, current: draft)
