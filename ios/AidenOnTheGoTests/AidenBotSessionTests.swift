@@ -4338,6 +4338,28 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Searching the web")
     }
 
+    func testAStopPressedBeforeResumeAnswersShowsFirstAndLeavesResumeBehindIt() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loaded(transport, try session(.interrupted))
+        transport.holdResume = true
+        transport.holdStop = true
+        transport.queueStop(.failure(URLError(.notConnectedToInternet)))
+        let resuming = Task { await model.resume() }
+        try await eventually { transport.isHoldingResume }
+        let stopping = Task { await model.stop() }
+        try await eventually { transport.isHoldingStop }
+        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Stopping")
+        transport.releaseStop()
+        await stopping.value
+        XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Picking up where it left off")
+        XCTAssertFalse(model.stopRequestedThisTurn)
+        transport.releaseResume()
+        await resuming.value
+        XCTAssertTrue(model.isResuming, "the Mac took it, and hasn't said what the run does yet")
+        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "searching", startedAt: started))))
+        XCTAssertFalse(model.isResuming)
+    }
+
     func testAHungRequestBecomesARetryNotEndlessSending() async throws {
         let transport = FakeBotSessionTransport()
         transport.queueSession(.success(try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started))))
