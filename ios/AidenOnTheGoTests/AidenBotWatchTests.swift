@@ -63,7 +63,15 @@ private actor WatchHost: AidenBotWatchTransport {
         if let readError { throw readError }
         return list
     }
-    func discoverBotWatchSources(botId: String) async throws -> AidenBotWatchSources { discoveries += 1; return sources }
+    var holdNextDiscovery = false
+    var heldDiscovery: CheckedContinuation<AidenBotWatchSources, Error>?
+    func holdDiscovery() { holdNextDiscovery = true }
+    func releaseDiscovery(_ value: AidenBotWatchSources) { heldDiscovery?.resume(returning: value); heldDiscovery = nil }
+    func discoverBotWatchSources(botId: String) async throws -> AidenBotWatchSources {
+        discoveries += 1
+        if holdNextDiscovery { holdNextDiscovery = false; return try await withCheckedThrowingContinuation { heldDiscovery = $0 } }
+        return sources
+    }
     func saveBotWatch(botId: String, id: String?, request: AidenBotWatchSaveRequest) async throws -> AidenBotWatch {
         saves.append((id, request))
         if let replayError { throw replayError }
@@ -757,6 +765,97 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertEqual(Set(written.keys), ["version", "scope", "state"])
         XCTAssertEqual(written["version"] as? Int, 1)
         XCTAssertEqual(written["scope"] as? [String: String], ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot])
+    }
+    func testSourcesFoundInOneEditorAreStillThereInTheNext() async throws {
+        let (model, host) = try await setup(); await newDraft(model)
+        XCTAssertNotNil(model.sources); model.discardDraft(); XCTAssertNil(model.draft); XCTAssertNotNil(model.sources)
+        model.begin(); XCTAssertEqual(model.eligibleSources.map(\.id), [sourceID])
+        model.selectTemplate(.mailMessages); XCTAssertNotNil(model.sources); XCTAssertNil(model.draft?.sourceChoiceID)
+        let discoveries = await host.discoveries; XCTAssertEqual(discoveries, 1)
+    }
+
+    func testAConflictOrRemovalClearsItselfWhenTheComputerGoesBack() async throws {
+        let (model, host) = try await setup()
+        model.begin(watch: try decode(AidenBotWatch.self, watchObject())); model.draft?.name = "My name"
+        await host.setList(try list([watchObject(["revision": "2"])])); await model.load()
+        XCTAssertEqual(model.conflict?.revision, "2"); XCTAssertFalse(model.wasRemoved); XCTAssertFalse(model.canSave)
+        model.draft?.name = "My newer name"; XCTAssertNotNil(model.conflict)
+        await host.setList(try list([])); await model.load()
+        XCTAssertNil(model.conflict); XCTAssertTrue(model.wasRemoved)
+        model.useLatestRevision(); XCTAssertTrue(model.wasRemoved, "There is no newer copy to keep the draft on")
+        await host.setList(try list()); await model.load()
+        XCTAssertNil(model.conflict); XCTAssertFalse(model.wasRemoved); XCTAssertTrue(model.canSave); XCTAssertEqual(model.draft?.name, "My newer name")
+    }
+
+    func testATestResultOutlivesFieldEditsAndASaveButNotAnotherDraftOrTemplate() async throws {
+        let (model, host) = try await setup()
+        await host.setTest(try decode(AidenBotWatchTestResult.self, ["checkedAt": 1234, "result": "baseline", "itemCount": 1, "changeCount": 0, "preview": ["One message"]]))
+        func tested() async { await newDraft(model); await model.testDraft(); XCTAssertNotNil(model.testResult) }
+        await tested(); model.draft?.name = "Edited"; XCTAssertNotNil(model.testResult)
+        model.selectTemplate(.mailMessages); XCTAssertNil(model.testResult)
+        model.draft?.sourceChoiceID = sourceID; await model.testDraft(); XCTAssertNotNil(model.testResult)
+        model.discardDraft(); XCTAssertNil(model.testResult)
+        await tested(); model.discardDraft(); await tested()
+        await host.queueSave(.success(try decode(AidenBotWatch.self, watchObject()))); await model.saveDraft()
+        XCTAssertNil(model.draft); XCTAssertNotNil(model.testResult, "The Watches page still shows the last test")
+        model.begin(); XCTAssertNil(model.testResult)
+    }
+
+    func testPausingTheWatchBeingEditedMovesTheCopyItsDraftIsComparedWith() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false)
+        XCTAssertEqual(model.baseline?.revision, "2"); XCTAssertNil(model.conflict); XCTAssertEqual(model.draft?.name, "My name"); XCTAssertTrue(model.canSave)
+    }
+
+    func testOnlyOneJobRunsAtATimeAndAListReadCanRunBesideIt() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(); await host.holdDiscovery(); let job = Task { await model.discover() }
+        while await host.heldDiscovery == nil { await Task.yield() }
+        XCTAssertTrue(model.isBusy)
+        await model.discover(); await model.testSaved(watch); await model.run(watch); await model.remove(watch); model.discardDraft(); model.begin(watch: watch)
+        XCTAssertNotNil(model.draft); XCTAssertNil(model.baseline)
+        await host.setList(try list([])); await model.load(); XCTAssertEqual(model.list?.watches.count, 0); XCTAssertTrue(model.isBusy)
+        await host.releaseDiscovery(try sources()); await job.value
+        XCTAssertFalse(model.isBusy); XCTAssertNotNil(model.sources)
+        let sent = await (host.discoveries, host.tests.count, host.actions.count); XCTAssertEqual(sent.0, 1); XCTAssertEqual(sent.1, 0); XCTAssertEqual(sent.2, 0)
+    }
+
+    func testAJobStaysBusyThroughTheReadThatFollowsIt() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        for run in [{ await model.testSaved(watch) }, { await model.run(watch) }] {
+            await host.holdRead(); let job = Task { await run() }
+            while await host.heldRead == nil { await Task.yield() }
+            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.isLoading); XCTAssertNotNil(model.message)
+            await host.releaseRead(try list()); await job.value
+            XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading)
+        }
+        XCTAssertTrue(model.uncertain)
+    }
+
+    func testAListReadSentBeforeAChangeIsDropped() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        await host.holdRead(); let read = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.holdAction(); let pause = Task { await model.setEnabled(watch, false) }
+        while await host.heldAction == nil { await Task.yield() }
+        await host.releaseRead(try list([])); await read.value; XCTAssertEqual(model.list?.watches.count, 1)
+        await host.setList(try list([paused])); await host.releaseAction(.success(try decode(AidenBotWatch.self, paused))); await pause.value
+        XCTAssertEqual(model.list?.watches.first?.revision, "2"); XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading)
+    }
+
+    func testAReloadKeepsTheWatchesAndTheLastFailureUntilItEnds() async throws {
+        let (model, host) = try await setup()
+        await host.failReads(URLError(.notConnectedToInternet)); await model.load()
+        XCTAssertNotNil(model.loadError); XCTAssertNotNil(model.list); XCTAssertFalse(model.isLoading)
+        await host.holdRead(); let job = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        XCTAssertTrue(model.isLoading); XCTAssertNotNil(model.loadError)
+        await host.releaseRead(try list([])); await job.value
+        XCTAssertNil(model.loadError); XCTAssertFalse(model.isLoading); XCTAssertEqual(model.list?.watches.count, 0)
     }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {

@@ -27,6 +27,7 @@ private actor OpenWorkHost: AidenBotOpenWorkTransport {
     func setEvidence(_ value: AidenOpenWorkEvidence) { evidence = value }
     func holdEvidenceRead() { holdEvidence = true }
     func releaseEvidence(_ value: AidenOpenWorkEvidence) { heldEvidence?.resume(returning: value); heldEvidence = nil }
+    func failEvidence() { heldEvidence?.resume(throwing: URLError(.timedOut)); heldEvidence = nil }
     func botOpenWork(botId: String) async throws -> AidenOpenWorkSnapshot {
         reads += 1
         if holdNextRead { holdNextRead = false; return try await withCheckedThrowingContinuation { heldRead = $0 } }
@@ -575,6 +576,118 @@ final class AidenBotOpenWorkTests: XCTestCase {
         await model.loadEvidence(item: item, kind: .result)
         XCTAssertNil(model.evidence)
         XCTAssertNotNil(model.evidenceError)
+    }
+    func testAConflictOrRemovalClearsItselfWhenTheComputerGoesBack() async throws {
+        let (model, host) = try await setup()
+        model.begin(item: try decode(AidenOpenWorkItem.self, itemObject())); model.draft?.note = "My draft"
+        await host.setSnapshot(try snapshot(items: [itemObject(["revision": "item-2"])])); await model.load()
+        XCTAssertEqual(model.conflict?.revision, "item-2"); XCTAssertFalse(model.wasRemoved); XCTAssertFalse(model.canSave)
+        model.draft?.note = "My newer draft"; XCTAssertNotNil(model.conflict)
+        await host.setSnapshot(try snapshot(items: [])); await model.load()
+        XCTAssertNil(model.conflict); XCTAssertTrue(model.wasRemoved); XCTAssertFalse(model.canSave)
+        model.useLatestRevision(); XCTAssertTrue(model.wasRemoved, "There is no newer copy to keep the draft on")
+        await host.setSnapshot(try snapshot()); await model.load()
+        XCTAssertNil(model.conflict); XCTAssertFalse(model.wasRemoved); XCTAssertTrue(model.canSave)
+        XCTAssertEqual(model.baseline?.revision, "item-1"); XCTAssertEqual(model.draftRevision, "item-1"); XCTAssertEqual(model.draft?.note, "My newer draft")
+    }
+
+    func testAnAddIsReviewedAgainstAChangedListAndClearsItselfWhenItGoesBack() async throws {
+        let (model, host) = try await setup(); newDraft(model)
+        XCTAssertEqual(model.draftRevision, "snapshot-1"); XCTAssertNil(model.baseline); XCTAssertTrue(model.canSave)
+        await host.setSnapshot(try snapshot(revision: "snapshot-2")); await model.load()
+        XCTAssertTrue(model.addNeedsReview); XCTAssertFalse(model.canSave)
+        await host.setSnapshot(try snapshot()); await model.load()
+        XCTAssertFalse(model.addNeedsReview); XCTAssertTrue(model.canSave)
+        await host.setSnapshot(try snapshot(revision: "snapshot-2")); await model.load(); model.useLatestRevision()
+        XCTAssertFalse(model.addNeedsReview); XCTAssertEqual(model.draftRevision, "snapshot-2"); XCTAssertTrue(model.canSave)
+        model.discardDraft(); XCTAssertNil(model.draft); XCTAssertNil(model.draftRevision); XCTAssertFalse(model.addNeedsReview)
+    }
+
+    func testAnAddRefusedAsStaleIsReviewedEvenWhenTheListCannotBeRead() async throws {
+        let (model, host) = try await setup(); newDraft(model)
+        await host.queue(.success(try rejected("stale"))); await host.setReadError(URLError(.notConnectedToInternet))
+        await model.saveDraft()
+        XCTAssertTrue(model.addNeedsReview); XCTAssertNil(model.conflict); XCTAssertFalse(model.uncertain); XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.draft?.note, "Keep these assumptions"); XCTAssertNotNil(model.loadError)
+        model.useLatestRevision(); XCTAssertFalse(model.addNeedsReview)
+    }
+
+    func testTodaysSavedDraftIsUnreviewedUntilTheListIsReadAndIsWrittenBackUnchanged() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "open-work-format-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AidenBotOpenWorkDraftStore(root: root)
+        let scope = AidenBotOpenWorkDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: botID)
+        let draft: [String: Any] = ["title": "Review the brief", "note": "Kept", "state": "open", "waitingReason": ""]
+        for (state, next) in [
+            (["draft": draft, "draftRevision": "snapshot-1"], snapshotObject(revision: "snapshot-2")),
+            (["draft": draft, "baseline": itemObject(), "draftRevision": "item-1"], snapshotObject(items: [itemObject(["revision": "item-2"])])),
+        ] as [([String: Any], [String: Any])] {
+            let saved: [String: Any] = ["version": 1, "scope": ["instanceID": "host-1", "deviceID": "phone-1", "botID": botID], "state": state]
+            try FileManager.default.createDirectory(at: store.fileURL(scope).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: saved).write(to: store.fileURL(scope))
+            let host = try OpenWorkHost(decode(AidenOpenWorkSnapshot.self, next))
+            let model = AidenBotOpenWorkModel(botID: botID, transport: host, store: store, scope: scope)
+            XCTAssertEqual(model.draft?.note, "Kept"); XCTAssertEqual(model.draftRevision, state["draftRevision"] as? String)
+            XCTAssertEqual(model.baseline != nil, state["baseline"] != nil)
+            XCTAssertFalse(model.addNeedsReview); XCTAssertNil(model.conflict)
+            await model.load()
+            XCTAssertEqual(model.addNeedsReview, state["baseline"] == nil); XCTAssertEqual(model.conflict != nil, state["baseline"] != nil)
+            model.draft = model.draft
+            let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL(scope))) as? [String: Any])
+            let kept = try XCTUnwrap(written["state"] as? [String: Any])
+            XCTAssertEqual(Set(kept.keys), Set(state.keys)); XCTAssertEqual(kept["draftRevision"] as? String, state["draftRevision"] as? String)
+            XCTAssertEqual(kept["draft"] as? NSDictionary, draft as NSDictionary)
+        }
+    }
+
+    func testAReloadKeepsTheListAndTheLastFailureUntilItEnds() async throws {
+        let (model, host) = try await setup(); XCTAssertFalse(model.isLoading)
+        await host.setReadError(URLError(.notConnectedToInternet)); await model.load()
+        XCTAssertNotNil(model.loadError); XCTAssertNotNil(model.snapshot); XCTAssertFalse(model.isLoading)
+        await host.holdRead(); let job = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        XCTAssertTrue(model.isLoading); XCTAssertNotNil(model.loadError)
+        await host.releaseRead(try snapshot(revision: "snapshot-2")); await job.value
+        XCTAssertNil(model.loadError); XCTAssertFalse(model.isLoading); XCTAssertEqual(model.snapshot?.revision, "snapshot-2")
+        await host.holdRead(); let foreign = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        var other = snapshotObject(); other["botId"] = "bot_other"; other["items"] = [Any]()
+        await host.releaseRead(try decode(AidenOpenWorkSnapshot.self, other)); await foreign.value
+        XCTAssertEqual(model.snapshot?.botId, botID); XCTAssertNil(model.loadError); XCTAssertFalse(model.isLoading)
+    }
+
+    func testAListReadSentBeforeAChangeIsDroppedAndAnotherFollowsIt() async throws {
+        let (model, host) = try await setup()
+        await host.holdRead(); let read = Task { await model.load() }
+        while await host.heldRead == nil { await Task.yield() }
+        newDraft(model); await host.holdWrite(); let save = Task { await model.saveDraft() }
+        while await host.heldWrite == nil { await Task.yield() }
+        XCTAssertTrue(model.isBusy)
+        await host.releaseRead(try snapshot(items: [], revision: "before")); await read.value
+        XCTAssertEqual(model.snapshot?.revision, "snapshot-1", "A read from before the change says nothing about it")
+        await host.setSnapshot(try snapshot(revision: "after"))
+        let writes = await host.writes; let nonce = try XCTUnwrap(writes.last?.mutationId)
+        await host.holdRead(); await host.releaseWrite(.success(try accepted(nonce, snapshot: snapshotObject(revision: "receipt"))))
+        while await host.heldRead == nil { await Task.yield() }
+        XCTAssertEqual(model.snapshot?.revision, "receipt"); XCTAssertTrue(model.isBusy, "Busy until the read after the change ends"); XCTAssertTrue(model.isLoading)
+        await host.releaseRead(try snapshot(revision: "after")); await save.value
+        XCTAssertEqual(model.snapshot?.revision, "after"); XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading); XCTAssertNil(model.draft)
+    }
+
+    func testEvidenceShowsOneOfLoadingTextOrFailureForTheNewestRequest() async throws {
+        let (model, host) = try await setup(); let item = try decode(AidenOpenWorkItem.self, itemObject())
+        let value = try decode(AidenOpenWorkEvidence.self, ["itemId": itemID, "kind": "source", "submissionId": "9007199254740993", "entryId": "9007199254740995",
+            "title": "Actual source", "text": "Review the original brief.", "truncated": false])
+        await model.loadEvidence(item: item, kind: .source)
+        XCTAssertNotNil(model.evidenceError); XCTAssertFalse(model.isLoadingEvidence); XCTAssertNil(model.evidence)
+        await host.holdEvidenceRead(); let older = Task { await model.loadEvidence(item: item, kind: .source) }
+        while await host.heldEvidence == nil { await Task.yield() }
+        XCTAssertTrue(model.isLoadingEvidence); XCTAssertNil(model.evidenceError, "Opening again takes the failure away at once")
+        await host.setEvidence(value); await model.loadEvidence(item: item, kind: .source)
+        XCTAssertEqual(model.evidence, value); XCTAssertFalse(model.isLoadingEvidence)
+        await host.failEvidence(); await older.value
+        XCTAssertEqual(model.evidence, value); XCTAssertNil(model.evidenceError)
+        model.closeEvidence(); XCTAssertNil(model.evidence); XCTAssertFalse(model.isLoadingEvidence)
     }
 
     func testCorruptJournalFailsClosedBeforeAnyMutation() async throws {
