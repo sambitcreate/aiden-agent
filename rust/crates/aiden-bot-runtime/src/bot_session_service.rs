@@ -457,6 +457,8 @@ pub struct BotSessionServiceHooks {
     /// authority refused the model, so a routine records the typed reason.
     pub resolve_model:
         Option<Arc<dyn Fn(String) -> BoxFuture<Result<Option<DurableModelRef>, BotModelFailure>> + Send + Sync>>,
+    /// What keeps this Bot from working, such as a missing folder. It reads as a model error.
+    pub problem: Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     /// The refusal to show when this Bot's month, or the routine run it serves, is over its spending limit.
     pub spending_refusal: Option<BotSpendingRefusal>,
     /// Wait, at Resume, for what the interrupted turn needs, before its access is checked and the Resume is
@@ -1078,6 +1080,9 @@ impl ServiceInner {
         if let Some(state) = unfinished {
             return Ok(state);
         }
+        if let Some(message) = self.hooks.problem.as_ref().and_then(|problem| problem(bot_id)) {
+            return Ok(BotSessionState::ModelError { message });
+        }
         if !resolve_model || self.hooks.execution.is_some() {
             return Ok(BotSessionState::Idle);
         }
@@ -1379,7 +1384,7 @@ impl BotSessionService {
         let resolve_default = inner.hooks.execution.is_none();
         if !slot.is_main() {
             // Nobody can press Resume there, so what the app was closed in never holds up the next run.
-            inner.settle_cut_off(slot, &conversation).await?;
+            inner.settle_cut_off(slot, &conversation, None).await?;
         }
         let before = inner.current_state(slot, resolve_default).await?;
         let unattended = input.if_not_interrupted

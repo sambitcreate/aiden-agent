@@ -611,8 +611,8 @@ pub struct BotsUiState {
     pub toggling_routines: HashMap<String, bool>,
     pub self_wake_ups_enabled: bool,
     pub memory_page: BotMemoryPageState,
-    /// "Forget all" was confirmed and is not answered yet.
-    pub memory_clearing: bool,
+    /// The "Forget all" that was confirmed and is not answered yet. It is one of [`Self::saving`]'s.
+    pub memory_clearing: Option<u64>,
     pub memory_edits: MemoryPageEdits,
     pub learning_overview: BotLearningOverview,
     pub open_work_page: BotOpenWorkPageState,
@@ -634,8 +634,9 @@ pub struct BotsUiState {
     pub chat_places_view: Option<BotChatPlacesView>,
     /// When the dialog last asked for the chats the Bot started.
     pub started_chats_read_at: i64,
-    /// The channel an open editor is saving through. The editor closes when the save succeeds.
-    pub saving: Option<&'static str>,
+    /// The save an open editor waits for. The editor closes when that one succeeds: an answer to an
+    /// earlier one, of another Bot or of this one before it was left, says nothing about it.
+    pub saving: Option<u64>,
     /// The paired computer's Bot chat currently open on `/host/<hostId>/bots/<botId>/chat`.
     pub remote_bot: Option<ActiveRemoteBot>,
     /// What was left in the other Bots' message boxes.
@@ -889,7 +890,7 @@ impl BotsUiState {
             toggling_routines: HashMap::new(),
             self_wake_ups_enabled: false,
             memory_page: default_memory_page(),
-            memory_clearing: false,
+            memory_clearing: None,
             memory_edits: MemoryPageEdits::default(),
             learning_overview: BotLearningOverview { lessons: Vec::new(), follow_ups: Vec::new(), changes: Vec::new() },
             open_work_page: default_open_work_page(),
@@ -1665,10 +1666,11 @@ fn send_change(app: &mut App, bot_id: &str, change: OutgoingChange<'_>) -> bool 
     let attempt = if change.retry { Attempt::Again } else { Attempt::First };
     match saved.record(bot_id, &change.slot, change.mutation_id, &change.request, now, attempt) {
         Ok(sent) => {
+            let bots = Arc::clone(&app.services.bots);
+            let sent = bots.send_saved_change_async(bot_id, change.channel, change.input, sent, change.part);
             if change.editor {
-                app.bots_ui.saving = Some(change.channel);
+                app.bots_ui.saving = Some(sent);
             }
-            app.services.bots.send_saved_change_async(bot_id, change.channel, change.input, sent, change.part);
             true
         }
         Err(NotSent::Busy) => false,
@@ -1945,7 +1947,7 @@ pub(super) fn handle_bot_memory_action(app: &mut App, action: BotMemoryAction) {
         }
         BotMemoryAction::Reload => super::side_panel::read_again(app, BotPanelPart::Memory),
         BotMemoryAction::CancelForgetAll => {
-            app.bots_ui.memory_page.confirm_forget_all &= app.bots_ui.memory_clearing;
+            app.bots_ui.memory_page.confirm_forget_all &= forgetting_all(&app.bots_ui);
         }
         BotMemoryAction::OpenForgetAll => {
             app.bots_ui.memory_page.confirm_forget_all = true;
@@ -1955,10 +1957,10 @@ pub(super) fn handle_bot_memory_action(app: &mut App, action: BotMemoryAction) {
                 && let Some(bot_id) = app.bots_ui.active_bot_id.clone()
             {
                 // The question waits for the answer (`erase` at renderer/main/bots/bot-memory-page.tsx:404).
-                app.bots_ui.memory_clearing = true;
                 super::side_panel::memory::drop_deletes(app);
                 let input = serde_json::json!({ "botId": bot_id, "edit": BotMemoryEdit::Clear });
                 save_editor(app, &bot_id, "bots:memory:edit", input, BotPanelPart::Memory);
+                app.bots_ui.memory_clearing = app.bots_ui.saving;
             }
         }
         BotMemoryAction::StageDelete { target, entry } => {
@@ -2571,8 +2573,12 @@ fn save_editor(app: &mut App, bot_id: &str, channel: &'static str, input: serde_
     if app.bots_ui.saving.is_some() {
         return;
     }
-    app.bots_ui.saving = Some(channel);
-    app.services.bots.change_async(bot_id, channel, input, part);
+    app.bots_ui.saving = Some(app.services.bots.change_async(bot_id, channel, input, part));
+}
+
+/// Whether the open Bot's memories are being erased, so that their question stays.
+fn forgetting_all(ui: &BotsUiState) -> bool {
+    ui.saving.is_some() && ui.saving == ui.memory_clearing
 }
 
 /// What a change to Open work came to (`bot-open-work-page.tsx:600-610`).
@@ -2589,7 +2595,7 @@ fn open_work_notice(stop: Option<&str>) -> &'static str {
 pub(super) fn land_change(
     app: &mut App,
     shown: bool,
-    channel: &'static str,
+    (channel, sent): (&'static str, u64),
     result: Result<serde_json::Value, String>,
 ) {
     if matches!(channel, SET_CHAT_PLACES | STOP_STARTED_CHAT) {
@@ -2598,15 +2604,12 @@ pub(super) fn land_change(
     if shown && channel.starts_with("bots:connectorWatches:") {
         app.bots_ui.connector_watch_change = Some(ListChange::Answered);
     }
-    let saved = shown && app.bots_ui.saving == Some(channel);
+    let saved = shown && app.bots_ui.saving == Some(sent);
     if saved {
         app.bots_ui.saving = None;
     }
-    if saved && channel == "bots:peers:mutate" {
-        app.bots_ui.peers_manager.busy = false;
-    }
-    let clearing = channel == "bots:memory:edit" && std::mem::take(&mut app.bots_ui.memory_clearing);
-    if clearing && result.is_ok() {
+    let cleared = app.bots_ui.memory_clearing.take_if(|clearing| *clearing == sent).is_some();
+    if cleared && result.is_ok() {
         // `bot-memory-page.tsx:413`.
         app.toast_now(aiden_ui::toast::ToastKind::Success, "Memory cleared", None);
     }
@@ -3320,7 +3323,7 @@ fn handle_bot_pane_text(app: &mut App, text: BotPaneText) {
             }
             app.bots_ui.chat_pane.draft = val;
         }
-        BotPaneText::QuestionCustom(val) => app.bots_ui.chat_pane.question_custom = val,
+        BotPaneText::QuestionCustom(val) => app.bots_ui.chat_pane.question_draft.set_text(val),
         // Only a paired computer's Bot chat has a find field in its pane.
         BotPaneText::FindQuery(_) => {}
     }
@@ -5035,6 +5038,8 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str, header_pads:
 mod tests {
     mod bot_composer;
     mod bot_switch;
+    mod forget_all;
+    mod heard_words;
     mod left_sends;
     mod paired_bot_look;
     mod remote_bot_composer;
@@ -5306,7 +5311,7 @@ mod tests {
             if let Some(dialog) = &mut s.bots_ui.chat_places {
                 dialog.stopping = Some("chat-1".to_owned());
             }
-            land_change(s, true, STOP_STARTED_CHAT, Err("This Bot didn't start that chat.".to_owned()));
+            land_change(s, true, (STOP_STARTED_CHAT, 0), Err("This Bot didn't start that chat.".to_owned()));
         });
         let dialog = h.state().bots_ui.chat_places.as_ref().expect("still open");
         assert_eq!(dialog.error.as_deref(), Some("This Bot didn't start that chat."));

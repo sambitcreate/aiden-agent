@@ -23,6 +23,9 @@ use tokio::sync::{Notify, Semaphore};
 
 use crate::bot_session_service::{CountingTool, Script, ToolRun, call_tool, wait_for};
 
+mod stopped_command;
+mod summaries;
+
 struct FauxModels {
     responses: Mutex<VecDeque<AssistantMessage>>,
     calls: AtomicUsize,

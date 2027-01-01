@@ -491,8 +491,8 @@ fn finished(id: String, task_id: String, at: i64) -> ScheduledRun {
     }
 }
 
-fn watch_event(event_id: &str, payload: &str) -> DispatchedRunEvent {
-    DispatchedRunEvent { event_id: event_id.to_owned(), source: "watch", payload: payload.to_owned(), retries: None }
+fn watch_event(id: &str, payload: &str) -> DispatchedRunEvent {
+    DispatchedRunEvent { event_id: id.into(), source: "watch", payload: payload.into(), retries: None, first_run: true }
 }
 
 /// ts: list/startup never discover or read; explicit source options are opaque and create is stable across restart

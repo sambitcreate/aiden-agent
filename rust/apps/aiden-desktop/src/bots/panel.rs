@@ -356,15 +356,23 @@ impl DesktopBots {
         });
     }
 
-    /// Makes a change through a `bots:*` handler, then reads `part` again either way.
-    pub fn change_async(self: &Arc<Self>, bot_id: &str, channel: &'static str, input: Value, part: BotPanelPart) {
-        let bot_id = bot_id.to_owned();
+    /// Makes a change through a `bots:*` handler, then reads `part` again either way. Its number
+    /// comes back with the answer.
+    pub fn change_async(
+        self: &Arc<Self>,
+        bot_id: &str,
+        channel: &'static str,
+        input: Value,
+        part: BotPanelPart,
+    ) -> u64 {
+        let (bot_id, sent) = (bot_id.to_owned(), self.next_read());
         self.run(|bots| async move {
             let result = bots.call(channel, input).await;
             let at = bots.next_read();
-            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, part, at, result });
+            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, sent, part, at, result });
             bots.report_part(&bot_id, part).await;
         });
+        sent
     }
 
     /// Sends a change that was saved first, settles it by the answer, then reads `part` again.
@@ -375,18 +383,19 @@ impl DesktopBots {
         input: Value,
         sent: SentChange,
         part: BotPanelPart,
-    ) {
+    ) -> u64 {
         if !self.can_run() {
             // Nothing was sent, so nothing waits.
             self.settle_change(&sent, ChangeOutcome::Refused);
         }
-        let bot_id = bot_id.to_owned();
+        let (bot_id, number) = (bot_id.to_owned(), self.next_read());
         self.run(|bots| async move {
             let result = bots.send_saved_change(channel, input, &sent).await;
             let at = bots.next_read();
-            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, part, at, result });
+            bots.live.report(BotUiOutcome::Change { bot_id: bot_id.clone(), channel, sent: number, part, at, result });
             bots.report_part(&bot_id, part).await;
         });
+        number
     }
 
     async fn send_saved_change(&self, channel: &str, input: Value, sent: &SentChange) -> Result<Value, String> {

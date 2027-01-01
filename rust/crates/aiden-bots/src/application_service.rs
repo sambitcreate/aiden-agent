@@ -45,7 +45,9 @@ use crate::plans::model::without_bot_handoff_controls;
 use crate::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 
 mod access_update;
+mod startup;
 mod vision_model;
+pub use startup::BotStartProblem;
 use vision_model::resolve_vision_model_binding;
 pub use vision_model::vision_model_choice;
 
@@ -846,11 +848,18 @@ pub trait AppManagedWorkspacePort: Send + Sync {
     fn list_bindings(&self) -> Result<Vec<BotManagedWorkspaceHandle>, BotApplicationError>;
     /// Audit managed homes.
     fn audit(&self) -> Result<(), BotApplicationError>;
+    /// Every binding with what is wrong with its folder.
+    fn inspect_homes(&self) -> Result<Vec<InspectedHome>, BotApplicationError> {
+        Ok(self.list_bindings()?.into_iter().map(|home| (home, None)).collect())
+    }
     /// Rollback uncommitted provision.
     fn rollback_provision(&self, reservation: &BotManagedWorkspaceReservation) -> Result<(), BotApplicationError>;
     /// Delete home for `bot_id`.
     fn delete_home(&self, bot_id: &str) -> Result<bool, BotApplicationError>;
 }
+
+/// A Bot's home, and why it can't be used.
+pub type InspectedHome = (BotManagedWorkspaceHandle, Option<BotApplicationError>);
 
 /// Lifecycle journal port.
 pub trait AppLifecycleJournalPort: Send + Sync {
@@ -1048,6 +1057,8 @@ pub struct BotApplicationDeps {
 
 struct ServiceState {
     initialized: bool,
+    /// What keeps a Bot from working since Bots started ([`startup`]).
+    problems: HashMap<String, startup::BotProblems>,
     recovery_failure: Option<String>,
     next_listener_id: usize,
     access_listeners: HashMap<usize, Arc<dyn Fn(&str) + Send + Sync>>,
@@ -1070,6 +1081,7 @@ impl BotApplicationService {
             deps: Arc::new(deps),
             st: Arc::new(Mutex::new(ServiceState {
                 initialized: false,
+                problems: HashMap::new(),
                 recovery_failure: None,
                 next_listener_id: 0,
                 access_listeners: HashMap::new(),
@@ -1784,8 +1796,10 @@ impl BotApplicationService {
         let bot_ids: Vec<String> = bots.iter().map(|b| b.id.clone()).collect();
         let mut bot_chats: Vec<AppChat> = self.deps.chat_store.list()?;
         bot_chats.retain(|chat| chat.bot_id.is_some());
-        let runtime_catalog = self.deps.catalog.snapshot_for_runtime(None, &[], &[])?;
         let externally_sealed = self.deps.migration_seal.is_sealed()?;
+        // After the migration only a Bot that has to be repaired needs what is there to choose from, so a
+        // skill key that can't be read holds up no other.
+        let runtime_catalog = self.deps.catalog.snapshot_for_runtime(None, &[], &[]);
         let audit = self.deps.capability_store.audit_bot_inventory(&bot_ids)?;
         if !audit.orphaned_bot_ids.is_empty() {
             return Err("Bot access storage contains policy without a Bot identity.".into());
@@ -1806,155 +1820,21 @@ impl BotApplicationService {
         let open_ids: Vec<String> = open_bots.iter().map(|bot| bot.id.clone()).collect();
         let chat_pairs: Vec<(String, String)> =
             bot_chats.iter().filter_map(|c| c.bot_id.as_ref().map(|b| (c.id.clone(), b.clone()))).collect();
-        self.deps.capability_store.migrate_legacy_bots_to_full(
-            &open_ids,
-            &chat_pairs,
-            &runtime_catalog.catalog.revision,
-        )?;
-
-        for bot in &open_bots {
-            let chats: Vec<AppChat> =
-                bot_chats.iter().filter(|c| c.bot_id.as_deref() == Some(bot.id.as_str())).cloned().collect();
-            let canonical = select_canonical_bot_chat(&chats);
-            let mut authority = self.deps.capability_store.get_bot_model_authority(&bot.id)?;
-            if authority.is_none() {
-                let retained = Self::retained_providers_for_chat(canonical.as_ref());
-                let snap = self.deps.catalog.snapshot_for_runtime(Some(&bot.id), &[], &retained)?;
-                let prov = if let Some(sp) = canonical.as_ref().and_then(|c| c.provider_id.as_deref()) {
-                    snap.providers.iter().find(|(_, sid, _)| sid == sp)
-                } else {
-                    snap.providers.iter().find(|(_, _, ms)| ms.iter().any(|(_, _, avail)| *avail))
-                };
-                let model = prov.and_then(|(_, _, ms)| {
-                    if let Some(sm) = canonical.as_ref().and_then(|c| c.model.as_deref()) {
-                        ms.iter().find(|(_, sid, _)| sid == sm)
-                    } else {
-                        ms.iter().find(|(_, _, avail)| *avail)
-                    }
-                });
-                let (Some((p_opt, _, _)), Some((m_opt, _, _))) = (prov, model) else {
-                    return Err(BotApplicationError::CapabilityUnavailable(
-                        "A Bot's saved provider and model could not be recovered.".into(),
-                    ));
-                };
-                let policy = self.deps.capability_store.get_bot_policy(&bot.id)?;
-                if policy.access_mode != "full" {
-                    return Err(BotApplicationError::CapabilityUnavailable(
-                        "A Custom Bot is missing its saved provider and model authority.".into(),
-                    ));
-                }
-                let sel = BotCustomSelection {
-                    provider_id: p_opt.clone(),
-                    model_id: m_opt.clone(),
-                    file_scope_ids: Vec::new(),
-                    shell_enabled: false,
-                    connection_ids: Vec::new(),
-                    skill_ids: Vec::new(),
-                    other_capability_ids: Vec::new(),
-                };
-                let binding = self.deps.catalog.bind_custom(
-                    "desktop:local",
-                    Some(&bot.id),
-                    &sel,
-                    &snap.catalog.revision,
-                    &snap,
-                )?;
-                self.deps.capability_store.update_bot_policy_with_snapshot(
-                    &bot.id,
-                    &policy.revision,
-                    &snap,
-                    &AppBotAccessUpdate {
-                        access_mode: "full".into(),
-                        catalog_revision: snap.catalog.revision.clone(),
-                        confirmed_foreground: Some(true),
-                        web_search_enabled: None,
-                        provider_id: Some(sel.provider_id),
-                        model_id: Some(sel.model_id),
-                        custom: None,
-                        vision_model: None,
-                    },
-                    None,
-                    Some((&binding.source_provider_id, &binding.source_model_id)),
-                    canonical.as_ref().map(|c| c.id.as_str()),
-                    &|| Ok(()),
-                )?;
-                authority = self.deps.capability_store.get_bot_model_authority(&bot.id)?;
-            }
-            let Some(auth) = authority else {
-                return Err(BotApplicationError::CapabilityUnavailable(
-                    "A Bot's saved provider and model authority is unavailable.".into(),
-                ));
-            };
-            if let Some(ref canon) = canonical {
-                let cp = self.deps.capability_store.get_chat_policy(&canon.id)?;
-                if cp.mode == "custom"
-                    && let Some(ref custom) = cp.custom
-                    && (custom.provider_id != auth.selection_provider_id || custom.model_id != auth.selection_model_id)
-                {
-                    let mut next_custom = custom.clone();
-                    next_custom.provider_id = auth.selection_provider_id.clone();
-                    next_custom.model_id = auth.selection_model_id.clone();
-                    let bp = self.deps.capability_store.get_bot_policy(&bot.id)?;
-                    self.deps.capability_store.update_chat_policy(
-                        &canon.id,
-                        &cp.revision,
-                        &runtime_catalog.catalog,
-                        &AppChatAccessUpdate {
-                            mode: "custom".into(),
-                            catalog_revision: runtime_catalog.catalog.revision.clone(),
-                            expected_bot_policy_revision: bp.revision,
-                            custom: Some(next_custom),
-                        },
-                        &|| Ok(()),
-                    )?;
-                }
-                let bid = bot.id.clone();
-                let _ = self.deps.chat_store.set_bot_model_selection(
-                    &canon.id,
-                    &auth.source_provider_id,
-                    &auth.source_model_id,
-                    &move |c| {
-                        if c.bot_id.as_deref() != Some(bid.as_str()) {
-                            return Err("The Bot model mirror changed owner during recovery.".into());
-                        }
-                        Ok(())
-                    },
-                )?;
-            }
-        }
-        for bot in &open_bots {
-            self.deps.capability_store.assert_bot_authority_matches_identity(&bot.id, false)?;
+        match &runtime_catalog {
+            Ok(snapshot) => self.deps.capability_store.migrate_legacy_bots_to_full(
+                &open_ids,
+                &chat_pairs,
+                &snapshot.catalog.revision,
+            )?,
+            Err(error) if externally_sealed => eprintln!("[bots] The Bots' choices can't be read now: {error}"),
+            Err(error) => return Err(error.to_string().into()),
         }
 
-        let bindings = self.deps.managed_workspace.list_bindings()?;
+        self.st.lock().unwrap_or_else(|e| e.into_inner()).problems.clear();
+        self.recover_bots(&open_bots, &bot_chats, &runtime_catalog);
+        let all_homes_there = self.recover_homes(&bot_ids, &open_bots, externally_sealed)?;
         let authoritative: HashSet<&str> = bot_ids.iter().map(String::as_str).collect();
-        if bindings.iter().any(|b| !authoritative.contains(b.bot_id.as_str())) {
-            return Err("Bot managed-home storage contains a home without a Bot identity.".into());
-        }
-        let bound: HashSet<&str> = bindings.iter().map(|b| b.bot_id.as_str()).collect();
-        if externally_sealed && open_bots.iter().any(|b| !bound.contains(b.id.as_str())) {
-            return Err("Bot managed-home storage is missing after migration was sealed.".into());
-        }
-        for bot in &open_bots {
-            if bound.contains(bot.id.as_str()) {
-                continue;
-            }
-            self.deps.mutation_gate.run(&bot.id, || {
-                let res = self.deps.managed_workspace.reserve(&bot.id);
-                let op = self.begin_pending(BotLifecycleBeginInput {
-                    operation_id: self.mint_operation_id(),
-                    kind: BotLifecycleKind::CreateBot,
-                    bot_id: bot.id.clone(),
-                    subject: BotLifecycleSubject::CreateBot {
-                        workspace_id: res.workspace_id.clone(),
-                        workspace_created_at: res.created_at,
-                    },
-                })?;
-                self.finish_create_bot(op)
-            })?;
-        }
-        self.deps.managed_workspace.audit()?;
-        if !externally_sealed {
+        if !externally_sealed && all_homes_there {
             self.deps.migration_seal.seal()?;
         }
 
@@ -2381,8 +2261,13 @@ impl BotApplicationService {
     /// Update Bot access (`updateBotAccess`).
     pub fn update_bot_access(&self, input: &UpdateBotAccessInput) -> Result<AppBotAccessView, BotApplicationError> {
         self.ensure_operational()?;
-        let _fg = self.folder_inventory_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.save_bot_access_unlocked(input, None)
+        let saved = {
+            let _fg = self.folder_inventory_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.save_bot_access_unlocked(input, None)?
+        };
+        // It is saved: a look that fails keeps what was known.
+        drop(self.check_bot_problem(&input.bot_id));
+        Ok(saved)
     }
 
     /// Delete a Bot (`deleteBot`).

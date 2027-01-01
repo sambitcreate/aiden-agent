@@ -653,6 +653,12 @@ impl McpManager {
             .filter(|key| !key.is_empty())
     }
 
+    /// Whether the place where the keys are kept can't be read now, so that no key says nothing.
+    pub fn preset_key_unreadable(&self, server: &McpServer) -> bool {
+        let store = lock(&self.secrets).clone();
+        store.is_some_and(|store| store.get_strict(&aiden_mcp::presets::preset_secret_id(&server.id)).is_err())
+    }
+
     /// Install provider-key sharing (`mcp-provider-auth.ts`): the opt-in record, the per-connector
     /// grant and the bearer token of a provider-authenticated connection.
     pub fn install_provider_auth(&self, service: Arc<provider_auth::McpProviderAuthService>) {

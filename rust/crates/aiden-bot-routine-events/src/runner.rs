@@ -133,6 +133,8 @@ impl EventRunStorePort for EventRoutineRunStore {
 pub struct EventExecutorRunOptions {
     pub trigger: ScheduledRunTrigger,
     pub run_id: String,
+    /// The event was never sent before.
+    pub first_run: bool,
     pub signal: AbortSignal,
 }
 
@@ -186,7 +188,8 @@ impl BotEventRunner {
             Some(signal) => AbortSignal::any(&[signal, controller]),
             None => controller,
         };
-        let options = EventExecutorRunOptions { trigger, run_id: request_id.clone(), signal };
+        let options =
+            EventExecutorRunOptions { trigger, run_id: request_id.clone(), first_run: event.first_run, signal };
         let execute = || (self.deps.execute)(event_routine_task(routine), options);
         let run = with_event_execution_scope(routine, execute).await?;
         Ok(run.id == request_id && !(self.deps.undelivered)(&request_id))

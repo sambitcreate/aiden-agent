@@ -20,6 +20,8 @@ use crate::peers::authority::{
     BotPeerExecutionBinding, BotPeerInputOrigin, BotPeerRootBudget, inspect_bot_peer_input_origin,
 };
 
+mod claim_lookup;
+
 /// Ordered list of thinking levels (`BOT_ROUTINE_THINKING_LEVELS`).
 pub const BOT_ROUTINE_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 

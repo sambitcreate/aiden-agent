@@ -5,14 +5,17 @@ use aiden_bots::capability::shared::{BotCapabilityOption, BotModelOption};
 use aiden_bots::peers::authority::BotPeerRootBudget;
 use aiden_bots::routine_models::{BotExecutionClaim, BotExecutionModelChoice};
 
-pub(super) fn empty_claim(bot_id: &str) -> BotExecutionClaim {
+use crate::harness_host::SessionSlot;
+
+pub(super) fn empty_claim(slot: &SessionSlot) -> BotExecutionClaim {
+    let bot_id = slot.bot_id();
     BotExecutionClaim {
         version: 1,
         id: String::new(),
         bot_id: bot_id.to_owned(),
         request_id: String::new(),
         bot_incarnation: String::new(),
-        routine_id: None,
+        routine_id: slot.routine_id().map(str::to_owned),
         routine_incarnation: None,
         config_revision: None,
         primary: BotExecutionModelChoice { binding: empty_binding(), thinking_level: "off".to_owned() },

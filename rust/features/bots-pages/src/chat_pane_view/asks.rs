@@ -219,7 +219,9 @@ pub(super) fn handoff_card<S: 'static>(
         if let Some(glyph) = glyph {
             take = take.icon(glyph);
         }
-        actions.push(take.build(p, t).label(take_label));
+        // "I'm done" takes this button's place: the keyboard goes to the card, not on to the message box,
+        // where a second Return would mark the step done.
+        actions.push(take.build(p, t).label(take_label).focus_return(crate::needs_you_card_key(super::SLOT)));
     }
     let body = with_details.then(|| handoff_lines(state, handoff, p, t));
     let label = format!("{name} needs you");
@@ -304,7 +306,15 @@ pub(super) fn plan_card<S: 'static>(
     let error = state.plan_errors.get(&plan.plan_id).map(String::as_str);
     let busy = state.plan_busy.as_deref() == Some(plan.plan_id.as_str());
     let answer = |decision: &str| {
-        press(cb, BotChatPaneAction::AnswerPlan { plan_id: plan.plan_id.clone(), decision: decision.to_owned() })
+        press(
+            cb,
+            BotChatPaneAction::AnswerPlan {
+                plan_id: plan.plan_id.clone(),
+                // Stop ends the plan however far it is.
+                revision: (decision != "stop").then_some(plan.revision),
+                decision: decision.to_owned(),
+            },
+        )
     };
     if active {
         let eyebrow = plan.expires_at.map_or("Approved".to_owned(), |at| {

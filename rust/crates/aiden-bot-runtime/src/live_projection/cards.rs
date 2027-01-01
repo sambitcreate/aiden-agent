@@ -20,6 +20,16 @@ pub(super) struct ResolvedCards {
     statuses: HashMap<String, BotConnectCardStatus>,
 }
 
+/// When the cards that could not be read are read again.
+#[derive(Default)]
+pub(super) struct CardRetry {
+    waiting: bool,
+    tries: u32,
+}
+
+/// The longest time between two readings of a card that can't be read.
+const LONGEST_RETRY_MS: u64 = 60_000;
+
 fn pending(entry: &LiveTranscriptEntry) -> Option<&BotConnectCardEntry> {
     match entry {
         LiveTranscriptEntry::ConnectCard { card, .. } if card.status == BotConnectCardStatus::Pending => Some(card),
@@ -35,8 +45,8 @@ pub(super) fn awaited(entries: &[Arc<LiveTranscriptEntry>]) -> bool {
 impl ProjectionCore {
     /// The transcript a frame carries, with each card's current status.
     pub(super) async fn project_frame(
-        &self,
-        feed: &Feed,
+        self: &Arc<Self>,
+        feed: &Arc<Feed>,
         entries: &Arc<Vec<EntryRecord>>,
     ) -> Vec<Arc<LiveTranscriptEntry>> {
         let base_entries = {
@@ -51,8 +61,8 @@ impl ProjectionCore {
     }
 
     async fn resolve_cards(
-        &self,
-        feed: &Feed,
+        self: &Arc<Self>,
+        feed: &Arc<Feed>,
         mut entries: Vec<Arc<LiveTranscriptEntry>>,
     ) -> Vec<Arc<LiveTranscriptEntry>> {
         let Some(lookup) = &self.deps.connect_card_status else { return entries };
@@ -72,7 +82,7 @@ impl ProjectionCore {
                         statuses.insert(card.plugin_id.clone(), status);
                         status
                     }
-                    // The next frame asks again.
+                    // It is asked again soon: an idle chat has no next frame.
                     Err(_) => {
                         unread.insert(card.plugin_id.clone(), card.status);
                         card.status
@@ -93,7 +103,32 @@ impl ProjectionCore {
             };
         }
         feed.inner.lock().unwrap_or_else(PoisonError::into_inner).cards = ResolvedCards { entries: count, statuses };
+        self.ask_again(feed, !unread.is_empty());
         entries
+    }
+
+    /// Reads the cards again in a while when one could not be read, less and less often.
+    fn ask_again(self: &Arc<Self>, feed: &Arc<Feed>, unread: bool) {
+        let after = {
+            let mut s = feed.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if !unread {
+                s.card_retry.tries = 0;
+                return;
+            }
+            if s.ended || std::mem::replace(&mut s.card_retry.waiting, true) {
+                return;
+            }
+            s.card_retry.tries += 1;
+            let first = u64::try_from(self.classify_retry_ms).unwrap_or(0);
+            first.saturating_mul(1 << s.card_retry.tries.min(16)).min(LONGEST_RETRY_MS)
+        };
+        let (core, feed) = (Arc::downgrade(self), Arc::downgrade(feed));
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+            let (Some(core), Some(feed)) = (core.upgrade(), feed.upgrade()) else { return };
+            feed.inner.lock().unwrap_or_else(PoisonError::into_inner).card_retry.waiting = false;
+            core.refresh_cards(&feed).await;
+        });
     }
 
     /// Look every card's status up again, without reading the transcript from disk.

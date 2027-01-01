@@ -2,6 +2,7 @@
 //! (`connectCardStatus`, `grantBotConnection` and `dismissBotConnection` in `bot-session-main.ts`).
 //! The chat in the window and a paired device read the same status.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use aiden_bot_runtime::live_projection::{BotConnectCardEntry, BotConnectCardStatus};
@@ -14,7 +15,7 @@ use aiden_bots::suggest_connection::{
 use aiden_config::PortableConfigStores;
 
 use super::runtime::DESKTOP_AUDIENCE_ID;
-use super::tools::{DesktopBotServices, configured_mcp_servers, connector_signed_in};
+use super::tools::{DesktopBotServices, configured_mcp_servers, connector_sign_in_unreadable, connector_signed_in};
 
 const CONNECT_FIRST: &str = "Connect this app in Aiden first.";
 
@@ -30,19 +31,40 @@ pub struct ConnectCards {
 impl ConnectCards {
     /// The app is set up in Aiden and usable.
     pub fn is_connected(&self, plugin_id: &str) -> bool {
-        let Some(services) = self.services.upgrade() else { return false };
+        self.read_connected(plugin_id).unwrap_or(false)
+    }
+
+    /// Whether the app is usable, or an error when its key or sign-in could not be read.
+    fn read_connected(&self, plugin_id: &str) -> Result<bool, String> {
+        let Some(services) = self.services.upgrade() else { return Ok(false) };
+        let unread = Arc::new(AtomicBool::new(false));
+        let (key_unread, sign_in_unread) = (Arc::clone(&unread), Arc::clone(&unread));
         let manager = services.mcp_manager();
         let stores = Arc::clone(&self.stores);
         let (key_manager, oauth_manager) = (Arc::clone(&manager), manager);
-        is_bot_connection_ready(
+        let ready = is_bot_connection_ready(
             plugin_id,
             &BotConnectionReadinessDeps {
                 list_servers: Box::new(move || configured_mcp_servers(&stores)),
-                has_preset_key: Box::new(move |server| key_manager.preset_key_for(server).is_some()),
-                has_oauth_tokens: Box::new(move |server, preset| connector_signed_in(&oauth_manager, server, preset)),
+                has_preset_key: Box::new(move |server| {
+                    let found = key_manager.preset_key_for(server).is_some();
+                    key_unread.fetch_or(!found && key_manager.preset_key_unreadable(server), Ordering::Relaxed);
+                    found
+                }),
+                has_oauth_tokens: Box::new(move |server, preset| {
+                    let found = connector_signed_in(&oauth_manager, server, preset);
+                    let unreadable = !found && connector_sign_in_unreadable(&oauth_manager, server);
+                    sign_in_unread.fetch_or(unreadable, Ordering::Relaxed);
+                    found
+                }),
                 host: aiden_mcp::presets::McpPresetHost::current(),
             },
-        )
+        );
+        if !ready && unread.load(Ordering::Relaxed) {
+            Err("The app's key or sign-in could not be read.".to_owned())
+        } else {
+            Ok(ready)
+        }
     }
 
     /// `connectCardStatus`: connected, connected but left out of this Bot's access, or answered
@@ -67,19 +89,23 @@ impl ConnectCards {
     }
 
     /// The live chat's reading of one card.
-    pub(super) fn live_status(&self, bot_id: &str, card: &BotConnectCardEntry) -> BotConnectCardStatus {
+    pub(super) fn live_status(&self, bot_id: &str, card: &BotConnectCardEntry) -> Result<BotConnectCardStatus, String> {
         let current = match card.status {
             BotConnectCardStatus::Pending => ConnectCardStatus::Pending,
             BotConnectCardStatus::Connected => ConnectCardStatus::Connected,
             BotConnectCardStatus::Dismissed => ConnectCardStatus::Dismissed,
             BotConnectCardStatus::NeedsAccess => ConnectCardStatus::NeedsAccess,
         };
-        match self.status(bot_id, &card.plugin_id, &card.reason, current) {
-            ConnectCardStatus::Pending => BotConnectCardStatus::Pending,
+        Ok(match self.status(bot_id, &card.plugin_id, &card.reason, current) {
+            // Not connected, or it can't be told now: then the chat asks again.
+            ConnectCardStatus::Pending => {
+                self.read_connected(&card.plugin_id)?;
+                BotConnectCardStatus::Pending
+            }
             ConnectCardStatus::Connected => BotConnectCardStatus::Connected,
             ConnectCardStatus::Dismissed => BotConnectCardStatus::Dismissed,
             ConnectCardStatus::NeedsAccess => BotConnectCardStatus::NeedsAccess,
-        }
+        })
     }
 
     /// "Add to this Bot" (`grantBotConnection`): the person's tap adds one app already set up in

@@ -3491,6 +3491,7 @@ impl Runtime {
         let append_api = api.clone();
         let entries_api = api.clone();
         let full_entries_api = api.clone();
+        let output_api = api.clone();
         let runtime_ids = Arc::clone(self);
         let conversation_ids = conversation.clone();
         let call = BotToolCall {
@@ -3521,6 +3522,7 @@ impl Runtime {
             append_entry_once: Some(crate::tool_adapter::call_append_once(&api)),
             entries: Some(Arc::new(move || crate::tool_adapter::call_entries(&entries_api))),
             full_entries: Some(Arc::new(move || crate::tool_adapter::call_full_entries(&full_entries_api))),
+            show_output: Some(Arc::new(move |text| output_api.output(text))),
         };
         let nested = api
             .read_memo(NESTED_EXECUTION_MEMO)

@@ -145,6 +145,12 @@ fn request_id(routine: &BotEventRoutine, event_id: &str) -> String {
     bot_routine_request_id(&routine.id, &trigger)
 }
 
+mod after_run;
+mod damaged_file;
+mod session;
+
+use session::Session;
+
 type Run = Arc<
     dyn Fn(BotEventRoutine, DispatchedRunEvent, Option<AbortSignal>) -> BoxFuture<'static, Result<bool, String>>
         + Send
@@ -256,62 +262,6 @@ fn an_event_runs_input_has_notes_then_the_escaped_event_then_the_prompt_and_the_
     assert_eq!(message.matches("</event>").count(), 1, "the payload cannot close the block");
 }
 
-/// A Bot's session: idle, and answering each message it is sent.
-#[derive(Default)]
-struct Session {
-    models: Option<ProtectedRoutineClaims>,
-    /// Source models the runs were claimed with.
-    used: Mutex<Vec<String>>,
-    sent: Mutex<Vec<String>>,
-    reply: Option<&'static str>,
-}
-
-impl BotRoutineExecutorPorts for Session {
-    fn state(&self, _: BotRoutineSession<'_>) -> Result<BotSessionState, String> {
-        Ok(BotSessionState::Idle)
-    }
-    fn submission_for_request(&self, _: BotRoutineSession<'_>, _: &str) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-    fn filed_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
-        Ok(BotRoutineFiled::Nowhere)
-    }
-    fn send(&self, _: &str, request: BotRoutineSendRequest, _: &BotAbortSignal) -> BotRoutineSent {
-        let mut sent = self.sent.lock().unwrap();
-        sent.push(request.request_id);
-        Ok(BotRoutineSendResult { submission_id: format!("sub-{}", sent.len()), deduped: false })
-    }
-    /// Without a reply the turn hangs until the run is cancelled, and is then slow to let go.
-    fn await_reply(
-        &self,
-        _: BotRoutineSession<'_>,
-        _: &str,
-        signal: &BotAbortSignal,
-    ) -> Result<BotRoutineSubmissionOutcome, String> {
-        if let Some(text) = self.reply {
-            return Ok(BotRoutineSubmissionOutcome::Completed { text: text.to_owned() });
-        }
-        while !signal.aborted() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        std::thread::sleep(Duration::from_millis(40));
-        Err("Routine was cancelled.".to_owned())
-    }
-    fn mark_silent(&self, _: BotRoutineSession<'_>, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-    fn append_routine_report(&self, _: &str, _: BotRoutineReport) -> Result<(), String> {
-        Ok(())
-    }
-    fn claim_execution(&self, _: &str, input: &BotRoutineExecutionClaimInput) -> Option<Result<String, String>> {
-        let claim = self.models.as_ref()?.claim_input(input.clone(), None);
-        Some(claim.map_err(|error| error.to_string()).map(|claim| {
-            self.used.lock().unwrap().push(claim.primary.binding.source_model_id);
-            claim.id
-        }))
-    }
-}
-
 /// The real routine executor behind the event runner.
 fn runner(schedule: &ScheduleStore, session: &Arc<Session>, delivered: &Arc<Mutex<Vec<String>>>) -> BotEventRunner {
     let (ports, delivered) = (session.clone(), delivered.clone());
@@ -335,9 +285,12 @@ fn runner(schedule: &ScheduleStore, session: &Arc<Session>, delivered: &Arc<Mute
             let aborting = signal.clone();
             drop(cancel);
             options.signal.on_abort(move |reason| aborting.abort(reason));
+            let first = options.first_run;
             let options = BotRoutineRunOptions { run_id: Some(options.run_id), trigger: Some(options.trigger), signal };
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || executor.run(&task, options)).await.map_err(|e| e.to_string())?
+                let run =
+                    move || if first { executor.run_new_event(&task, options) } else { executor.run(&task, options) };
+                tokio::task::spawn_blocking(run).await.map_err(|e| e.to_string())?
             })
         }),
         undelivered: Arc::new(|_| false),

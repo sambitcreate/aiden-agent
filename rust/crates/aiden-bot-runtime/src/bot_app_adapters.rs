@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use aiden_bots::application_service::{
     AppBotStorePort, AppChat, AppChatMessage, AppChatStorePort, AppLegacyTranscriptWipePort, AppLifecycleJournalPort,
-    AppManagedWorkspacePort, AppMigrationSealPort, BotApplicationError,
+    AppManagedWorkspacePort, AppMigrationSealPort, BotApplicationError, InspectedHome,
 };
 use aiden_bots::avatar_store::BotAvatarStore;
 use aiden_bots::bot_store::{BotStore, BotStoreError};
@@ -269,6 +269,11 @@ impl AppManagedWorkspacePort for ManagedWorkspaceAdapter {
 
     fn audit(&self) -> Result<(), BotApplicationError> {
         self.service.audit().map_err(map_workspace_err)
+    }
+
+    fn inspect_homes(&self) -> Result<Vec<InspectedHome>, BotApplicationError> {
+        let homes = self.service.inspect_homes().map_err(map_workspace_err)?;
+        Ok(homes.into_iter().map(|(home, problem)| (home, problem.map(map_workspace_err))).collect())
     }
 
     fn rollback_provision(&self, reservation: &BotManagedWorkspaceReservation) -> Result<(), BotApplicationError> {

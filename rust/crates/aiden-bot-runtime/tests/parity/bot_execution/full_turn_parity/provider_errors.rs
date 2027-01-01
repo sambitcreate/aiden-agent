@@ -50,10 +50,16 @@ struct Turn {
     document: Arc<Mutex<SpendingDocument>>,
     issues: Arc<OpenIssueSink>,
     reported: Arc<AtomicUsize>,
+    port: Arc<TestPort>,
 }
 
 /// A metered Bot whose first provider request fails with `error`.
 async fn failing_turn(error: &str) -> Turn {
+    failing_turn_of(error, true).await
+}
+
+/// The same, of a provider whose answers count toward a limit or not.
+async fn failing_turn_of(error: &str, counts: bool) -> Turn {
     let dir = tempfile::tempdir().unwrap();
     let document = Arc::new(Mutex::new(SpendingDocument::default()));
     let spending = make_spending(Arc::clone(&document), 5.0, 5.0);
@@ -62,6 +68,7 @@ async fn failing_turn(error: &str) -> Turn {
     failed.error_message = Some(error.to_owned());
     transport.push_msg(failed);
     let port = TestPort::new(transport, Some(Arc::clone(&spending)));
+    port.counts_spend.store(counts, Ordering::SeqCst);
 
     let issues = Arc::new(OpenIssueSink::default());
     let lifecycle = create_bot_execution_issues(
@@ -70,7 +77,7 @@ async fn failing_turn(error: &str) -> Turn {
         BotExecutionIssueOptions::default(),
     );
     let reported = Arc::new(AtomicUsize::new(0));
-    let mut options = base_options(dir.path().join("session.sqlite"), port);
+    let mut options = base_options(dir.path().join("session.sqlite"), Arc::clone(&port));
     let blocked = lifecycle.clone();
     options.on_blocked = Some(Arc::new(move |bot_id, claim, message, kind| {
         let blocked = blocked.clone();
@@ -88,7 +95,7 @@ async fn failing_turn(error: &str) -> Turn {
         })
     }));
     let session = BotExecutionSession::open(options).await.unwrap();
-    Turn { _dir: dir, session, spending, document, issues, reported }
+    Turn { _dir: dir, session, spending, document, issues, reported, port }
 }
 
 /// ts: fresh 401 invalid-key rejection settles at $0 and surfaces the real error instead of locking in unknown cost
@@ -150,4 +157,34 @@ async fn an_ambiguous_500_still_blocks_on_unknown_cost_while_surfacing_the_provi
     }
     assert_eq!(turn.reported.load(Ordering::SeqCst), 0, "an unsettled failure is told by its cost card only");
     turn.session.shutdown().await;
+}
+
+/// rust-only: a bare `413` is a refusal that cost nothing, so the turn ends instead of asking about a cost
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_413_is_no_question_of_cost() {
+    let turn = failing_turn("413 status code (no body)").await;
+    let sent = turn.session.send(BotExecutionSendInput::new("A", "test")).await.unwrap();
+    let outcome = turn.session.await_reply(&sent.submission_id, BotSignal::new()).await.unwrap();
+    assert!(matches!(outcome, BotExecutionReplyOutcome::Failed { .. }), "{outcome:?}");
+    assert_eq!(turn.port.sealed_evidence.lock().unwrap()[0].reported_cost_usd, Some(0.0));
+    turn.session.shutdown().await;
+}
+
+/// rust-only: what is saved with a failed answer of a free model says that it cost nothing, so a crash
+/// before the answer is counted leaves no question of cost
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_answer_of_a_free_model_is_saved_as_free() {
+    const ERROR: &str = "500: the model runner stopped";
+    for (counts, saved) in [(false, Some(0.0)), (true, None)] {
+        let turn = failing_turn_of(ERROR, counts).await;
+        let sent = turn.session.send(BotExecutionSendInput::new("A", "test")).await.unwrap();
+        if counts {
+            turn.session.wait_until_interrupted(2_000).await.unwrap();
+        } else {
+            let outcome = turn.session.await_reply(&sent.submission_id, BotSignal::new()).await.unwrap();
+            assert!(matches!(outcome, BotExecutionReplyOutcome::Failed { .. }), "{outcome:?}");
+        }
+        assert_eq!(turn.port.sealed_evidence.lock().unwrap()[0].reported_cost_usd, saved, "counts: {counts}");
+        turn.session.shutdown().await;
+    }
 }

@@ -8,11 +8,24 @@ pub type ActionCallback<S, A> = std::rc::Rc<dyn Fn(&mut S, A)>;
 /// Shared zero-payload callback type for Bot UI views.
 pub type SimpleCallback<S> = std::rc::Rc<dyn Fn(&mut S)>;
 
+/// The card on show as a whole, whichever it is: where the keyboard goes when the card before it, or
+/// the button that was pressed, goes away.
+pub(crate) fn needs_you_card_key(slot: &str) -> String {
+    format!("{slot}-card")
+}
+
 /// One thing that waits for the person, in the slot over the message box. Each has its own key, so the
-/// keyboard goes back to the message box with the card that had it and never stays on a button that
-/// now answers the next one (`NeedsYouFocusScope`).
-pub(crate) fn needs_you_card(slot: &str, item: &str, card: rune::El) -> rune::El {
-    let card = rune::col().key(format!("{slot}:{item}")).w_full().min_w(0.0).child(card);
+/// keyboard never stays on a button that now answers the next one: it goes to the next card as a whole,
+/// and to the message box only when nothing is left (`NeedsYouFocusScope`). There a second Return
+/// answers nothing, and what is half written in the box is not sent.
+///
+/// While the card's answer is `busy`, its buttons are off and the card itself takes the Tab stop, so
+/// the keyboard waits on it instead of falling into the message box.
+pub(crate) fn needs_you_card(slot: &str, item: &str, busy: bool, card: rune::El) -> rune::El {
+    let whole = needs_you_card_key(slot);
+    let card = card.focusable(true).tab_index(if busy { 0 } else { -1 });
+    let card = rune::col().key(whole.clone()).w_full().min_w(0.0).child(card);
+    let card = rune::col().key(format!("{slot}:{item}")).focus_return(whole).w_full().min_w(0.0).child(card);
     rune::col().key(slot.to_owned()).w_full().min_w(0.0).child(card)
 }
 
@@ -61,6 +74,7 @@ mod paired_bot_chat;
 pub mod panel_fields;
 pub mod panel_overview;
 pub mod peers;
+pub mod question_draft;
 pub mod remote_bot_chat_view;
 pub mod remote_bot_session;
 pub mod remote_bot_session_follower;

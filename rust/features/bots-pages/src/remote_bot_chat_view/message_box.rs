@@ -11,7 +11,7 @@ use super::{RemoteBotChatAction, RemoteBotChatViewState, RemoteBotOperation};
 use crate::chat_pane::{BotChatPaneEdits, BotPaneText};
 use crate::composer_busy::{box_is_empty, queue_button};
 use crate::composer_extras::BotComposerExtras;
-use crate::look::question::{QuestionCard, QuestionStep, question_card};
+use crate::look::question::{QuestionCard, QuestionStep, custom_answer, question_card};
 use crate::look::{
     ComposerShell, attach_button, attachment_chip, attachment_strip, composer_shell, send_button, stop_button,
     stop_row, voice_button, words,
@@ -33,38 +33,28 @@ pub(super) fn question<S: 'static>(
     t: &Type,
 ) -> Option<El> {
     let (pending, asked) = (state.pending_question()?, state.question_on_card()?);
-    let custom = state.question.custom_open.then(|| {
-        let cb_text = on_text.clone();
-        text_input(&edits.question_custom, t.regular)
-            .key("rb-question-custom")
-            .label(format!("Custom answer for {}", asked.question))
-            .placeholder("Type your answer".to_owned(), p.text2)
-            .color(p.text)
-            .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).question_custom))
-            .on_input_change(move |s: &mut S, _tx| {
-                let value = edits_access(s).question_custom.text.clone();
-                cb_text(s, BotPaneText::QuestionCustom(value));
-            })
-    });
     let (cb_choose, cb_step) = (on_action.clone(), on_action.clone());
+    let step: crate::ActionCallback<S, QuestionStep> = Rc::new(move |s: &mut S, step| {
+        let action = match step {
+            QuestionStep::ToggleCustom => RemoteBotChatAction::ToggleQuestionCustom,
+            QuestionStep::Show(index) => RemoteBotChatAction::ShowQuestion { index },
+            QuestionStep::Submit => RemoteBotChatAction::SubmitQuestion,
+            QuestionStep::Skip => RemoteBotChatAction::SkipQuestion,
+            QuestionStep::Close => RemoteBotChatAction::CloseQuestion,
+        };
+        cb_step(s, action);
+    });
+    let custom =
+        (state.question.custom_open).then(|| custom_answer("rb", asked, edits, edits_access, on_text, &step, p, t));
     let card = QuestionCard {
         prefix: "rb",
         questions: &pending.questions,
-        index: state.question.index,
-        chosen: Box::new(|label: &str| state.question.selected.iter().any(|chosen| chosen == label)),
+        slot: super::cards::SLOT,
+        draft: &state.question,
         custom,
         answering: state.is_busy(RemoteBotOperation::Answer),
-        can_submit: state.question.answer().is_some(),
         choose: Rc::new(move |s: &mut S, label| cb_choose(s, RemoteBotChatAction::SelectQuestionOption { label })),
-        step: Rc::new(move |s: &mut S, step| {
-            let action = match step {
-                QuestionStep::ToggleCustom => RemoteBotChatAction::ToggleQuestionCustom,
-                QuestionStep::Submit => RemoteBotChatAction::SubmitQuestion,
-                QuestionStep::Skip => RemoteBotChatAction::SkipQuestion,
-                QuestionStep::Close => RemoteBotChatAction::CloseQuestion,
-            };
-            cb_step(s, action);
-        }),
+        step,
     };
     let card = question_card(card, p, t)?;
     let stop = stop_row("rb-question-stop", press(on_action, RemoteBotChatAction::Stop), p, t);
@@ -118,8 +108,13 @@ pub(super) fn message_box<S: 'static>(
     let offers_queue = state.offers_queue();
     let cb_text = on_text.clone();
     let (cb_enter, cb_escape, cb_command) = (on_action.clone(), on_action.clone(), on_action.clone());
-    let (escape_stops, approval_keys) = (state.escape_stops(), state.approval_keys());
-    let input = text_input(&edits.composer, t.regular)
+    let (escape_stops, approval_keys) =
+        (state.escape_stops(), state.approval_keys().filter(|_| composer.heard.is_empty()));
+    let hearing = composer.hearing(&edits.composer);
+    let (readiness, previewing) = (blocked, hearing.is_some());
+    let blocked = blocked || previewing;
+    let input = text_input(hearing.as_ref().unwrap_or(&edits.composer), t.regular)
+        .read_only(previewing)
         .key("rb-composer")
         .role("textbox")
         .label(placeholder.clone())
@@ -146,7 +141,7 @@ pub(super) fn message_box<S: 'static>(
     let input = composer.send_on_keys(input, move |s: &mut S| &mut edits_access(s).composer, changed, send);
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
-        if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
+        if ev.key == Key::Escape && escape_stops && !previewing && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, RemoteBotChatAction::Stop);
             return true;
         }
@@ -175,7 +170,7 @@ pub(super) fn message_box<S: 'static>(
             .on_press(press(on_action, RemoteBotChatAction::Send));
         trailing.push(send.build(p, t));
     }
-    let status = state.composer_readiness_message().filter(|_| blocked).map(|message| {
+    let status = state.composer_readiness_message().filter(|_| readiness).map(|message| {
         row().key("rb-composer-readiness").role("status").child(words(message, t.small, p.text2).min_w(0.0).wrap())
     });
     let shell = ComposerShell {
@@ -185,5 +180,6 @@ pub(super) fn message_box<S: 'static>(
         leading: vec![attach],
         trailing,
     };
-    composer_shell(composer.mount_card(col().key("rb-composer-card")), "rb-composer-actions", shell, p)
+    let card = composer_shell(composer.mount_card(col().key("rb-composer-card")), "rb-composer-actions", shell, p);
+    composer.drop_sign("rb-composer-drop-sign", card, p, t)
 }

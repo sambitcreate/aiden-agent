@@ -34,7 +34,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - `/btw` side questions are missing in Usage and spending, and may start while the chat answers. `D/turns/btw.rs`
 - An outside edit of `~/.aiden/config.json` shows only after a restart (no edit is lost). `crates/aiden-config/src/watch.rs`
 - Profile offers Save where Electron opens the Mac's share sheet. `D/profile_page.rs`
-- The Bot's message box shows no preview of the words while you dictate, and has no Live button. `features/bots-pages/src/composer_extras.rs`
 - "What I've learned" and Open work open inside the Bot panel instead of in place of the chat. `D/bots/side_panel/views.rs`
 - A Bot has to sign in to its websites again: its browser sign-ins from Electron are not taken over (your own can be imported). `crates/aiden-browser/src/import/electron.rs`
 - On loudspeakers Live can hear itself when a microphone or speaker other than the system's is chosen. `D/live/audio_devices.rs`
@@ -130,24 +129,15 @@ moment; they say so. Most were found by reading the two programs side by side an
 - When the connection fails half way and the answer is asked for again, the first half stays in the chat as a bubble with "Stopped". `crates/aiden-bot-runtime/src/durable_harness/compacting.rs`
 - While a Bot waits to ask its model again, the chat only shows that it works. `crates/aiden-bot-runtime/src/bot_execution/compaction.rs`
 - A hosted model that fails with a server error pauses the Bot with the unknown-cost card (as in Electron). `crates/aiden-bot-runtime/src/bot_execution.rs`
-- A refusal with only "413" pauses the Bot for spending before it shortens the chat. `crates/aiden-shared/src/provider_failure.rs`
 - A Bot never starts its summary ahead of the limit, so you wait for it. `crates/aiden-bot-runtime/src/bot_execution/compaction.rs`
 - A Bot has no Compact of its own. `crates/aiden-bot-runtime/src/durable_harness/compacting.rs`
-- A stopped command of a Bot loses what it had printed; the Bot can't tell you. `crates/aiden-bot-runtime/src/bot_execution`
 - A Bot with chosen connectors that gets its first message within seconds of a busy start may stop as interrupted; Resume works (as in Electron). `crates/aiden-bots/src/runtime_inventory_lease.rs`
-- A Bot's question with several parts: the part tabs can't be pressed, and an answered part has no check. `features/bots-pages/src/look/question.rs`
-- The recommended answer is not chosen beforehand. `features/bots-pages/src/look/question.rs`
-- The Bot's message box gives no sign while files are dragged over it, and takes no quotes or review comments (the latter as in Electron). `features/bots-pages/src/composer_extras.rs`
-- The Connect card shows a plug instead of the app's logo; after one failed Keychain read it stays on Connect until the chat is opened again. `features/bots-pages/src/chat_pane_view/cards.rs`, `crates/aiden-bot-runtime/src/live_projection/cards.rs`
+- The Bot's message box takes no quotes or review comments (as in Electron). `features/bots-pages/src/composer_extras.rs`
+- The Connect card shows a plug instead of the app's logo. `features/bots-pages/src/chat_pane_view/cards.rs`
 - Several Connect cards are looked up one after another, so the chat opens later. `crates/aiden-bot-runtime/src/live_projection/cards.rs`
-- Open work and Bot messaging stay usable while their list is read again, so a quick second press is refused. `D/bots/side_panel`
 - The "Clear" section of a Bot's Settings is empty. `features/bots-pages/src/advanced.rs`
+- A Bot whose model is named by a path (`/models/llama`) has no model when Electron opens the same profile; choose one there. `crates/aiden-bots/src/capability/model_identity.rs`
 - A Custom Bot saved before v0.31 can't save its access; choose "Use everything" or make a new Bot (as in Electron). `crates/aiden-bots/src/capability/bindings.rs`
-- A local server that names its model by a path (`/models/llama`) can't be a Bot's model (as in Electron). `crates/aiden-bots/src/capability/bindings.rs`
-- The memory step before a summary counts for the Bot, not for the run's own limit; the spending limit is asked once per summary. `D/bots/learning.rs`, `crates/aiden-bot-runtime`
-- After a crash at one exact moment a free local model's failed answer asks for a cost confirmation, or one memory review fails. `D/bots/execution_port.rs`, `D/bots/learning.rs`
-- When the skill key can't be read at the start, the Bots list shows an error instead of the Bots. `crates/aiden-bots/src/application_service.rs`
-- One Bot with a missing folder or model stops the whole list at the start (as in Electron). `crates/aiden-bots/src/application_service.rs`
 - Opening a Bot's settings from an issue does not bring Aiden's window forward. `D/bots/live.rs`
 - When a card opens in a rare place of the start, no notification is sent; the card shows. `crates/aiden-bot-runtime/src/bot_handoff_notifications.rs`
 - A Bot's script that declares its own `tools` fails with a syntax error, and a failed call to a tool named like `call` or `bind` is not thrown. `crates/aiden-bot-runtime/src/bot_extension.rs`
@@ -160,20 +150,15 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 ## Routines and scheduled tasks
 
-- A failed or cut-off routine reads "The Bot was interrupted…" instead of the real cause. `crates/aiden-bot-runtime/src/bot_session_service/routine_sessions.rs`
-- While a routine's own file can't be read, its event runs, retries and catch-ups are refused and reported. `crates/aiden-bots/src/scheduled_routines.rs`
+- While a routine's own file can't be read, its retries and catch-ups are refused and reported. `crates/aiden-bots/src/scheduled_routines.rs`
 - After a crash while a routine is deleted, its folder stays until the Bot is deleted. `crates/aiden-bots/src/scheduled_routines.rs`
-- A blocked run's card is not linked to its routine and stays after a good run. `crates/aiden-bot-runtime/src/bot_execution.rs`
 - Phones and paired computers are not told which routines run now (nor does v0.75.0 tell them). `crates/aiden-remote-server`
-- Find sources for a task can't be stopped and hides the connector's own reason. `D/schedule_runtime/connectors.rs`
 - A task that watches Mail does not ask for its source again after the sign-in changed. `D/schedule_runtime/connectors.rs`
 - Find sources asks a Composio connector whose address was changed and says "Restore the trusted Composio preset." `crates/aiden-schedule/src/connector_discovery.rs`
 - A code check runs its connector calls one after another, so many slow calls end at 30 s. `crates/aiden-schedule/src/script.rs`
 - A check's script gets no `AIDEN_` variables at all; Electron removes only Aiden's keys. `crates/aiden-schedule/src/script.rs`
 - A trial copy looks for global scripts in `~/.aiden/scripts`. `crates/aiden-schedule/src/script.rs`
-- Testing a check with connectors and Read-only answers with an error instead of "unavailable". `crates/aiden-schedule/src/application.rs`
 - A task in a worktree that is being moved or removed is not refused. `D/schedule_runtime.rs`
-- "New task defaults" does not open by itself when the connectors can't be read. `features/scheduled/src/settings_page.rs`
 - A page shown by a run without a window in a design chat is still placed on the canvas. `D/turns/post_turn.rs`
 - A command of a run without a window still finds the device helper of an earlier turn. `D/turns/tools.rs`
 - A watch that finds nothing new rewrites `event-routines.json` each time. `crates/aiden-bot-routine-events/src/store.rs`

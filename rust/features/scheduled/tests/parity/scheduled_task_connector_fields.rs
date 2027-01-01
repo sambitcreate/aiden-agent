@@ -110,10 +110,30 @@ fn an_answer_for_a_closed_editor_does_not_land_in_the_next_one() {
     });
     h.settle();
     assert!(!has_text(&h, "Mail is closed."));
-    assert!(h.by_role("button", "Finding…").is_some(), "its own run goes on");
+    assert!(h.by_role("button", "Stop finding").is_some(), "its own run goes on");
     h.update(|s, _| s.scheduled_editor_action(EditorAction::SourcesFound { run: runs[1], result: Ok(list) }));
     h.settle();
     assert!(h.by_role("button", "Find sources").is_some());
+    assert!(h.by_role("combobox", "Connected source").is_some());
+}
+
+/// rust-only: a connector that does not answer can be left. Main waits for it with "Finding…".
+#[test]
+fn find_sources_can_be_stopped_and_started_again() {
+    let mut h = mount(new_connector_trigger("email"), None);
+    let list = sources();
+    h.update(|s, _| s.sources = None);
+    click_named(&mut h, "button", "Find sources");
+    click_named(&mut h, "button", "Stop finding");
+    assert_eq!(h.state().source_stops, 1);
+    let run = h.state().source_runs[0];
+    h.update(|s, _| s.scheduled_editor_action(EditorAction::SourcesFound { run, result: Ok(list.clone()) }));
+    h.settle();
+    assert!(h.by_role("combobox", "Connected source").is_none(), "a late answer is dropped");
+    click_named(&mut h, "button", "Find sources");
+    let run = h.state().source_runs[1];
+    h.update(|s, _| s.scheduled_editor_action(EditorAction::SourcesFound { run, result: Ok(list) }));
+    h.settle();
     assert!(h.by_role("combobox", "Connected source").is_some());
 }
 

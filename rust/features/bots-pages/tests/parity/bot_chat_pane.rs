@@ -26,6 +26,8 @@ use super::{all_text, click_role, field, has_role_name, kit, mount_with, set_tex
 
 mod issue_card;
 mod look;
+mod own_answer;
+mod question_tabs;
 mod stopped_send;
 mod waiting_cards;
 
@@ -50,7 +52,7 @@ impl PaneHarness {
     fn new(pane: BotChatPaneState) -> Self {
         let edits = BotChatPaneEdits {
             composer: TextEdit::new(pane.draft.clone()),
-            question_custom: TextEdit::new(pane.question_custom.clone()),
+            question_custom: TextEdit::new(pane.question_draft.text()),
             ..BotChatPaneEdits::default()
         };
         Self {
@@ -126,7 +128,7 @@ fn view(s: &PaneHarness, _: &mut Cx<PaneHarness>) -> El {
         cb.clone(),
         Rc::new(|st: &mut PaneHarness, input: BotPaneText| match input {
             BotPaneText::Composer(text) => st.pane.draft = text,
-            BotPaneText::QuestionCustom(text) => st.pane.question_custom = text,
+            BotPaneText::QuestionCustom(text) => st.pane.question_draft.set_text(text),
             BotPaneText::FindQuery(_) => {}
         }),
         &p,

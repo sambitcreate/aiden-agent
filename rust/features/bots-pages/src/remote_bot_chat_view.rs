@@ -27,6 +27,7 @@ use crate::chat_pane::{
 use crate::chat_pause::BotSessionState;
 use crate::composer_extras::ApprovalKeys;
 pub use crate::paired_bot_chat::{remote_bot_chat_view, remote_bot_chat_view_with_hooks};
+use crate::question_draft::BotQuestionDraft;
 use crate::remote_bot_session::{
     BotPendingAccessRequest, BotPlanView, RemoteBotActivity, RemoteBotApproval, RemoteBotHandoff,
     RemoteBotLiveSnapshot, RemoteBotSessionEntriesPage, RemoteBotSessionEvent, RemoteBotSessionView,
@@ -306,76 +307,6 @@ pub enum RemoteBotOperation {
     Access,
 }
 
-/// What the person has chosen or typed for the question on show (`AskUserQuestionComposer`).
-#[derive(Debug, Clone, Default)]
-pub struct RemoteQuestionDraft {
-    prompt: Option<Arc<BotPendingQuestion>>,
-    pub index: usize,
-    pub answers: Vec<BotQuestionAnswer>,
-    pub selected: Vec<String>,
-    pub custom_open: bool,
-    pub custom: String,
-}
-
-impl RemoteQuestionDraft {
-    /// The answer Submit would give the question on show.
-    pub fn answer(&self) -> Option<BotQuestionAnswer> {
-        let question = self.prompt.as_ref()?.questions.get(self.index)?;
-        let answer = |kind: &str, answer: String, selected: Vec<String>| BotQuestionAnswer {
-            question_index: self.index,
-            kind: kind.to_owned(),
-            answer,
-            selected,
-        };
-        if self.custom_open {
-            let text = self.custom.trim();
-            return (!text.is_empty()).then(|| answer("custom", text.to_owned(), Vec::new()));
-        }
-        let labels = question.options.iter().map(|option| option.label.clone());
-        let selected: Vec<String> = labels.filter(|label| self.selected.contains(label)).collect();
-        if question.multi_select {
-            return (!selected.is_empty()).then(|| answer("multi", String::new(), selected));
-        }
-        selected.into_iter().next().map(|label| answer("option", label, Vec::new()))
-    }
-
-    fn choose(&mut self, label: String) {
-        // Picking an answer drops the one being typed (`selectOption`, `toggleMulti`).
-        self.custom_open = false;
-        self.custom.clear();
-        let multi = self
-            .prompt
-            .as_ref()
-            .and_then(|prompt| prompt.questions.get(self.index))
-            .is_some_and(|question| question.multi_select);
-        if !multi {
-            self.selected = vec![label];
-        } else if self.selected.contains(&label) {
-            self.selected.retain(|chosen| *chosen != label);
-        } else {
-            self.selected.push(label);
-        }
-    }
-
-    /// Takes the answer to the question on show; the whole response once every question has one.
-    fn submit(&mut self) -> Option<Vec<BotQuestionAnswer>> {
-        let answer = self.answer()?;
-        self.go_on(Some(answer))
-    }
-
-    /// Goes on with an answer, or with none where the person skips the question.
-    fn go_on(&mut self, answer: Option<BotQuestionAnswer>) -> Option<Vec<BotQuestionAnswer>> {
-        let count = self.prompt.as_ref()?.questions.len();
-        let mut answers = self.answers.clone();
-        answers.extend(answer);
-        if self.index + 1 >= count {
-            return Some(answers);
-        }
-        *self = Self { prompt: self.prompt.clone(), index: self.index + 1, answers, ..Self::default() };
-        None
-    }
-}
-
 /// Actions emitted by the Rune view and handled by [`RemoteBotChatViewState::handle_action`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteBotChatAction {
@@ -406,12 +337,19 @@ pub enum RemoteBotChatAction {
     ToggleAccessMenu,
     AnswerPlan {
         plan_id: String,
+        /// The plan as it stood on the card: a press on it never answers a plan that changed meanwhile.
+        /// None for Stop, which ends the plan however it stands.
+        revision: Option<u32>,
         decision: String,
     },
     SelectQuestionOption {
         label: String,
     },
     ToggleQuestionCustom,
+    /// Shows one of several questions: a press on its tab.
+    ShowQuestion {
+        index: usize,
+    },
     SubmitQuestion,
     /// Goes on without an answer to the question on show.
     SkipQuestion,
@@ -646,7 +584,9 @@ pub struct RemoteBotChatViewState {
     pub pending_sends: Vec<RemotePendingSend>,
     sends: Vec<SendOnItsWay>,
     unsettled_send: Option<UnsettledSend>,
-    pub question: RemoteQuestionDraft,
+    pub question: BotQuestionDraft,
+    /// The prompt the draft belongs to.
+    drafted_question: Option<Arc<BotPendingQuestion>>,
     // What this Mac answered, hidden only while the host's view still holds that same prompt. A
     // Resume asks it again under the same wait id: the host's frame for it is a new prompt.
     settled_question: Option<Arc<BotPendingQuestion>>,
@@ -723,7 +663,8 @@ impl Default for RemoteBotChatViewState {
             pending_sends: Vec::new(),
             sends: Vec::new(),
             unsettled_send: None,
-            question: RemoteQuestionDraft::default(),
+            question: BotQuestionDraft::default(),
+            drafted_question: None,
             settled_question: None,
             settled_approval: None,
             settled_access: None,
@@ -988,6 +929,13 @@ impl RemoteBotChatViewState {
 
     pub fn is_busy(&self, operation: RemoteBotOperation) -> bool {
         self.busy.get(&operation).is_some_and(|count| *count > 0)
+    }
+
+    /// Whether an answer to one of the waiting cards is on its way: their buttons are off then.
+    pub(crate) fn needs_you_busy(&self) -> bool {
+        self.is_busy(RemoteBotOperation::Handoff)
+            || self.is_busy(RemoteBotOperation::Access)
+            || self.answering_plan.is_some()
     }
 
     fn started(&mut self, operation: RemoteBotOperation) {
@@ -1295,13 +1243,15 @@ impl RemoteBotChatViewState {
     /// Answers belong to one prompt: another question never starts with this one's choice or words.
     fn sync_question(&mut self) {
         let shown = self.pending_question().cloned();
-        let same = match (&shown, &self.question.prompt) {
+        let same = match (&shown, &self.drafted_question) {
             (Some(shown), Some(prompt)) => Arc::ptr_eq(shown, prompt),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            self.question = RemoteQuestionDraft { prompt: shown, ..RemoteQuestionDraft::default() };
+            let draft = shown.as_ref().map(|asked| BotQuestionDraft::for_questions(&asked.questions));
+            self.question = draft.unwrap_or_default();
+            self.drafted_question = shown;
         }
     }
 
@@ -1777,20 +1727,28 @@ impl RemoteBotChatViewState {
         self.settled_approval = Some(approval);
     }
 
-    fn submit_question(&mut self) {
-        if self.is_busy(RemoteBotOperation::Answer) {
+    /// Goes on from the question on show, with its answer or, where the person skips it, without one.
+    fn answer_question(&mut self, skip: bool) {
+        let count = self.pending_question().map_or(0, |asked| asked.questions.len());
+        if self.is_busy(RemoteBotOperation::Answer) || count == 0 {
             return;
         }
-        let Some(answers) = self.question.submit() else { return };
+        let Some(answers) = self.question.go_on(skip, count) else { return };
         self.respond_to_question(false, &answers);
     }
 
-    fn skip_question(&mut self) {
-        if self.is_busy(RemoteBotOperation::Answer) {
-            return;
+    fn show_question(&mut self, index: usize) {
+        let count = self.pending_question().map_or(0, |asked| asked.questions.len());
+        if !self.is_busy(RemoteBotOperation::Answer) {
+            self.question.move_to(index, count);
         }
-        let Some(answers) = self.question.go_on(None) else { return };
-        self.respond_to_question(false, &answers);
+    }
+
+    fn choose_answer(&mut self, label: String) {
+        let question = self.question_on_card().cloned().filter(|_| !self.is_busy(RemoteBotOperation::Answer));
+        if let Some(question) = question {
+            self.question.choose(&question, label);
+        }
     }
 
     fn close_question(&mut self) {
@@ -1884,8 +1842,11 @@ impl RemoteBotChatViewState {
             }
             RemoteBotChatAction::ToggleAccessMenu => self.access_menu_open = !self.access_menu_open,
             RemoteBotChatAction::AnswerAccess { wait_id, choice } => self.answer_access(wait_id, &choice),
-            RemoteBotChatAction::AnswerPlan { plan_id, decision } => {
-                let Some(plan) = self.plan().filter(|plan| plan.plan_id == plan_id).cloned() else { return };
+            RemoteBotChatAction::AnswerPlan { plan_id, revision, decision } => {
+                let as_shown = |plan: &&Arc<BotPlanView>| {
+                    plan.plan_id == plan_id && revision.is_none_or(|revision| plan.revision == revision)
+                };
+                let Some(plan) = self.plan().filter(as_shown).cloned() else { return };
                 if self.plan_busy(&plan_id) {
                     return;
                 }
@@ -1899,10 +1860,11 @@ impl RemoteBotChatViewState {
                     body: serde_json::json!({ "decision": decision }),
                 });
             }
-            RemoteBotChatAction::SelectQuestionOption { label } => self.question.choose(label),
-            RemoteBotChatAction::ToggleQuestionCustom => self.question.custom_open = !self.question.custom_open,
-            RemoteBotChatAction::SubmitQuestion => self.submit_question(),
-            RemoteBotChatAction::SkipQuestion => self.skip_question(),
+            RemoteBotChatAction::SelectQuestionOption { label } => self.choose_answer(label),
+            RemoteBotChatAction::ShowQuestion { index } => self.show_question(index),
+            RemoteBotChatAction::ToggleQuestionCustom => self.question.toggle_custom(),
+            RemoteBotChatAction::SubmitQuestion => self.answer_question(false),
+            RemoteBotChatAction::SkipQuestion => self.answer_question(true),
             RemoteBotChatAction::CloseQuestion => self.close_question(),
             RemoteBotChatAction::LoadOlder => {
                 let requests = self.follower.load_older();
@@ -2052,8 +2014,8 @@ impl RemoteBotChatViewState {
         if edits.composer.text != self.draft {
             edits.composer.replace_text(self.draft.as_str());
         }
-        if edits.question_custom.text != self.question.custom {
-            edits.question_custom.replace_text(self.question.custom.as_str());
+        if edits.question_custom.text != self.question.text() {
+            edits.question_custom.replace_text(self.question.text());
         }
         if edits.find_query.text != self.find_query {
             edits.find_query.replace_text(self.find_query.as_str());
@@ -2064,7 +2026,7 @@ impl RemoteBotChatViewState {
     pub fn on_text(&mut self, text: BotPaneText) {
         match text {
             BotPaneText::Composer(text) => self.draft = text,
-            BotPaneText::QuestionCustom(text) => self.question.custom = text,
+            BotPaneText::QuestionCustom(text) => self.question.set_text(text),
             BotPaneText::FindQuery(text) => {
                 self.find_query = text;
                 self.find_match_index = 0;

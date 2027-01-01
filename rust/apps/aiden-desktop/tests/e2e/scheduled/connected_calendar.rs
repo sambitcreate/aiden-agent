@@ -64,6 +64,30 @@ fn events(baseline: &Value) -> usize {
     baseline["items"].as_array().map_or(0, Vec::len)
 }
 
+/// Main says why a Mail connector gave no source, in its own words (connector-discovery.ts,
+/// `BotConnectorWatchError`); only what the connector itself sent stays hidden.
+#[cfg(target_os = "macos")]
+#[test]
+fn find_sources_says_why_mail_gave_none() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let server = McpServer {
+        id: "imcp".to_owned(),
+        name: "iMCP".to_owned(),
+        preset_id: Some("imcp".to_owned()),
+        transport: McpTransport::Stdio,
+        command: Some("/nonexistent/imcp-server".to_owned()),
+        enabled: true,
+        ..Default::default()
+    };
+    crate::mcp_turn::save_servers(&app, std::slice::from_ref(&server));
+    open_scheduled(&mut app);
+    new_task(&mut app, "Receipts", "File what came in.");
+    choose(&mut app, "When the task runs", "When a connected app has news");
+    app.click_button("Find sources");
+    app.wait_until("the reason", |a| a.has_text_containing("The Mail connector isn't connected now."));
+}
+
 #[test]
 fn a_task_watches_a_google_calendar_from_find_sources_to_the_run_a_new_event_starts() {
     let mut app = AppHarness::launch(Options::default());
