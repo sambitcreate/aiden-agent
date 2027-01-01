@@ -1,4 +1,5 @@
 #if DEBUG
+import os
 import UserNotifications
 import XCTest
 @testable import AidenOnTheGo
@@ -303,6 +304,82 @@ final class AidenScheduledListTests: XCTestCase {
     }
 
     // MARK: Reading the list again
+
+    /// The list as the computer would send it, newest last: the first answer
+    /// has the brief on, later ones have it paused.
+    private func serveChangingList(from model: AidenScheduledTasksModel) throws -> @Sendable () -> Int {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let before = model.tasks
+        var rows = try before.map { try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode($0)) as? [String: Any]) }
+        let old = try JSONSerialization.data(withJSONObject: ["tasks": rows])
+        for index in rows.indices where rows[index]["id"] as? String == "task_morning_brief" {
+            rows[index]["enabled"] = false
+        }
+        let new = try JSONSerialization.data(withJSONObject: ["tasks": rows])
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        responder.reply(instanceId: "studio", path: "/scheduled-tasks", status: 200) { _ in
+            reads.withLock { $0 += 1; return $0 } == 1 ? old : new
+        }
+        return { reads.withLock { $0 } }
+    }
+
+    private func listReads() -> Int {
+        responder.requests(instanceId: "studio").filter { $0 == "GET /scheduled-tasks" }.count
+    }
+
+    func testAListReadBeforeAPauseDoesNotTurnTheTaskBackOn() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        _ = try serveChangingList(from: model)
+        let before = listReads()
+        let release = responder.hold(instanceId: "studio", path: "/scheduled-tasks")
+        defer { release() }
+
+        let refresh = Task { await model.load() }
+        try await waitUntil("the list to be asked for") { listReads() == before + 1 }
+        await model.setEnabled(morning, false)
+        XCTAssertFalse(try task("task_morning_brief", in: model).enabled)
+        release()
+        await refresh.value
+
+        XCTAssertFalse(try task("task_morning_brief", in: model).enabled, "the older list undid the pause")
+    }
+
+    func testAReloadAfterARunIsNotDroppedBecauseTheListWasBeingRead() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        responder.reply(
+            instanceId: "studio", method: "POST", path: "/scheduled-tasks/task_morning_brief/run", status: 202,
+            json: Data(#"{"taskId":"task_morning_brief","runId":"run_reload_again","status":"accepted","acceptedAt":"2026-11-27T12:00:00.000Z"}"#.utf8)
+        )
+        let before = listReads()
+        let release = responder.hold(instanceId: "studio", path: "/scheduled-tasks")
+        defer { release() }
+        let refresh = Task { await model.load() }
+        try await waitUntil("the list to be asked for") { listReads() == before + 1 }
+        let run = Task { await model.run(morning) }
+        try await waitUntil("the run to be accepted") { model.outcomeMessage != nil }
+        release()
+        await refresh.value
+        await run.value
+
+        XCTAssertEqual(listReads(), before + 2, "the list is read once more, after the run")
+    }
+
+    func testAReadThatIsGivenUpShowsNoError() async throws {
+        let model = try await makeModel()
+        let before = listReads()
+        let release = responder.hold(instanceId: "studio", path: "/scheduled-tasks")
+        let refresh = Task { await model.load() }
+        try await waitUntil("the list to be asked for") { listReads() == before + 1 }
+        refresh.cancel()
+        try await Task.sleep(for: .milliseconds(100))
+        release()
+        await refresh.value
+        XCTAssertNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+    }
 
     func testAFailedReadSaysWhyAndKeepsTheTasks() async throws {
         let model = try await makeModel()

@@ -116,6 +116,7 @@ final class AidenScheduledTasksModel {
     private let hapticScope = UUID()
     private var taskStorage: [AidenScheduledTask] = []
     private var settingsStorage: AidenScheduledSettings?
+    /// What the editor offers, from `inventory`.
     private(set) var catalog: AidenModelCatalog?
     private(set) var scripts: [AidenScheduledScript] = []
     private(set) var mcpServers: [AidenScheduledMcpServer] = []
@@ -126,9 +127,11 @@ final class AidenScheduledTasksModel {
     /// caught up. Rows read `isEnabled(_:)`; the entry is dropped once the Mac
     /// has the last value chosen, or a save fails.
     private(set) var pendingEnabled: [String: Bool] = [:]
-    /// Tasks with a Pause or Resume out to the Mac now, by the revision the
-    /// first of those saves was sent against.
-    private var enabledSavesInFlight: [String: String] = [:]
+    @ObservationIgnored private var list = AidenScheduledListMachine()
+    @ObservationIgnored private var listTask: Task<Void, Never>?
+    @ObservationIgnored private var inventory = AidenScheduledInventoryMachine()
+    /// Each task with a Pause or Resume out to the Mac now.
+    @ObservationIgnored private var switches: [String: AidenScheduledSwitchMachine] = [:]
     /// Run, Delete and Edit waiting on a task's Pause or Resume to land, told
     /// whether it did.
     @ObservationIgnored private var enabledSaveWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
@@ -204,10 +207,8 @@ final class AidenScheduledTasksModel {
             return
         }
         if !current.canWrite {
-            catalog = nil
             scripts = []
-            mcpServers = []
-            hasCurrentMcpInventory = false
+            update(inventory: .lostAccess)
         }
     }
 
@@ -218,83 +219,97 @@ final class AidenScheduledTasksModel {
         return activationContext
     }
 
+    private func update(inventory event: AidenScheduledInventoryMachine.Event) {
+        inventory.handle(event)
+        if catalog != inventory.catalog { catalog = inventory.catalog }
+        if mcpServers != inventory.servers { mcpServers = inventory.servers }
+        if hasCurrentMcpInventory != inventory.isCurrent { hasCurrentMcpInventory = inventory.isCurrent }
+    }
+
+    /// Reads the list, or waits for the read that is already out. It isn't
+    /// the caller's to cancel, since others may be waiting on it too.
     func load() async {
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
+        for effect in list.handle(.load) {
+            if case .read(let token) = effect {
+                isLoading = true
+                listTask = Task {
+                    await readList(token)
+                    isLoading = false
+                }
+            }
+            await listTask?.value
+        }
+    }
+
+    /// Reads the list again after a change, even when a read is out: that one
+    /// may have left before the change did.
+    private func reload() async {
+        _ = list.handle(.changed)
+        await load()
+    }
+
+    private func readList(_ first: AidenScheduledListMachine.Token) async {
+        var token = first
+        defer { _ = list.handle(.ended(token)) }
         guard let context = try? requestContext() else { return }
         let instanceId = context.instanceId
-        guard access(for: context).canRead else {
-            clearReadProtectedState()
-            await cache.purge(instanceId: instanceId)
-            return
-        }
+        guard access(for: context).canRead else { return await hideEverything(of: instanceId) }
         if tasks.isEmpty, let cached = await cache.load(instanceId: instanceId) {
-            guard access(for: context).canRead else {
-                clearReadProtectedState()
-                await cache.purge(instanceId: instanceId)
-                return
-            }
+            guard access(for: context).canRead else { return await hideEverything(of: instanceId) }
             taskStorage = cached.tasks.sorted(by: Self.sort)
             settingsStorage = cached.settings
         }
         guard isConnected else { return }
         do {
             let client = try coordinator.remoteClient(for: context)
-            async let loadedTasks = client.scheduledTasks()
-            async let loadedSettings = client.scheduledSettings()
-            let values = try await (loadedTasks, loadedSettings)
-            guard access(for: context).canRead else {
-                clearReadProtectedState()
-                await cache.purge(instanceId: instanceId)
-                return
-            }
-            taskStorage = values.0.sorted(by: Self.sort)
-            settingsStorage = values.1
-            if access(for: context).canWrite {
-                mcpServers = []
-                hasCurrentMcpInventory = false
-                async let loadedCatalog = client.modelCatalog()
-                async let loadedMcpServers = client.scheduledMcpServers()
-                let editorValues = try await (loadedCatalog, loadedMcpServers)
-                guard access(for: context).canRead,
-                      access(for: context).canWrite else {
-                    catalog = nil
-                    mcpServers = []
-                    hasCurrentMcpInventory = false
-                    try? await cache.store(
-                        instanceId: instanceId,
-                        tasks: taskStorage,
-                        settings: settingsStorage
-                    )
-                    return
+            var readsInventory = true
+            while true {
+                async let loadedTasks = client.scheduledTasks()
+                async let loadedSettings = client.scheduledSettings()
+                let values = try await (loadedTasks, loadedSettings)
+                guard access(for: context).canRead else { return await hideEverything(of: instanceId) }
+                if case .read(let next) = list.handle(.answered(token)).first {
+                    token = next
+                    continue
                 }
-                catalog = editorValues.0
-                mcpServers = editorValues.1
-                hasCurrentMcpInventory = true
-            } else {
-                catalog = nil
-                mcpServers = []
-                hasCurrentMcpInventory = false
-                scripts = []
+                taskStorage = values.0.sorted(by: Self.sort)
+                settingsStorage = values.1
+                if readsInventory {
+                    readsInventory = false
+                    try await readInventory(client, context: context)
+                }
+                guard case .reading(_, isStale: true) = list.state,
+                      case .read(let next) = list.handle(.answered(token)).first else { break }
+                token = next
             }
-            try? await cache.store(
-                instanceId: instanceId,
-                tasks: taskStorage,
-                settings: settingsStorage
-            )
+            try? await cache.store(instanceId: instanceId, tasks: taskStorage, settings: settingsStorage)
             await notifier.deliver(instanceId: instanceId, client: client)
             presentedError = nil
         } catch {
-            guard access(for: context).canRead else {
-                clearReadProtectedState()
-                await cache.purge(instanceId: instanceId)
-                return
-            }
-            mcpServers = []
-            hasCurrentMcpInventory = false
-            presentedError = error.localizedDescription
+            guard access(for: context).canRead else { return await hideEverything(of: instanceId) }
+            update(inventory: .failed)
+            if !aidenIsCancellation(error) { presentedError = error.localizedDescription }
         }
+    }
+
+    private func readInventory(_ client: AidenRemoteClient, context: AidenRemoteRequestContext) async throws {
+        guard access(for: context).canWrite else {
+            scripts = []
+            return update(inventory: .lostAccess)
+        }
+        update(inventory: .load)
+        async let loadedCatalog = client.modelCatalog()
+        async let loadedServers = client.scheduledMcpServers()
+        let values = try await (loadedCatalog, loadedServers)
+        guard access(for: context).canRead, access(for: context).canWrite else {
+            return update(inventory: .lostAccess)
+        }
+        update(inventory: .loaded(values.0, values.1))
+    }
+
+    private func hideEverything(of instanceId: String) async {
+        clearReadProtectedState()
+        await cache.purge(instanceId: instanceId)
     }
 
     func loadScripts(workspaceId: String?) async {
@@ -368,7 +383,7 @@ final class AidenScheduledTasksModel {
             }
             guard access(for: context).canRead, access(for: context).canWrite else {
                 presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
-                await load()
+                await reload()
                 return false
             }
             upsert(saved)
@@ -386,7 +401,7 @@ final class AidenScheduledTasksModel {
             let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
             // Reload first: a load that succeeds clears the page's error.
-            await load()
+            await reload()
             presentedError = reason
             return false
         }
@@ -426,55 +441,56 @@ final class AidenScheduledTasksModel {
         if isEnabled(task) != enabled {
             coordinator.haptics.play(.selection, scope: hapticScope)
         }
-        pendingEnabled[task.id] = enabled
-        // A save already out for this task picks the new value up when it lands.
-        guard enabledSavesInFlight[task.id] == nil else { return }
-        guard let base = taskStorage.first(where: { $0.id == task.id })?.revision else {
-            pendingEnabled[task.id] = nil
-            return
-        }
-        enabledSavesInFlight[task.id] = base
-        while let wanted = pendingEnabled[task.id],
-              let current = taskStorage.first(where: { $0.id == task.id }),
-              current.enabled != wanted {
+        guard let stored = taskStorage.first(where: { $0.id == task.id }) else { return }
+        var effects = update(task.id, .flip(enabled, stored: stored.enabled, revision: stored.revision))
+        while case .send(let wanted) = effects.first {
+            guard let current = taskStorage.first(where: { $0.id == task.id }) else {
+                _ = update(task.id, .gone)
+                return
+            }
             do {
                 let client = try coordinator.remoteClient(for: context)
                 let updated = wanted
                     ? try await client.resumeScheduledTask(id: current.id, revision: current.revision)
                     : try await client.pauseScheduledTask(id: current.id, revision: current.revision)
                 guard access(for: context).canRead, access(for: context).canWrite else {
-                    finishEnabledSave(task.id, landed: false)
-                    await load()
+                    _ = update(task.id, .failed)
+                    await reload()
                     return
                 }
                 upsert(updated)
-                guard updated.enabled == wanted else {
-                    // The Mac kept another value; take its word instead of asking again.
-                    finishEnabledSave(task.id, landed: true)
-                    await load()
-                    return
-                }
+                effects = update(task.id, .answered(updated.enabled))
             } catch let error where aidenIsCancellation(error) {
-                finishEnabledSave(task.id, landed: false)
+                _ = update(task.id, .failed)
                 return
             } catch {
-                finishEnabledSave(task.id, landed: false)
+                _ = update(task.id, .failed)
                 guard coordinator.holds(context) else { return }
                 let reason = error.localizedDescription
                 coordinator.haptics.play(.error, scope: hapticScope)
                 // Reload first: a load that succeeds clears the page's error.
-                await load()
+                await reload()
                 presentedError = reason
                 return
             }
         }
-        finishEnabledSave(task.id, landed: true)
+        if effects.contains(.reload) { await reload() }
     }
 
-    private func finishEnabledSave(_ id: String, landed: Bool) {
-        enabledSavesInFlight[id] = nil
-        pendingEnabled[id] = nil
-        enabledSaveWaiters.removeValue(forKey: id)?.forEach { $0.resume(returning: landed) }
+    /// Moves one task's switch, tells whatever waited on its save, and keeps
+    /// `pendingEnabled` to the switches that are still being saved.
+    private func update(
+        _ id: String,
+        _ event: AidenScheduledSwitchMachine.Event
+    ) -> [AidenScheduledSwitchMachine.Effect] {
+        var machine = switches[id] ?? AidenScheduledSwitchMachine()
+        let effects = machine.handle(event)
+        switches[id] = machine.save == nil ? nil : machine
+        if pendingEnabled[id] != machine.save?.wanted { pendingEnabled[id] = machine.save?.wanted }
+        for case .ended(let landed) in effects {
+            enabledSaveWaiters.removeValue(forKey: id)?.forEach { $0.resume(returning: landed) }
+        }
+        return effects
     }
 
     /// The task to send a Run, Delete or Edit for. With no Pause or Resume
@@ -484,7 +500,7 @@ final class AidenScheduledTasksModel {
     /// the task the person saw. Nil when the flip failed (its error is up)
     /// or the task is gone.
     private func settled(_ task: AidenScheduledTask) async -> AidenScheduledTask? {
-        guard let base = enabledSavesInFlight[task.id] else { return task }
+        guard let base = switches[task.id]?.save?.base else { return task }
         let landed = await withCheckedContinuation { continuation in
             enabledSaveWaiters[task.id, default: []].append(continuation)
         }
@@ -510,10 +526,11 @@ final class AidenScheduledTasksModel {
         do {
             try await coordinator.remoteClient(for: context).removeScheduledTask(id: task.id, revision: task.revision)
             guard access(for: context).canRead, access(for: context).canWrite else {
-                await load()
+                await reload()
                 return false
             }
             taskStorage.removeAll { $0.id == task.id }
+            _ = list.handle(.changed)
             try? await cache.store(
                 instanceId: context.instanceId,
                 tasks: taskStorage,
@@ -532,7 +549,7 @@ final class AidenScheduledTasksModel {
             let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
             // Reload first: a load that succeeds clears the page's error.
-            await load()
+            await reload()
             presentedError = reason
             return false
         }
@@ -561,7 +578,7 @@ final class AidenScheduledTasksModel {
                 idempotencyKey: key
             )
             guard access(for: context).canRead, access(for: context).canWrite else {
-                await load()
+                await reload()
                 return
             }
             pendingRunKeys[task.id] = nil
@@ -571,7 +588,7 @@ final class AidenScheduledTasksModel {
                 scope: hapticScope,
                 dedupeKey: "scheduled-run:\(task.id):\(key.uuidString)"
             )
-            await load()
+            await reload()
         } catch let error where aidenIsCancellation(error) {
             return
         } catch {
@@ -630,10 +647,11 @@ final class AidenScheduledTasksModel {
                 mutation: mutation
             )
             guard access(for: context).canRead, access(for: context).canWrite else {
-                await load()
+                await reload()
                 return false
             }
             settingsStorage = updated
+            _ = list.handle(.changed)
             try? await cache.store(instanceId: context.instanceId, tasks: taskStorage, settings: updated)
             coordinator.haptics.play(
                 .success,
@@ -648,45 +666,9 @@ final class AidenScheduledTasksModel {
             let reason = error.localizedDescription
             coordinator.haptics.play(.error, scope: hapticScope)
             // Reload first: a load that succeeds clears the page's error.
-            await load()
+            await reload()
             presentedError = reason
             return false
-        }
-    }
-
-    private func mutate(
-        successEvent: AidenHapticEvent = .success,
-        _ operation: (AidenRemoteClient) async throws -> AidenScheduledTask
-    ) async {
-        guard !isMutating, isConnected, let context = try? requestContext() else { return }
-        guard access(for: context).canRead, access(for: context).canWrite else {
-            presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
-            return
-        }
-        isMutating = true
-        defer { isMutating = false }
-        do {
-            let updated = try await operation(coordinator.remoteClient(for: context))
-            guard access(for: context).canRead, access(for: context).canWrite else {
-                await load()
-                return
-            }
-            upsert(updated)
-            coordinator.haptics.play(
-                successEvent,
-                scope: hapticScope,
-                dedupeKey: "scheduled-mutate:\(updated.id):\(updated.revision)"
-            )
-        } catch let error where aidenIsCancellation(error) {
-            return
-        }
-        catch {
-            guard coordinator.holds(context) else { return }
-            let reason = error.localizedDescription
-            coordinator.haptics.play(.error, scope: hapticScope)
-            // Reload first: a load that succeeds clears the page's error.
-            await load()
-            presentedError = reason
         }
     }
 
@@ -695,6 +677,7 @@ final class AidenScheduledTasksModel {
         taskStorage.removeAll { $0.id == task.id }
         taskStorage.append(task)
         taskStorage.sort(by: Self.sort)
+        _ = list.handle(.changed)
         if let instanceId = activationContext?.instanceId,
            activationContext.map(coordinator.holds) == true {
             let taskSnapshot = taskStorage
@@ -712,10 +695,8 @@ final class AidenScheduledTasksModel {
     private func clearReadProtectedState() {
         taskStorage = []
         settingsStorage = nil
-        catalog = nil
         scripts = []
-        mcpServers = []
-        hasCurrentMcpInventory = false
+        update(inventory: .lostAccess)
         outcomeMessage = nil
     }
 
@@ -748,7 +729,7 @@ struct AidenScheduledTaskDetailView: View {
     @Environment(\.aidenPalette) private var palette
     @Bindable var model: AidenScheduledTasksModel
     let taskId: String
-    @State private var runs: [AidenScheduledRun] = []
+    @State private var runs = AidenComputerReadingModel<[AidenScheduledRun]>()
     @State private var isEditing = false
     @State private var isConfirmingDelete = false
     @State private var isConfirmingRun = false
@@ -818,8 +799,15 @@ struct AidenScheduledTaskDetailView: View {
                     .listRowBackground(cardFill)
                 }
                 Section("Run history") {
-                    if runs.isEmpty { Text("No completed runs yet.").foregroundStyle(palette.secondary) }
-                    ForEach(runs) { run in
+                    if runs.value?.isEmpty == true {
+                        Text("No completed runs yet.").foregroundStyle(palette.secondary)
+                    } else if runs.value == nil, runs.isLoading {
+                        ProgressView()
+                    }
+                    if let failure = runs.failure, !runs.isLoading {
+                        AidenLoadFailureLine("Couldn't load past runs.", reason: failure) { Task { await loadRuns() } }
+                    }
+                    ForEach(runs.value ?? []) { run in
                         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                             HStack { Text(run.status.capitalized).font(.headline); Spacer(); Text(run.startedAt, style: .relative).font(.caption) }
                             if let summary = run.summary { Text(summary).font(.body).textSelection(.enabled) }
@@ -878,7 +866,6 @@ struct AidenScheduledTaskDetailView: View {
         .task { await loadRuns() }
         .onChange(of: model.canReadSchedules) { _, canRead in
             if !canRead {
-                runs = []
                 isEditing = false
                 isConfirmingDelete = false
                 isConfirmingRun = false
@@ -900,7 +887,7 @@ struct AidenScheduledTaskDetailView: View {
 
     private func loadRuns() async {
         guard let task else { return }
-        do { runs = try await model.runs(task) } catch { model.presentedError = error.localizedDescription }
+        await runs.load(from: task.id) { try await model.runs(task) }
     }
 }
 
@@ -912,9 +899,7 @@ struct AidenScheduledTaskEditor: View {
     @State private var draft: AidenScheduledTaskDraft
     @State private var cadence: AidenScheduledCadence
     @State private var isAdvancedScheduleExpanded: Bool
-    @State private var preview: [Date] = []
-    @State private var isLoadingPreview = false
-    @State private var previewTask: Task<Void, Never>?
+    @State private var preview = AidenScheduledPreviewModel()
     @State private var isReviewing = false
     @Environment(\.dismiss) private var dismiss
 
@@ -1016,44 +1001,14 @@ struct AidenScheduledTaskEditor: View {
         draft.schedule = cadence.cronExpression
     }
 
-    private func clearPreview() {
-        previewTask?.cancel()
-        previewTask = nil
-        isLoadingPreview = false
-        preview = []
-    }
-
     private func loadPreview() {
-        let requestedSchedule = draft.schedule
-        let requestedTimezone = draft.timezone
         let snapshot = draft
-        previewTask?.cancel()
-        isLoadingPreview = true
-        previewTask = Task {
-            defer {
-                if draft.schedule == requestedSchedule && draft.timezone == requestedTimezone {
-                    isLoadingPreview = false
-                }
-            }
-            do {
-                let runs = try await model.preview(snapshot)
-                guard !Task.isCancelled,
-                      draft.schedule == requestedSchedule,
-                      draft.timezone == requestedTimezone else { return }
-                preview = runs
-            } catch {
-                guard !Task.isCancelled,
-                      !aidenIsCancellation(error),
-                      draft.schedule == requestedSchedule,
-                      draft.timezone == requestedTimezone else { return }
-                model.presentedError = error.localizedDescription
-            }
-        }
+        preview.preview({ try await model.preview(snapshot) }, failed: { model.presentedError = $0 })
     }
 
     private var canPreviewSchedule: Bool {
         model.isConnected
-            && !isLoadingPreview
+            && !preview.isLoading
             && !draft.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -1194,7 +1149,7 @@ struct AidenScheduledTaskEditor: View {
                             } label: {
                                 HStack {
                                     Text("Preview next runs")
-                                    if isLoadingPreview {
+                                    if preview.isLoading {
                                         Spacer()
                                         ProgressView()
                                             .controlSize(.small)
@@ -1203,7 +1158,7 @@ struct AidenScheduledTaskEditor: View {
                             }
                             .disabled(!canPreviewSchedule)
 
-                            ForEach(preview, id: \.self) {
+                            ForEach(preview.dates, id: \.self) {
                                 Text($0.formatted(date: .abbreviated, time: .shortened))
                                     .foregroundStyle(palette.secondary)
                             }
@@ -1349,10 +1304,10 @@ struct AidenScheduledTaskEditor: View {
                 Text(model.presentedError ?? "")
             }
             .onChange(of: draft.schedule) { _, _ in
-                clearPreview()
+                preview.drop()
             }
             .onChange(of: draft.timezone) { _, _ in
-                clearPreview()
+                preview.drop()
             }
             .onChange(of: draft.mode) { _, mode in
                 if mode == .script {
@@ -1385,9 +1340,7 @@ struct AidenScheduledTaskEditor: View {
                 if draft.mode == .script { await model.loadScripts(workspaceId: draft.workspaceId) }
             }
             .onDisappear {
-                previewTask?.cancel()
-                previewTask = nil
-                isLoadingPreview = false
+                preview.drop()
             }
             .sheet(isPresented: $isReviewing) {
                 NavigationStack {
@@ -1470,13 +1423,13 @@ struct AidenScheduledTaskEditor: View {
             }
             .onChange(of: model.canManageSchedules) { _, canManage in
                 if !canManage {
-                    clearPreview()
+                    preview.drop()
                     isReviewing = false
                 }
             }
             .onChange(of: model.hasCurrentMcpInventory) { _, hasInventory in
                 if !hasInventory, task?.usesLegacyInheritedMcpAccess == true {
-                    clearPreview()
+                    preview.drop()
                     isReviewing = false
                 }
             }

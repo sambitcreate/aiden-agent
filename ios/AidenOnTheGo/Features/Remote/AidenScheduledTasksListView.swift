@@ -36,8 +36,7 @@ struct AidenScheduledTasksView: View {
     private let onAskAiden: (@MainActor (AidenNewWorkTarget, String) async -> String?)?
     @State private var openTaskID: String?
     @State private var isCreating = false
-    @State private var isStartingAssistantChat = false
-    @State private var assistantChatTask: Task<Void, Never>?
+    @State private var chatStart = AidenScheduledChatStart()
     @State private var isShowingSettings = false
 
     /// How many placeholder rows a cold load shows.
@@ -62,14 +61,14 @@ struct AidenScheduledTasksView: View {
     private var showsAskAidenContent: Bool {
         (content == .tasks || content == .empty) && onAskAiden != nil && picker.target != nil
     }
-    private var canAskAiden: Bool { showsAskAidenContent && !isStartingAssistantChat }
+    private var canAskAiden: Bool { showsAskAidenContent && !chatStart.isStarting }
 
     var body: some View {
         AidenLargeTitlePage("Scheduled") {
             if picker.showsPicker {
                 AidenGroupedCard {
                     AidenNewWorkMachinePicker(picker: picker)
-                        .disabled(isStartingAssistantChat)
+                        .disabled(chatStart.isStarting)
                         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                         .padding(.vertical, AidenSettingsTokens.rowVPadding)
                 }
@@ -143,12 +142,12 @@ struct AidenScheduledTasksView: View {
                         } label: {
                             Label("Set up with controls", systemImage: "slider.horizontal.3")
                         }
-                        .disabled(!canChange || model.isMutating || isStartingAssistantChat)
+                        .disabled(!canChange || model.isMutating || chatStart.isStarting)
                         .accessibilityIdentifier("scheduled.create.manual")
                     } label: {
                         Label("New scheduled task", systemImage: "plus")
                     }
-                    .disabled((!canAskAiden && (!canChange || model.isMutating)) || isStartingAssistantChat)
+                    .disabled((!canAskAiden && (!canChange || model.isMutating)) || chatStart.isStarting)
                     .accessibilityIdentifier("scheduled.create.menu")
                 } else {
                     Button { isCreating = true } label: {
@@ -176,9 +175,7 @@ struct AidenScheduledTasksView: View {
         }
         .task(id: picker.target) {
             if picker.target != model.machine {
-                assistantChatTask?.cancel()
-                assistantChatTask = nil
-                isStartingAssistantChat = false
+                chatStart.cancel()
                 model.setHapticsActive(false)
                 model = AidenScheduledTasksModel(coordinator: coordinator, machine: picker.target)
                 model.setHapticsActive(true)
@@ -197,9 +194,7 @@ struct AidenScheduledTasksView: View {
         }
         .onAppear { model.setHapticsActive(true) }
         .onDisappear {
-            assistantChatTask?.cancel()
-            assistantChatTask = nil
-            isStartingAssistantChat = false
+            chatStart.cancel()
             model.setHapticsActive(false)
         }
     }
@@ -239,7 +234,7 @@ struct AidenScheduledTasksView: View {
             startAskAiden(prefill: AidenScheduledTaskSuggestion.defaultAskAidenPrompt)
         } label: {
             HStack(spacing: AidenSpacing.xs) {
-                if isStartingAssistantChat {
+                if chatStart.isStarting {
                     ProgressView()
                         .controlSize(.small)
                         .tint(palette.onFillAccent)
@@ -271,7 +266,7 @@ struct AidenScheduledTasksView: View {
                     .frame(minHeight: AidenSettingsTokens.minimumHitSize)
             }
             .buttonStyle(AidenScheduledSecondaryPillButtonStyle(colorScheme: colorScheme))
-            .disabled(model.isMutating || isStartingAssistantChat)
+            .disabled(model.isMutating || chatStart.isStarting)
             .accessibilityIdentifier("scheduled.banner.manual")
         }
     }
@@ -332,20 +327,8 @@ struct AidenScheduledTasksView: View {
     }
 
     private func startAskAiden(prefill: String) {
-        guard let onAskAiden, let target = picker.target, !isStartingAssistantChat else { return }
-        assistantChatTask?.cancel()
-        isStartingAssistantChat = true
-        assistantChatTask = Task {
-            defer {
-                isStartingAssistantChat = false
-                assistantChatTask = nil
-            }
-            let error = await onAskAiden(target, prefill)
-            guard !Task.isCancelled, picker.target == target else { return }
-            if let error {
-                model.presentedError = error
-            }
-        }
+        guard let onAskAiden, let target = picker.target else { return }
+        chatStart.start({ await onAskAiden(target, prefill) }, say: { model.presentedError = $0 })
     }
 
     /// Why the switches can't be flipped, when they can't; otherwise the last outcome, if any.
