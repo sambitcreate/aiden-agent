@@ -59,9 +59,9 @@ fn connecting_starts_remote_hub_and_parses_port() {
 /// ts: a missing helper stops before any tunnel opens, and only an approved start installs
 #[test]
 fn missing_helper_classified_before_tunnel() {
-    let err = classify_ssh_script_failure(SSH_MISSING_TOOL_EXIT, "missing-tool:expo-device-hub\n");
+    let err = classify_ssh_script_failure("Mini", SSH_MISSING_TOOL_EXIT, "missing-tool:expo-device-hub\n");
     assert_eq!(err, SshHostError::MissingTool("expo-device-hub".to_string()));
-    let agent_err = classify_ssh_script_failure(SSH_MISSING_TOOL_EXIT, "missing-tool:agent-device\n");
+    let agent_err = classify_ssh_script_failure("Mini", SSH_MISSING_TOOL_EXIT, "missing-tool:agent-device\n");
     assert_eq!(agent_err, SshHostError::MissingTool("agent-device".to_string()));
     let start_no_install = aiden_devices::ssh_device_script::remote_device_script(
         "owner-1",
@@ -95,9 +95,14 @@ fn dropped_tunnel_doubles_backoff() {
 /// ts: reconnecting gives up after the bounded attempts and reports why
 #[test]
 fn reconnecting_reports_failure_reason() {
-    let err = classify_ssh_script_failure(255, "ssh: connect to host mini.local: Connection refused");
-    assert_eq!(err, SshHostError::Failed("ssh: connect to host mini.local: Connection refused".to_string()));
-    let timeout = classify_ssh_script_failure(255, "ssh: connect to host mini.local: Operation timed out");
+    let err = classify_ssh_script_failure("Mini", 255, "ssh: connect to host mini.local: Connection refused");
+    assert_eq!(
+        err,
+        SshHostError::Failed(
+            "Could not connect to Mini over SSH: ssh: connect to host mini.local: Connection refused".to_string()
+        )
+    );
+    let timeout = classify_ssh_script_failure("Mini", 255, "ssh: connect to host mini.local: Operation timed out");
     assert!(timeout.to_string().contains("Operation timed out"));
 }
 
@@ -167,10 +172,20 @@ fn user_action_parses_probe_output() {
 /// ts: ssh failures read as actions the user can take
 #[test]
 fn ssh_failures_read_as_actionable_messages() {
-    let err = classify_ssh_script_failure(255, "Permission denied (publickey).");
-    assert!(err.to_string().contains("Permission denied"));
-    let host_key = classify_ssh_script_failure(255, "Host key verification failed.");
-    assert!(host_key.to_string().contains("Host key verification failed"));
-    let missing_node = classify_ssh_script_failure(127, "node: command not found");
-    assert!(missing_node.to_string().contains("node"));
+    let said = |code, stderr| classify_ssh_script_failure("Mini", code, stderr).to_string();
+    let refused = said(255, "Warning: added.\nme@mini: Permission denied (publickey).");
+    assert_eq!(
+        refused,
+        "SSH to Mini was refused: me@mini: Permission denied (publickey). Load the key into ssh-agent or set an identity file; Aiden never asks for passwords."
+    );
+    assert_eq!(
+        said(255, "Host key verification failed."),
+        "SSH to Mini stopped at host key verification. Connect once in Terminal to accept the host key, then try again."
+    );
+    assert_eq!(said(255, ""), "Could not connect to Mini over SSH.");
+    assert_eq!(
+        said(1, "Node.js 22 or newer is required on the host; found 20.1.0.\n"),
+        "Node.js 22 or newer is required on the host; found 20.1.0."
+    );
+    assert_eq!(said(127, ""), "The command on Mini failed (exit code 127).");
 }

@@ -572,7 +572,15 @@ fn removing_a_route_entry_keeps_at_least_one_destination() {
     assert!(h.click("ws-route-remove-exa"));
     assert!(has_text(&h, "Exa removed from the automatic route"));
     assert_eq!(route_for_selection(&h.state().selection), vec![RouteEntry::new("brave", CredentialMode::ApiKey)]);
-    assert!(is_disabled(&h, "ws-route-remove-brave"));
+    // The last one stays, stays reachable by keyboard, and says why.
+    let remove = "ws-route-remove-brave";
+    assert!(is_disabled(&h, remove));
+    let reason = h.by_key(remove).and_then(|node| node.info.description.clone());
+    assert_eq!(reason.as_deref(), Some("At least one destination is required"));
+    h.focus(remove);
+    assert_eq!(h.focused().as_deref(), Some(remove));
+    h.click(remove);
+    assert_eq!(route_for_selection(&h.state().selection), vec![RouteEntry::new("brave", CredentialMode::ApiKey)]);
 }
 
 /// ts: a failed route save shows a dismissible alert and keeps the routing editor open

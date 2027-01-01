@@ -3,6 +3,7 @@
 //! main/handlers/workspace-artifacts.ts), and its answer changes the screen only while its workspace
 //! is still open.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use aiden_agent_core::CancelSignal;
 use aiden_artifacts::handlers::WorkspaceArtifactRun;
 use aiden_artifacts::runner::WorkspaceArtifactRunContext;
 use aiden_feature_transcript::artifacts_panel::{
-    ArtifactAction, artifact_action_ended, artifact_refresh_ended, artifacts_panel_sync,
+    ActionSaid, ArtifactAction, artifact_action_ended, artifact_refresh_ended, artifacts_panel_sync,
 };
 use aiden_skills::workspace_gate::WORKSPACE_CHANGING;
 
@@ -52,7 +53,14 @@ pub(super) struct PageWork {
     pub admissions: Arc<PageAdmissions>,
     running: Mutex<usize>,
     ended: Condvar,
+    /// What was changed on pages and is not on disk yet.
+    states: Mutex<VecDeque<PageState>>,
+    /// Held while those are written.
+    writing: Mutex<()>,
 }
+
+/// The workspace, page and revision, and what the page shows.
+type PageState = (String, String, u64, serde_json::Value);
 
 impl PageWork {
     fn run<T>(&self, work: impl FnOnce() -> T) -> T {
@@ -86,27 +94,52 @@ impl DesktopArtifacts {
         self.page_work.run(|| on_own_runtime(self.handlers.approve(workspace_id, artifact_id, digest))).map(drop)
     }
 
-    /// What the button's command said; a command that failed is an error with its output.
-    fn run_page_action(&self, action: &ArtifactAction) -> Result<Option<String>, String> {
-        let ArtifactAction { workspace_id, artifact_id, name, label, args, digest } = action;
+    /// What the button's command said.
+    fn run_page_action(&self, action: &ArtifactAction) -> Result<ActionSaid, String> {
+        let ArtifactAction { workspace_id, artifact_id, name, args, digest, .. } = action;
         let run = self.handlers.run(DESKTOP_OWNER, workspace_id, artifact_id, name, args, digest);
         let result = self.page_work.run(|| on_own_runtime(run))?;
-        match (result.ok, result.output) {
-            (true, output) => Ok(Some(output)),
-            (false, output) if output.is_empty() => Err(format!("{label} failed")),
-            (false, output) => Err(format!("{label} failed: {output}")),
+        Ok(ActionSaid { ok: result.ok, output: result.output })
+    }
+
+    /// Writes the states of pages that wait, in the order they were left.
+    fn write_page_states(&self) {
+        let _one_after_another = self.page_work.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let next = self.page_work.states.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+            let Some((workspace, page, revision, state)) = next else { return };
+            // State is a convenience: the page still works, it just reopens as it was.
+            drop(on_own_runtime(self.handlers.save_state(&workspace, &page, revision, &state)));
         }
     }
 
-    /// Quitting: stops the commands pages still run, and waits a moment for them to end.
+    /// Quitting: stops the commands pages still run, and waits a moment for them to end. What was
+    /// changed on a page is written first.
     pub(crate) fn stop_page_work(&self, budget: Duration) {
         self.page_work.admissions.window_gone.cancel();
+        self.write_page_states();
         let running = self.page_work.running.lock().unwrap_or_else(PoisonError::into_inner);
         drop(self.page_work.ended.wait_timeout_while(running, budget, |running| *running > 0));
     }
 }
 
 impl App {
+    pub(super) fn save_page_state(&mut self, page: PageState) {
+        let artifacts = Arc::clone(&self.services.artifacts);
+        artifacts.page_work.states.lock().unwrap_or_else(PoisonError::into_inner).push_back(page);
+        let writer = Arc::clone(&artifacts);
+        let started = self.run_apart(
+            move || {
+                writer.write_page_states();
+                Ok(())
+            },
+            |_, _: Result<(), String>| {},
+        );
+        if started.is_err() {
+            artifacts.write_page_states();
+        }
+    }
+
     /// Reads the list again after a page's own work changed it.
     fn reload_artifacts_of(&mut self, workspace_id: &str) {
         if self.composer_snap.active_workspace_id.as_deref() == Some(workspace_id) {

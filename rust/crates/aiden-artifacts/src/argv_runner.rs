@@ -148,6 +148,31 @@ impl Drop for KillLeftBehind {
     }
 }
 
+/// How long a stopped program may take to end by itself.
+const KILL_GRACE: Duration = Duration::from_millis(1_000);
+
+/// Ends when the plan was stopped and [`KILL_GRACE`] is over.
+async fn stop_ran_out(requested: &tokio::sync::watch::Receiver<Option<tokio::time::Instant>>) {
+    let mut requested = requested.clone();
+    let since = requested.wait_for(Option::is_some).await.ok().and_then(|since| *since);
+    match since {
+        Some(since) => tokio::time::sleep_until(since + KILL_GRACE).await,
+        // Nobody can stop the plan any more.
+        None => std::future::pending().await,
+    }
+}
+
+/// Ends when no process of the groups `pids` lead is left.
+async fn groups_gone(pids: &[u32]) {
+    let alive = |pid: &u32| {
+        rustix::process::Pid::from_raw(*pid as i32)
+            .is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
+    };
+    while pids.iter().any(alive) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Out,
@@ -222,19 +247,20 @@ async fn run_argv_plan_inner(options: ArgvPlanOptions, allow_abs_argv0: bool) ->
     let background_stopped = Arc::new(AtomicBool::new(false));
     let active_pids = Arc::new(Mutex::new(Vec::<u32>::new()));
     let _left_behind = KillLeftBehind(Arc::clone(&active_pids));
-    let stop_notify = Arc::new(tokio::sync::Notify::new());
+    let (stop_sender, stop_requested) = tokio::sync::watch::channel(None::<tokio::time::Instant>);
 
     let stop_all = {
         let stopped = Arc::clone(&stopped);
         let active_pids = Arc::clone(&active_pids);
-        let stop_notify = Arc::clone(&stop_notify);
         Arc::new(move || {
             stopped.store(true, Ordering::SeqCst);
             let pids: Vec<u32> = active_pids.lock().map(|g| g.clone()).unwrap_or_default();
             for pid in pids {
                 terminate_pgid(pid);
             }
-            stop_notify.notify_waiters();
+            stop_sender.send_if_modified(|since| {
+                since.is_none().then(|| *since = Some(tokio::time::Instant::now())).is_some()
+            });
         })
     };
 
@@ -505,41 +531,23 @@ async fn run_argv_plan_inner(options: ArgvPlanOptions, allow_abs_argv0: bool) ->
         let mut statuses = vec![126i32; n];
         for (i, child_opt) in children {
             let Some(mut child) = child_opt else { continue };
-            let pid = child.id();
             let status = tokio::select! {
                 res = child.wait() => res.ok(),
-                () = stop_notify.notified(), if !stopped.load(Ordering::SeqCst) => {
-                    if let Some(p) = pid {
-                        terminate_pgid(p);
-                    }
-                    match tokio::time::timeout(Duration::from_millis(1_000), child.wait()).await {
-                        Ok(res) => res.ok(),
-                        Err(_) => {
-                            if let Some(p) = pid {
-                                kill_pgid(p);
-                            }
-                            child.wait().await.ok()
-                        }
-                    }
+                () = stop_ran_out(&stop_requested) => {
+                    // Its group is told to end; a program that ignores that is killed.
+                    step_pids.iter().copied().for_each(kill_pgid);
+                    child.wait().await.ok()
                 }
             };
-            if stopped.load(Ordering::SeqCst) && status.is_none() {
-                if let Some(p) = pid {
-                    terminate_pgid(p);
-                }
-                match tokio::time::timeout(Duration::from_millis(1_000), child.wait()).await {
-                    Ok(Ok(s)) => statuses[i] = status_code(s),
-                    _ => {
-                        if let Some(p) = pid {
-                            kill_pgid(p);
-                        }
-                        if let Ok(s) = child.wait().await {
-                            statuses[i] = status_code(s);
-                        }
-                    }
-                }
-            } else if let Some(s) = status {
+            if let Some(s) = status {
                 statuses[i] = status_code(s);
+            }
+        }
+        // What the programs started may outlive them in their group (`createProcessGroupTerminator`).
+        if stopped.load(Ordering::SeqCst) {
+            tokio::select! {
+                () = groups_gone(&step_pids) => {}
+                () = stop_ran_out(&stop_requested) => step_pids.iter().copied().for_each(kill_pgid),
             }
         }
 
@@ -549,7 +557,7 @@ async fn run_argv_plan_inner(options: ArgvPlanOptions, allow_abs_argv0: bool) ->
                 drop(t.await);
             }
         };
-        if tokio::time::timeout(Duration::from_millis(1_000), drain).await.is_err() {
+        if tokio::time::timeout(KILL_GRACE, drain).await.is_err() {
             background_stopped.store(true, Ordering::SeqCst);
             for &pid in &step_pids {
                 terminate_pgid(pid);

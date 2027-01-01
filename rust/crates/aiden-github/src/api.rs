@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
-use aiden_net_trust::{BoundedBodyError, read_bounded_text};
+use aiden_net_trust::{BoundedBodyError, read_bounded_body_until};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -284,6 +284,12 @@ pub trait GitHubTransport: Send + Sync {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError>;
 }
 
+/// Whether `error` is the time limit [`UreqTransport`] set: ureq hands its own error on inside an I/O one.
+fn is_time_limit(error: &std::io::Error) -> bool {
+    let inner = error.get_ref().and_then(|inner| inner.downcast_ref::<ureq::Error>());
+    matches!(inner, Some(ureq::Error::Timeout(_))) || error.kind() == std::io::ErrorKind::TimedOut
+}
+
 /// Default production transport built on `ureq` + `aiden_net_trust`.
 pub struct UreqTransport;
 
@@ -347,11 +353,16 @@ impl GitHubTransport for UreqTransport {
                 headers.insert(name.as_str().to_ascii_lowercase(), val.to_owned());
             }
         }
-        let body = read_bounded_text(response.body_mut(), request.max_response_bytes).map_err(|e| match e {
+        let stopped = || request.cancel.as_ref().is_some_and(CancelToken::is_aborted);
+        let body = read_bounded_body_until(response.body_mut(), request.max_response_bytes, &stopped);
+        let body = body.map_err(|e| match e {
             BoundedBodyError::TooLarge => TransportError::ResponseTooLarge,
-            other => TransportError::Network(other.to_string()),
+            BoundedBodyError::Stopped => TransportError::Aborted,
+            // The time limit is for the whole answer: it may begin and then stall.
+            BoundedBodyError::Read(error) if is_time_limit(&error) => TransportError::Timeout,
+            BoundedBodyError::Read(error) => TransportError::Network(error.to_string()),
         })?;
-        Ok(HttpResponse { status, headers, body })
+        Ok(HttpResponse { status, headers, body: String::from_utf8_lossy(&body).into_owned() })
     }
 }
 

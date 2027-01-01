@@ -403,6 +403,21 @@ impl McpManager {
         journal.clear()
     }
 
+    /// `cleanupRetiredMcpServerCredentials`: the saved SSE servers `retired` names were dropped as
+    /// the config was read, so their sign-ins and env/header values go as after a removal. An id a
+    /// loaded server uses again is left alone.
+    pub fn clear_retired_servers(&self, store: &dyn McpSecretStore, retired: &[String]) -> Result<(), String> {
+        for id in retired {
+            if self.configured(id).is_some() {
+                continue;
+            }
+            self.disconnect(id);
+            self.clear_stale_credentials(store, id, true, false)?;
+            prune_field_secrets(store, id, None)?;
+        }
+        Ok(())
+    }
+
     /// The reconciliation step of `mcp-credential-cleanup.ts`: clear the stored OAuth sign-in (and
     /// the provider grant), and the preset API key, as the resolution says.
     fn clear_stale_credentials(

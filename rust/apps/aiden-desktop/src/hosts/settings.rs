@@ -192,6 +192,9 @@ impl SettingsHost for App {
     fn app_settings(&self) -> Option<&AppSettings> {
         self.settings.as_ref()
     }
+    fn notification_previews(&self) -> bool {
+        crate::notifications::message_previews(&self.services.stores)
+    }
     fn save_settings(&mut self, patch: &Value) -> Result<(), String> {
         let partial = map_settings_write(self.services.settings.set(patch))?;
         if patch.get("skillsEnabled").is_some()
@@ -1261,23 +1264,22 @@ impl SettingsHost for App {
         }
         if let Some(handle) = self.services.bot_computers.handle() {
             let host = self.services.bot_computers.host();
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let window = crate::app_proposals::Window::new(self.services.ui.clone());
             handle.spawn(async move {
-                drop(tx.send(host.status().await.map_err(|e| e.message)));
+                let status = host.status().await.map_err(|e| e.message);
+                window.post(move |app| {
+                    app.settings_ui.bot_computers.retried_status = Some(status);
+                    app.sync();
+                });
             });
-            // Try again never freezes the window: a computer that stays silent keeps the old answer.
-            if let Ok(status) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                self.settings_ui.bot_computers.retried_status = Some(status);
-            }
         }
-        self.sync();
     }
 
     fn bot_computers_update_settings(
         &mut self,
         patch: aiden_bot_computers::shared::BotComputersSettingsPatch,
     ) -> Result<(), String> {
-        self.services.bot_computers.update_settings(patch)
+        self.services.bot_computers.save_settings(patch, crate::app_proposals::Window::new(self.services.ui.clone()))
     }
 
     fn bot_computers_change(&mut self, change: aiden_feature_settings::bot_computers::BotComputersChange) {
@@ -1392,8 +1394,8 @@ impl SettingsHost for App {
         &mut self,
         agent_name: &str,
         scope_key: &str,
-    ) -> Result<aiden_feature_settings::subagents::SubagentRefinementProposal, String> {
-        crate::subagent_refinements::suggest(self, agent_name, scope_key)
+    ) -> Option<Result<aiden_feature_settings::subagents::SubagentRefinementProposal, String>> {
+        crate::subagent_refinements::suggest_apart(self, agent_name, scope_key)
     }
 
     fn subagent_refinement_apply(

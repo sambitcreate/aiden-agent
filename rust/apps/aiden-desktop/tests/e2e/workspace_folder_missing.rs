@@ -105,8 +105,7 @@ fn continue_in_a_new_chat_carries_a_chat_whose_folder_is_gone_and_the_unsent_mes
     // The clipboard paste goes through the composer's real paste path.
     let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, ONE_PIXEL_PNG_BASE64).expect("png");
     app.h.update(move |s, _| aiden_feature_composer::ComposerHost::paste_image(s, &png));
-    app.pump();
-    assert!(app.button("Remove Pasted image.png").is_some(), "pasted image chip visible before send");
+    app.wait_until("the pasted image's chip", |a| a.button("Remove Pasted image.png").is_some());
     app.h.update(|s, _| {
         s.composer.chips.quotes = vec![aiden_composer_core::text_quotes::TextQuote {
             id: "q-1".to_owned(),
@@ -123,6 +122,7 @@ fn continue_in_a_new_chat_carries_a_chat_whose_folder_is_gone_and_the_unsent_mes
         a.role("status", "Workspace folder missing").is_some()
     });
 
+    let old_chat = app.state().open_chat_id().expect("the chat").to_owned();
     click_when_hittable(&mut app, "Continue in a new chat", |a| {
         in_notice(a, "Workspace folder missing", "button", "Continue in a new chat")
     });
@@ -130,6 +130,10 @@ fn continue_in_a_new_chat_carries_a_chat_whose_folder_is_gone_and_the_unsent_mes
 
     // The new chat has the conversation and the unsent message, and its folder is fine.
     app.wait_until("notice gone in new chat", |a| a.role("status", "Workspace folder missing").is_none());
+    let new_chat = app.state().open_chat_id().expect("the new chat").to_owned();
+    let record = app.state().services.chats.get(&new_chat).expect("read it").expect("the new chat");
+    let from = record.get("forkedFrom").expect("where it was forked").clone();
+    assert_eq!(aiden_json::to_string(&from).matches(&old_chat).count(), 1, "{from:?}");
     // The unsent message arrives with its image.
     assert_eq!(app.state().composer.edit.text, question);
     assert!(app.button("Remove Pasted image.png").is_some(), "pasted image carried over");

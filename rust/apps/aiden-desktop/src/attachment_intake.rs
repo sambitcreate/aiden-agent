@@ -205,6 +205,46 @@ fn stage_clipboard_image(
     stage_clipboard_attachments(&payload, dir, StagedImageLimits::default(), &|| lease.is_active())
 }
 
+/// A picture read for a message. One that no message takes leaves no file.
+struct ReadImage {
+    attachments: Vec<Attachment>,
+    staged: Option<StagedImages>,
+}
+
+impl ReadImage {
+    fn read(
+        bridge: &QuickChatBridge,
+        png: &[u8],
+        name: Option<&str>,
+        room: AttachmentRoom,
+        dir: &Path,
+    ) -> Result<Self, String> {
+        let (mut attachments, staged) = match room.images {
+            ImageIntake::Refused => (Vec::new(), None),
+            ImageIntake::Inline => (read_clipboard_image(bridge, png, room)?, None),
+            ImageIntake::ByPath => {
+                let staged = stage_clipboard_image(bridge, png, room, dir)?;
+                (staged.attachments().to_vec(), Some(staged))
+            }
+        };
+        if let Some(name) = name {
+            attachments.iter_mut().for_each(|a| a.name = name.into());
+        }
+        Ok(Self { attachments, staged })
+    }
+
+    /// Puts the picture on the message, and says how many it took.
+    fn take(self, app: &mut App) -> usize {
+        let accepted = aiden_feature_composer::accept_attachments(app, &self.attachments, self.staged.is_none());
+        if accepted > 0
+            && let Some(staged) = self.staged
+        {
+            staged.keep();
+        }
+        accepted
+    }
+}
+
 /// How many files or images were left out, and why.
 pub(crate) fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
     let files = if count == 1 { format!("{noun} was") } else { format!("{noun}s were") };
@@ -275,11 +315,11 @@ impl App {
         if room.is_empty() {
             return;
         }
-        let Some(token) = self.composer.attach_op.begin() else { return };
+        let Some(token) = self.begin_attachments() else { return };
         let pick = match AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room) {
             Ok(pick) => pick,
             Err(error) => {
-                self.composer.attach_op.finish(token);
+                self.end_attachments(token);
                 self.toast_error_now(&error, None);
                 return;
             }
@@ -291,10 +331,12 @@ impl App {
                 if !app.composer.attach_op.is_current(token) {
                     return;
                 }
-                app.composer.attach_op.finish(token);
-                let Ok(Some(paths)) = result else { return };
-                let read = pick.read(&paths);
-                app.take_read_files(read, room, "selected");
+                let Ok(Some(paths)) = result else { return app.end_attachments(token) };
+                app.read_beside(
+                    token,
+                    move || pick.read(&paths),
+                    move |app, read| app.take_read_files(read, room, "selected"),
+                );
             },
         );
     }
@@ -306,10 +348,52 @@ impl App {
             self.toast("This message has reached its attachment limit.", None);
             return;
         }
-        let Some(token) = self.composer.attach_op.begin() else { return };
-        let read = AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room).and_then(|pick| pick.read(paths));
+        let Some(token) = self.begin_attachments() else { return };
+        let pick = AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room);
+        let paths = paths.to_vec();
+        self.read_beside(
+            token,
+            move || pick?.read(&paths),
+            move |app, read| app.take_read_files(read, room, "dropped"),
+        );
+    }
+
+    /// `beginAttachmentRead`: one read at a time.
+    fn begin_attachments(&mut self) -> Option<u64> {
+        let token = self.composer.attach_op.begin();
+        if token.is_none() {
+            self.toast("Wait for the current attachments to finish loading.", None);
+            self.sync();
+        }
+        token
+    }
+
+    /// The read is over, and with it the reason a send had to wait for it (`blockedSend.busy`).
+    fn end_attachments(&mut self, token: u64) {
         self.composer.attach_op.finish(token);
-        self.take_read_files(read, room, "dropped");
+        self.composer.client_send_blocked_reason = None;
+    }
+
+    /// Reads beside the window: ten megabytes from a slow disk take a while. `submit` sends nothing until
+    /// then, and a chat left meanwhile gets nothing.
+    fn read_beside<T: Send + 'static>(
+        &mut self,
+        token: u64,
+        read: impl FnOnce() -> Result<T, String> + Send + 'static,
+        take: impl FnOnce(&mut App, Result<T, String>) + Send + 'static,
+    ) {
+        let started = self.run_apart(read, move |app, read| {
+            if app.composer.attach_op.is_current(token) {
+                app.end_attachments(token);
+                take(app, read);
+                app.sync();
+            }
+        });
+        if let Err(error) = started {
+            self.end_attachments(token);
+            self.toast_error_now(&error, None);
+        }
+        self.sync();
     }
 
     fn take_read_files(&mut self, read: Result<(Vec<Attachment>, usize), String>, room: AttachmentRoom, what: &str) {
@@ -325,7 +409,6 @@ impl App {
             }
             Err(error) => self.toast_error_now(&error, None),
         }
-        self.sync();
     }
 
     /// `readClipboardImages`, for the one image a paste carries or another panel hands over, which
@@ -336,37 +419,14 @@ impl App {
             self.toast("Clipboard images were empty, unsupported, or beyond the attachment limit.", None);
             return;
         }
-        let Some(token) = self.composer.attach_op.begin() else { return };
-        let read = self.take_image(png_bytes, name, room);
-        self.composer.attach_op.finish(token);
-        match read {
-            Ok(0) => self.toast(&skipped_copy(1, "clipboard", "image"), None),
+        let Some(token) = self.begin_attachments() else { return };
+        let (bridge, png) = (std::sync::Arc::clone(&self.quick_chat_bridge), png_bytes.to_vec());
+        let (dir, name) = (self.clipboard_image_dir(), name.map(str::to_owned));
+        let read = move || ReadImage::read(&bridge, &png, name.as_deref(), room, &dir);
+        self.read_beside(token, read, |app, read| match read.map(|read| read.take(app)) {
+            Ok(0) => app.toast(&skipped_copy(1, "clipboard", "image"), None),
             Ok(_) => {}
-            Err(error) => self.toast_error_now(&error, None),
-        }
-        self.sync();
-    }
-
-    /// Puts the picture on the message, and says how many it took.
-    fn take_image(&mut self, png: &[u8], name: Option<&str>, room: AttachmentRoom) -> Result<usize, String> {
-        let named = |read: &[Attachment]| -> Vec<Attachment> {
-            let own_name = |a: &Attachment| name.map_or_else(|| a.name.clone(), Into::into);
-            read.iter().map(|a| Attachment { name: own_name(a), ..a.clone() }).collect()
-        };
-        match room.images {
-            ImageIntake::Refused => Ok(0),
-            ImageIntake::Inline => {
-                let added = read_clipboard_image(&self.quick_chat_bridge, png, room)?;
-                Ok(aiden_feature_composer::accept_attachments(self, &named(&added), true))
-            }
-            ImageIntake::ByPath => {
-                let staged = stage_clipboard_image(&self.quick_chat_bridge, png, room, &self.clipboard_image_dir())?;
-                let accepted = aiden_feature_composer::accept_attachments(self, &named(staged.attachments()), false);
-                if accepted > 0 {
-                    staged.keep();
-                }
-                Ok(accepted)
-            }
-        }
+            Err(error) => app.toast_error_now(&error, None),
+        });
     }
 }

@@ -15,7 +15,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Bot computers can't be set up or started: Set up, Update base and Start stay off until one was built on a real Mac. Settings says so. `D/bot_computers.rs` (`SET_UP_OFF`)
 - Computer Use and form fill need CuaDriver.app in the package; a copy built without it says that it is not available. `xtask/src/packaging/helpers.rs`
 - A package that is not signed with the Developer ID can't update itself and may ask for the Keychain again. `PACKAGING.md`
-- A PDF's preview has no Save or Print, and a mail link in it opens the mail app without asking. `apps/aiden-browser-engine/src/engine/pdf_page.rs`
+- A PDF's preview has no Save or Print. `apps/aiden-browser-engine/src/engine/pdf_page.rs`
 - The PDF viewer's own toolbar is dark and in English in every appearance. `apps/aiden-browser-engine/src/engine/pdf_page.rs`
 - While a sign-in window or DevTools has the keyboard, Command-Q, M, H, R and zoom do nothing; Command-W and the edit keys work. `apps/aiden-browser-engine/src/popups/keyboard.rs`
 - A sign-in window or DevTools that goes behind another window is hard to find again: it is in neither the Dock, Command-Tab nor the Window menu, and `popup.focus()` does not bring it forward. `apps/aiden-browser-engine/src/popups.rs`
@@ -73,7 +73,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - The context estimate before sending leaves out the skill list and the branch line, so it is a little low. `D/hosts/transcript.rs`
 - It counts tools for a model whose Tool calling is off. `D/hosts/transcript.rs`
 - While a reply runs, the meter counts what tools gave back only once the reply is saved. `D/prompt_cache.rs`
-- Every update of the window prices the open chat's whole history; a chat with megabytes of tool output may make typing heavier (not measured). `D/hosts/transcript.rs`
 - A Stop pressed while Git records a finished turn saves the complete answer as stopped, and the time shown includes the recording. `crates/aiden-chat-orchestration/src/service.rs`
 - A custom model that reads PDFs and allows one image counts a PDF as an image and refuses both together. `D/turns/generation.rs`
 - When the limit of images is full, some older tool pictures are left out of the request that Electron would send. `crates/aiden-agent-runtime/src/media/mod.rs`
@@ -184,44 +183,19 @@ moment; they say so. Most were found by reading the two programs side by side an
 
 ## Browser
 
-- A window opened by a page on a busy tab, or a preview, can stand still once its tab is hidden (seen in tests). `crates/aiden-browser/src/engine/tab_residency.rs`
-- Reload on a tab whose engine has ended says so instead of opening the page again; a Bot's crashed tab comes back only when the window next wakes. `crates/aiden-browser/src/engine/opening.rs`, `D/browser.rs`
-- Deleting a browser profile, a Bot or the last private tab in the first seconds of a tab's opening may leave cookies behind. `crates/aiden-browser/src/engine.rs`
-- An address the assistant opens waits in the tab's queue without asking for the approval again. `crates/aiden-browser/src/engine.rs`
 - One more page than in Electron can stay awake in the background. `crates/aiden-browser/src/engine/tab_residency.rs`
 - A tab without a page leaves the strip when another tool is chosen. `D/environment_ui.rs`
-- In a window about 390 wide the device toolbar is cut off; "Hide device toolbar" is in the More menu. `features/browser/src/panel.rs`
 - Colour fields of an annotation open no colour picker. `features/browser/src/annotation.rs`
-- "Capture screenshot" has no "(shift to record)" hint, "Find in page" is an extra row, and the empty Bot browser's words stand to the left. `features/browser/src/more_menu.rs`, `src/panel.rs`
 
 ## Environment, Git and files
 
-- Review: the second Shift-click after an upward one extends from the upper line. `D/git_review_diff/comments.rs`
 - Review's added and removed lines are a little stronger in colour, and it has Push and Commit buttons and a Unified/Split row that Electron keeps in menus. `D/git_review_panel`
-- Opening one file's changes runs the whole review twice, which is slow in a large repository. `crates/aiden-git/src/review.rs`
-- Every finished tool, reading ones too, reads the Git panels again; one file write does it twice. `D/turns/mod.rs`, `crates/aiden-worktrees/src/git_query_sync.rs`
-- A branch changed in a terminal while its workspace was closed for less than 5 s shows late. `D/git_queries.rs`
-- Without an event from the system, a Git change shows only at the next look or window focus. `D/git_queries.rs`
-- A branch change that ends after you moved to another workspace closes that one's branch picker and its typed name. `D/environment_ui/branches.rs`
-- The push list offers a remote that has only a push address. `crates/aiden-git/src`
-- When GitHub stalls half way, the message says it could not be reached. `D/github_pr.rs`
-- A file restored after deleting a worktree can be missing after a power loss at that moment. `crates/aiden-worktrees/src/snapshot.rs`
-- Undo of a turn: quitting in the middle leaves some files restored and some not (as in Electron). `crates/aiden-git/src/turn_checkpoints.rs`
-- Undo of a turn deletes ignored files inside a folder that took a file's place, and an ignored file that the turn committed. `crates/aiden-git/src/turn_checkpoints.rs`
-- Files hidden from Git (skip-worktree) seem changed by the turn, or keep it from being recorded; so does a sparse checkout with a file outside it (as in Electron). `crates/aiden-git/src/turn_checkpoints.rs`
 - Recording a turn reads every tracked file: 1.5 to 3.5 s for 17,000 files (as in Electron). `crates/aiden-git/src/managed.rs`
 - A program that runs in a terminal does not stop an undo (as in Electron); nor do a phone's commit or a goal round that starts at that moment. `crates/aiden-chats/src/checkpoint_restore_safety.rs`
-- After a refused undo the footer can show "Rolling back…" until another chat is opened, and the keyboard focus is lost. `D/turns/rollback.rs`, `features/transcript/src/turn_checkpoint.rs`
 - Records of turns stay in the old repository when a chat moves, its workspace was removed first, or a reply is not saved. `D/chat_application.rs`
-- The coloured preview of a file whose text changes underneath can stay old until the next frame; the same path in two workspaces keeps the preview and Review's comments. `D/environment_ui/files/preview.rs`, `D/git_review_diff/mod.rs`
 - A long Markdown file in Files is drawn as one piece (not measured). `D/environment_ui/files/markdown_preview.rs`
-- Terminal: its saved history is not written again after another program emptied the file, and on a very busy Mac a terminal ends at an update. `crates/aiden-terminal/src/history.rs`
-- Terminal: with many or long tab names the row of tabs does not scroll sideways; the last tabs run under the buttons. `features/terminal/src/view.rs`
-- A saved page: changes made just before switching to another workspace's chat are not on disk after a restart. `features/transcript/src/artifacts_panel.rs`
-- An older version of a saved page does not read its sources again until Refresh. `features/transcript/src/artifacts_panel.rs`
-- A saved page's Refresh does not turn, a result stands as a line instead of a toast, and a workspace file of more than 20,000 lines is refused (Electron: 50,000). `features/transcript/src/artifacts_panel/view.rs`, `crates/aiden-artifacts/src/file_policy.rs`
-- A page's command that is still running when Aiden quits, or that ignores a polite stop, goes on. `crates/aiden-artifacts/src/runner.rs`
-- An Artifacts tab can stay open though it is empty. `D/artifacts_ui.rs`
+- On a very busy Mac a terminal ends at an update of Aiden (as in Electron). `crates/aiden-terminal/src/pty`
+- A saved page's Refresh icon does not turn while it reads. `features/transcript/src/artifacts_panel/view.rs`
 
 ## Design, Images and devices
 
@@ -229,38 +203,22 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A page that needs more than 2 s after loading to report is taken for missing until the next save. `features/design-mode/src/nodes/file_node.rs`
 - A new route can show the app's own "Not found" until a reload. `crates/aiden-design-canvas`
 - A save noticed late, or in the moment a card starts, gives no "updated" toast or dot. `crates/aiden-design-canvas/src/app_frames/app_save_watch.rs`
-- When the canvas page is changed while the question for the app's home frame waits, the frame lands on the page shown before. `D/design/runtime.rs`
-- After quitting in design mode, the sidebar stays closed at the next start on an ordinary chat. `D/design/layout.rs`
-- An unreadable chat is taken for a deleted one when an undo brings back its page. `D/design/runtime.rs`
-- A frame that reloads itself all the time can put off the canvas's save until quitting. `features/design-mode/src/canvas_shell/design_canvas_sync.rs`
 - When the browser engine does not answer, other frames wait behind up to three time limits. `D/design/page_host.rs`
 - Exports of tall pages can miss a row that was drawn late. `D/design/export_render.rs`
 - Dictate is missing in the box for design comments. `features/design-mode/src`
 - Look: dialogs stand in the middle of the canvas, only the title row of a chosen node is tinted, frame titles keep their size when zooming, the page menu has no greatest height, the line beside the side panel is missing, and paths in the component picker are not in the code font. `features/design-mode/src`
 - The wheel over the canvas's overview map moves instead of zooming; a press on Images' map jumps. `features/design-mode/src/canvas_shell/design_canvas_view.rs`, `features/images/src/views/canvas.rs`
-- A phone's turn in a design chat gets the design instructions though it has no canvas tools. `D/app.rs`
 - Images: a node without a saved size is only 48 points high, so its fields hang below it; the page shows the chat's top bar above its own. `features/images/src/views/nodes.rs`, `D/view.rs`
-- After "Discard" with Aiden left running, a later edit still waiting for its save is skipped when the system ends Aiden. `D/create_images.rs`
-- Devices: leaving the 3D view during a touch leaves the finger down; one refused connection ends the device log; a time limit over SSH reads "Could not connect". `D/devices_3d.rs`, `D/devices.rs`, `crates/aiden-devices`
 
 ## Settings and first start
 
-- "Other Custom Provider" in the first start needs Continue after Save. `features/onboarding/src/machine.rs`
-- The first start puts the keyboard in the name field, not on the heading. `D/hosts/onboarding.rs`
-- The form-fill model that Electron downloaded is not found, so it can't be removed here. `D/computer_use.rs`
 - Storage counts copies of some chat stores as "Other". `crates/aiden-storage-usage/src/inventory.rs`
 - The export of diagnostics does not warn that memory dumps can hold prompts, and there is no export with dumps. `features/settings/src`
-- With a damaged `settings.json`, Notifications shows previews as on while banners show only phrases. `features/settings/src/notifications.rs`
-- An empty `diagnostic-health.json` turns health counts off until it is removed. `crates/aiden-analytics/src/diagnostic_health.rs`
 - Skills: a description that Electron refuses is accepted here, and one odd way to close a list is refused. `crates/aiden-skills/src/discovery.rs`
-- The remove button of the last web search destination gives no reason. `features/settings/src`
 - The setup page of a Mac app connector names neither the version needed nor the Homebrew command. `features/settings/src/mcp/mac_app_setup.rs`
-- Sign-ins of retired connectors and the old voice models folder are never removed. `crates/aiden-settings-service/src/config_store.rs`, `crates/aiden-voice/src/local_speech/downloads.rs`
 - A shared fact can leave Settings, Memory until a chat recalls it when two workspaces are joined. `crates/aiden-memory/src/writer.rs`
 - Many lists treat a click on the chosen option as a change; the memory label of Workspace settings has no icon. `features/providers`, `features/models`, `features/onboarding`
 - An info hint opens by itself when a dialog gives the focus back. `crates/aiden-ui/src/components/overlay.rs`
-- The hook's digest hint can lie under the text below it. `features/settings/src/hooks/detail.rs`
-- The folder path in Workspace settings wraps instead of being cut. `features/settings/src/workspace_settings.rs`
 - Time fields of routines show 22:00, not 10:00 PM. `features/bots-pages/src/routines/editor.rs`
 
 ## Look
@@ -270,7 +228,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Some numbers have no equal digit width: context meter, model details, Review's line numbers. `features/composer`, `features/models`
 - Longer texts break greedily; Electron evens out the lines. `crates/aiden-ui`
 - Some small labels are slightly bolder; "Done" and "Out of date" badges are stretched; the return arrow of a shortcut is smaller. `features`
-- The side panel button keeps its "open" icon while the panel is open. `crates/aiden-shell/src/top_bar.rs`
 - A menu option for a provider without a logo shows no letter. `crates/aiden-ui/src/components/overlay.rs`
 - A refused undo has the small shared buttons; the shared Bot card has round instead of squircle corners. `features/transcript/src/turn_checkpoint.rs`, `features/bots/src/shared_cards.rs`
 - The dictation pill shows all words in one colour, does not rise in, and draws its wave from one level. `features/voice/src/pill.rs`
@@ -282,14 +239,12 @@ moment; they say so. Most were found by reading the two programs side by side an
 Each is short, and Electron does the same work beside its window.
 
 - Sending in or opening a chat with many pictures, saving a finished reply, forking, moving a chat into a project, "Continue in a new chat", deleting a chat. `D/turns/mod.rs`, `D/turns/fork.rs`, `D/attach_workspace.rs`, `D/chat_application.rs`
-- Exporting a chat, copying a picture, attaching files, reading skills for the message box (every 5 s). `D/chat_copy_export.rs`, `D/attachment_intake.rs`, `D/turns/skills.rs`
-- A steer whose UserPromptSubmit hook is slow. `D/turns/mod.rs`
-- Browser screenshots, recording, Element Grab and Annotate; opening a workspace page in the browser. `D/browser.rs`, `D/browser_screenshot.rs`
+- Browser screenshots, recording, Element Grab and Annotate; opening a workspace page in the browser. `D/browser.rs`
 - Rendering a design capture; the Library's text file with one very long line. `D/design/export_render.rs`, `features/bots/src/bot_panel/library.rs`
-- Closing a terminal tab, Git's remote for the sidebar, Bot computer settings (up to 2 s). `D/terminal.rs`, `D/github_pr.rs`, `D/bot_computers.rs`
 - The start: interrupted pictures, unfinished worktree deletions and left temporary chats are cleared before the first frame. `D/startup_artifacts.rs`, `D/app.rs`
-- "Create Bot" from a chat or the first start with a connector that does not answer (up to 10 s). `D/app_proposals/commit/bots.rs`
-- The list of saved pages; agent settings read recent helper runs in every frame. `D/artifacts_ui.rs`, `features/settings/src/subagents.rs`
+- The list of saved pages. `D/artifacts_ui.rs`
+- Attaching files to a Bot's message. `D/bots/message_files.rs`
+- What Live or another chat adds to a running reply, while a UserPromptSubmit hook is slow. `D/live/chat.rs`, `D/child_chats.rs`
 
 ## Phones, paired computers and Remote Access
 

@@ -11,6 +11,7 @@ use aiden_artifacts::types::{
 use aiden_artifacts::view::{
     ArtifactWorkspaceRef, WorkspaceArtifactImportAccess, pick_workspace_artifact, workspace_artifact_can_refresh,
 };
+use aiden_ui::toast::{ToastId, ToastSpec};
 use rune::{TextEdit, Tx};
 
 fn text_edit(value: impl Into<String>) -> TextEdit {
@@ -26,7 +27,8 @@ mod view;
 
 pub use dialogs::artifacts_panel_dialogs;
 pub use running::{
-    ArtifactAction, ArtifactWork, artifact_action_ended, artifact_refresh_ended, handle_artifact_page_action,
+    ActionSaid, ArtifactAction, ArtifactWork, artifact_action_ended, artifact_refresh_ended,
+    handle_artifact_page_action,
 };
 pub use tab::ArtifactsTabController;
 pub use view::artifacts_panel_view;
@@ -168,8 +170,12 @@ pub struct ArtifactsPanelUi {
     pub remembered_state: BTreeMap<String, (u64, BTreeMap<String, serde_json::Value>)>,
     /// Active `(artifact_id, revision)` currently rendered, to detect page/revision switches.
     pub rendered_page: Option<(String, u64)>,
-    /// Pending unsaved state `(artifact_id, revision, state)` waiting to flush.
-    pub dirty_state: Option<(String, u64, BTreeMap<String, serde_json::Value>)>,
+    /// The workspace of `rendered_page`: its state is saved there, whatever is on screen by then.
+    pub rendered_workspace: Option<String>,
+    /// What the person changed on the page on screen, and when, until it is saved.
+    unsaved: Option<(BTreeMap<String, serde_json::Value>, u64)>,
+    /// A page brought back to an older version: its sources are read once that revision is here.
+    awaiting: Option<(String, u64)>,
 }
 
 /// A shown page's running interval.
@@ -200,6 +206,11 @@ pub trait ArtifactsPanelHost: TranscriptHost {
     }
     /// Focus key of the chat composer input, if mounted on screen (`[data-focus-region="composer"]`).
     fn artifacts_composer_focus_key(&self) -> Option<&str> {
+        None
+    }
+
+    /// Shows `toast`, in the place of `before` if that is still there, and returns its id.
+    fn artifacts_toast(&mut self, _toast: ToastSpec, _before: Option<ToastId>) -> Option<ToastId> {
         None
     }
 
@@ -352,21 +363,7 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
     let next_rendered = current_view.as_ref().map(|v| (v.artifact.id.clone(), v.artifact.revision));
     let prev_rendered = host.artifacts_ui().rendered_page.clone();
     if prev_rendered != next_rendered {
-        // Capture any live visual state change from TranscriptUi before switching.
-        if let Some((prev_id, prev_rev)) = prev_rendered.as_ref()
-            && let Some(live_state) = host.transcript_ui().visual_states.get(prev_id).cloned()
-        {
-            let already = host.artifacts_ui().remembered_state.get(prev_id).map(|(r, s)| (*r, s.clone()));
-            if already.as_ref() != Some(&(*prev_rev, live_state.clone())) {
-                host.artifacts_ui_mut().remembered_state.insert(prev_id.clone(), (*prev_rev, live_state.clone()));
-                host.artifacts_ui_mut().dirty_state = Some((prev_id.clone(), *prev_rev, live_state));
-            }
-        }
-        if let Some((dirty_id, dirty_rev, dirty_map)) = host.artifacts_ui_mut().dirty_state.take()
-            && let Some(ws_ref) = ws.as_ref()
-        {
-            host.artifacts_save_state(&ws_ref.id, &dirty_id, dirty_rev, &dirty_map);
-        }
+        artifacts_panel_flush(host);
         // When revision bumped on the same page, reset to the new revision's saved state.
         if let (Some((prev_id, prev_rev)), Some((next_id, next_rev))) = (&prev_rendered, &next_rendered)
             && prev_id == next_id
@@ -386,7 +383,9 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
                 host.transcript_ui_mut().visual_states.remove(next_id);
             }
         }
-        host.artifacts_ui_mut().rendered_page = next_rendered;
+        let ui = host.artifacts_ui_mut();
+        ui.rendered_workspace = next_rendered.is_some().then(|| current_ws.map(str::to_owned)).flatten();
+        ui.rendered_page = next_rendered;
     }
 
     // 2. Close page-bound dialogs if the active page changed or vanished.
@@ -416,9 +415,28 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
         host.artifacts_ui_mut().last_refresh_key = None;
         return;
     };
+    // A version that was brought back reads its sources once its tab is on screen: what was read
+    // before is another version's.
+    let restored = match host.artifacts_ui().awaiting.as_ref() {
+        Some((page, _)) if page != &view.artifact.id => {
+            host.artifacts_ui_mut().awaiting = None;
+            false
+        }
+        Some((_, revision)) => active && view.artifact.revision >= *revision,
+        None => false,
+    };
     let approved = view.artifact.approved_digest.as_deref() == Some(view.digest.as_str());
     let next_key = (view.artifact.id.clone(), view.artifact.revision, approved, active);
     let prev_key = host.artifacts_ui().last_refresh_key.clone();
+    if restored {
+        let ui = host.artifacts_ui_mut();
+        ui.awaiting = None;
+        ui.last_refresh_key = Some(next_key);
+        if workspace_artifact_can_refresh(view, Some(&ws_ref.as_ref())) {
+            host.artifacts_refresh(&ws_ref.id, &view.artifact.id);
+        }
+        return;
+    }
     if prev_key.as_ref() == Some(&next_key) {
         return;
     }
@@ -447,6 +465,49 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
     if should_refresh {
         host.artifacts_refresh(&ws_ref.id, &view.artifact.id);
     }
+}
+
+/// How long what a person changes on a page rests before it is saved (`STATE_SAVE_DELAY_MS`).
+const STATE_SAVE_DELAY_MS: u64 = 400;
+
+/// What the person changed on the page on screen and nobody saved yet.
+fn unsaved_state(host: &dyn ArtifactsPanelHost) -> Option<BTreeMap<String, serde_json::Value>> {
+    let ui = host.artifacts_ui();
+    let (page, revision) = ui.rendered_page.as_ref()?;
+    let live = host.transcript_ui().visual_states.get(page)?;
+    let saved = ui.remembered_state.get(page).is_some_and(|(at, state)| at == revision && state == live);
+    (!saved).then(|| live.clone())
+}
+
+/// Saves what the person changed on the page on screen, in the workspace the page belongs to.
+pub fn artifacts_panel_flush(host: &mut dyn ArtifactsPanelHost) {
+    let unsaved = unsaved_state(host);
+    let ui = host.artifacts_ui_mut();
+    ui.unsaved = None;
+    let (Some(state), Some((page, revision))) = (unsaved, ui.rendered_page.clone()) else { return };
+    ui.remembered_state.insert(page.clone(), (revision, state.clone()));
+    if let Some(workspace) = ui.rendered_workspace.clone() {
+        host.artifacts_save_state(&workspace, &page, revision, &state);
+    }
+}
+
+/// Saves a change on the page on screen once it rested. Returns how many milliseconds are left, for
+/// the host to call this again.
+pub fn artifacts_panel_save_due(host: &mut dyn ArtifactsPanelHost) -> Option<u64> {
+    let now_ms = host.now_ms().max(0.0) as u64;
+    let Some(state) = unsaved_state(host) else {
+        host.artifacts_ui_mut().unsaved = None;
+        return None;
+    };
+    let ui = host.artifacts_ui_mut();
+    let since = ui.unsaved.take().filter(|(seen, _)| *seen == state).map_or(now_ms, |(_, since)| since.min(now_ms));
+    let left = (since + STATE_SAVE_DELAY_MS).saturating_sub(now_ms);
+    if left == 0 {
+        artifacts_panel_flush(host);
+        return None;
+    }
+    ui.unsaved = Some((state, since));
+    Some(left)
 }
 
 /// Re-reads the shown page's sources each time its `refresh.intervalSeconds` have passed while its tab is

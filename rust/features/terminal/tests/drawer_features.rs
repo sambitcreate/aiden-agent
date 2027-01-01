@@ -48,6 +48,7 @@ struct FakeHost {
     revision: u64,
     ime_cell: Option<(u16, u16)>,
     views: Cell<u32>,
+    more_tabs: usize,
 }
 
 impl FakeHost {
@@ -75,6 +76,7 @@ impl FakeHost {
             printing: Vec::new(),
             revision: 0,
             ime_cell: None,
+            more_tabs: 0,
             views: Cell::new(0),
         }
     }
@@ -240,7 +242,9 @@ fn render(h: &FakeHost, _cx: &mut Cx<FakeHost>) -> El {
         closing: false,
         can_open: true,
         split_direction: SplitDirection::Single,
-        tabs: vec![(1, "Terminal 1".to_owned(), None)],
+        tabs: (1..=1 + h.more_tabs)
+            .map(|id| (id, format!("Terminal {id}"), (id > 1).then(|| "npm run watch".to_owned())))
+            .collect(),
         panes: vec![pane_of(h)],
         active_pane_id: Some(1),
         find: TerminalFindProps {
@@ -294,6 +298,24 @@ fn drawer_resize_handle_supports_keyboard_bounds_collapse_and_hides_in_side_plac
     h.update(|s, _| s.placement = TerminalPlacement::Side);
     h.settle();
     assert!(h.by_role("separator", "Resize terminal drawer").is_none());
+}
+
+/// `overflow-x-auto` (terminal-drawer.tsx:585): with more tabs than fit, the row scrolls sideways and
+/// none runs under the drawer's buttons.
+#[test]
+fn many_tabs_scroll_beside_the_drawers_buttons() {
+    let mut h = Harness::mount(FakeHost { more_tabs: 9, ..FakeHost::new() }, render, (640.0, 800.0), true);
+    h.settle();
+    let rect = |h: &Harness<FakeHost>, key: &str| h.by_key(key).expect("a control").info.rect;
+    let [row_x, _, row_w, _] = rect(&h, "terminal-tabs");
+    let [buttons_x, ..] = rect(&h, "terminal-actions");
+    assert!(row_x + row_w <= buttons_x + 4.0, "{} is under {buttons_x}", row_x + row_w);
+    let last = "terminal-tab-10";
+    assert!(rect(&h, last)[0] > buttons_x, "the last tab does not fit");
+    h.update(|_, tx| tx.scroll_into_view(last));
+    h.settle();
+    let [x, _, w, _] = rect(&h, last);
+    assert!(x >= row_x && x + w <= row_x + row_w, "the last tab is at {x}");
 }
 
 #[test]

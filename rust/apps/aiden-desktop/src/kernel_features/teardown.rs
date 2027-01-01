@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_core::{Clock as _, SystemClock};
+use aiden_feature_transcript::artifacts_panel::artifacts_panel_flush;
 use aiden_kernel::{
     Feature, KernelBuilder, KernelError, KernelHost as _, Slot, TeardownEvent, TeardownOutcome, TeardownStep,
     TeardownWork,
@@ -21,6 +22,7 @@ use crate::environment_ui::files::save::SAVE_WAIT;
 use crate::schedule_runtime::ScheduleUiEvent;
 use crate::subagents_core::STOPPED_HELPERS_BUDGET;
 use crate::subagents_ui::BACKGROUND_RUN_BUDGET;
+use crate::turns::rollback::ROLLBACK_WAIT;
 
 /// `TEARDOWN_ORDER`.
 mod order {
@@ -59,6 +61,9 @@ const SCHEDULED_RUNS_WAIT: Duration = Duration::from_millis(5_500);
 
 /// How much of [`SCHEDULED_RUNS_WAIT`] a run has once its reply ended, before it is cancelled.
 const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
+
+/// How long an exported chat or a saved picture may take to reach the disk.
+const WRITES_WAIT: Duration = Duration::from_secs(4);
 
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
@@ -100,6 +105,10 @@ fn steps() -> Vec<TeardownStep<App>> {
         // The old file has already made way: ended now, the project would be without it.
         Step::on_worker("the file being saved", order::STORAGE_AND_VOICE, SAVE_WAIT, |s| {
             work(s.file_saves_on_their_way()?)
+        })
+        .in_group(FILES),
+        Step::on_worker("files being written", order::STORAGE_AND_VOICE, WRITES_WAIT + ms(500), |s| {
+            work(s.writes_on_their_way(WRITES_WAIT)?)
         })
         .in_group(FILES),
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
@@ -166,7 +175,13 @@ fn steps() -> Vec<TeardownStep<App>> {
             let design = Arc::clone(&s.services.design);
             work(move || design.close_canvas())
         }),
+        // Half of them put back would be neither the turn nor what was there before it.
+        Step::on_worker("files of a turn being put back", order::SUBSYSTEMS, ROLLBACK_WAIT + ms(500), |s| {
+            work(s.rollbacks_on_their_way()?)
+        })
+        .in_group(SUBSYSTEMS),
         Step::on_worker("saved pages' commands", order::SUBSYSTEMS, ms(4_000), |s| {
+            artifacts_panel_flush(s);
             let artifacts = Arc::clone(&s.services.artifacts);
             work(move || artifacts.stop_page_work(ms(3_500)))
         })

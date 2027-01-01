@@ -21,8 +21,8 @@ use std::sync::mpsc;
 use aiden_json::Value;
 use aiden_worktrees::repo_watcher::{GitRepoWatcher, PolledWatchEvent, PollingWatchSource};
 use aiden_worktrees::{
-    GIT_STALE_MS, GitQueryCache, GitQueryPredicate, GitQueryRef, GitQuerySync, PULL_REQUEST_ROOT, REPOSITORY_ROOTS,
-    WORKING_TREE_ROOTS,
+    GIT_SAFETY_POLL_MS, GIT_STALE_MS, GitQueryCache, GitQueryPredicate, GitQueryRef, GitQuerySync, PULL_REQUEST_ROOT,
+    REPOSITORY_ROOTS, WORKING_TREE_ROOTS,
 };
 
 mod workspace_read;
@@ -36,6 +36,8 @@ struct Entry {
     answer: Option<GitAnswer>,
     stale: bool,
     fetched_at: i64,
+    /// When the last read began, whatever came of it.
+    asked_at: i64,
     /// Reads that failed since the last answer or event.
     failures: usize,
     /// When a failed read is tried again.
@@ -52,13 +54,15 @@ impl Entry {
 }
 
 /// How long after each failed read the window tries again. The renderer retries a failed query once
-/// after a second and then has its minute poll; the window has no such poll, so it tries a few times
-/// and then waits for the next event or look: a folder where Git always fails is not asked forever.
+/// after a second and then has its minute poll; the window tries a few times and then waits for the
+/// next event or look: a folder where Git always fails is not asked forever.
 const RETRY_AFTER_MS: [i64; 3] = [1_000, 5_000, 30_000];
 
 /// The window's Git display cache.
 #[derive(Default)]
 pub struct GitQueries {
+    /// Another app is in front: nothing is read on the clock (`pollWhileWindowActive`).
+    window_inactive: bool,
     sync: GitQuerySync,
     entries: BTreeMap<String, Entry>,
     reading: Option<Reading>,
@@ -113,6 +117,7 @@ impl GitQueries {
             answer: None,
             stale: false,
             fetched_at: i64::MIN,
+            asked_at: i64::MIN,
             failures: 0,
             retry_at: None,
         };
@@ -124,9 +129,10 @@ impl GitQueries {
     }
 
     /// A read began: an event that comes from now on makes its answer stale.
-    fn begin(&mut self, reading: Reading) {
+    fn begin(&mut self, reading: Reading, now: i64) {
         let entry = self.entry(reading.workspace_id(), reading.folder());
         entry.stale = false;
+        entry.asked_at = now;
         entry.retry_at = None;
         self.invalidated.remove(reading.workspace_id());
         self.reads += 1;
@@ -152,6 +158,7 @@ impl GitQueries {
     fn failed(&mut self, workspace_id: &str, folder: &Path, now: i64) {
         let entry = self.entry(workspace_id, folder);
         entry.stale = true;
+        entry.asked_at = now;
         entry.retry_at = RETRY_AFTER_MS.get(entry.failures).map(|delay| now.saturating_add(*delay));
         entry.failures += 1;
     }
@@ -166,19 +173,53 @@ impl GitQueries {
         self.entries.get_mut(workspace_id).is_some_and(|entry| entry.retry_at.take_if(|due| *due <= now).is_some())
     }
 
-    /// One channel event: `git:changed`, `chats:settled`, `workspace:files-touched` or `chat:tool`.
-    pub fn on_event(&mut self, channel: &str, workspace_id: Option<&str>, now: i64) {
-        let payload = match (channel, workspace_id) {
-            ("chat:tool", _) => aiden_json::json!({ "phase": "result" }),
-            (_, Some(workspace_id)) => aiden_json::json!({ "workspaceId": workspace_id }),
-            (_, None) => return,
-        };
-        let mut cache = Cache { entries: &mut self.entries, invalidated: &mut self.invalidated, now };
-        self.sync.on_event(channel, &payload, &mut cache, now);
+    /// One channel event of a workspace: `git:changed`, `chats:settled` or `workspace:files-touched`.
+    pub fn on_event(&mut self, channel: &str, workspace_id: &str, now: i64) {
+        self.on_payload(channel, &aiden_json::json!({ "workspaceId": workspace_id }), now);
     }
 
-    /// The window came back to the front: restart the safety-net reads and refetch stale ones.
-    pub fn window_activated(&mut self, now: i64) {
+    /// `chat:tool` with a result or an error of `tool_name`.
+    pub fn tool_ended(&mut self, tool_name: &str, now: i64) {
+        self.on_payload("chat:tool", &aiden_json::json!({ "phase": "result", "toolName": tool_name }), now);
+    }
+
+    fn on_payload(&mut self, channel: &str, payload: &Value, now: i64) {
+        let mut cache = Cache { entries: &mut self.entries, invalidated: &mut self.invalidated, now };
+        self.sync.on_event(channel, payload, &mut cache, now);
+    }
+
+    /// When `workspace_id` is read again although nothing said that it changed (`gitSafetyPoll`): a
+    /// change the watcher missed shows within a minute. None while another app is in front.
+    fn safety_read_at(&self, workspace_id: &str) -> Option<i64> {
+        let waits = self.window_inactive || self.reading.is_some();
+        let entry = self.entries.get(workspace_id).filter(|entry| entry.failures == 0 && !waits)?;
+        (entry.answer.is_some()).then(|| entry.fetched_at.max(entry.asked_at).saturating_add(GIT_SAFETY_POLL_MS))
+    }
+
+    /// A safety read that was due could not start (no access, no folder): it is due again in a
+    /// minute, not at once.
+    fn put_off_safety_read(&mut self, workspace_id: &str, now: i64) {
+        if self.safety_read_at(workspace_id).is_some_and(|due| due <= now)
+            && let Some(entry) = self.entries.get_mut(workspace_id)
+        {
+            entry.asked_at = now;
+        }
+    }
+
+    /// Nobody watches `workspace_id` any more: what is known of it may be old by the next look.
+    fn unwatched(&mut self, workspace_id: &str) {
+        if let Some(entry) = self.entries.get_mut(workspace_id) {
+            entry.stale = true;
+        }
+    }
+
+    /// The window came to the front, or went behind another app's. In front again it restarts the
+    /// safety-net reads and refetches stale ones.
+    pub fn window_focused(&mut self, focused: bool, now: i64) {
+        self.window_inactive = !focused;
+        if !focused {
+            return;
+        }
         let mut cache = Cache { entries: &mut self.entries, invalidated: &mut self.invalidated, now };
         self.sync.on_window_activated(&mut cache, now);
     }
@@ -244,7 +285,7 @@ impl GitQueryCache for Cache<'_> {
     }
 
     fn reapply_active_observer_options(&mut self, _predicate: GitQueryPredicate<'_>) {
-        // The safety-net interval is the app's poll; there is no per-query timer to restart.
+        // The app's poll asks for the next safety read each time ([`GitQueries::safety_read_at`]).
     }
 }
 
@@ -289,22 +330,22 @@ impl GitWatch {
     }
 
     /// Watches `folder` (the active workspace's repository) as `workspace_id`; a change of
-    /// workspace closes the previous watch.
-    pub fn observe(&mut self, workspace_id: &str, folder: &Path, ui: &crate::app::UiSender) {
+    /// workspace closes the previous watch and returns its workspace.
+    pub fn observe(&mut self, workspace_id: &str, folder: &Path, ui: &crate::app::UiSender) -> Option<String> {
         if self.watching.as_ref().is_some_and(|(id, path)| id == workspace_id && path == folder) {
-            return;
+            return None;
         }
-        self.watching = Some((workspace_id.to_owned(), folder.to_path_buf()));
+        let before = self.watching.replace((workspace_id.to_owned(), folder.to_path_buf())).map(|(id, _)| id);
         let command = WatchCommand::Observe { workspace_id: workspace_id.to_owned(), folder: folder.to_path_buf() };
         if let Some(commands) = &self.commands
             && commands.send(command).is_ok()
         {
-            return;
+            return before;
         }
         let command = WatchCommand::Observe { workspace_id: workspace_id.to_owned(), folder: folder.to_path_buf() };
         let (tx, rx) = mpsc::channel();
         if tx.send(command).is_err() {
-            return;
+            return before;
         }
         let ui = ui.clone();
         match std::thread::Builder::new().name("aiden-git-watch".to_owned()).spawn(move || watch_thread(&rx, &ui)) {
@@ -314,15 +355,16 @@ impl GitWatch {
             }
             Err(_) => self.watching = None,
         }
+        before
     }
 
-    /// Stops watching (no active workspace with a folder).
-    pub fn clear(&mut self) {
-        if self.watching.take().is_some()
-            && let Some(commands) = &self.commands
-        {
+    /// Stops watching (no active workspace with a folder), and returns what was watched.
+    pub fn clear(&mut self) -> Option<String> {
+        let (before, _) = self.watching.take()?;
+        if let Some(commands) = &self.commands {
             drop(commands.send(WatchCommand::Clear));
         }
+        Some(before)
     }
 
     /// The workspace being watched, if any.
@@ -431,7 +473,7 @@ impl crate::app::App {
     /// the window shows that workspace, and redraw.
     pub fn git_changed(&mut self, workspace_id: &str) {
         let now = self.now();
-        self.git_queries.on_event("git:changed", Some(workspace_id), now);
+        self.git_queries.on_event("git:changed", workspace_id, now);
         // No reader beside the window's own (the base branches of a pull request) goes back behind it.
         self.services.git.note_outside_change();
         if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
@@ -448,7 +490,7 @@ impl crate::app::App {
     /// again now, whichever window, phone or routine started the turn.
     pub(crate) fn workspace_files_touched(&mut self, workspace_id: &str) {
         let now = self.now();
-        self.git_queries.on_event("workspace:files-touched", Some(workspace_id), now);
+        self.git_queries.on_event("workspace:files-touched", workspace_id, now);
         if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
             self.refresh_workspace_files();
         }
@@ -477,7 +519,7 @@ pub fn poll(s: &mut crate::app::App, tx: &mut rune::Tx) -> bool {
         tx.wake_after(std::time::Duration::from_millis(u64::try_from(due.saturating_sub(now).max(1)).unwrap_or(1)));
     }
     let active = s.top_bar_workspace_entry().cloned();
-    match active.as_ref().and_then(|workspace| {
+    let left = match active.as_ref().and_then(|workspace| {
         workspace
             .folder_path
             .as_deref()
@@ -486,19 +528,27 @@ pub fn poll(s: &mut crate::app::App, tx: &mut rune::Tx) -> bool {
     }) {
         Some((workspace, folder)) => {
             let ui = s.services.ui.clone();
-            s.git_watch.observe(&workspace.id, Path::new(folder), &ui);
+            s.git_watch.observe(&workspace.id, Path::new(folder), &ui)
         }
         None => s.git_watch.clear(),
+    };
+    if let Some(left) = left {
+        s.git_queries.unwatched(&left);
     }
     let Some(workspace) = active else { return false };
-    let read = s.git_queries.take_due_retry(&workspace.id, now) || s.git_queries.is_invalidated(&workspace.id);
+    let safety_read = s.git_queries.safety_read_at(&workspace.id);
+    let read = s.git_queries.take_due_retry(&workspace.id, now)
+        || s.git_queries.is_invalidated(&workspace.id)
+        || safety_read.is_some_and(|due| due <= now);
     if read {
         s.refresh_workspace_git_probe();
         // A read that could not run (no access, no folder) must not refetch on every poll.
         s.git_queries.clear_invalidated(&workspace.id);
+        s.git_queries.put_off_safety_read(&workspace.id, now);
         s.sync_environment_ui();
     }
-    if let Some(due) = s.git_queries.retry_at(&workspace.id) {
+    let next = [s.git_queries.retry_at(&workspace.id), s.git_queries.safety_read_at(&workspace.id)];
+    if let Some(due) = next.into_iter().flatten().min() {
         tx.wake_after(std::time::Duration::from_millis(u64::try_from(due.saturating_sub(now).max(1)).unwrap_or(1)));
     }
     read
@@ -515,7 +565,9 @@ pub fn turn_settled(s: &mut crate::app::App, chat_id: &str) {
         .flatten()
         .and_then(|meta| meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned));
     let now = s.now();
-    s.git_queries.on_event("chats:settled", workspace_id.as_deref(), now);
+    if let Some(workspace_id) = workspace_id {
+        s.git_queries.on_event("chats:settled", &workspace_id, now);
+    }
 }
 
 #[cfg(test)]
@@ -576,6 +628,7 @@ mod tests {
                     answer: Some(answer),
                     stale: false,
                     fetched_at: now,
+                    asked_at: now,
                     failures: 0,
                     retry_at: None,
                 },
@@ -597,5 +650,13 @@ mod tests {
         assert_eq!(known.branches, ["focus-test", "main"]);
         assert!(queries.is_fresh("ws", now));
         assert!(!queries.is_fresh("ws", now + GIT_STALE_MS));
+
+        // Without any event it is read again after a minute, as long as the window is in front.
+        assert_eq!(queries.safety_read_at("ws"), Some(now + GIT_SAFETY_POLL_MS));
+        queries.window_focused(false, now);
+        assert_eq!(queries.safety_read_at("ws"), None);
+        queries.window_focused(true, now);
+        queries.failed("ws", &folder, now + GIT_SAFETY_POLL_MS);
+        assert_eq!(queries.safety_read_at("ws"), None, "a failed read has its own later attempts");
     }
 }

@@ -1,9 +1,14 @@
 //! port-of: main/services/design-canvas/liveness.test.ts
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use aiden_design_canvas::canvas_store::{BoxFuture, ChatIndexLister, LiveChatMeta, create_design_live_chats};
+use aiden_design_canvas::canvas_store::{
+    BoxFuture, ChatCanvasesStoreBackend, ChatIndexLister, ChatSaveOptions, DesignCanvasStore, DesignChatCanvases,
+    DesignChatCanvasesOptions, LiveChatMeta, UpdateOptions, create_design_live_chats,
+};
+use aiden_design_core::chat_pages::add_chat_page;
+use aiden_design_core::pages::delete_page;
 use pretty_assertions::assert_eq;
 
 struct StubChatIndex {
@@ -45,4 +50,39 @@ async fn live_chats_takes_one_index_read_and_filters_by_workspace() {
     let empty = live_chats(Vec::new(), "ws-1".into()).await.unwrap();
     assert!(empty.is_empty());
     assert_eq!(reads.load(Ordering::SeqCst), 1, "nothing to check reads nothing");
+}
+
+/// rust-only (`designChatIsLive` throws, `main/services/design-canvas/main.ts:118`): an undo while the chats cannot be
+/// read fails, so the page's chat is not taken for a deleted one
+#[tokio::test]
+async fn an_undo_while_the_chats_cannot_be_read_fails_and_keeps_the_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DesignCanvasStore::for_root(dir.path()));
+    let readable = Arc::new(AtomicBool::new(false));
+    let readable_c = Arc::clone(&readable);
+    let chats = DesignChatCanvases::new(DesignChatCanvasesOptions {
+        store: Arc::clone(&store) as Arc<dyn ChatCanvasesStoreBackend>,
+        workspace_id_of: Arc::new(|_| Box::pin(async { Some("ws-1".to_owned()) })),
+        workspace_exists: None,
+        chat_is_live: Some(Arc::new(move |_, _| {
+            let readable = readable_c.load(Ordering::SeqCst);
+            Box::pin(async move { if readable { Ok(true) } else { Err("The chats could not be read.".to_owned()) } })
+        })),
+    });
+    let before = store
+        .update(
+            "ws-1",
+            |current| add_chat_page(&current, "A", "Landing", "pa", None, None).unwrap(),
+            UpdateOptions::default(),
+        )
+        .await
+        .unwrap();
+    chats.save("chat-x", &delete_page(&before, "pa"), before.revision, ChatSaveOptions::default()).await.unwrap();
+    let revision = store.get("ws-1").await.unwrap().revision;
+
+    assert!(chats.save("chat-x", &before, revision, ChatSaveOptions::default()).await.is_err());
+    readable.store(true, Ordering::SeqCst);
+    chats.save("chat-x", &before, revision, ChatSaveOptions::default()).await.unwrap();
+    let stored = store.get("ws-1").await.unwrap();
+    assert_eq!(stored.pages.iter().find(|p| p.id == "pa").unwrap().named_for.as_deref(), Some("A"));
 }

@@ -4,6 +4,7 @@
 //! [`aiden_chats::chat_image_actions`]; this module gives them the app's stores and feedback.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_chats::chat_image_actions::{ChatImageActionDeps, ChatImageActions};
@@ -24,6 +25,15 @@ const SHOW_SAVED_ACTION_PREFIX: &str = "show-saved-image:";
 pub struct ImageActions {
     actions: Arc<ChatImageActions>,
     clipboard: Arc<Mutex<Option<Vec<u8>>>>,
+    copies: Arc<Copies>,
+}
+
+#[derive(Default)]
+struct Copies {
+    /// How many were asked for so far: an older one that is read later leaves the clipboard alone.
+    asked: AtomicU64,
+    /// One at a time: each leaves its bytes where the next one would.
+    turn: Mutex<()>,
 }
 
 impl std::fmt::Debug for ImageActions {
@@ -58,7 +68,7 @@ fn actions(s: &App) -> &ImageActions {
                 drop(opener.open(OpenRequest::Reveal(PathBuf::from(path))));
             }),
         });
-        ImageActions { actions: Arc::new(actions), clipboard }
+        ImageActions { actions: Arc::new(actions), clipboard, copies: Arc::default() }
     })
 }
 
@@ -69,25 +79,52 @@ fn image_ref(chat_id: &str, attachment_id: &str) -> Value {
     Value::Object(input)
 }
 
-/// Runs one image action and reports it the way TS does.
-pub fn run(s: &mut App, chat_id: &str, attachment_id: &str, action: ImageAction, tx: &mut Tx) {
+/// Runs one image action beside the window, which reads the whole chat and the picture, and reports it the way
+/// TS does.
+pub fn run(s: &mut App, chat_id: &str, attachment_id: &str, action: ImageAction) {
     let input = image_ref(chat_id, attachment_id);
-    match action {
-        ImageAction::Copy => match actions(s).actions.copy(&input) {
-            Ok(_) => {
-                let bytes = actions(s).clipboard.lock().unwrap_or_else(PoisonError::into_inner).take();
-                if copy_to_clipboard(s, attachment_id, bytes, tx) {
-                    s.toast_now(ToastKind::Normal, "Image copied", None);
-                } else {
-                    s.toast_error_now("Aiden couldn't copy this image.", None);
-                }
+    let started = match action {
+        ImageAction::Copy => copy(s, input, attachment_id.to_owned()),
+        ImageAction::SaveToDownloads => {
+            let actions = Arc::clone(&actions(s).actions);
+            s.write_apart(move || actions.save_to_downloads(&input), save_ended)
+        }
+    };
+    if let Err(message) = started {
+        s.toast_error_now(&message, None);
+    }
+}
+
+fn copy(s: &App, input: Value, attachment_id: String) -> Result<(), String> {
+    let ImageActions { actions, clipboard, copies } = actions(s);
+    let (actions, clipboard, copies) = (Arc::clone(actions), Arc::clone(clipboard), Arc::clone(copies));
+    let mine = copies.asked.fetch_add(1, Ordering::Relaxed) + 1;
+    let newest = Arc::clone(&copies);
+    s.run_apart(
+        move || {
+            let _turn = copies.turn.lock().unwrap_or_else(PoisonError::into_inner);
+            actions.copy(&input)?;
+            Ok(clipboard.lock().unwrap_or_else(PoisonError::into_inner).take())
+        },
+        move |s, bytes| {
+            if newest.asked.load(Ordering::Relaxed) != mine {
+                return;
             }
-            Err(message) => s.toast_error_now(&message, None),
+            s.after_window_task(move |s, tx| {
+                match bytes.map(|bytes| copy_to_clipboard(s, &attachment_id, bytes, tx)) {
+                    Ok(true) => s.toast_now(ToastKind::Normal, "Image copied", None),
+                    Ok(false) => s.toast_error_now("Aiden couldn't copy this image.", None),
+                    Err(message) => s.toast_error_now(&message, None),
+                }
+            });
         },
-        ImageAction::SaveToDownloads => match actions(s).actions.save_to_downloads(&input) {
-            Ok(path) => saved(s, &path),
-            Err(message) => s.toast_error_now(&message, None),
-        },
+    )
+}
+
+fn save_ended(s: &mut App, result: Result<PathBuf, String>) {
+    match result {
+        Ok(path) => saved(s, &path),
+        Err(message) => s.toast_error_now(&message, None),
     }
 }
 
@@ -110,13 +147,7 @@ pub fn save_pdf(s: &mut App, attachment: &Attachment) {
     let actions = Arc::clone(&actions(s).actions);
     let source = PdfSource::new(s, attachment);
     let name = attachment.name.to_string();
-    let started = s.run_apart(
-        move || actions.save_pdf_to_downloads(&name, &source.read()?),
-        |s, result| match result {
-            Ok(path) => saved(s, &path),
-            Err(message) => s.toast_error_now(&message, None),
-        },
-    );
+    let started = s.write_apart(move || actions.save_pdf_to_downloads(&name, &source.read()?), save_ended);
     if let Err(message) = started {
         s.toast_error_now(&message, None);
     }

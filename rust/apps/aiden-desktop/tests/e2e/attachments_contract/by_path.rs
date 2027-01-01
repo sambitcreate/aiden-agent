@@ -11,6 +11,7 @@ use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_feature_composer::{COMPOSER_INPUT_KEY, ComposerHost as _, request_attach};
 use aiden_protocol::AttachmentKind;
 
+use super::files_read;
 use crate::lmstudio_chat_attachments::{paste_clipboard_image, safe_png_bytes};
 
 /// The chat's model reads text only (or pictures again).
@@ -57,6 +58,7 @@ fn a_model_that_cant_see_gets_the_paths_of_pictures() {
     let png = safe_png_bytes();
 
     paste_clipboard_image(&mut app, &png, "");
+    files_read(&mut app);
     let pasted = named_path(&app, 0);
     assert_eq!(app.state().composer.attachments[0].name.to_string(), "Pasted image.png");
     assert_eq!(staged(&app), std::slice::from_ref(&pasted));
@@ -71,10 +73,11 @@ fn a_model_that_cant_see_gets_the_paths_of_pictures() {
     app.h.update(request_attach);
     app.wait_until("the file dialog", |a| a.h.rt.file_dialog().is_some());
     app.h.rt.resolve_file_dialog_files(Some(vec![picture.clone()])).expect("answer the dialog");
-    app.pump();
+    files_read(&mut app);
     assert_eq!(named_path(&app, 1), picture);
     let dropped = picture.clone();
     app.h.update(move |s, _| s.attach_paths(&[dropped]));
+    files_read(&mut app);
     assert_eq!(named_path(&app, 2), picture);
     assert_eq!(staged(&app).len(), 1);
 
@@ -95,6 +98,7 @@ fn a_model_that_cant_see_gets_the_paths_of_pictures() {
     // With a model that sees, the picture itself goes along as before.
     set_vision(&mut app, true);
     paste_clipboard_image(&mut app, &png, "");
+    files_read(&mut app);
     assert_eq!(app.state().composer.attachments[0].kind, AttachmentKind::Image);
     assert_eq!(staged(&app).len(), 1);
 }
@@ -107,10 +111,12 @@ fn a_refused_paste_leaves_no_picture_behind() {
 
     // Not a picture at all.
     app.h.update(|s, _| s.paste_image(b"not a picture"));
+    files_read(&mut app);
     assert!(app.has_text("Clipboard image bytes do not match the declared image type."));
     // Another read holds the window's room.
     let held = app.state().quick_chat_bridge.attachment_admission().acquire("main", 1, 1).expect("the window's lease");
     app.h.update(|s, _| s.paste_image(&safe_png_bytes()));
+    files_read(&mut app);
     held.release();
     assert!(staged(&app).is_empty() && app.state().composer.attachments.is_empty());
 
@@ -118,8 +124,9 @@ fn a_refused_paste_leaves_no_picture_behind() {
     app.h.update(|s, _| {
         s.composer.sending = true;
         s.paste_image(&safe_png_bytes());
-        s.composer.sending = false;
     });
+    files_read(&mut app);
+    app.h.update(|s, _| s.composer.sending = false);
     assert!(app.has_text("1 clipboard image was skipped because of the attachment limit or model support."));
     assert!(staged(&app).is_empty() && app.state().composer.attachments.is_empty());
 }
@@ -130,6 +137,7 @@ fn a_start_clears_old_pasted_pictures() {
     let mut app = launch();
     set_vision(&mut app, false);
     paste_clipboard_image(&mut app, &safe_png_bytes(), "");
+    files_read(&mut app);
     let kept = named_path(&app, 0);
     let old = kept.with_file_name("pasted-1-00000000.png");
     std::fs::write(&old, b"old").expect("an old picture");
@@ -158,6 +166,7 @@ fn pictures_attached_before_the_switch_wait_for_a_model_that_can_see() {
     };
 
     paste_clipboard_image(&mut app, &safe_png_bytes(), "");
+    files_read(&mut app);
     set_vision(&mut app, false);
     app.send("Describe the first picture");
     assert!(app.has_text("Switch to a vision-capable model before sending these images."));
@@ -170,6 +179,7 @@ fn pictures_attached_before_the_switch_wait_for_a_model_that_can_see() {
     app.press("Enter");
     app.wait_until("the held response", |a| a.button("Stop generating").is_some());
     paste_clipboard_image(&mut app, &safe_png_bytes(), "");
+    files_read(&mut app);
     app.fill(COMPOSER_INPUT_KEY, "Describe the second picture");
     app.press("Enter");
     app.wait_until("the waiting message", |a| a.state().composer_snap.queued.len() == 1);

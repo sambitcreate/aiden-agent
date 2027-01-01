@@ -157,6 +157,11 @@ fn workspace_settings_lists_take_the_keys() {
     app.press("mod+shift+,");
     app.wait_until("Workspace settings dialog", |a| a.role("dialog", "Workspace settings").is_some());
 
+    // The folder's path is cut to one line.
+    let path = app.h.by_key("workspace-settings-folder-path").expect("the folder's path").info;
+    assert!(path.text.as_deref().is_some_and(|text| text.len() > 80), "a path too long for the row: {:?}", path.text);
+    assert!(path.rect[3] < 24.0, "one line: {:?}", path.rect);
+
     let options = |app: &AppHarness| app.h.all_by_role("option").len();
     app.h.focus(ACCESS);
     app.press("Enter");

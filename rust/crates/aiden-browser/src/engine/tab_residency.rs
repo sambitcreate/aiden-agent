@@ -94,6 +94,8 @@ pub(super) struct TabResidencies {
     popups: Mutex<HashMap<String, Popup>>,
     /// The size of each tab's slot, for the page that replaces a closed one.
     slots: Mutex<HashMap<String, (f32, f32, f32)>>,
+    /// The engine process each page opened in ([`BrowserEngine::process_generation`]).
+    engines: Mutex<HashMap<String, u64>>,
 }
 
 impl Default for TabResidencies {
@@ -106,6 +108,7 @@ impl Default for TabResidencies {
             tabs: Mutex::default(),
             popups: Mutex::default(),
             slots: Mutex::default(),
+            engines: Mutex::default(),
         }
     }
 }
@@ -157,6 +160,7 @@ impl TabResidencies {
     pub(super) fn forget(&self, tab_id: &str) {
         lock(&self.tabs).remove(tab_id);
         lock(&self.slots).remove(tab_id);
+        lock(&self.engines).remove(tab_id);
         lock(&self.popups).remove(tab_id);
     }
 
@@ -477,8 +481,34 @@ impl BrowserService {
         Ok(())
     }
 
-    /// [`Self::wake_tab`] for an async caller: a hibernated tab opens on another thread.
+    /// `tab_id` has its page in the engine that runs now.
+    pub(super) fn page_opened(&self, tab_id: &str) {
+        lock(&self.residency.engines).insert(tab_id.to_owned(), self.engine().process_generation());
+    }
+
+    /// A page whose engine process ended is gone, though its tab did not hear of it: from here on
+    /// the tab is one without a page, so the next command opens its address again.
+    pub(super) fn give_up_lost_page(&self, tab_id: &str) {
+        let engine = self.engine();
+        let opened_in = lock(&self.residency.engines).get(tab_id).copied();
+        let there = engine.is_running() && opened_in.is_none_or(|opened| opened == engine.process_generation());
+        if there || !engine.answers_later() || self.residency.is_hibernated(tab_id) {
+            return;
+        }
+        let Some((workspace_id, _)) = self.find_tab(tab_id) else { return };
+        {
+            let mut entries = lock(&self.residency.tabs);
+            let entry = entries.entry(tab_id.to_owned()).or_default();
+            entry.state = TabResidency::Hibernated { failed: false };
+            entry.blockers.clear();
+        }
+        self.page_closed(&workspace_id, tab_id);
+        self.change_tab(&workspace_id, tab_id, |tab| tab.crashed = false);
+    }
+
+    /// [`Self::wake_tab`] for an async caller: a tab without a page gets one on another thread.
     pub(super) async fn wake_tab_off_thread(self: &Arc<Self>, tab_id: &str) -> Result<(), String> {
+        self.give_up_lost_page(tab_id);
         let (service, tab) = (Arc::clone(self), tab_id.to_owned());
         if !self.residency.is_hibernated(tab_id) {
             return self.wake_tab(tab_id, false).map_err(|error| error.to_string());
@@ -490,7 +520,10 @@ impl BrowserService {
 
     /// Open the address of a hibernated tab in a new page. The caller holds the tab's gate.
     fn open_hibernated(&self, tab_id: &str, wait: bool) -> Result<(), BrowserEngineError> {
-        let opened = match self.find_tab(tab_id) {
+        let found = self.find_tab(tab_id);
+        let profile_id = found.as_ref().map(|(_, tab)| tab.profile_id.clone()).unwrap_or_default();
+        let begun = self.deleting.begun(&profile_id);
+        let opened = match found {
             Some((workspace_id, tab)) => {
                 self.show_loading(&workspace_id, tab_id);
                 self.open_page_again(&workspace_id, &tab, wait).map(|look| (workspace_id.clone(), look)).inspect_err(
@@ -519,9 +552,14 @@ impl BrowserService {
             drop(self.engine().stop_load(tab_id));
             self.change_tab(&workspace_id, tab_id, |tab| tab.loading = false);
         }
-        // What the person changed while the page opened.
-        if let Some((_, tab)) = self.find_tab(tab_id).filter(|(_, tab)| self.look_of(tab) != look) {
-            self.dress_page(&tab);
+        match self.find_tab(tab_id) {
+            // What the person changed while the page opened.
+            Some((_, tab)) if self.look_of(&tab) != look => {
+                self.dress_page(&tab);
+            }
+            Some(_) => {}
+            // It closed after its page was dressed, and may have counted as still opening then.
+            None => self.close_late_page(tab_id, &profile_id, begun),
         }
         Ok(())
     }
@@ -535,6 +573,7 @@ impl BrowserService {
         self.deleting.refuse(&tab.profile_id)?;
         let preview = self.begin_preview_navigation(workspace_id, Some(&tab.url))?;
         self.crash_recovery.navigation_started(&tab.id, &tab.url);
+        let begun = self.deleting.begun(&tab.profile_id);
         let engine = self.engine();
         let info = self.in_session(&tab.profile_id, || {
             engine.restore_page(UserAction::explicit(), workspace_id, &tab.id, &tab.profile_id, &tab.url, wait)
@@ -545,10 +584,10 @@ impl BrowserService {
         let info = info?;
         // The tab closed while its page opened.
         let Some((_, tab)) = self.find_tab(&tab.id) else {
-            drop(engine.close_page(&tab.id));
-            self.clear_private_session_after(&lock(&self.inner), &tab.profile_id);
+            self.close_late_page(&tab.id, &tab.profile_id, begun);
             return Err(BrowserEngineError::CommandFailed(format!("Browser tab {} not found.", tab.id)));
         };
+        self.page_opened(&tab.id);
         self.commit_preview_consumer(workspace_id, &tab.id, &info.url);
         let look = self.dress_page(&tab);
         if wait {
@@ -589,10 +628,17 @@ impl BrowserService {
             (tab.appearance != BrowserAppearance::System).then_some(tab.appearance),
             tab.muted.then_some(true),
         ));
-        // The new page starts shown and throttled.
-        let throttled = self.background_throttling(&tab.id);
-        drop(engine.set_tab_scheduling(&tab.id, Some(look.visible), Some(throttled)));
-        look
+        // The new page starts shown and throttled. A lease (picture in picture, a recording) that is
+        // taken or ends while this is sent may reach the engine first, so what is so now goes last.
+        let mut sent = None;
+        loop {
+            let throttled = self.background_throttling(&tab.id);
+            if sent == Some(throttled) {
+                return look;
+            }
+            drop(engine.set_tab_scheduling(&tab.id, Some(look.visible), Some(throttled)));
+            sent = Some(throttled);
+        }
     }
 
     /// Resize the engine surface for `tab_id`.

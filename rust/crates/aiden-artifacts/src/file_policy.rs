@@ -19,7 +19,7 @@ pub const ARTIFACT_FILE_DENIED: &str = "Credential files are unavailable to work
 pub const CONFINED_MAX_BYTES: usize = 1_500_000;
 
 /// Max editor lines (`MAX_EDITOR_LINES`).
-pub const MAX_EDITOR_LINES: usize = 20_000;
+pub const MAX_EDITOR_LINES: usize = 50_000;
 
 /// Root directory identity (`ManagedWorktreeRootIdentity`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,9 +429,9 @@ pub fn read_workspace_artifact_file(
         return Err(ArtifactFileError::NotText(file.to_owned()));
     }
     let text = String::from_utf8(bytes).map_err(|_| ArtifactFileError::NotText(file.to_owned()))?;
-    if text.lines().count() > MAX_EDITOR_LINES {
+    if text.matches('\n').count() >= MAX_EDITOR_LINES {
         return Err(ArtifactFileError::Unreadable(format!(
-            "{file} has more than 20,000 lines, more than an artifact can read."
+            "{file} has more than 50,000 lines, more than an artifact can read."
         )));
     }
     Ok(text)

@@ -449,6 +449,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     // `settings:get` / `settings:set`.
     /// The saved settings; `None` while they load.
     fn app_settings(&self) -> Option<&AppSettings>;
+    /// Whether banners show message text (`areNotificationPreviewsEnabled`): on unless it was turned
+    /// off. The app also counts a damaged settings file as off, as its banners do.
+    fn notification_previews(&self) -> bool {
+        self.app_settings().and_then(|s| s.extra.get("notificationPreviews")).and_then(|v| v.as_bool()) != Some(false)
+    }
     /// `settings:set`: saves a patch (validated by the service); the error is its message.
     fn save_settings(&mut self, patch: &Value) -> Result<(), String>;
 
@@ -1267,13 +1272,14 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
             ..Default::default()
         }
     }
-    /// `subagents:refinements:suggest`.
+    /// `subagents:refinements:suggest`. `None`: a model is asked, and
+    /// [`crate::subagents::refinement_suggested`] gets its answer.
     fn subagent_refinement_suggest(
         &mut self,
         _agent_name: &str,
         _scope_key: &str,
-    ) -> Result<crate::subagents::SubagentRefinementProposal, String> {
-        Err("Refinement suggestions are unavailable.".to_owned())
+    ) -> Option<Result<crate::subagents::SubagentRefinementProposal, String>> {
+        Some(Err("Refinement suggestions are unavailable.".to_owned()))
     }
     /// `subagents:refinements:apply`.
     fn subagent_refinement_apply(

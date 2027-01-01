@@ -150,7 +150,8 @@ impl App {
         let started = self.run_apart(move || ask(&git, &folder, known.as_ref(), &cancel), App::workspace_git_answered);
         // A thread that cannot start leaves what is known, as a read that failed does.
         if started.is_ok() {
-            self.git_queries.begin(reading);
+            let now = self.now();
+            self.git_queries.begin(reading, now);
         } else {
             let now = self.now();
             self.git_queries.failed(&reading.workspace_id, &reading.folder, now);

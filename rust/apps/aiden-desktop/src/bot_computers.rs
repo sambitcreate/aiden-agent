@@ -833,11 +833,24 @@ impl DesktopBotComputers {
         self.start("Updating the base computer", async move { host.update_base().await })
     }
 
-    pub fn update_settings(&self, patch: BotComputersSettingsPatch) -> Result<(), String> {
-        let host = self.host();
-        let saved = self.run(async move { host.update_settings(patch).await }).map(|_| ());
-        self.refresh_now();
-        saved
+    /// Saves a change from Settings; the status shows it once it is on disk, and `window` says why
+    /// one was not saved.
+    pub fn save_settings(
+        &self,
+        patch: BotComputersSettingsPatch,
+        window: crate::app_proposals::Window,
+    ) -> Result<(), String> {
+        let handle = self.handle().ok_or_else(|| QUITTING.to_owned())?;
+        self.watch();
+        let (host, feed) = (self.host(), self.feed());
+        handle.spawn(async move {
+            let saved = host.update_settings(patch).await;
+            feed.request();
+            if let Err(error) = saved {
+                window.post(move |app| app.toast_error_now(&error.message, None));
+            }
+        });
+        Ok(())
     }
 
     /// Starts a change from Settings. [`Self::take_finished`] says how it ended, and the status

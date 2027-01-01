@@ -373,10 +373,10 @@ impl LocalPty {
             Ok(mut child) => {
                 let pid = child.id();
                 *self.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = child.stdin.take();
-                let log = Arc::new(Mutex::new(HistoryLog::open(history_path)));
+                let log = HistoryLog::open(history_path);
                 let ingest = || {
                     let (shared, wake) = (Arc::clone(&self.shared), Arc::clone(&self.wake));
-                    Ingest::new(shared, Arc::clone(&clock), wake, Arc::clone(&log), Arc::clone(&self.watch))
+                    Ingest::new(shared, Arc::clone(&clock), wake, log.clone(), Arc::clone(&self.watch))
                 };
                 if let Some(stdout) = child.stdout.take() {
                     read_stream(stdout, ingest(), Arc::clone(&self.stdin), true);
@@ -576,16 +576,26 @@ impl LocalPty {
     /// close would stop, or `None` when nothing would be lost. Watches a shell that holds its own
     /// terminal for [`crate::FOREGROUND_CONFIRM_MS`] once someone has typed in it.
     pub fn check_foreground_command_now(&mut self) -> Option<String> {
+        self.close_check()?()
+    }
+
+    /// What takes that reading, which runs `ps` more than once: a window runs it on another thread. `None`
+    /// when the shell has ended.
+    pub fn close_check(&self) -> Option<impl FnOnce() -> Option<String> + Send + 'static> {
         if self.phase() == TerminalPhase::Exited {
             return None;
         }
-        let known = lock(&self.shared).shell_pid;
-        let (process, shell_pid) = match self.root_pid {
-            Some(root_pid) => (ShellRef::Under(root_pid), known.or_else(|| find_shell_pid(root_pid))?),
-            None => (ShellRef::Known(known?), known?),
-        };
-        let mut check = LiveCloseCheck { process, shell_pid, shell: &self.resolved_shell, shared: &self.shared };
-        program_a_close_would_stop(&mut check, shell_pid, &command_base_name(&self.resolved_shell), self.has_typed())
+        let (root_pid, typed) = (self.root_pid, self.has_typed());
+        let (shell, shared) = (self.resolved_shell.clone(), Arc::clone(&self.shared));
+        Some(move || {
+            let known = lock(&shared).shell_pid;
+            let (process, shell_pid) = match root_pid {
+                Some(root_pid) => (ShellRef::Under(root_pid), known.or_else(|| find_shell_pid(root_pid))?),
+                None => (ShellRef::Known(known?), known?),
+            };
+            let mut check = LiveCloseCheck { process, shell_pid, shell: &shell, shared: &shared };
+            program_a_close_would_stop(&mut check, shell_pid, &command_base_name(&shell), typed)
+        })
     }
 
     /// [`Self::check_foreground_command_now`] under its older name.

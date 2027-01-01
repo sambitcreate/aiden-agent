@@ -1035,7 +1035,7 @@ fn closing_a_terminal_asks_first_only_while_a_program_is_running() {
 
     let close_tab = app.button("Close Terminal 1").expect("Close Terminal 1 button");
     app.h.click_node(&close_tab);
-    app.pump();
+    app.wait_until("the question", |a| a.role("alertdialog", "Close Terminal 1?").is_some());
 
     let dialog = app.role("alertdialog", "Close Terminal 1?").expect("close confirm alertdialog");
     assert!(texts_under(&app, &dialog.info.path).contains("sleep is still running"));
@@ -1065,7 +1065,7 @@ fn closing_a_terminal_asks_first_only_while_a_program_is_running() {
     app.wait_until("sleep shown again", tab_has_sleep);
     let close_tab = app.button("Close Terminal 1").expect("Close Terminal 1 button");
     app.h.click_node(&close_tab);
-    app.pump();
+    app.wait_until("the question", |a| a.role("alertdialog", "Close Terminal 1?").is_some());
     let dialog = app.role("alertdialog", "Close Terminal 1?").expect("close confirm alertdialog");
     let confirm_btn = app
         .within(&dialog.info.path, "button")
@@ -1083,8 +1083,7 @@ fn closing_a_terminal_asks_first_only_while_a_program_is_running() {
     assert_eq!(terminal_screen_keys(&app).len(), 1);
     let close_tab = app.button("Close Terminal 1").expect("Close Terminal 1 button");
     app.h.click_node(&close_tab);
-    app.pump();
-    assert!(app.button("Close Terminal 1").is_none(), "idle terminal closes immediately");
+    app.wait_until("the idle terminal to close", |a| a.button("Close Terminal 1").is_none());
     assert!(app.all("alertdialog").is_empty(), "idle terminal close must not show alertdialog");
 }
 

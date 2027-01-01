@@ -355,12 +355,29 @@ impl GitService {
                 None => vec!["read-tree", "--empty"],
             };
             let index_file = index.to_string_lossy().into_owned();
-            self.run(
-                &repo.top_level,
-                &read,
-                &RunOptions { git_index_file: Some(&index_file), mutation: true, cancel, ..RunOptions::default() },
-            )?;
-            self.worktree_tree_over(&repo.top_level, Vec::new(), index, cancel)
+            let options =
+                RunOptions { git_index_file: Some(&index_file), mutation: true, cancel, ..RunOptions::default() };
+            if let Err(error) = self.run(&repo.top_level, &read, &options) {
+                // Git does not reset the entry of a hidden file that was staged with other text
+                // before. Then the state is read over the person's index as it is: the file has its
+                // staged text in every state of the turn, so the turn never seems to change it.
+                if error.code != GitErrorCode::CommandFailed || head.is_none() {
+                    return Err(error);
+                }
+            }
+            match self.worktree_tree_over(&repo.top_level, Vec::new(), index, cancel) {
+                // A sparse checkout with a file of its own outside its folders: `git add` names it
+                // and records nothing unless it is told to.
+                Err(error) if error.code == GitErrorCode::CommandFailed && head.is_some() => {
+                    self.run(&repo.top_level, &["add", "-A", "--sparse", "--", "."], &options).map_err(|_| error)?;
+                    Ok(self
+                        .run(&repo.top_level, &["write-tree"], &RunOptions { mutation: false, ..options })?
+                        .stdout
+                        .trim()
+                        .to_owned())
+                }
+                tree => tree,
+            }
         })
     }
 
@@ -885,13 +902,21 @@ impl GitService {
         let removed: HashSet<String> =
             changes.iter().filter(|change| change.status == 'D').map(|change| change.path.to_lowercase()).collect();
         // What goes away before the files are written. Once the ignore rules change as well, some
-        // of these may stay, and none of them may make room for a file.
+        // of these may stay, and none of them may make room for a file; nor may an ignored file,
+        // which stays.
         let rules_change = changes.iter().any(|change| is_ignore_file(&change.path));
-        let going: HashSet<&str> = changes
+        let mut going: HashSet<&str> = changes
             .iter()
             .filter(|change| change.status == 'D' && change.old_mode != GITLINK_MODE && !rules_change)
             .map(|change| change.path.as_str())
             .collect();
+        if changes.iter().any(|change| change.status == 'A') {
+            // An index that isn't there tracks nothing, so the rules speak for every file.
+            let paths: Vec<&str> = going.iter().copied().collect();
+            let staying =
+                self.with_checkpoint_index(|index| self.ignored_among(repo, &index.to_string_lossy(), &paths))?;
+            going.retain(|path| !staying.contains(*path));
+        }
         for change in changes.iter().filter(|change| change.status != 'D' && change.new_mode != GITLINK_MODE) {
             if change.old_mode == GITLINK_MODE {
                 return Ok(true);
@@ -956,14 +981,15 @@ impl GitService {
             removed.into_iter().partition(|path| is_ignore_file(path));
         let (rules_written, written): (Vec<&str>, Vec<&str>) =
             written.into_iter().partition(|path| is_ignore_file(path));
-        let mut kept = HashSet::new();
-        if !rules_removed.is_empty() || !rules_written.is_empty() {
-            for path in rules_removed {
-                remove_file(repo, path)?;
-            }
-            write(&rules_written)?;
-            kept = self.ignored_among(repo, index, &removed)?;
+        for path in rules_removed {
+            remove_file(repo, path)?;
         }
+        if !rules_written.is_empty() {
+            write(&rules_written)?;
+        }
+        // An ignored file is the person's, also when the turn committed it (`git add -f .env`): no
+        // checkpoint says what was in it before.
+        let kept = self.ignored_among(repo, index, &removed)?;
         for path in removed.into_iter().filter(|path| !kept.contains(*path)) {
             remove_file(repo, path)?;
         }

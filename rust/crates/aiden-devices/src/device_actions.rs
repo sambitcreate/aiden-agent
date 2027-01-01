@@ -35,6 +35,9 @@ pub struct DeviceHostHelpers {
     pub serve_sim_cli: Option<String>,
 }
 
+/// The exit code of a command that was stopped at its time limit.
+pub const TIMED_OUT_EXIT: i32 = 124;
+
 pub trait DeviceCommandRunner {
     fn run(
         &mut self,
