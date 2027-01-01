@@ -200,6 +200,8 @@ struct AidenAppShellView: View {
     @Binding private var routeRequest: AidenAppRoute?
     /// A tab root asked for from the Home Screen. Shown at its root, then cleared.
     @Binding private var tabRequest: AidenAppTab?
+    /// Whether the page showing says itself that a computer is out of reach.
+    private let onPageSaysOutOfReach: (Bool) -> Void
     private let inboxStore: AidenUnifiedInboxStore
     private let navigationStore: AidenAppNavigationStore
     private let intents: AidenForegroundIntentRouter
@@ -233,7 +235,7 @@ struct AidenAppShellView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     /// VoiceOver goes back to the showing tab's menu button when the drawer
     /// closes. Keyed by tab because every tab's list keeps its own button.
-    @AccessibilityFocusState private var focusedMenuButton: AidenAppTab?
+    @AccessibilityFocusState private var focusedBarButton: BarButton?
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -241,6 +243,7 @@ struct AidenAppShellView: View {
         navigationRequest: Binding<AidenNavigationRequest?> = .constant(nil),
         routeRequest: Binding<AidenAppRoute?> = .constant(nil),
         tabRequest: Binding<AidenAppTab?> = .constant(nil),
+        onPageSaysOutOfReach: @escaping (Bool) -> Void = { _ in },
         navigationStore: AidenAppNavigationStore = AidenAppNavigationStore(),
         intents: AidenForegroundIntentRouter? = nil
     ) {
@@ -249,6 +252,7 @@ struct AidenAppShellView: View {
         _navigationRequest = navigationRequest
         _routeRequest = routeRequest
         _tabRequest = tabRequest
+        self.onPageSaysOutOfReach = onPageSaysOutOfReach
         self.navigationStore = navigationStore
         self.intents = intents ?? .shared
     }
@@ -465,13 +469,15 @@ struct AidenAppShellView: View {
         .modifier(DrawerEdge(
             navigation: navigation,
             isAllowed: allowsDrawerEdge,
-            swipe: { atRoot in
+            swipe: { atRoot, goesBack in
                 AidenDrawerEdgeSwipe(
                     isEnabled: atRoot,
                     layoutDirection: layoutDirection,
-                    onBegan: drawer.swipeBegan,
-                    onChanged: drawer.swiped,
-                    onEnded: drawer.swipeEnded
+                    onBegan: goesBack ? {} : drawer.swipeBegan,
+                    onChanged: goesBack ? { _ in } : drawer.swiped,
+                    onEnded: goesBack ? { swipe in
+                        if swipe?.goesBack(layoutDirection) == true { navigation.selectChatsFilter(.chats) }
+                    } : drawer.swipeEnded
                 )
             }
         ))
@@ -502,6 +508,7 @@ struct AidenAppShellView: View {
         // the navigation opened): the tabs slide back over it, then the
         // cover goes.
         .onChange(of: navigation.drawerIsOpen) { drawer.navigationClosedIt() }
+        .onChange(of: navigation.pageSaysOutOfReach, initial: true) { _, says in onPageSaysOutOfReach(says) }
         .onChange(of: DrawerLayout(reduceMotion: reduceMotion, direction: layoutDirection), initial: true) { _, layout in
             drawer.reduceMotion = layout.reduceMotion
             drawer.rightToLeft = layout.direction == .rightToLeft
@@ -669,10 +676,14 @@ struct AidenAppShellView: View {
     private struct DrawerEdge: ViewModifier {
         let navigation: AidenAppNavigation
         let isAllowed: Bool
-        let swipe: (Bool) -> AidenDrawerEdgeSwipe
+        /// The Inbox is a page over Home at this width, so there the same
+        /// swipe means Back.
+        let swipe: (_ atRoot: Bool, _ goesBack: Bool) -> AidenDrawerEdgeSwipe
 
         func body(content: Content) -> some View {
-            content.gesture(swipe(isAllowed && navigation.path(of: navigation.tab).isEmpty))
+            content.gesture(swipe(
+                isAllowed && navigation.path(of: navigation.tab).isEmpty, navigation.tab == .inbox
+            ))
         }
     }
 
@@ -693,15 +704,13 @@ struct AidenAppShellView: View {
 
     /// The bottom chrome under one screen: the dock and, on Home at compact
     /// width, Home's composer and running accessory. It reads the chosen tab,
-    /// the Inbox's counts, and Home's composer expansion itself, so those
-    /// changes redraw this bar and not the shell or the lists it sits under.
+    /// and the Inbox's counts itself, so those changes redraw this bar and not the shell or the lists it sits under.
     private struct DockBar: View {
         let shell: AidenAppShellView
         let tab: AidenAppTab
         let route: AidenAppRoute?
         let keyboardIsUp: Bool
 
-        @State private var isComposerExpanded = false
         @State private var suppressesTabBar = false
 
         var body: some View {
@@ -709,7 +718,6 @@ struct AidenAppShellView: View {
                 for: tab,
                 under: route,
                 keyboardIsUp: keyboardIsUp,
-                isComposerExpanded: $isComposerExpanded,
                 suppressesTabBar: $suppressesTabBar
             )
         }
@@ -807,16 +815,13 @@ struct AidenAppShellView: View {
             onOpen: openRow,
             onDelete: deleteChat,
             onOpenMachines: { show(.runOn) },
-            onCatchUp: {
-                markViewed(navigation.startCatchUp(in: catchUpQueue))
-                hideOverlaidList(on: .inbox)
-            },
+            onCatchUp: tabChrome == .dock ? nil : startCatchUp,
             onShowRunning: { show(.runningChats) },
             selection: selection,
             // In a side rail the system lays the outgoing chip over the
             // incoming chat while it pushes, so it goes with the list.
-            // At compact width the Inbox shares Home's header, and the
-            // offline computers are rows in the list.
+            // At compact width the Inbox has its own header, and the offline
+            // computers are rows in the list.
             showsMachineStatus: tabChrome == .system
                 && (!showsVerticalBar || navigation.besideList || navigation.inboxPath.isEmpty)
         )
@@ -828,7 +833,7 @@ struct AidenAppShellView: View {
                 // A section's heading pins under this bar on the canvas, so the
                 // canvas carries on up behind it: rows blurred by the soft edge
                 // would otherwise show above the heading and stop at its top.
-                chatsHeaderBar(on: .inbox)
+                inboxHeader
                     .background { palette.canvas.ignoresSafeArea(edges: .top) }
             }
         }
@@ -856,7 +861,7 @@ struct AidenAppShellView: View {
                 open: openFromHome,
                 openBots: { navigation.selectTabRoot(.bots) },
                 openWorkspaces: { navigation.selectTabRoot(.workspaces) },
-                openInbox: { chooseChatsFilter(.inbox) },
+                openInbox: navigation.showInbox,
                 openAllChats: navigation.besideList ? nil : { navigation.showAllChats() },
                 showRunning: { show(.runningChats) },
                 addComputer: openAddComputer
@@ -879,7 +884,7 @@ struct AidenAppShellView: View {
         // At compact width Home draws its own header and hides the navigation
         // bar, keeping the title for Back.
         .safeAreaBar(edge: .top, spacing: 0) {
-            if tabChrome == .dock { chatsHeaderBar(on: .chats) }
+            if tabChrome == .dock { homeHeader }
         }
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -984,7 +989,6 @@ struct AidenAppShellView: View {
         for tab: AidenAppTab,
         under route: AidenAppRoute?,
         keyboardIsUp: Bool,
-        isComposerExpanded: Binding<Bool>,
         suppressesTabBar: Binding<Bool>
     ) -> some View {
         let plan = AidenBottomChromePlan.resolve(
@@ -995,7 +999,6 @@ struct AidenAppShellView: View {
             keyboardIsUp: keyboardIsUp,
             hasNoComputers: hasNoComputers,
             runningHome: runningHome,
-            isComposerExpanded: isComposerExpanded.wrappedValue,
             suppressesTabBar: suppressesTabBar.wrappedValue
         )
         if plan.showsTabBar || plan.showsHomeComposer || plan.showsRunningAccessory {
@@ -1013,7 +1016,6 @@ struct AidenAppShellView: View {
                             picker: newWork.homePicker,
                             liveVoice: coordinator,
                             isDrawerOpen: navigation.drawerIsOpen || drawer.coverIsUp,
-                            onExpandedChange: { isComposerExpanded.wrappedValue = $0 },
                             onSuppressTabBarChange: { suppressesTabBar.wrappedValue = $0 }
                         )
                         .padding(.horizontal, AidenSpacing.m)
@@ -1049,10 +1051,8 @@ struct AidenAppShellView: View {
                             },
                             onOpen: { tab, route in
                                 switch tab {
-                                case .chats:
+                                case .chats, .inbox:
                                     openFromHome(route)
-                                case .inbox:
-                                    openRow(route)
                                 case .bots, .workspaces:
                                     navigation.pick(route, fromListOf: tab)
                                     hideOverlaidList(on: tab)
@@ -1077,40 +1077,50 @@ struct AidenAppShellView: View {
         }
     }
 
-    /// The Chats tab's own header at compact width (concept 01), over Home
-    /// and the Inbox alike: the menu and compose as round glass buttons, and
-    /// the All / Inbox filter between them, in place of the navigation bar.
-    /// VoiceOver returns to this menu button as it does to a tab's.
-    private func chatsHeaderBar(on filter: AidenAppTab) -> some View {
-        HStack(spacing: AidenSpacing.m) {
+    /// A button VoiceOver returns to as what it opened goes.
+    private enum BarButton: Hashable {
+        case menu(AidenAppTab), search
+    }
+
+    /// Home's own header at compact width, in place of the navigation bar.
+    private var homeHeader: some View {
+        AidenPageHeader {
             Button(action: drawer.open) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
-            .accessibilityFocused($focusedMenuButton, equals: filter)
+            .accessibilityFocused($focusedBarButton, equals: .menu(.chats))
             .accessibilityIdentifier("aiden.home.menu")
-            Spacer(minLength: 0)
-            chatsFilterPicker(showing: filter)
-            Spacer(minLength: 0)
-            composeButton
+        } trailing: {
+            Button(action: drawer.openSearch) {
+                Label("Search chats and Bots", systemImage: "magnifyingglass")
+            }
+            .accessibilityFocused($focusedBarButton, equals: .search)
+            .accessibilityIdentifier("aiden.home.search")
         }
-        .buttonStyle(AidenChromeIconButtonStyle())
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.top, AidenSpacing.xs)
-        .padding(.bottom, AidenSpacing.s)
+    }
+
+    /// The Inbox's at compact width, where it's a page over Home.
+    private var inboxHeader: some View {
+        AidenPageHeader(title: "Inbox", backIdentifier: "aiden.inbox.back") {
+            navigation.selectChatsFilter(.chats)
+        } trailing: {
+            AidenCatchUpButton(store: inboxStore, action: startCatchUp)
+        }
+    }
+
+    private func startCatchUp() {
+        markViewed(navigation.startCatchUp(in: catchUpQueue))
+        hideOverlaidList(on: .inbox)
     }
 
     /// The Chats tab's All / Inbox filter. Each side keeps its own list and
     /// stack, so switching shows the other at once.
     private func chatsFilterPicker(showing filter: AidenAppTab) -> some View {
         AidenChatsFilterPicker(selection: filter, needsYouCount: inboxStore.needsYouCount) { chosen in
-            chooseChatsFilter(chosen)
+            guard chosen != navigation.tab else { return }
+            coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+            navigation.selectChatsFilter(chosen)
         }
-    }
-
-    private func chooseChatsFilter(_ filter: AidenAppTab) {
-        guard filter != navigation.tab else { return }
-        coordinator.haptics.play(.selection, scope: newWork.hapticScope)
-        navigation.selectChatsFilter(filter)
     }
 
     /// The filter in the bar's middle beside the list (iPad).
@@ -1151,7 +1161,7 @@ struct AidenAppShellView: View {
             Button(action: drawer.open) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
-            .accessibilityFocused($focusedMenuButton, equals: tab)
+            .accessibilityFocused($focusedBarButton, equals: .menu(tab))
         }
     }
 
@@ -1202,6 +1212,11 @@ struct AidenAppShellView: View {
                 // Beside the list the open chat stays, so an overlaid
                 // list that its pick put away comes back over it.
                 if navigation.besideList { chatsColumns.visibility = .all }
+            },
+            onShowInbox: {
+                drawer.close()
+                navigation.showInbox()
+                if navigation.besideList { inboxColumns.visibility = .all }
             },
             onOpenComputers: { drawer.close(then: .sheet(.runOn)) },
             onClose: { drawer.close(then: .menuButton) },
@@ -1270,7 +1285,8 @@ struct AidenAppShellView: View {
     private func openAfterDrawer(_ next: AidenDrawerMachine.Next) {
         switch next {
         case .sheet(let sheet): show(sheet)
-        case .menuButton, .searchButton: focusedMenuButton = navigation.tab
+        case .menuButton: focusedBarButton = .menu(navigation.tab)
+        case .searchButton: focusedBarButton = .search
         }
     }
 
@@ -1349,6 +1365,8 @@ struct AidenAppShellView: View {
                 onChatRemoved: { inboxStore.homeModel(for: id.instanceId)?.removeChat(id: $0) },
                 onOpenChat: { chatID in navigation.push(.chat(chatID), over: route) }
             )
+        case .allChats:
+            AidenAllChatsView(store: inboxStore, onOpen: openFromHome) { composeButton }
         case .machines:
             AidenMachinesRouteView(coordinator: coordinator)
         case .machine(let instanceId):

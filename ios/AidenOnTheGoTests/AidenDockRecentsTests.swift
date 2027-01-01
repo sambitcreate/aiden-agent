@@ -220,27 +220,6 @@ final class AidenDockRecentsTests: XCTestCase {
         XCTAssertEqual(backward, forward)
     }
 
-    // MARK: Inbox
-
-    func testInboxListsWhatNeedsThePersonThenTheUpdates() throws {
-        let waiting = chat("ask", minutesAgo: 1, rowState: .needsInput, activity: .active,
-                           inbox: AidenChatInboxSignals(attentionSince: ago(3)))
-        let replies = (1...5).map { chat("r\($0)", minutesAgo: Double($0), unread: true) }
-        let inbox = AidenUnifiedInbox.make(
-            snapshots: [snapshot(chats: replies + [waiting], bots: [try bot("stuck", issues: 1, minutesAgo: 2)])],
-            filter: .all, hiddenMachines: [], openChat: nil, now: now
-        )
-        XCTAssertEqual(inbox.needsYou.count, 2, "The fixture's chat and Bot both wait")
-
-        let list = AidenDockRecents.inbox(inbox)
-
-        XCTAssertEqual(list.rows.count, AidenDockRecents.cap)
-        XCTAssertEqual(list.rows.prefix(2).map(\.route), inbox.needsYou.map(\.route))
-        XCTAssertEqual(list.rows.suffix(2).map(\.route), [.chat(id("r1")), .chat(id("r2"))])
-        XCTAssertEqual(list.rows.map(\.status), [.needsYou, .needsYou, .none, .none])
-        XCTAssertNil(list.footer)
-    }
-
     func testAnEmptyTabSaysSoAndKeepsItsAction() {
         let list = AidenDockRecents.workspaces([], snapshots: [], running: [], canStart: true)
 

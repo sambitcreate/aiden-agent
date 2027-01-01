@@ -86,6 +86,7 @@ final class AidenHomeSectionsTests: XCTestCase {
             switch (item.id, item.content) {
             case (.heading(let section), _): lines.append("\(section):")
             case (_, .row(let row)): lines[lines.count - 1] += " \(row.title)"
+            case (.more(.recent), .more(0)) where lines.last?.hasPrefix("recent") != true: lines.append("all chats")
             case (_, .more(let count)): lines[lines.count - 1] += " +\(count)"
             default: XCTFail("unexpected item \(item)")
             }
@@ -150,7 +151,7 @@ final class AidenHomeSectionsTests: XCTestCase {
 
     func testAChatAnsweredHereGoesStraightToRunning() {
         let sections = make([snapshot([approval("a", waiting: 3), approval("b", waiting: 2)])], answered: [id("a")])
-        XCTAssertEqual(outline(sections), ["needsYou: b", "running: a"])
+        XCTAssertEqual(outline(sections), ["needsYou: b", "running: a", "all chats"])
     }
 
     func testWhatARowSays() throws {
@@ -232,6 +233,39 @@ final class AidenHomeSectionsTests: XCTestCase {
         let sections = make([snapshot([chat("same")]), snapshot([chat("same")], on: "laptop")])
         XCTAssertEqual(Set(sections.items.map(\.id)).count, sections.items.count)
         XCTAssertEqual(outline(sections), ["recent: same same +0"])
+    }
+
+    // MARK: All chats
+
+    func testAllChatsGroupsByTheDayOnThisPhone() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        calendar.locale = Locale(identifier: "en_US")
+        let noon = Date(timeIntervalSince1970: 1_798_804_800) // 1 January 2027, 12:00
+        func entry(_ id: String, hoursAgo: Double, online: Bool = true) -> AidenChatListEntry {
+            let date = noon.addingTimeInterval(-hoursAgo * 3600)
+            let chat = AidenChatSummary(
+                id: id, workspaceId: "app", title: id, titlePending: false, createdAt: date, updatedAt: date,
+                revision: id, activity: .idle, rowState: nil, unread: false
+            )
+            return AidenChatListEntry(id: self.id(id), chat: chat, isOnline: online, workspaceName: "Aiden Agent")
+        }
+        let chats = AidenAllChats.make(
+            entries: [entry("ahead", hoursAgo: -14), entry("noon", hoursAgo: 1), entry("late", hoursAgo: 13, online: false),
+                      entry("older", hoursAgo: 50)],
+            computers: ["studio": "Studio Mac"], now: noon, calendar: calendar
+        )
+        XCTAssertEqual(chats.days.map(\.title), ["Today", "Yesterday", "December 30, 2026"])
+        XCTAssertEqual(chats.days.map { $0.rows.map(\.row.title) }, [["ahead", "noon"], ["late"], ["older"]])
+        XCTAssertEqual(chats.days[0].rows[1].row.detail, "Aiden Agent · Studio Mac")
+        XCTAssertEqual(chats.days[1].rows[0].row.detail, "Aiden Agent · Studio Mac · Offline")
+
+        let yesterday = try XCTUnwrap(chats.days[1].rows[0].row.time?.date)
+        XCTAssertEqual(
+            AidenRowTime.underDay(yesterday, now: noon, calendar: calendar).text.replacing("\u{202F}", with: " "), "11:00 PM",
+            "The heading already says which day"
+        )
+        XCTAssertEqual(AidenRowTime.underDay(noon.addingTimeInterval(-3600), now: noon, calendar: calendar).text, "1h")
     }
 
     // MARK: The one line

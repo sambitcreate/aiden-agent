@@ -40,7 +40,7 @@ struct AidenDockHost: View {
         AidenDock(
             selection: selection,
             needsYouCount: needsYouCount,
-            chosenTabHint: isAtRoot ? Self.opensHint(for: selection) : nil,
+            chosenTabHint: opensRecents(selection.barTab) ? Self.opensHint(for: selection) : nil,
             scrubCoordinator: scrubCoordinator,
             onScrubHoverChanged: onScrubHoverChanged,
             onSelect: tapped
@@ -81,10 +81,11 @@ struct AidenDockHost: View {
         }
     }
 
-    /// A tap on the chosen tab opens its recents: on Chats, those of the
-    /// filter showing, All or Inbox.
+    /// From the Inbox, a tap on Chats goes back to Home instead.
+    private func opensRecents(_ tab: AidenAppTab) -> Bool { tab == selection && isAtRoot }
+
     private func tapped(_ tab: AidenAppTab) {
-        if tab == selection.barTab, isAtRoot {
+        if opensRecents(tab) {
             _ = list.handle(.opened(recents(selection)))
         } else {
             onSelect(tab)
@@ -98,10 +99,9 @@ struct AidenDockHost: View {
 
     static func opensHint(for tab: AidenAppTab) -> String {
         switch tab {
-        case .chats: String(localized: "Tap again to show recent chats.")
+        case .chats, .inbox: String(localized: "Tap again to show recent chats.")
         case .bots: String(localized: "Tap again to show recent Bots.")
         case .workspaces: String(localized: "Tap again to show recent workspaces.")
-        case .inbox: String(localized: "Tap again to show the latest in your Inbox.")
         }
     }
 }
@@ -387,7 +387,7 @@ extension AidenDockRecents {
     ) -> AidenDockRecentsList {
         let inbox = store.inbox
         switch tab {
-        case .chats:
+        case .chats, .inbox:
             return chats(
                 snapshots: Array(store.snapshots.values),
                 hiddenMachines: store.hiddenMachines,
@@ -404,8 +404,6 @@ extension AidenDockRecents {
                 running: Set(inbox.running.map(\.id)),
                 canStart: canStart
             )
-        case .inbox:
-            return self.inbox(inbox)
         }
     }
 

@@ -101,6 +101,10 @@ struct AidenHomeSections: Equatable, Sendable {
         )
         sections.add(.running, rows: running.map { ($0.itemID, runningRow($0)) }, limit: runningLimit)
         sections.add(.recent, rows: recent.map { ($0.id, $0.row) }, limit: recentLimit)
+        // Every chat is one tap away, even while each one is listed above.
+        if recent.isEmpty, recentLimit != nil, !sections.items.isEmpty {
+            sections.items.append(Item(id: .more(.recent), content: .more(0)))
+        }
         return sections
     }
 
@@ -110,7 +114,6 @@ struct AidenHomeSections: Equatable, Sendable {
         items.append(Item(id: .heading(section), content: .heading))
         items += shown.map { Item(id: $0.id, content: .row($0.row)) }
         let left = rows.count - shown.count
-        // Every chat is one tap away even when Home already shows them all.
         if left > 0 || (section == .recent && limit != nil) {
             items.append(Item(id: .more(section), content: .more(left)))
         }
@@ -227,35 +230,5 @@ extension AidenChatListEntry {
         case .idle:
             return chat.showsFailed ? AidenRowStatus(String(localized: "Failed"), tone: .danger) : nil
         }
-    }
-}
-
-/// A list's rows, held still while a finger is on them: a row that moved then
-/// would be the wrong one under the tap. The newest rows wait their turn.
-struct AidenHeldRows<Value: Equatable> {
-    enum Hold: Hashable {
-        case touch, scroll
-    }
-
-    private(set) var shown: Value
-    private var latest: Value?
-    private var holds: Set<Hold> = []
-
-    init(_ value: Value) { shown = value }
-
-    mutating func offer(_ value: Value) {
-        latest = value
-        settle()
-    }
-
-    mutating func set(_ hold: Hold, _ isHeld: Bool) {
-        if isHeld { holds.insert(hold) } else { holds.remove(hold) }
-        settle()
-    }
-
-    private mutating func settle() {
-        guard holds.isEmpty, let latest else { return }
-        shown = latest
-        self.latest = nil
     }
 }

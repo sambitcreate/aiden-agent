@@ -6,9 +6,10 @@ import Observation
 /// drawer (`AidenDrawerView`), not on the bar. A saved tab this build doesn't
 /// know, such as v2's `search`, reads as Chats.
 /// A list area and its own stack. The bar shows three: Chats, Bots and
-/// Workspaces. `inbox` is the Chats tab's Inbox filter: it keeps its own
-/// list and stack, so switching the filter is instant and Catch Up keeps
-/// its place, but it's reached from the Chats tab, never from the bar.
+/// Workspaces. `inbox` is the Chats tab's Inbox: a filter beside the list, a
+/// page over Home at compact width. It keeps its own list and stack, so
+/// switching is instant and Catch Up keeps its place, but it's reached from
+/// Home or the drawer, never from the bar.
 enum AidenAppTab: String, Codable, CaseIterable, Hashable {
     case chats, bots, workspaces, inbox
 
@@ -42,6 +43,8 @@ enum AidenAppRoute: Hashable, Codable {
     /// returns there (`AidenSplitNavigationPath.takingOver`). The same screen
     /// as `.chat` of its ID (`screen`).
     case fork(AidenHostObjectID, source: AidenHostObjectID)
+    /// Every chat, over Home at compact width. Beside the list, the list is that.
+    case allChats
     case machines, machine(instanceId: String), settings, scheduled, usage
     /// Settings → Appearance, pushed over Settings.
     case appearance
@@ -54,7 +57,7 @@ enum AidenAppRoute: Hashable, Codable {
     /// showing, so Back returns to where the drawer was opened.
     var ownTab: AidenAppTab? {
         switch self {
-        case .chat, .fork: .chats
+        case .chat, .fork, .allChats: .chats
         case .bot: .bots
         case .workspace: .workspaces
         case .catchUpFinished: .inbox
@@ -74,7 +77,7 @@ enum AidenAppRoute: Hashable, Codable {
     var isGroupedPage: Bool {
         switch self {
         case .machine, .settings, .appearance, .scheduled, .usage: true
-        case .chat, .fork, .bot, .workspace, .machines, .catchUpFinished: false
+        case .chat, .fork, .bot, .workspace, .allChats, .machines, .catchUpFinished: false
         }
     }
 
@@ -117,7 +120,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId
         case .machine(let instanceId): instanceId
-        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: nil
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: nil
         }
     }
 
@@ -128,7 +131,7 @@ enum AidenAppRoute: Hashable, Codable {
             installations.contains { $0.id == id.instanceId && $0.deviceId == id.deviceId }
         case .machine(let instanceId):
             installations.contains { $0.id == instanceId }
-        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished:
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished:
             true
         }
     }
@@ -138,7 +141,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId == instanceId
         case .machine(let id): id == instanceId
-        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: false
+        case .allChats, .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: false
         }
     }
 }
@@ -375,8 +378,10 @@ struct AidenSplitNavigationPath: Equatable {
     /// above it stay, so the highlighted row is what's on screen. Pages under
     /// it, and rows it was opened over, go. A fork stays over the chat it came
     /// from, so that chat keeps the highlight and Back from the fork returns
-    /// to it. A path with no such route is kept as it is.
+    /// to it. A path with no such route is kept, but for All chats, which the
+    /// list itself is there.
     static func takingOver(_ path: [AidenAppRoute], on tab: AidenAppTab) -> [AidenAppRoute] {
+        let path = path.filter { $0 != .allChats }
         guard var index = path.lastIndex(where: tab.listsRow) else { return path }
         while index > 0, case .fork(_, let source) = path[index], path[index - 1].chatID == source {
             index -= 1
@@ -540,9 +545,16 @@ final class AidenAppNavigation {
     /// Inbox with its list showing. On a stack, a chat pushed over the list
     /// covers it; beside the list it stays in view.
     var showsChatList: Bool {
-        if drawerIsOpen { return true }
+        drawerIsOpen || chatListIsOnTop
+    }
+
+    /// At compact width Home, All chats and the Inbox each say which computers
+    /// are out of reach, so nothing above them needs to.
+    var pageSaysOutOfReach: Bool { !besideList && chatListIsOnTop }
+
+    private var chatListIsOnTop: Bool {
         guard tab == .chats || tab == .inbox else { return false }
-        return besideList || path(of: tab).isEmpty
+        return besideList || path(of: tab).isEmpty || path(of: tab).last == .allChats
     }
 
     /// A chat or a Bot on top of the tab that's showing: either has a composer.
@@ -657,7 +669,10 @@ final class AidenAppNavigation {
     /// root. Chats comes back on the filter last chosen, All or Inbox.
     func selectFromDock(_ tab: AidenAppTab) {
         let tab = tab.barTab
-        if tab == self.tab.barTab {
+        if self.tab == .inbox, tab == .chats, inboxPath.isEmpty, !besideList {
+            // The Inbox is a page over Home there.
+            self.tab = .chats
+        } else if tab == self.tab.barTab {
             selectTabRoot(self.tab)
         } else {
             self.tab = tab == .chats ? chatsFilter : tab
@@ -679,14 +694,20 @@ final class AidenAppNavigation {
         dismissDrawer()
     }
 
-    /// The drawer's Show all chats. Beside the list the list is already on
-    /// screen, so the chat selected there stays; on a stack the list is the
-    /// tab's root.
+    /// The Inbox's list, from Home or the drawer. Beside the list the row
+    /// selected there stays.
+    func showInbox() {
+        endChatLaunch()
+        tab = .inbox
+        if !besideList, !inboxPath.isEmpty { inboxPath = [] }
+    }
+
+    /// Home's All chats and the drawer's Show all chats. Beside the list the
+    /// list is already on screen, so the chat selected there stays.
     func showAllChats() {
         endChatLaunch()
         tab = .chats
-        guard !besideList, !chatsPath.isEmpty else { return }
-        setPath([], of: .chats)
+        if !besideList, chatsPath != [.allChats] { chatsPath = [.allChats] }
     }
 
     /// Shows the route on `tab`, which needn't be its own: a chat started from the

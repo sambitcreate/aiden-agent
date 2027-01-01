@@ -17,8 +17,6 @@ struct AidenNewChatComposer: View {
     /// Send's place while the picked computer is connected and offers one.
     var liveVoice: AidenRemoteCoordinator? = nil
     var isDrawerOpen = false
-    /// Open, or listening: Home's dock steps aside.
-    var onExpandedChange: ((Bool) -> Void)? = nil
     /// Something opened from the composer is up or closing, so the dock stays
     /// away until the keyboard is back.
     var onSuppressTabBarChange: ((Bool) -> Void)? = nil
@@ -76,17 +74,14 @@ struct AidenNewChatComposer: View {
             model.aim(picker)
             tell(.appeared)
             if let opensOn { present(.place(opensOn)) } else if staysOpen { session.raiseKeyboard() }
-            onExpandedChange?(isExpanded)
             onSuppressTabBarChange?(focus.holdsDockAway)
         }
         .onDisappear {
             tell(.disappeared)
             endAbandonedHold()
-            onExpandedChange?(false)
             onSuppressTabBarChange?(false)
         }
         .onChange(of: isDrawerOpen, initial: true) { _, isOpen in tell(isOpen ? .drawerOpened : .drawerClosed) }
-        .onChange(of: isExpanded) { _, isExpanded in onExpandedChange?(isExpanded) }
         .onChange(of: focus.holdsDockAway) { _, holds in onSuppressTabBarChange?(holds) }
         // A finger can't let go of a button that's gone, or of a phone that
         // left the app: either ends the hold, and keeps what was said.
@@ -293,9 +288,12 @@ struct AidenNewChatComposer: View {
     private var lines: some View {
         let notice = model.notice ?? model.status
         let problem = model.files.problem ?? (session.isRecording ? nil : session.voiceErrorMessage)
-        if picker.refusalMessage != nil || notice != nil || problem != nil {
+        // With no other computer to pick, the page has said this one is away;
+        // here it waits until the field is in use.
+        let refusal = isOpen || instanceId.map(picker.canPick(otherThan:)) == true ? picker.refusalMessage : nil
+        if refusal != nil || notice != nil || problem != nil {
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                if let refusal = picker.refusalMessage { line(refusal) }
+                if let refusal { line(refusal) }
                 if model.readyChat != nil, let notice {
                     Button(action: model.openReadyChat) {
                         line(notice).frame(minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)

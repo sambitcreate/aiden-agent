@@ -31,6 +31,7 @@ struct AidenDrawerView<Compose: View>: View {
     /// Opens a route and closes the drawer.
     let onOpen: (AidenAppRoute) -> Void
     let onShowAllChats: () -> Void
+    let onShowInbox: () -> Void
     /// The Run on sheet, which the shell presents once the drawer has gone.
     let onOpenComputers: () -> Void
     let onClose: () -> Void
@@ -82,10 +83,22 @@ struct AidenDrawerView<Compose: View>: View {
 
     // MARK: Top navigation
 
-    /// Scheduled tasks, Usage, and Computers pinned at the top of the drawer,
+    /// Needs you, Scheduled tasks, Usage, and Computers pinned at the top of the drawer,
     /// always reachable without scrolling past Pinned or Recents.
     private var topNavigation: some View {
         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            topNavRow(
+                String(localized: "Needs you"),
+                accessibilityValue: AidenAppTab.chats.accessibilityCount(needsYou: inboxStore.needsYouCount)
+                    ?? String(localized: "Nothing waiting"),
+                systemImage: "tray",
+                count: inboxStore.needsYouCount,
+                action: onShowInbox
+            )
+            .accessibilityHint("Opens the Inbox, with Done chats.")
+            .accessibilityIdentifier("aiden.drawer.inbox")
+            .accessibilityFocused($headingIsFocused)
+
             topNavRow(
                 String(localized: "Scheduled"),
                 accessibilityName: String(localized: "Scheduled tasks"),
@@ -93,7 +106,6 @@ struct AidenDrawerView<Compose: View>: View {
             ) {
                 onOpen(.scheduled)
             }
-            .accessibilityFocused($headingIsFocused)
 
             topNavRow(
                 String(localized: "Usage"),
@@ -118,7 +130,9 @@ struct AidenDrawerView<Compose: View>: View {
     private func topNavRow(
         _ title: String,
         accessibilityName: String? = nil,
+        accessibilityValue: String = "",
         systemImage: String,
+        count: Int = 0,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -133,12 +147,20 @@ struct AidenDrawerView<Compose: View>: View {
                     .foregroundStyle(palette.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if count > 0 {
+                    Text(count, format: .number)
+                        .aidenType(.rowValue)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.secondary)
+                        .aidenValueTransition()
+                }
             }
             .frame(minHeight: AidenDrawerBarMetrics.topRowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(AidenDrawerRowPressStyle())
         .accessibilityLabel(accessibilityName ?? title)
+        .accessibilityValue(accessibilityValue)
     }
 
     // MARK: Sections
@@ -851,6 +873,12 @@ struct AidenDrawerEdgeSwipe: UIGestureRecognizerRepresentable {
     struct Movement {
         var translation: CGFloat
         var velocity: CGFloat
+
+        /// Far or fast enough, as it's let go, to have meant Back.
+        func goesBack(_ direction: LayoutDirection) -> Bool {
+            let side: CGFloat = direction == .rightToLeft ? -1 : 1
+            return translation * side > 80 || (translation * side > 0 && velocity * side > 400)
+        }
     }
 
     let isEnabled: Bool

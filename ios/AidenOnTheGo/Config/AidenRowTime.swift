@@ -33,6 +33,16 @@ enum AidenRowTime {
         }
     }
 
+    /// The time for a row that already stands under its day: how long ago
+    /// while it's today, then the clock.
+    static func underDay(_ date: Date, now: Date, calendar: Calendar = .current) -> (text: String, spoken: String) {
+        if date > now || calendar.isDate(date, inSameDayAs: now) {
+            return (text(for: date, now: now, calendar: calendar), spoken(for: date, now: now, calendar: calendar))
+        }
+        let time = clock(date, calendar: calendar)
+        return (time, time)
+    }
+
     private enum Age {
         case now, minutes(Int), hours(Int), today, yesterday, day(includesYear: Bool)
     }
@@ -76,7 +86,7 @@ enum AidenRowTime {
         return date.formatted(includesYear ? base.year() : base)
     }
 
-    private static func style(_ calendar: Calendar) -> Date.FormatStyle {
+    static func style(_ calendar: Calendar) -> Date.FormatStyle {
         var style = Date.FormatStyle()
         style.calendar = calendar
         style.timeZone = calendar.timeZone

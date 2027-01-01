@@ -60,6 +60,15 @@ struct AidenHomeStatusLine: Equatable, Sendable {
     }
 }
 
+extension AidenMachineRoster {
+    func statusMachines(under filter: AidenMachineFilter = .all) -> [AidenHomeStatusLine.Machine] {
+        visible.filter { filter == .all || filter == .machine($0.instanceId) }.map { machine in
+            let away = offline.first { $0.id == machine.instanceId }
+            return .init(name: machine.name, isOffline: away != nil, isReconnecting: away?.isReconnecting ?? false)
+        }
+    }
+}
+
 /// What Home offers while there isn't a single chat yet.
 struct AidenHomeSetup: Equatable, Sendable {
     let text: String

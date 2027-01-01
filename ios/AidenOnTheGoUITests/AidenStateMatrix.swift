@@ -134,19 +134,20 @@ enum AidenStateMatrix {
         )).firstMatch
     }
 
-    /// What shows at a tab's root: for Chats and its Inbox, the chosen
-    /// segment of the Chats tab's filter, or beside the list that list's
-    /// navigation bar; else the tab's navigation bar.
+    /// What shows at a tab's root: for Chats and its Inbox, their own header's
+    /// button at compact width, or beside the list the chosen side of the
+    /// filter or that list's navigation bar; else the tab's navigation bar.
     static func tabRoot(_ title: String, in app: XCUIApplication) -> XCUIElement {
         guard let filter = chatsFilterIdentifier(title) else { return app.navigationBars[title] }
         return app.descendants(matching: .any).matching(NSPredicate(
-            format: "(identifier == %@ AND selected == true) OR (elementType == %d AND identifier == %@)",
+            format: "identifier == %@ OR (identifier == %@ AND selected == true) OR (elementType == %d AND identifier == %@)",
+            title == "Inbox" ? "aiden.inbox.back" : "aiden.home.menu",
             filter, XCUIElement.ElementType.navigationBar.rawValue, title
         )).firstMatch
     }
 
-    /// The Chats tab shows all chats or, filtered, its Inbox: the chats that
-    /// need the person and what's new. Neither is a tab of its own.
+    /// The Chats tab shows all chats or its Inbox: the chats that need the
+    /// person and what's new. Neither is a tab of its own.
     static func chatsFilterIdentifier(_ title: String) -> String? {
         switch title {
         case "Chats": "aiden.chatsFilter.chats"
@@ -155,9 +156,14 @@ enum AidenStateMatrix {
         }
     }
 
-    /// A segment of the Chats tab's All / Inbox filter.
+    /// A segment of the Chats tab's All / Inbox filter, beside the list.
     static func chatsFilter(_ title: String, in app: XCUIApplication) -> XCUIElement {
         app.buttons[chatsFilterIdentifier(title) ?? title].firstMatch
+    }
+
+    /// Back from the Inbox to Home, at compact width.
+    static func inboxBack(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["aiden.inbox.back"].firstMatch
     }
 
     /// The compact-width dock Aiden draws in place of the system tab bar.
@@ -317,11 +323,14 @@ enum AidenStateMatrix {
     /// list's bar. A chat chosen in a list laid over the detail (an iPad in
     /// portrait) put the list away, and the detail's column toggle brings it
     /// back. An open sidebar over the page takes the first tap, so a tap that
-    /// doesn't open the drawer is tried once more.
+    /// doesn't open the drawer is tried once more. At compact width the Inbox
+    /// has Back where Home has the menu, so the drawer opens from Home.
     @discardableResult
     static func openDrawer(in app: XCUIApplication) -> Bool {
         let close = app.buttons["Close menu"].firstMatch
         if close.exists { return true }
+        let back = inboxBack(in: app)
+        if back.exists, back.isHittable { back.tap() }
         let menu = app.buttons["Open menu"].firstMatch
         let showList = app.buttons["Show Sidebar"].firstMatch
         if !menu.waitForExistence(timeout: 3), showList.exists { showList.tap() }
@@ -347,23 +356,35 @@ enum AidenStateMatrix {
         _ = close.waitForNonExistence(timeout: 3)
     }
 
-    /// Switches to a tab, or returns the chosen one to its list. With the
-    /// chosen tab's list already showing it does nothing: a tap there opens
-    /// the dock's recents instead.
-    /// Opens a tab at its root. Chats and Inbox open the Chats tab, then
-    /// choose that segment of its filter.
+    /// Opens a tab at its root. With its list already showing it does nothing:
+    /// a tap there opens the dock's recents instead. Chats and Inbox open the
+    /// Chats tab, then that side of its filter beside the list; at compact
+    /// width the Inbox is a page over Home, which the drawer always leads to.
     static func openArea(_ title: String, in app: XCUIApplication) {
         closeDrawer(in: app)
         let isChats = chatsFilterIdentifier(title) != nil
-        let tabTitle = isChats ? "Chats" : title
-        let tab = tab(tabTitle, in: app)
+        let tab = tab(isChats ? "Chats" : title, in: app)
         guard tab.waitForExistence(timeout: 10) else { return }
-        // A second tap on the chosen dock tab at its root opens its recents.
-        let atRoot = isChats ? homeRoot(in: app).exists : tabRoot(title, in: app).exists
-        if !(tab.identifier.hasPrefix("aiden.dock.") && tab.isSelected && atRoot) { tab.tap() }
-        guard isChats else { return }
-        let filter = chatsFilter(title, in: app)
-        if filter.waitForExistence(timeout: 10), !filter.isSelected { filter.tap() }
+        guard tab.identifier.hasPrefix("aiden.dock.") else {
+            tab.tap()
+            guard isChats else { return }
+            let filter = chatsFilter(title, in: app)
+            if filter.waitForExistence(timeout: 10), !filter.isSelected { filter.tap() }
+            return
+        }
+        guard isChats else {
+            if !(tab.isSelected && tabRoot(title, in: app).exists) { tab.tap() }
+            return
+        }
+        let back = inboxBack(in: app)
+        if title == "Inbox", tab.isSelected, back.exists { return }
+        if !tab.isSelected || !(homeRoot(in: app).exists || back.exists) { tab.tap() }
+        if title == "Chats" {
+            if back.waitForExistence(timeout: 1) { back.tap() }
+        } else if !back.waitForExistence(timeout: 1), openDrawer(in: app) {
+            app.buttons["aiden.drawer.inbox"].firstMatch.tap()
+            _ = back.waitForExistence(timeout: 5)
+        }
     }
 
     /// Opens Workspaces and returns its New chat button. A tab tap that lands

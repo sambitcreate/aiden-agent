@@ -200,24 +200,28 @@ struct AidenHomeView: View {
     /// were away" holds while the person reads.
     @State private var previousVisit: Date?
     @State private var now = Date.now
+    @Environment(\.aidenPalette) private var palette
 
     var body: some View {
         let hidden = store.hiddenMachines
         let bots = AidenHomeBots.entries(snapshots: store.snapshots, hiddenMachines: hidden)
         let shown = Set(bots.map(\.instanceId))
         let connected = shown.filter { coordinator.hosts.connection(for: $0)?.connectionState == .connected }
-        AidenHomeList(
-            coordinator: coordinator,
-            page: page(bots: bots, connected: connected),
-            now: now,
-            selection: selection,
-            showsAmbientBackground: showsField,
-            actions: actions,
-            onOpen: open,
-            onRetry: { Task { await retry() } },
-            // A pull reads the Bots' news too, even news read a moment ago.
-            onRefresh: refresh
-        )
+        AidenSteadyRows(page(bots: bots, connected: connected), hasRows: { !$0.sections.items.isEmpty }) { page in
+            AidenHomeList(
+                coordinator: coordinator,
+                page: page,
+                now: now,
+                selection: selection,
+                actions: actions,
+                onOpen: open,
+                onRetry: { Task { await retry() } },
+                // A pull reads the Bots' news too, even news read a moment ago.
+                onRefresh: refresh
+            )
+        }
+        .aidenAmbientAurora(showsField)
+        .background(palette.canvas.ignoresSafeArea())
         .navigationTitle("Chats")
         // Read again when a machine connects, not only on the next pass.
         .aidenTabTask(id: AidenHomeFeedKey(shown: shown, connected: connected)) {
@@ -263,17 +267,13 @@ struct AidenHomeView: View {
             machines: AidenHomeBots.machines(coordinator: coordinator, snapshots: store.snapshots, hiddenMachines: hidden)
         )
         let hasComputers = !coordinator.installationStore.installations.isEmpty
-        let offline = store.roster.offline
         let status = AidenHomeStatusLine.resolve(
-            machines: store.roster.visible.map { machine in
-                let away = offline.first { $0.id == machine.instanceId }
-                return .init(name: machine.name, isOffline: away != nil, isReconnecting: away?.isReconnecting ?? false)
-            },
+            machines: store.roster.statusMachines(),
             hasChats: !sections.items.isEmpty,
             listState: store.homeListState,
             chatsFailed: store.homeRefreshFailed,
             botNewsFailed: connected.contains { feedModel.outcomes[$0] == .failed && !reader.hasFullRead($0) },
-            isExplained: coordinator.connectionIssue != nil
+            isExplained: coordinator.connectionIssue.map { !$0.isOutOfReach || actions.openAllChats == nil } ?? false
         )
         let isEmpty = hasComputers && sections.items.isEmpty
         return AidenHomePage(
@@ -287,7 +287,7 @@ struct AidenHomeView: View {
             },
             needsComputer: !hasComputers,
             isLoading: isEmpty && store.homeListState == .loading,
-            setup: isEmpty && store.homeListState == .noChats && offline.isEmpty ? setup(botsState) : nil,
+            setup: isEmpty && store.homeListState == .noChats && store.roster.offline.isEmpty ? setup(botsState) : nil,
             sections: sections
         )
     }
@@ -352,47 +352,21 @@ private struct AidenHomeList: View {
     let page: AidenHomePage
     let now: Date
     let selection: AidenAppRoute?
-    let showsAmbientBackground: Bool
     let actions: AidenHomeActions
     let onOpen: (AidenAppRoute) -> Void
     let onRetry: () -> Void
     let onRefresh: () async -> Void
 
-    @State private var held: AidenHeldRows<AidenHomePage>
+    @ScaledMetric(relativeTo: .subheadline) private var faceSize: CGFloat = 24
     @AppStorage(AidenHomeName.defaultsKey) private var localName = ""
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.aidenTabPresence) private var presence
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(
-        coordinator: AidenRemoteCoordinator,
-        page: AidenHomePage,
-        now: Date,
-        selection: AidenAppRoute?,
-        showsAmbientBackground: Bool,
-        actions: AidenHomeActions,
-        onOpen: @escaping (AidenAppRoute) -> Void,
-        onRetry: @escaping () -> Void,
-        onRefresh: @escaping () async -> Void
-    ) {
-        self.coordinator = coordinator
-        self.page = page
-        self.now = now
-        self.selection = selection
-        self.showsAmbientBackground = showsAmbientBackground
-        self.actions = actions
-        self.onOpen = onOpen
-        self.onRetry = onRetry
-        self.onRefresh = onRefresh
-        _held = State(initialValue: AidenHeldRows(page))
-    }
-
     var body: some View {
-        let page = held.shown
         List {
             greeting(isAway: page.isAway).homeRow()
-            if let status = page.status { statusLine(status).homeRow() }
+            if let status = page.status { AidenComputerStatusLine(status: status, onRetry: onRetry).homeRow() }
             switch page.botsState {
             case .bots: botsRow(page.bots).homeRow()
             case .loading: botsSkeleton.homeRow()
@@ -407,10 +381,7 @@ private struct AidenHomeList: View {
                     .homeRow()
             }
             if page.isLoading {
-                AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading chats")
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading chats", inset: 0).homeRow()
             }
             if let setup = page.setup { setupRows(setup) }
             ForEach(page.sections.items) { item($0) }
@@ -419,27 +390,7 @@ private struct AidenHomeList: View {
         .environment(\.defaultMinListRowHeight, AidenSettingsTokens.minimumHitSize)
         .aidenKeepsListScroll()
         .scrollContentBackground(.hidden)
-        .aidenAmbientAurora(showsAmbientBackground)
-        .background(palette.canvas.ignoresSafeArea())
         .refreshable { await onRefresh() }
-        .onScrollPhaseChange { _, phase in hold(.scroll, phase != .idle) }
-        .gesture(AidenTouchDown { hold(.touch, $0) })
-        .onChange(of: self.page) { _, page in
-            // Hidden, or with nothing on screen yet, there's no move to follow.
-            if presence.isShowing, !held.shown.sections.items.isEmpty {
-                withAidenMotion(.change, reduceMotion: reduceMotion) { held.offer(page) }
-            } else {
-                held.offer(page)
-            }
-        }
-        .onDisappear {
-            held.set(.touch, false)
-            held.set(.scroll, false)
-        }
-    }
-
-    private func hold(_ hold: AidenHeldRows<AidenHomePage>.Hold, _ isHeld: Bool) {
-        withAidenMotion(.change, reduceMotion: reduceMotion) { held.set(hold, isHeld) }
     }
 
     // MARK: The top
@@ -462,36 +413,6 @@ private struct AidenHomeList: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, AidenSpacing.s)
         .padding(.bottom, AidenSpacing.m)
-    }
-
-    private func statusLine(_ status: AidenHomeStatusLine) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
-        return layout {
-            Text(verbatim: status.text)
-                .foregroundStyle(palette.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .aidenValueTransition()
-                .accessibilityIdentifier("home.status")
-            switch status.action {
-            case .tryAgain:
-                Button("Try again", action: onRetry)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
-                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-                    .contentShape(Rectangle())
-                    .buttonStyle(AidenPressStyle(scale: 1))
-                    .accessibilityIdentifier("home.status.retry")
-            case .trying:
-                Text("Trying…")
-                    .foregroundStyle(palette.secondary)
-            case nil:
-                EmptyView()
-            }
-        }
-        .aidenType(.control)
-        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
     }
 
     private func botsRow(_ bots: [AidenHomePage.Bot]) -> some View {
@@ -543,7 +464,7 @@ private struct AidenHomeList: View {
             botID: bot.id,
             avatar: bot.avatar,
             name: bot.name,
-            size: 24,
+            size: min(faceSize, 44),
             working: isWorking,
             state: isWorking ? .thinking : nil
         )
@@ -602,7 +523,12 @@ private struct AidenHomeList: View {
         case .row(let row):
             let isSelected = selection?.screen == row.route.screen
             Button { onOpen(row.route) } label: {
-                textRow(row).aidenListScrollRow(item.id)
+                AidenTextRow(row, now: now) {
+                    if let bot = row.workingBot {
+                        face(of: bot, on: row.route.instanceId ?? "", isWorking: true)
+                    }
+                }
+                .aidenListScrollRow(item.id)
             }
             .buttonStyle(AidenTextRowButtonStyle())
             .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -631,32 +557,6 @@ private struct AidenHomeList: View {
         }
     }
 
-    private func textRow(_ row: AidenHomeRow) -> some View {
-        AidenTextRow(
-            title: row.title,
-            status: row.status,
-            detail: row.detail,
-            time: row.time.map { AidenRowTime.text(for: $0.date, now: now) },
-            spokenTime: row.time.map(spoken),
-            marks: row.marks,
-            isUnread: row.isUnread,
-            isDimmed: row.isDimmed,
-            trailing: {
-                if let bot = row.workingBot {
-                    face(of: bot, on: row.route.instanceId ?? "", isWorking: true)
-                }
-            }
-        )
-    }
-
-    private func spoken(_ time: AidenHomeRow.Time) -> String {
-        let text = AidenRowTime.spoken(for: time.date, now: now)
-        return switch time {
-        case .since: text
-        case .started: String(localized: "Started \(text)")
-        }
-    }
-
     private func more(_ count: Int, in section: AidenHomeSection) -> some View {
         let (title, spoken, action): (String, String, () -> Void) = switch section {
         case .needsYou:
@@ -677,47 +577,70 @@ private struct AidenHomeList: View {
     }
 }
 
-private extension View {
+/// The one line about its computers on a list of chats, and its button.
+struct AidenComputerStatusLine: View {
+    let status: AidenHomeStatusLine
+    let onRetry: () -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
+        layout {
+            Text(verbatim: status.text)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .aidenValueTransition()
+                .accessibilityIdentifier("home.status")
+            switch status.action {
+            case .tryAgain:
+                Button("Try again", action: onRetry)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.foreground)
+                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                    .contentShape(Rectangle())
+                    .buttonStyle(AidenPressStyle(scale: 1))
+                    .accessibilityIdentifier("home.status.retry")
+            case .trying:
+                Text("Trying…")
+                    .foregroundStyle(palette.secondary)
+            case nil:
+                EmptyView()
+            }
+        }
+        .aidenType(.control)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+    }
+}
+
+extension AidenTextRow where Leading == EmptyView {
+    /// `time` is the words for the row's date, when the list doesn't use the usual ones.
+    init(
+        _ row: AidenHomeRow, now: Date, time: ((Date) -> (text: String, spoken: String))? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        let words = row.time.map { when -> (text: String, spoken: String) in
+            let words = time?(when.date)
+                ?? (text: AidenRowTime.text(for: when.date, now: now), spoken: AidenRowTime.spoken(for: when.date, now: now))
+            guard case .started = when else { return words }
+            return (words.text, String(localized: "Started \(words.spoken)"))
+        }
+        self.init(
+            title: row.title, status: row.status, detail: row.detail, time: words?.text, spokenTime: words?.spoken,
+            marks: row.marks, isUnread: row.isUnread, isDimmed: row.isDimmed, trailing: trailing
+        )
+    }
+}
+
+extension View {
     /// Words on the page margin, straight on Home's background.
     func homeRow() -> some View {
         listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-    }
-}
-
-/// Tells when a finger is on the view, and when the last one has left. It
-/// never recognises anything, so taps, scrolls and presses go on as they were.
-private struct AidenTouchDown: UIGestureRecognizerRepresentable {
-    let onChange: (Bool) -> Void
-
-    func makeUIGestureRecognizer(context: Context) -> Recognizer {
-        let recognizer = Recognizer()
-        recognizer.cancelsTouchesInView = false
-        recognizer.delaysTouchesEnded = false
-        return recognizer
-    }
-
-    func updateUIGestureRecognizer(_ recognizer: Recognizer, context: Context) {
-        recognizer.onChange = onChange
-    }
-
-    final class Recognizer: UIGestureRecognizer {
-        var onChange: ((Bool) -> Void)?
-        private var fingers: Set<UITouch> = []
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { change { fingers.formUnion(touches) } }
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { change { fingers.subtract(touches) } }
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { change { fingers.subtract(touches) } }
-        override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
-        override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
-
-        private func change(_ edit: () -> Void) {
-            let wasDown = !fingers.isEmpty
-            edit()
-            if fingers.isEmpty, wasDown { state = .failed }
-            if fingers.isEmpty == wasDown { onChange?(!wasDown) }
-        }
     }
 }
 
