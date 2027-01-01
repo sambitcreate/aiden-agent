@@ -2,127 +2,105 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Where the camera accepts a code: the whole square viewfinder, inside its
-/// rounded corners, so a code the person can see is a code that is read.
-enum AidenPairingScanWindow {
-    static let cornerRadius: CGFloat = AidenRadius.card
-
-    static func rect(in bounds: CGRect) -> CGRect {
-        let side = min(bounds.width, bounds.height)
-        return CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
-    }
-
-    static func path(in bounds: CGRect) -> UIBezierPath {
-        UIBezierPath(roundedRect: rect(in: bounds), cornerRadius: cornerRadius)
-    }
-
-    static func containsCode(center: CGPoint, in bounds: CGRect) -> Bool {
-        bounds.contains(center) && path(in: bounds).contains(center)
-    }
+/// A QR code in the picture, and where the screen shows it.
+struct AidenScanSighting: Equatable, Sendable {
+    let value: String
+    let quad: AidenScanQuad
 }
 
 /// The capture session behind the scanner. Used only on the scanner's session
 /// queue, except `session`, which the preview shows.
 protocol AidenScanHardware: AnyObject, Sendable {
     var session: AVCaptureSession { get }
-    /// False when the phone has no camera that reads QR codes.
-    func setUp(reportingTo delegate: AVCaptureMetadataOutputObjectsDelegate) -> Bool
+    /// The camera that will run, or nil when there is none that reads QR codes.
+    func setUp(reportingTo delegate: AVCaptureMetadataOutputObjectsDelegate) -> AidenScanDevice?
     func run()
     func stop()
-    func read(in region: CGRect)
 }
 
-/// The camera behind the viewfinder and the codes it reads. Two queues own
-/// two facts: the session queue knows whether the session may run, the main
-/// queue whether a code may still be handed over.
+/// The camera in use, when it is a real one.
+struct AidenScanDevice: @unchecked Sendable {
+    let device: AVCaptureDevice?
+}
+
+/// The camera behind the scan screen and the codes it sees. Two queues own two
+/// facts: the session queue knows whether the session may run, the main queue
+/// whether codes may still be handed over.
 final class AidenPairingScanner: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
+    /// Stopped is final: a start that was still waiting must not turn the
+    /// camera on behind a closed page.
     enum SessionState: Equatable, Sendable {
         case notStarted, running, unavailable, stopped
     }
 
     enum Delivery: Equatable, Sendable {
-        case scanning, delivered, dismantled
+        case reading
+        /// The last picture stands, and what it shows was already handed over.
+        case held
+        case dismantled
     }
 
-    struct Code: Equatable, Sendable {
-        let value: String
-        let center: CGPoint
-    }
-
-    var onCode: (String) -> Void
-    var onUnavailable: () -> Void
-    var ignoredPayload: String?
+    var onSightings: ([AidenScanSighting]) -> Void
+    var onCamera: (AidenPairingCamera) -> Void
     /// Main queue only.
-    private(set) var delivery: Delivery = .scanning
+    private(set) var delivery: Delivery = .reading
     private weak var preview: AidenScanPreviewUIView?
 
     private let hardware: any AidenScanHardware
+    private let notifications: NotificationCenter
     let queue = DispatchQueue(label: "aiden.pairing-scanner")
-    /// Session queue only. Stopped is final: a start that was still waiting
-    /// must not turn the camera on behind a closed page.
+    /// Session queue only.
     private(set) var sessionState: SessionState = .notStarted
-    private var resetObserver: (any NSObjectProtocol)?
+    private var observers: [NSObjectProtocol] = []
 
     init(
         hardware: any AidenScanHardware = AidenScanCaptureSession(),
-        onCode: @escaping (String) -> Void,
-        onUnavailable: @escaping () -> Void
+        notifications: NotificationCenter = .default,
+        onSightings: @escaping ([AidenScanSighting]) -> Void,
+        onCamera: @escaping (AidenPairingCamera) -> Void
     ) {
         self.hardware = hardware
-        self.onCode = onCode
-        self.onUnavailable = onUnavailable
+        self.notifications = notifications
+        self.onSightings = onSightings
+        self.onCamera = onCamera
         super.init()
-        resetObserver = NotificationCenter.default.addObserver(
-            forName: AVCaptureSession.runtimeErrorNotification,
-            object: hardware.session,
-            queue: nil
-        ) { [weak self] note in
-            guard (note.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset else { return }
-            self?.runAgain()
-        }
+        observeSession()
     }
 
     deinit {
-        if let resetObserver { NotificationCenter.default.removeObserver(resetObserver) }
-    }
-
-    private func runAgain() {
-        queue.async { [weak self] in
-            guard let self, sessionState == .running else { return }
-            hardware.run()
-        }
+        observers.forEach(notifications.removeObserver)
     }
 
     func start(in view: AidenScanPreviewUIView) {
         preview = view
         view.previewLayer.session = hardware.session
         view.previewLayer.videoGravity = .resizeAspectFill
-        view.onLayout = { [weak self] in self?.updateScanRegion(in: $0) }
         queue.async { [weak self] in
             guard let self, sessionState == .notStarted else { return }
-            guard hardware.setUp(reportingTo: self) else {
+            guard let camera = hardware.setUp(reportingTo: self) else {
                 sessionState = .unavailable
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, delivery == .scanning else { return }
-                    onUnavailable()
-                }
+                tell(.failed)
                 return
             }
             sessionState = .running
             hardware.run()
             DispatchQueue.main.async { [weak self] in
-                guard let self, let preview else { return }
-                updateScanRegion(in: preview)
+                if let device = camera.device { self?.preview?.follow(device) }
             }
+            tell(.scanning)
         }
+    }
+
+    /// Holds the picture still while the code in it is being used.
+    func hold(_ isHeld: Bool) {
+        guard delivery != .dismantled else { return }
+        delivery = isHeld ? .held : .reading
+        preview?.previewLayer.connection?.isEnabled = !isHeld
     }
 
     func stop() {
         delivery = .dismantled
-        stopSession()
-    }
-
-    private func stopSession() {
+        preview?.stopFollowing()
         queue.async { [weak self] in
             guard let self, sessionState != .stopped else { return }
             sessionState = .stopped
@@ -130,28 +108,11 @@ final class AidenPairingScanner: NSObject, AVCaptureMetadataOutputObjectsDelegat
         }
     }
 
-    private func updateScanRegion(in view: AidenScanPreviewUIView) {
-        guard delivery == .scanning, view.previewLayer.connection != nil, !view.bounds.isEmpty else { return }
-        let window = AidenPairingScanWindow.rect(in: view.bounds).intersection(view.bounds)
-        setRegion(view.previewLayer.metadataOutputRectConverted(fromLayerRect: window))
-    }
-
-    func setRegion(_ region: CGRect) {
-        queue.async { [weak self] in
-            guard let self, sessionState == .running else { return }
-            hardware.read(in: region)
-        }
-    }
-
-    /// Hands over the first code that counts, once.
-    func saw(_ codes: [Code], in bounds: CGRect) {
-        guard delivery == .scanning,
-              let code = codes.first(where: {
-                  $0.value != ignoredPayload && AidenPairingScanWindow.containsCode(center: $0.center, in: bounds)
-              }) else { return }
-        delivery = .delivered
-        stopSession()
-        onCode(code.value)
+    /// Hands over the codes the screen shows.
+    func saw(_ sightings: [AidenScanSighting], in bounds: CGRect) {
+        guard delivery == .reading else { return }
+        let shown = sightings.filter { bounds.contains($0.quad.center) }
+        if !shown.isEmpty { onSightings(shown) }
     }
 
     func metadataOutput(
@@ -159,66 +120,113 @@ final class AidenPairingScanner: NSObject, AVCaptureMetadataOutputObjectsDelegat
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        guard delivery == .scanning, let preview else { return }
-        // A queued frame can arrive after layout changes. Check against the current cutout.
+        guard delivery == .reading, let preview else { return }
         saw(metadataObjects.compactMap { object in
             guard let object = object as? AVMetadataMachineReadableCodeObject, object.type == .qr,
                   let value = object.stringValue,
-                  let shown = preview.previewLayer.transformedMetadataObject(for: object) else { return nil }
-            return Code(value: value, center: CGPoint(x: shown.bounds.midX, y: shown.bounds.midY))
+                  let shown = preview.previewLayer.transformedMetadataObject(for: object) as? AVMetadataMachineReadableCodeObject
+            else { return nil }
+            return AidenScanSighting(value: value, quad: AidenScanQuad(corners: shown.corners) ?? AidenScanQuad(shown.bounds))
         }, in: preview.bounds)
+    }
+
+    /// What the system says about the camera once it has been running.
+    private func observeSession() {
+        let center = notifications
+        let session = hardware.session
+        observers = [
+            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+                let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int)
+                    .flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+                guard let pause = Self.pause(for: reason) else { return }
+                self?.tell(.paused(pause))
+            },
+            center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+                self?.tell(.scanning)
+            },
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+                let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+                self?.sessionEnded(canRunAgain: error?.code == .mediaServicesWereReset)
+            },
+        ]
+    }
+
+    private static func pause(for reason: AVCaptureSession.InterruptionReason?) -> AidenPairingCamera.Pause? {
+        switch reason {
+        case .videoDeviceInUseByAnotherClient: .inUseElsewhere
+        case .videoDeviceNotAvailableWithMultipleForegroundApps: .besideAnotherApp
+        case .videoDeviceNotAvailableDueToSystemPressure: .tooHot
+        // Out of sight, or nothing the picture depends on.
+        default: nil
+        }
+    }
+
+    private func sessionEnded(canRunAgain: Bool) {
+        queue.async { [weak self] in
+            guard let self, sessionState == .running else { return }
+            guard canRunAgain else {
+                sessionState = .unavailable
+                return tell(.failed)
+            }
+            hardware.run()
+            tell(.scanning)
+        }
+    }
+
+    private func tell(_ camera: AidenPairingCamera) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, delivery != .dismantled else { return }
+            onCamera(camera)
+        }
     }
 }
 
 final class AidenScanPreviewUIView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-    var onLayout: ((AidenScanPreviewUIView) -> Void)?
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        onLayout?(self)
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var observation: NSKeyValueObservation?
+
+    /// Keeps the picture level as the device turns.
+    func follow(_ device: AVCaptureDevice) {
+        let rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+        self.rotation = rotation
+        observation = rotation.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] rotation, _ in
+            let angle = rotation.videoRotationAngleForHorizonLevelPreview
+            DispatchQueue.main.async {
+                guard let connection = self?.previewLayer.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+                connection.videoRotationAngle = angle
+            }
+        }
+    }
+
+    func stopFollowing() {
+        observation?.invalidate()
+        observation = nil
+        rotation = nil
     }
 }
 
 private final class AidenScanCaptureSession: AidenScanHardware, @unchecked Sendable {
     let session = AVCaptureSession()
-    private var output: AVCaptureMetadataOutput?
 
-    func setUp(reportingTo delegate: AVCaptureMetadataOutputObjectsDelegate) -> Bool {
+    func setUp(reportingTo delegate: AVCaptureMetadataOutputObjectsDelegate) -> AidenScanDevice? {
         guard let camera = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: camera) else {
-            return false
+            return nil
         }
-        session.beginConfiguration()
-        guard session.canAddInput(input) else {
-            session.commitConfiguration()
-            return false
-        }
-        session.addInput(input)
-
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else {
-            session.removeInput(input)
-            session.commitConfiguration()
-            return false
-        }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        guard session.canAddInput(input) else { return nil }
+        session.addInput(input)
+        guard session.canAddOutput(output) else { return nil }
         session.addOutput(output)
-        session.commitConfiguration()
-
-        guard output.availableMetadataObjectTypes.contains(.qr) else {
-            session.beginConfiguration()
-            session.removeOutput(output)
-            session.removeInput(input)
-            session.commitConfiguration()
-            return false
-        }
-        // Wait for the live preview to supply the region before accepting any QR codes.
-        output.rectOfInterest = .zero
+        guard output.availableMetadataObjectTypes.contains(.qr) else { return nil }
         output.setMetadataObjectsDelegate(delegate, queue: .main)
         output.metadataObjectTypes = [.qr]
-        self.output = output
-        return true
+        return AidenScanDevice(device: camera)
     }
 
     func run() { session.startRunning() }
@@ -226,21 +234,15 @@ private final class AidenScanCaptureSession: AidenScanHardware, @unchecked Senda
     func stop() {
         if session.isRunning { session.stopRunning() }
     }
-
-    func read(in region: CGRect) { output?.rectOfInterest = region }
 }
 
 struct AidenPairingCameraView: UIViewRepresentable {
-    /// A code the scanner reads past without delivering, such as one whose
-    /// pairing just failed and is still in frame.
-    var ignoredPayload: String?
-    let onCode: (String) -> Void
-    let onUnavailable: () -> Void
+    let isHeld: Bool
+    let onSightings: ([AidenScanSighting]) -> Void
+    let onCamera: (AidenPairingCamera) -> Void
 
     func makeCoordinator() -> AidenPairingScanner {
-        let scanner = AidenPairingScanner(onCode: onCode, onUnavailable: onUnavailable)
-        scanner.ignoredPayload = ignoredPayload
-        return scanner
+        AidenPairingScanner(onSightings: onSightings, onCamera: onCamera)
     }
 
     func makeUIView(context: Context) -> AidenScanPreviewUIView {
@@ -250,9 +252,9 @@ struct AidenPairingCameraView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AidenScanPreviewUIView, context: Context) {
-        context.coordinator.onCode = onCode
-        context.coordinator.onUnavailable = onUnavailable
-        context.coordinator.ignoredPayload = ignoredPayload
+        context.coordinator.onSightings = onSightings
+        context.coordinator.onCamera = onCamera
+        context.coordinator.hold(isHeld)
     }
 
     static func dismantleUIView(_ uiView: AidenScanPreviewUIView, coordinator: AidenPairingScanner) {

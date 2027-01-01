@@ -6,12 +6,21 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
     /// Never reused.
     typealias AttemptID = Int
 
+    struct Attempt: Equatable, Sendable {
+        let id: AttemptID
+        let submission: AidenPairingSubmission
+        let isScan: Bool
+    }
+
     enum State: Equatable, Sendable {
         /// Scanning or typing, with what is wrong with a field.
         case entering(AidenPairingInputError?)
-        case attempting(AttemptID, AidenPairingSubmission, isScan: Bool)
-        case failed(String)
-        case succeeded
+        case attempting(Attempt)
+        /// The person took it back, and it is still on its way out. The
+        /// computer may have agreed in the meantime.
+        case stopping(Attempt)
+        case failed(String, Attempt)
+        case succeeded(Attempt)
     }
 
     enum Outcome: Equatable, Sendable {
@@ -22,35 +31,39 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
     enum Event: Equatable, Sendable {
         case scanned(String)
         case submitted(Result<AidenPairingSubmission, AidenPairingInputError>)
+        /// What failed, once more.
+        case retried
         case edited(address: Bool)
+        case stopped
         case finished(AttemptID, Outcome)
         case left
     }
 
     enum Effect: Equatable, Sendable {
-        case start(AttemptID, AidenPairingSubmission)
-        case cancel
+        case start(Attempt)
+        /// Ask it to end, and wait for its answer.
+        case stop
+        /// Ask it to end, and forget it.
+        case abandon
         case haptic(AidenHapticEvent, AttemptID)
-        case paired
+        case paired(Attempt)
     }
 
     private(set) var state: State = .entering(nil)
-    /// The last QR whose pairing failed. The camera passes over it while it
-    /// stays in frame, so a bad or used code is not retried on every frame;
-    /// a different code is read as usual.
-    private(set) var ignoredPayload: String?
     private var lastID: AttemptID = 0
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch (event, state) {
         case (.scanned(let payload), .entering), (.scanned(let payload), .failed):
-            guard payload != ignoredPayload else { return [] }
-            return begin(.payload(payload), isScan: true)
+            let effects = begin(.payload(payload), isScan: true)
+            return effects + [.haptic(.firm, lastID)]
         case (.submitted(.success(let submission)), .entering), (.submitted(.success(let submission)), .failed):
             return begin(submission, isScan: false)
         case (.submitted(.failure(let error)), .entering), (.submitted(.failure(let error)), .failed):
             state = .entering(error)
             return []
+        case (.retried, .failed(_, let attempt)):
+            return begin(attempt.submission, isScan: attempt.isScan)
 
         // An edit clears what it may have put right.
         case (.edited(let address), .entering(let error?)):
@@ -59,22 +72,25 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
         case (.edited, .failed):
             state = .entering(nil)
             return []
-        case (.edited, .entering(nil)), (.edited, .attempting), (.edited, .succeeded):
+        case (.edited, .entering(nil)), (.edited, .attempting), (.edited, .stopping), (.edited, .succeeded):
             return []
 
-        case (.finished(let id, let outcome), .attempting(let current, let submission, let isScan)):
-            guard id == current else { return [] }
+        case (.stopped, .attempting(let attempt)):
+            state = .stopping(attempt)
+            return [.stop]
+
+        case (.finished(let id, let outcome), .attempting(let attempt)),
+             (.finished(let id, let outcome), .stopping(let attempt)):
+            guard id == attempt.id else { return [] }
             switch outcome {
             case .succeeded:
-                state = .succeeded
-                ignoredPayload = nil
-                return [.haptic(.success, id), .paired]
+                state = .succeeded(attempt)
+                return [.haptic(.success, id), .paired(attempt)]
             case .cancelled:
                 state = .entering(nil)
                 return []
             case .failed(let reason):
-                state = .failed(reason)
-                if isScan, case .payload(let payload) = submission { ignoredPayload = payload }
+                state = .failed(reason, attempt)
                 return [.haptic(.error, id)]
             }
         // One that was let go.
@@ -83,11 +99,12 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
 
         case (.left, _):
             state = .entering(nil)
-            ignoredPayload = nil
-            return [.cancel]
+            return [.abandon]
 
-        case (.scanned, .attempting), (.scanned, .succeeded),
-             (.submitted, .attempting), (.submitted, .succeeded):
+        case (.scanned, .attempting), (.scanned, .stopping), (.scanned, .succeeded),
+             (.submitted, .attempting), (.submitted, .stopping), (.submitted, .succeeded),
+             (.retried, .entering), (.retried, .attempting), (.retried, .stopping), (.retried, .succeeded),
+             (.stopped, .entering), (.stopped, .stopping), (.stopped, .failed), (.stopped, .succeeded):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
         }
@@ -95,31 +112,44 @@ struct AidenPairingAttemptMachine: Equatable, Sendable {
 
     private mutating func begin(_ submission: AidenPairingSubmission, isScan: Bool) -> [Effect] {
         lastID += 1
-        state = .attempting(lastID, submission, isScan: isScan)
-        return [.start(lastID, submission)]
+        let attempt = Attempt(id: lastID, submission: submission, isScan: isScan)
+        state = .attempting(attempt)
+        return [.start(attempt)]
     }
 }
 
-/// Runs the attempts for the pairing page.
+/// Runs the attempts for the pairing pages.
 @MainActor
 @Observable
 final class AidenPairingAttemptModel {
-    private(set) var machine = AidenPairingAttemptMachine()
+    /// How long a scan's words and marks stand at least, so an answer that
+    /// comes at once is still seen arriving.
+    struct Pace: Equatable, Sendable {
+        var reading: Duration = .milliseconds(700)
+        var connected: Duration = .milliseconds(600)
+    }
 
+    private(set) var state: AidenPairingAttemptMachine.State = .entering(nil)
+
+    @ObservationIgnored private var machine = AidenPairingAttemptMachine()
     @ObservationIgnored private let pair: (AidenPairingSubmission) async -> AidenPairingAttemptResult
     @ObservationIgnored private let takeReason: () -> String?
     @ObservationIgnored private let isBusyElsewhere: () -> Bool
     @ObservationIgnored private let playHaptic: (AidenHapticEvent, String) -> Void
+    @ObservationIgnored private let pace: Pace
     @ObservationIgnored private let id = UUID()
+    /// The attempt, then the moment its success stays up.
     @ObservationIgnored private var slot = AidenTaskSlot<AidenPairingAttemptMachine.AttemptID>()
     @ObservationIgnored var onPaired: () -> Void = {}
 
     init(
+        pace: Pace = Pace(),
         pair: @escaping (AidenPairingSubmission) async -> AidenPairingAttemptResult,
         takeReason: @escaping () -> String?,
         isBusyElsewhere: @escaping () -> Bool = { false },
         playHaptic: @escaping (AidenHapticEvent, String) -> Void
     ) {
+        self.pace = pace
         self.pair = pair
         self.takeReason = takeReason
         self.isBusyElsewhere = isBusyElsewhere
@@ -145,72 +175,98 @@ final class AidenPairingAttemptModel {
         )
     }
 
-    var isPairing: Bool {
-        if isBusyElsewhere() { return true }
-        if case .attempting = machine.state { return true }
-        return false
+    /// Nothing new can start: an attempt is out or done, or the app is busy
+    /// with a computer somewhere else.
+    var isBusy: Bool {
+        switch state {
+        case .attempting, .stopping, .succeeded: true
+        case .entering, .failed: isBusyElsewhere()
+        }
     }
 
-    /// A code was read, so the camera is put away.
-    var hasReadCode: Bool {
-        switch machine.state {
-        case .attempting(_, _, let isScan): isScan
-        case .succeeded: true
+    /// The typed attempt that is out, or has just paired.
+    var isConnectingTyped: Bool {
+        switch state {
+        case .attempting(let attempt), .stopping(let attempt), .succeeded(let attempt): !attempt.isScan
         case .entering, .failed: false
         }
     }
 
-    var failure: String? {
-        if case .failed(let reason) = machine.state { return reason }
+    /// Why the typed fields didn't connect. A scan says so on its own page.
+    var typedFailure: String? {
+        if case .failed(let reason, let attempt) = state, !attempt.isScan { return reason }
         return nil
     }
 
     var inputError: AidenPairingInputError? {
-        if case .entering(let error) = machine.state { return error }
+        if case .entering(let error) = state { return error }
         return nil
     }
-
-    var ignoredPayload: String? { machine.ignoredPayload }
 
     func scanned(_ payload: String) { send(.scanned(payload)) }
 
     /// Returns the field's error when the input can't be sent.
     @discardableResult
     func submit(address: String, code: String) -> AidenPairingInputError? {
-        guard !isPairing else { return nil }
+        guard !isBusy else { return nil }
         send(.submitted(AidenPairingInputParser.submission(address: address, code: code)))
         return inputError
     }
 
+    func retry() {
+        guard !isBusy else { return }
+        send(.retried)
+    }
+
     func edited(address: Bool) { send(.edited(address: address)) }
+
+    func stop() {
+        guard case .attempting = state else { return }
+        send(.stopped)
+    }
 
     func leave() { send(.left) }
 
     private func send(_ event: AidenPairingAttemptMachine.Event) {
-        for effect in machine.handle(event) { run(effect) }
+        let effects = machine.handle(event)
+        if state != machine.state { state = machine.state }
+        for effect in effects { run(effect) }
     }
 
     private func run(_ effect: AidenPairingAttemptMachine.Effect) {
         switch effect {
-        case .start(let attempt, let submission):
-            slot.start(attempt) { [weak self] in await self?.pair(submission, as: attempt) }
-        case .cancel:
+        case .start(let attempt):
+            slot.start(attempt.id) { [weak self] in await self?.run(attempt) }
+        case .stop:
+            slot.task?.cancel()
+        case .abandon:
             slot.cancel()
         case .haptic(let event, let attempt):
-            playHaptic(event, "pair:\(id.uuidString):\(attempt)")
-        case .paired:
-            onPaired()
+            playHaptic(event, "pair:\(id.uuidString):\(attempt):\(event)")
+        case .paired(let attempt):
+            guard attempt.isScan, pace.connected > .zero else { return onPaired() }
+            slot.start(attempt.id) { [weak self, pace] in
+                try? await Task.sleep(for: pace.connected)
+                guard let self, slot.finish(attempt.id) else { return }
+                onPaired()
+            }
         }
     }
 
-    private func pair(_ submission: AidenPairingSubmission, as attempt: AidenPairingAttemptMachine.AttemptID) async {
-        let result = await pair(submission)
+    private func run(_ attempt: AidenPairingAttemptMachine.Attempt) async {
+        let shownUntil = ContinuousClock.now + (attempt.isScan ? pace.reading : .zero)
+        let result = await pair(attempt.submission)
+        if result != .cancelled { try? await Task.sleep(until: shownUntil) }
         // The reason of an attempt this page let go is the shell's to show.
-        guard slot.finish(attempt) else { return }
+        guard slot.finish(attempt.id) else { return }
         switch result {
-        case .succeeded: send(.finished(attempt, .succeeded))
-        case .cancelled: send(.finished(attempt, .cancelled))
-        case .failed: send(.finished(attempt, .failed(takeReason() ?? AidenPairingAlertCopy.fallbackMessage)))
+        case .succeeded:
+            send(.finished(attempt.id, .succeeded))
+        case .cancelled:
+            // Stopped after the computer had agreed: there is something to undo there.
+            send(.finished(attempt.id, takeReason().map { .failed($0) } ?? .cancelled))
+        case .failed:
+            send(.finished(attempt.id, .failed(takeReason() ?? AidenPairingAlertCopy.fallbackMessage)))
         }
     }
 }

@@ -2508,6 +2508,10 @@
       "reason": "Extended Workspaces and Git review UI walk deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testACameraTurnedOffGoesStraightToTyping",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testAccessoryAppearsOnlyWhileRunning",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
@@ -2573,6 +2577,10 @@
     },
     {
       "test": "AidenShellUITests/testARowsLeadingSwipeAndATapAtItsEdgeStillReachTheRow",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testAScanThatFailsOffersTheNextStepAndTheWayToTypeIt",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
@@ -2713,6 +2721,10 @@
     },
     {
       "test": "AidenShellUITests/testRunOnListsEveryComputerAndAPickHolds",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testScanningACodeConnectsAndClosesTheCamera",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {

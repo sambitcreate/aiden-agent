@@ -243,9 +243,7 @@ private struct AidenGalleryDevices: View {
                 .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             Button("Edit Studio Mac") { editing = true }
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .raised, fullWidth: true))
-            AidenScanViewfinder()
-                .frame(maxWidth: 260)
-                .frame(maxWidth: .infinity)
+            AidenGalleryScanFrames()
         }
         .sheet(isPresented: $editing) {
             AidenMachineEditSheet(
@@ -256,6 +254,27 @@ private struct AidenGalleryDevices: View {
                 onCancel: { editing = false }
             )
         }
+    }
+}
+
+/// The pairing frame at rest, on a code, and once the computer agreed.
+private struct AidenGalleryScanFrames: View {
+    var body: some View {
+        HStack(spacing: AidenSpacing.m) {
+            frame(code: false, isConnected: false)
+            frame(code: true, isConnected: false)
+            frame(code: true, isConnected: true)
+        }
+        .frame(height: 140)
+        .aidenDarkSurface()
+    }
+
+    private func frame(code: Bool, isConnected: Bool) -> some View {
+        GeometryReader { proxy in
+            let quad = AidenScanQuad(CGRect(origin: .zero, size: proxy.size).insetBy(dx: 24, dy: 40))
+            AidenScanFrame(resting: quad, code: code ? quad : nil, isConnected: isConnected)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
     }
 }
 

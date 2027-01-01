@@ -221,6 +221,14 @@ struct AidenAppShellView: View {
             case .pairing(let showsDesktopCheck): "pairing-\(showsDesktopCheck)"
             }
         }
+
+        /// Pairing leads with the camera, which takes the whole screen.
+        var coversScreen: Bool {
+            switch self {
+            case .pairing: true
+            case .runningChats, .runOn: false
+            }
+        }
     }
 
     /// The navigation and compose flow, made on the shell's first draw. `init`
@@ -399,6 +407,44 @@ struct AidenAppShellView: View {
         .resolve(besideList: navigation.besideList)
     }
 
+    /// One state holds both kinds, so only one is ever up. Each closes only
+    /// its own: a sheet on its way out can't take a cover that followed it.
+    private func presented(coveringScreen: Bool) -> Binding<ShellSheet?> {
+        Binding(
+            get: { activeSheet?.coversScreen == coveringScreen ? activeSheet : nil },
+            set: { if $0 == nil, activeSheet?.coversScreen == coveringScreen { activeSheet = nil } }
+        )
+    }
+
+    @ViewBuilder private func presentedPage(_ sheet: ShellSheet) -> some View {
+        switch sheet {
+        case .runningChats:
+            AidenRunningChatsSheet(store: inboxStore) { route in
+                activeSheet = nil
+                openRow(route)
+            }
+        case .pairing(let showsDesktopCheck):
+            AidenPairingView(
+                coordinator: coordinator,
+                showsDesktopCheck: showsDesktopCheck,
+                onClose: { activeSheet = nil },
+                onPaired: { activeSheet = nil }
+            )
+        case .runOn:
+            AidenRunOnSheet(
+                coordinator: coordinator,
+                inboxStore: inboxStore,
+                // Only Run on itself closes: a late answer can't take
+                // down a sheet that replaced it.
+                onClose: { if case .runOn? = activeSheet { activeSheet = nil } },
+                onManage: {
+                    routeAfterSheet = .machines
+                    activeSheet = nil
+                }
+            )
+        }
+    }
+
     private func openAddComputer() {
         activeSheet = .pairing(showsDesktopCheck: hasNoComputers)
     }
@@ -558,38 +604,12 @@ struct AidenAppShellView: View {
             source: { [coordinator] id in AidenWorkspaceSettingsSource.current(for: id, on: coordinator) },
             onRemoved: { [navigation] id in navigation.leave(.workspace(id)) }
         )
-        .sheet(item: $activeSheet, onDismiss: {
+        .fullScreenCover(item: presented(coveringScreen: true), content: presentedPage)
+        .sheet(item: presented(coveringScreen: false), onDismiss: {
             guard let route = routeAfterSheet else { return }
             routeAfterSheet = nil
             navigation.open(route)
-        }) { sheet in
-            switch sheet {
-            case .runningChats:
-                AidenRunningChatsSheet(store: inboxStore) { route in
-                    activeSheet = nil
-                    openRow(route)
-                }
-            case .pairing(let showsDesktopCheck):
-                AidenPairingView(
-                    coordinator: coordinator,
-                    showsDesktopCheck: showsDesktopCheck,
-                    onClose: { activeSheet = nil },
-                    onPaired: { activeSheet = nil }
-                )
-            case .runOn:
-                AidenRunOnSheet(
-                    coordinator: coordinator,
-                    inboxStore: inboxStore,
-                    // Only Run on itself closes: a late answer can't take
-                    // down a sheet that replaced it.
-                    onClose: { if case .runOn? = activeSheet { activeSheet = nil } },
-                    onManage: {
-                        routeAfterSheet = .machines
-                        activeSheet = nil
-                    }
-                )
-            }
-        }
+        }, content: presentedPage)
         // On every tab, the accessory and its sheet, so a machine page reached from
         // any of them counts its open chats.
         .environment(inboxStore)
@@ -1314,11 +1334,14 @@ struct AidenAppShellView: View {
     }
 
     /// The error alert, from the shell or, while the drawer's cover is up, from the drawer.
-    /// Run on says its errors itself: presenting an alert from here would take it down.
+    /// Run on and pairing say their errors themselves: presenting an alert from here would take them down.
     private func errorBinding(whileDrawerIsOpen: Bool) -> Binding<Bool> {
         Binding(
             get: {
-                if case .runOn? = activeSheet { return false }
+                switch activeSheet {
+                case .runOn, .pairing: return false
+                case .runningChats, nil: break
+                }
                 return coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen
             },
             set: { if !$0 { coordinator.presentedError = nil } }
