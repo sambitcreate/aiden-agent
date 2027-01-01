@@ -713,4 +713,71 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
     private static func name(_ event: Machine.Event) -> String {
         Mirror(reflecting: event).children.first?.label ?? "\(event)"
     }
+
+    // MARK: - The phone's audio, before the microphone opens
+
+    /// Answers each ask for the microphone when the test says so, oldest first.
+    @MainActor
+    private final class PermissionPrompt {
+        private(set) var asked = 0
+        private var waiting: [CheckedContinuation<Bool, Never>] = []
+
+        func ask() async -> Bool {
+            asked += 1
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func answer(_ granted: Bool) { waiting.removeFirst().resume(returning: granted) }
+    }
+
+    private func failure(of start: Task<AsyncStream<AidenLiveVoiceAudioSignal>, any Error>) async -> AidenLiveVoiceAudioError? {
+        do {
+            _ = try await start.value
+            return nil
+        } catch {
+            return error as? AidenLiveVoiceAudioError
+        }
+    }
+
+    func testADeniedMicrophoneEndsTheStartAndTheNextOneAsksAgain() async {
+        let prompt = PermissionPrompt()
+        let engine = AidenLiveVoiceAudioEngine(askForMicrophone: prompt.ask)
+        for ask in 1...2 {
+            let start = Task { try await engine.start() }
+            await eventually("the prompt") { prompt.asked == ask }
+            prompt.answer(false)
+            let error = await failure(of: start)
+            XCTAssertEqual(error, .microphoneDenied)
+        }
+        XCTAssertEqual(engine.play(Data(count: 480)), 0, "nothing plays without a call")
+        engine.flushPlayback()
+    }
+
+    func testAStopWhileAskingOpensNothingHoweverThePersonAnswers() async {
+        for granted in [true, false] {
+            let prompt = PermissionPrompt()
+            let engine = AidenLiveVoiceAudioEngine(askForMicrophone: prompt.ask)
+            let start = Task { try await engine.start() }
+            await eventually("the prompt") { prompt.asked == 1 }
+            engine.stop()
+            prompt.answer(granted)
+            let error = await failure(of: start)
+            XCTAssertEqual(error, .unavailable)
+        }
+    }
+
+    func testOnlyTheNewestStartTakesThePersonsAnswer() async {
+        let prompt = PermissionPrompt()
+        let engine = AidenLiveVoiceAudioEngine(askForMicrophone: prompt.ask)
+        let first = Task { try await engine.start() }
+        await eventually("the first prompt") { prompt.asked == 1 }
+        let second = Task { try await engine.start() }
+        await eventually("the second prompt") { prompt.asked == 2 }
+        prompt.answer(true)
+        let superseded = await failure(of: first)
+        XCTAssertEqual(superseded, .unavailable)
+        prompt.answer(false)
+        let newest = await failure(of: second)
+        XCTAssertEqual(newest, .microphoneDenied)
+    }
 }

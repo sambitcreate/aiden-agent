@@ -24,13 +24,22 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
         standardFormatWithSampleRate: Double(AidenLiveVoiceWire.outputSampleRate),
         channels: 1
     )
+    private let askForMicrophone: @MainActor () async -> Bool
+
+    init(
+        askForMicrophone: @escaping @MainActor () async -> Bool = {
+            await withCheckedContinuation { continuation in
+                AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
+            }
+        }
+    ) {
+        self.askForMicrophone = askForMicrophone
+    }
 
     func start() async throws -> AsyncStream<AidenLiveVoiceAudioSignal> {
         stop()
         let mine = generation
-        let granted = await withCheckedContinuation { continuation in
-            AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
-        }
+        let granted = await askForMicrophone()
         // Superseded while asking: the newer start or the stop owns the audio now.
         guard mine == generation else { throw AidenLiveVoiceAudioError.unavailable }
         guard granted else { throw AidenLiveVoiceAudioError.microphoneDenied }
