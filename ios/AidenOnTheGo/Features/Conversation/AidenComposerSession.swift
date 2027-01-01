@@ -99,6 +99,90 @@ struct AidenComposerKeyboardRequest: Equatable {
     let raises: Bool
 }
 
+/// Whether a finger is down on the talk button, and whether it is the one the
+/// recording belongs to. The recording itself is the microphone's own
+/// (`ComposerVoiceInputReducer`).
+struct AidenComposerHoldMachine: Equatable, Sendable {
+    /// Never reused, so a start that returns late can't speak for a newer hold.
+    typealias HoldID = Int
+
+    /// The microphone as an event finds it. `busy` is starting, or finishing a transcript.
+    enum Mic: Equatable, Sendable { case idle, busy, listening }
+
+    enum State: Equatable, Sendable {
+        case none
+        case starting(HoldID, released: Bool)
+        /// Its recording began. It may have ended since: only the release ends the hold.
+        case held(HoldID)
+    }
+
+    enum Event: Equatable, Sendable {
+        case holdBegan(Mic)
+        case startReturned(HoldID, Mic)
+        case released(Mic)
+        case tapped
+        /// The draft was sent or left, and its recording dropped.
+        case left
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startRecording(HoldID)
+        case stopRecording
+    }
+
+    private(set) var state: State = .none
+    private var lastHoldID: HoldID = 0
+
+    var isDown: Bool {
+        switch state {
+        case .starting(_, released: false), .held: true
+        case .none, .starting(_, released: true): false
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.holdBegan(.idle), _):
+            lastHoldID += 1
+            state = .starting(lastHoldID, released: false)
+            return [.startRecording(lastHoldID)]
+        case (.holdBegan(.busy), _), (.holdBegan(.listening), _):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+
+        case (.startReturned(let id, let mic), .starting(let current, released: false)) where id == current:
+            state = mic == .idle ? .none : .held(id)
+            return []
+        case (.startReturned(let id, let mic), .starting(let current, released: true)) where id == current:
+            state = .none
+            return mic == .listening ? [.stopRecording] : []
+        case (.startReturned(_, let mic), _):
+            return !isDown && mic == .listening ? [.stopRecording] : []
+
+        case (.released(.listening), .starting(_, released: false)), (.released(.listening), .held):
+            state = .none
+            return [.stopRecording]
+        case (.released, .starting(let id, released: false)):
+            state = .starting(id, released: true)
+            return []
+        case (.released, .held):
+            state = .none
+            return []
+        case (.released, .none), (.released, .starting(_, released: true)):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+
+        case (.tapped, .starting(let id, _)):
+            // The microphone ignores a tap while it starts, and the tap still ends the hold.
+            state = .starting(id, released: true)
+            return []
+        case (.tapped, .none), (.tapped, .held), (.left, _):
+            state = .none
+            return []
+        }
+    }
+}
+
 /// What the person is doing in a composer, kept apart from the view that shows
 /// it. The conversation's detail view owns this, so a question card replacing
 /// the composer leaves dictation and attachment preparation running.
@@ -184,13 +268,14 @@ final class AidenComposerSession {
     /// the hold with it, so nothing waits on a release that may never come.
     var isHoldingToTalk: Bool { holdIsDown && voice.isBusy }
     private var holdIsDown = false
+    @ObservationIgnored private var hold = AidenComposerHoldMachine()
     var isPreparingAttachments: Bool { attachmentOwner?.isPreparingAttachments ?? false }
 
     /// The mic control: starts dictating into `text`, or ends the recording and
     /// keeps what was said. A tap is never a hold's release, so a hold left
     /// over from before doesn't later end this recording.
     func toggleVoice() async {
-        holdIsDown = false
+        await send(.tapped)
         await toggleRecording()
     }
 
@@ -210,18 +295,31 @@ final class AidenComposerSession {
     /// before the microphone is ready still ends the recording once it is.
     /// A hold whose release never arrived (an interruption ended the
     /// recording first) doesn't block the next one: only a busy mic does.
-    func beginHoldToTalk() async {
-        guard !voice.isBusy else { return }
-        holdIsDown = true
-        await toggleRecording()
-        if !holdIsDown, voice.isListening { await toggleRecording() }
-    }
+    func beginHoldToTalk() async { await send(.holdBegan(mic)) }
 
     /// Letting go: ends the recording and keeps the words in the field.
-    func endHoldToTalk() async {
-        guard holdIsDown else { return }
-        holdIsDown = false
-        if voice.isListening { await toggleRecording() }
+    func endHoldToTalk() async { await send(.released(mic)) }
+
+    private var mic: AidenComposerHoldMachine.Mic {
+        voice.isListening ? .listening : voice.isBusy ? .busy : .idle
+    }
+
+    private func send(_ event: AidenComposerHoldMachine.Event) async {
+        for effect in handle(event) {
+            switch effect {
+            case .startRecording(let id):
+                await toggleRecording()
+                await send(.startReturned(id, mic))
+            case .stopRecording:
+                await toggleRecording()
+            }
+        }
+    }
+
+    private func handle(_ event: AidenComposerHoldMachine.Event) -> [AidenComposerHoldMachine.Effect] {
+        let effects = hold.handle(event)
+        if holdIsDown != hold.isDown { holdIsDown = hold.isDown }
+        return effects
     }
 
     /// No computer to turn the recording into words: said in words, never a
@@ -237,7 +335,7 @@ final class AidenComposerSession {
     /// Ends the recording now and ignores anything still on its way, so a late
     /// transcript can't land in a draft that was sent or left.
     func stopVoice() {
-        holdIsDown = false
+        _ = handle(.left)
         voice.cancelDiscardingRecording()
     }
 
