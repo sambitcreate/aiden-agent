@@ -652,15 +652,20 @@ final class AidenForeignRunObserver {
         let recoveryID = UUID()
         recovery.start(recoveryID) { [weak self] in
             defer { self?.recovery.finish(recoveryID) }
-            for attempt in 0..<Self.maxReconcileAttempts {
+            var attempt = 0
+            while attempt < Self.maxReconcileAttempts {
                 let delay = AidenTerminalReconciliation.retryDelayMilliseconds(attempt: attempt)
                 do {
                     try await sleep(.milliseconds(delay))
                 } catch {
                     return
                 }
-                guard let self,
-                      !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }
+                let inputs = host.currencyInputs(context)
+                // A send that fails leaves the kept reply on screen, still
+                // waiting. One that leaves brings a stream, which ends this.
+                if inputs.isStarting { continue }
+                guard let self, !self.isRecoveryFenced(inputs: inputs) else { return }
+                attempt += 1
                 host.bumpTranscriptGeneration()
                 if await host.reconcileChat(context) {
                     guard !self.isRecoveryFenced(inputs: host.currencyInputs(context)) else { return }

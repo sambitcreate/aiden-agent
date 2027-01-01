@@ -438,6 +438,32 @@ final class AidenForeignRunObserverTests: XCTestCase {
         try await settle("the second run's answer") { reads == 3 }
         try await settle("the recovery to end") { observer.reconcileTask == nil }
     }
+
+    /// A send that fails puts the chat back as it was, with a reply on screen
+    /// that still waits for its transcript.
+    func testAFailedSendLeavesTheKeptReplysRecoveryGoing() async throws {
+        let observer = AidenForeignRunObserver()
+        observer.settleSleep = { _ in }
+        var isStarting = false
+        observer.reconcileSleep = { _ in try await Task.sleep(for: .milliseconds(20)) }
+        var reads = 0, cleared = 0
+        let host = makeHost(
+            isStarting: { isStarting },
+            openEventStream: { _, _ in try self.playRun("run-1") },
+            reconcileChat: { _ in
+                reads += 1
+                return reads > 1
+            },
+            onEndedQuietlyLive: { _, _ in isStarting = true },
+            onClearLiveOutput: { cleared += 1 }
+        )
+        await observer.startObservation(context: sampleContext, reason: .load, host: host)?.value
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(reads, 1, "Nothing is read while a send starts")
+        isStarting = false
+        try await settle("the reply to move into the transcript") { cleared == 1 }
+        XCTAssertEqual(reads, 2)
+    }
 }
 
 final class AidenForeignRunMachineTests: XCTestCase {
