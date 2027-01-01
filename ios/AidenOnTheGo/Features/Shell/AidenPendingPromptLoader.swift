@@ -301,7 +301,7 @@ final class AidenPendingPromptLoader {
                 case .prompt(let prompt):
                     self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
                 case .nothing:
-                    self.settle(id, token: token, version: version, with: .unavailable)
+                    self.settle(id, token: token, version: version, with: .unavailable, readsAgain: true)
                 case .fallbackToStream:
                     guard self.tokens[id] == token else { return }
                     self.startStreamRead(id, token: token, version: version, access: access)
@@ -338,14 +338,22 @@ final class AidenPendingPromptLoader {
             case .prompt(let prompt):
                 self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
             case .nothing, .fallbackToStream:
-                self.settle(id, token: token, version: version, with: .unavailable)
+                self.settle(id, token: token, version: version, with: .unavailable, readsAgain: true)
             }
         }
     }
 
-    /// `version` is the row's version the read was for.
-    private func settle(_ id: AidenHostObjectID, token: UUID, version: String?, with entry: Entry) {
+    /// `version` is the row's version the read was for. `readsAgain` for a
+    /// read that failed: it says nothing of the run, so the next appearance tries again.
+    private func settle(
+        _ id: AidenHostObjectID,
+        token: UUID,
+        version: String?,
+        with entry: Entry,
+        readsAgain: Bool = false
+    ) {
         guard tokens[id] == token else { return }
+        if readsAgain { keys[id] = nil }
         tokens[id] = nil
         reads[id] = nil
         // A card this phone answered keeps saying so when the run has

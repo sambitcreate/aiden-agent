@@ -600,6 +600,29 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertTrue(loader.failures.isEmpty)
     }
 
+    /// A read that failed or ran out of time says nothing of the run, so the
+    /// row reads it again the next time it shows.
+    func testAReadThatFailedIsTriedAgainWhenTheRowShowsAgain() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, readTimeout: .milliseconds(80), settleDelay: .milliseconds(20))
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        await eventually("the read to run out of time") { loader.entry(for: row) == .unavailable }
+
+        loader.appear(row, key: "v1")
+        XCTAssertEqual(machine.readCount, 2, "One timeout hid the prompt until the row changed")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+
+        // A run that answered and has nothing open isn't asked again.
+        let idle = id("chat-2")
+        loader.appear(idle, key: "v1")
+        machine.send(try endedEvent(), to: idle)
+        await eventually("the run's end") { loader.entry(for: idle) == .unavailable }
+        loader.appear(idle, key: "v1")
+        XCTAssertEqual(machine.readCount, 3)
+    }
+
     func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
