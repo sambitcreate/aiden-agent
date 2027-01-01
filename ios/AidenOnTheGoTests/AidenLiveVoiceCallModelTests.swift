@@ -23,16 +23,17 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         }
 
         let state = Mutex(State())
-        let session = AidenLiveVoiceSession(
-            sessionId: "live_test_session_0000001", chunkMs: 40, maxBytesPerPost: 12_800, camera: false, maxDurationSeconds: 900
-        )
+        let session: AidenLiveVoiceSession
         let events: AsyncThrowingStream<AidenLiveVoiceEvent, Error>
         let feed: AsyncThrowingStream<AidenLiveVoiceEvent, Error>.Continuation
         /// While set, a start waits until `releaseStart()`.
         private let startGate: AsyncStream<Void>?
         private let opensStart: AsyncStream<Void>.Continuation?
 
-        init(holdsStart: Bool = false) {
+        init(holdsStart: Bool = false, camera: Bool = false) {
+            session = AidenLiveVoiceSession(
+                sessionId: "live_test_session_0000001", chunkMs: 40, maxBytesPerPost: 12_800, camera: camera, maxDurationSeconds: 900
+            )
             (events, feed) = AsyncThrowingStream.makeStream(of: AidenLiveVoiceEvent.self)
             if holdsStart {
                 let (gate, opens) = AsyncStream.makeStream(of: Void.self)
@@ -87,16 +88,30 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
     @MainActor
     private final class Microphone: AidenLiveVoiceAudioIO {
         var startError: AidenLiveVoiceAudioError?
+        /// While set, opening waits until `finishOpening()`.
+        var holdsStart = false
+        private(set) var isOpening = false
+        private var startGate: CheckedContinuation<Void, Never>?
         private(set) var played: [Data] = []
         private(set) var flushes = 0
         private(set) var stops = 0
         private var continuation: AsyncStream<AidenLiveVoiceAudioSignal>.Continuation?
 
         func start() async throws -> AsyncStream<AidenLiveVoiceAudioSignal> {
+            if holdsStart {
+                isOpening = true
+                await withCheckedContinuation { startGate = $0 }
+                isOpening = false
+            }
             if let startError { throw startError }
             let (stream, continuation) = AsyncStream.makeStream(of: AidenLiveVoiceAudioSignal.self)
             self.continuation = continuation
             return stream
+        }
+
+        func finishOpening() {
+            startGate?.resume()
+            startGate = nil
         }
 
         func play(_ pcm16: Data) -> Float {
@@ -429,6 +444,123 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             computer.posted.suffix(4 * Self.chunk),
             (UInt8(5)...8).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
         )
+        model.end()
+    }
+
+    // MARK: - Overlapping facts and late answers
+
+    func testAReplyBeforeReadyShowsButNothingIsSentUntilReady() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        model.start()
+        await eventually("the call to connect") { microphone.isOpen && computer.state.withLock { $0.starts } == 1 }
+
+        computer.feed.yield(.audio(Data(count: 480)))
+        await eventually("the early reply") { model.phase == .speaking }
+        for marker in UInt8(1)...8 { microphone.hear(marker) }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(computer.posted.isEmpty, "a reply isn't the computer saying it's ready")
+        computer.feed.yield(.turnComplete)
+        await eventually("the early turn to finish") { model.phase == .listening }
+
+        computer.feed.yield(.ready)
+        await eventually("what was just said to be posted") { !computer.posted.isEmpty }
+        XCTAssertEqual(
+            computer.posted,
+            (UInt8(4)...8).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
+        )
+        model.end()
+    }
+
+    func testMuteAndASystemPauseHoldTheCallIndependently() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+        model.toggleMute()
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+        XCTAssertTrue(model.isMuted)
+
+        microphone.signal(.interruption(began: false))
+        await eventually("the resume") { !model.isPausedBySystem }
+        XCTAssertTrue(model.isMuted, "the system giving the audio back doesn't unmute")
+        for marker in UInt8(1)...4 { microphone.hear(marker) }
+        await eventually("the muted audio to be posted") { computer.posted.count == 4 * Self.chunk }
+        XCTAssertEqual(computer.posted, Data(count: 4 * Self.chunk))
+
+        microphone.signal(.interruption(began: true))
+        await eventually("the second pause") { model.isPausedBySystem }
+        model.toggleMute()
+        XCTAssertTrue(model.isPausedBySystem, "unmuting doesn't end the system's pause")
+        model.end()
+    }
+
+    func testTheCameraAndMuteStayAsTheyWereAfterTheCallEndsAndANewCallClearsThem() async {
+        let computer = Computer(camera: true)
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+        XCTAssertTrue(model.offersCamera)
+        model.toggleMute()
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+
+        model.end()
+        XCTAssertTrue(model.offersCamera)
+        XCTAssertTrue(model.isMuted)
+        XCTAssertFalse(model.isPausedBySystem)
+        model.toggleMute()
+        XCTAssertTrue(model.isMuted, "there is no call left to unmute")
+
+        model.start()
+        XCTAssertEqual(model.phase, .connecting)
+        XCTAssertFalse(model.offersCamera)
+        XCTAssertFalse(model.isMuted)
+        model.end()
+    }
+
+    func testAMicrophoneThatOpensAfterTheHangUpIsClosedAgain() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        microphone.holdsStart = true
+        let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        model.start()
+        await eventually("the microphone to be asked for") { microphone.isOpening }
+        model.end()
+        let stopsAtHangUp = microphone.stops
+
+        microphone.finishOpening()
+        await eventually("the late microphone to close") { microphone.stops > stopsAtHangUp }
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertEqual(model.phase, .ended(message: nil))
+        XCTAssertEqual(computer.state.withLock { $0.starts }, 0, "no session is asked for after the hang-up")
+    }
+
+    func testAnEarlierCallsLateSessionIsHungUpWithoutEndingTheNewCall() async {
+        let computer = Computer(holdsStart: true)
+        let microphone = Microphone()
+        let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        model.start()
+        await eventually("the first start") { computer.state.withLock { $0.starts } == 1 }
+        model.end()
+        model.start()
+        await eventually("the second start") { computer.state.withLock { $0.starts } == 2 }
+
+        computer.releaseStart()
+        await eventually("one session to be hung up") { computer.state.withLock { $0.hungUp }.count == 1 }
+        XCTAssertEqual(model.phase, .connecting, "the new call carries on")
+        model.end()
+    }
+
+    func testStartingDuringACallChangesNothing() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+        model.start()
+        XCTAssertEqual(model.phase, .listening)
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(computer.state.withLock { $0.starts }, 1)
+        XCTAssertEqual(microphone.stops, 0)
         model.end()
     }
 }
