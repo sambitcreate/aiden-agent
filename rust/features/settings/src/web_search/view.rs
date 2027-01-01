@@ -3,6 +3,7 @@
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
+use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{self, ChoiceCard, radio_cards};
 use aiden_ui::components::field::{Focus, ListSearch, SelectSize, select_trigger};
@@ -742,6 +743,26 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                 let route_key = active_route.clone();
                 let route_remove = active_route.clone();
                 let label_for_remove = provider_label.clone();
+                let remove = Button::<H>::new(
+                    format!("ws-route-remove-{}", entry.provider_id),
+                    format!("Remove {provider_label} from automatic route"),
+                )
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::TRASH_2)
+                .icon_only()
+                .reduced(look.m.reduced);
+                let remove = if total <= 1 {
+                    // Stays focusable, so the reason stays reachable.
+                    let blocked = remove.build(p, t).aria_disabled(true).opacity(DISABLED_OPACITY);
+                    blocked.description(LAST_DESTINATION).help(LAST_DESTINATION)
+                } else {
+                    remove
+                        .on_press(move |s: &mut H, _tx: &mut Tx| {
+                            remove_route_entry(s, &route_remove, index, &label_for_remove);
+                        })
+                        .build(p, t)
+                };
 
                 let item = row()
                     .key(format!("settings-web-search-route-entry-{}", entry.provider_id))
@@ -822,22 +843,7 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                                 .on_press(move |s: &mut H, _tx: &mut Tx| move_route_entry(s, &route_down, index, 1))
                                 .build(p, t),
                             )
-                            .child(
-                                Button::<H>::new(
-                                    format!("ws-route-remove-{}", entry.provider_id),
-                                    format!("Remove {provider_label} from automatic route"),
-                                )
-                                .variant(Variant::Transparent)
-                                .size(Size::Small)
-                                .icon(&lucide::TRASH_2)
-                                .icon_only()
-                                .disabled(total <= 1)
-                                .reduced(look.m.reduced)
-                                .on_press(move |s: &mut H, _tx: &mut Tx| {
-                                    remove_route_entry(s, &route_remove, index, &label_for_remove);
-                                })
-                                .build(p, t),
-                            ),
+                            .child(remove),
                     )
                     .on_key(move |s: &mut H, ev: &rune::KeyEvent, _tx: &mut Tx| {
                         if !ev.mods.alt {
@@ -1176,6 +1182,9 @@ fn move_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], in
     route.insert(next_index as usize, entry);
     save(host, "route", None, move |host| host.web_search_set_automatic_route(&route));
 }
+
+/// Why the only destination has no working remove button.
+const LAST_DESTINATION: &str = "At least one destination is required";
 
 fn remove_route_entry(host: &mut dyn SettingsHost, active_route: &[RouteEntry], index: usize, provider_label: &str) {
     if active_route.len() <= 1 || index >= active_route.len() {

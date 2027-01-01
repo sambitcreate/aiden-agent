@@ -585,14 +585,7 @@
     "portedAgainst": {
       "commit": "c99113fb02",
       "sha256": "c6cb311702e1accaeeb35e6ff9a9d4f0a624be62de7151ca12a22220db6300b0"
-    },
-    "excludedCases": [
-      {
-        "title": "0-byte or corrupt regular health file recovers without locking out future writes or deletion",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/diagnostic-support.test.ts",

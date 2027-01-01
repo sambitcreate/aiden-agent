@@ -237,7 +237,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if !same_chat || was_on != on {
         let source = app.design_layout.pending_entry.take_if(|(chat, _)| *chat == open).map(|(_, source)| source);
         let workspace_id = crate::workspaces::chat_workspace_id(app, &open).unwrap_or_default();
-        if !was_on && !on {
+        // Design mode closed the sidebar before the last quit: any other chat opens it again.
+        let sidebar_is_owed = app.design_layout.saved.contains_key(SIDEBAR_COLLAPSED_BY_DESIGN_STORAGE_KEY);
+        if !was_on && !on && !sidebar_is_owed {
             // Switching between two non-design chats never changes sidebar collapse, window size,
             // or persisted layout storage: record the chat directly without querying displays or
             // triggering a redundant full `App::sync()` + redraw.

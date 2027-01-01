@@ -1056,6 +1056,13 @@ impl DesignTurnPages {
         Ok(self.resolver(workspace_id).await?.resolve(doc))
     }
 
+    /// The page the turn works on before the kept view is asked: the one Aiden showed last, else the
+    /// one the message was sent from.
+    pub fn turn_page_id(&self) -> Option<String> {
+        let shown = self.shown.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        shown.or_else(|| self.message.as_ref().and_then(|m| m.page_id.clone()))
+    }
+
     /// Aiden shows `page_id`: later calls in the turn work on it. Returns `focusId` if views are kept.
     pub async fn show<'a>(
         &self,

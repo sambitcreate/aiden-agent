@@ -1219,3 +1219,25 @@ fn cancelling_the_pill_or_losing_the_window_ends_its_gemini_live_session() {
     assert_eq!(*uploads.lock().unwrap(), 0);
     assert!(voice_usage(&app).is_empty(), "a cancelled session is not counted");
 }
+
+/// `prepareLocalSpeechStorage`: the start removes the Parakeet folder of early versions and what an
+/// interrupted model download left behind, and nothing else.
+#[test]
+fn a_start_removes_the_old_voice_models_and_interrupted_downloads() {
+    let app = AppHarness::launch(Options::default());
+    let mut app = app.relaunch_with(|profile| {
+        let data = &profile.paths.user_data;
+        for file in
+            ["parakeet-models/v2/model.onnx", "voice-models/.partial/unknown.part", "voice-models/mine/model.onnx"]
+        {
+            let file = data.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "bytes").unwrap();
+        }
+    });
+    let data = app.paths().user_data.clone();
+    app.wait_until("the old files to go", |_| {
+        !data.join("parakeet-models").exists() && !data.join("voice-models/.partial/unknown.part").exists()
+    });
+    assert!(data.join("voice-models/mine/model.onnx").exists());
+}

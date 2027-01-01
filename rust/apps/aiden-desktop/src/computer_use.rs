@@ -27,7 +27,9 @@ use aiden_computer_use::access_gate::{
 use aiden_computer_use::contract::{COMPUTER_USE_TOOL_DESCRIPTION, COMPUTER_USE_TOOL_NAME, CuaDriverError};
 use aiden_computer_use::controller::{ComputerUseController, ToolContentBlock};
 use aiden_computer_use::driver::{CuaDriverHostFactory, CuaDriverHostLike};
-use aiden_computer_use::form_fill::artifacts::{FormFillArtifactStore, FormFillArtifactStoreDeps};
+use aiden_computer_use::form_fill::artifacts::{
+    FormFillArtifactState, FormFillArtifactStore, FormFillArtifactStoreDeps,
+};
 use aiden_computer_use::generation_gate::{
     ComputerUseActivationEntry, ComputerUseGenerationGate, activate_computer_use_stream,
 };
@@ -392,7 +394,7 @@ pub struct DesktopComputerUse {
     status_epoch: Arc<AtomicU64>,
     /// A background first probe is running ([`Self::status_snapshot`]).
     status_probing: Arc<AtomicBool>,
-    form_fill_store: FormFillArtifactStore,
+    form_fill_store: Arc<FormFillArtifactStore>,
     form_fill_state_override: Mutex<Option<String>>,
     /// `computerUseGenerationGate`: closed when the beta turns off.
     generation_gate: Arc<ComputerUseGenerationGate>,
@@ -469,7 +471,8 @@ impl DesktopComputerUse {
             streams: Arc::clone(&streams),
         })));
         let form_fill_store = FormFillArtifactStore::new(FormFillArtifactStoreDeps {
-            root_dir: user_data.join("models").join("form-fill"),
+            // `formFillModelRootDir`: where Electron keeps it, so a model it downloaded can be removed here.
+            root_dir: user_data.join("form-fill-model"),
             on_status_changed: None,
             fetcher: None,
             files: None,
@@ -490,7 +493,7 @@ impl DesktopComputerUse {
             cached_status: Arc::new(Mutex::new(None)),
             status_epoch: Arc::new(AtomicU64::new(0)),
             status_probing: Arc::new(AtomicBool::new(false)),
-            form_fill_store,
+            form_fill_store: Arc::new(form_fill_store),
             form_fill_state_override: Mutex::new(None),
             generation_gate,
             grant_state,
@@ -598,8 +601,9 @@ impl DesktopComputerUse {
         if self.status_probing.swap(true, Ordering::SeqCst) {
             return None;
         }
-        let (service, cache, epochs, probing, ui) = (
+        let (service, form_fill, cache, epochs, probing, ui) = (
             Arc::clone(&self.status_service),
+            Arc::clone(&self.form_fill_store),
             Arc::clone(&self.cached_status),
             Arc::clone(&self.status_epoch),
             Arc::clone(&self.status_probing),
@@ -616,6 +620,10 @@ impl DesktopComputerUse {
             }
             probing.store(false, Ordering::SeqCst);
             let _ = ui.try_send(UiEvent::App(AppEvent::ComputerUseChanged));
+            // `formFill:status`: whether an earlier download is on disk. It reads the whole model.
+            if block_on_cu(form_fill.refresh()).state != FormFillArtifactState::NotDownloaded {
+                let _ = ui.try_send(UiEvent::App(AppEvent::ComputerUseChanged));
+            }
         };
         if let Err(error) = std::thread::Builder::new().name("aiden-computer-use-status".to_owned()).spawn(probe) {
             self.status_probing.store(false, Ordering::SeqCst);

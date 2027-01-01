@@ -672,6 +672,7 @@ pub fn build_design_turn_tools(
 
     if input.design_mode {
         let pages = runtime.turn_pages(&input.chat_id, input.view_state.clone());
+        let app_pages = pages.clone();
         let pending_entry = pending_entry_waiter(runtime, &input.chat_id);
         let broadcast_rt = Arc::clone(runtime);
         let still_rt = Arc::clone(runtime);
@@ -787,7 +788,6 @@ pub fn build_design_turn_tools(
             let app_disc_svc = Arc::clone(&runtime.component_discovery);
             let app_disc_ws = input.workspace_root.clone();
             let app_owner_rt = Arc::clone(runtime);
-            let app_page = input.view_state.as_ref().and_then(|view| view.page_id.clone());
             let app_page_chat = input.chat_id.clone();
             let app_tool = create_design_app_tool(DesignAppToolDeps {
                 workspace_id: input.workspace_id.clone(),
@@ -847,10 +847,11 @@ pub fn build_design_turn_tools(
                         })
                     })
                 })),
-                // The design app's `/` goes on the turn's page: the one the message was sent from,
-                // else the chat's own (`place_home` resolves it as `turn_pages` does).
+                // The design app's `/` goes on the turn's page (`scaffoldPage: () => ({ pages:
+                // designPages })`): the one Aiden showed or the message was sent from, else the
+                // chat's own (`place_home` resolves it as `turn_pages` does).
                 scaffold_page: Some(Arc::new(move || {
-                    Some(app_page.clone().map_or_else(
+                    Some(app_pages.turn_page_id().map_or_else(
                         || DesignAppScaffoldPage::TurnPages(app_page_chat.clone()),
                         DesignAppScaffoldPage::PageId,
                     ))

@@ -28,6 +28,9 @@ mod discard;
 
 /// Debounce delay before saving edits to main (`DESIGN_CANVAS_SAVE_DELAY_MS`).
 pub const DESIGN_CANVAS_SAVE_DELAY_MS: u64 = 800;
+/// The longest an edit waits for its save while others keep following it: a frame whose page moves
+/// all the time must not put the save off until the app quits.
+pub const DESIGN_CANVAS_SAVE_LONGEST_WAIT_MS: u64 = 10_000;
 
 /// Retry delays for a closed canvas still holding unsaved edits (`DESIGN_CANVAS_CLOSED_RETRY_MS`).
 pub const DESIGN_CANVAS_CLOSED_RETRY_MS: [u64; 4] = [2_000, 5_000, 15_000, 30_000];
@@ -1301,6 +1304,8 @@ struct SyncSession {
     subscribed: bool,
     state: DesignCanvasSyncState,
     timer_due_ms: Option<(u64, DesignCanvasTimer)>,
+    /// When the oldest edit that waits for the debounce is saved at the latest.
+    save_deadline_ms: Option<u64>,
     in_flight_save: Option<(u64, u64)>,
     pending_flushes: Vec<u64>,
     on_moved: Option<OnMovedCallback>,
@@ -1744,6 +1749,7 @@ impl DesignCanvasRuntime {
             subscribed: true,
             state: create_initial_design_canvas_sync_state(),
             timer_due_ms: None,
+            save_deadline_ms: None,
             in_flight_save: None,
             pending_flushes: Vec::new(),
             on_moved,
@@ -1794,6 +1800,7 @@ impl DesignCanvasRuntime {
             if let Some((due, _)) = session.timer_due_ms.as_mut() {
                 *due = self.now_ms.saturating_add(due.saturating_sub(previous.now_ms));
             }
+            session.save_deadline_ms = None;
             self.sessions.insert(id, session);
         }
         self.guard_states.append(&mut previous.guard_states);
@@ -2037,6 +2044,7 @@ impl DesignCanvasRuntime {
             self.now_ms = due;
             if let Some(session) = self.sessions.get_mut(&sid) {
                 session.timer_due_ms = None;
+                session.save_deadline_ms = None;
             }
             let event = match timer {
                 DesignCanvasTimer::Debounce { .. } => DesignCanvasSyncEvent::DebounceFired,
@@ -2118,12 +2126,18 @@ impl DesignCanvasRuntime {
         match effect {
             DesignCanvasSyncEffect::ScheduleTimer { timer } => {
                 if let Some(session) = self.sessions.get_mut(&sid) {
-                    session.timer_due_ms = Some((self.now_ms.saturating_add(timer.delay_ms()), timer));
+                    let mut due = self.now_ms.saturating_add(timer.delay_ms());
+                    if matches!(timer, DesignCanvasTimer::Debounce { .. }) {
+                        let latest = self.now_ms.saturating_add(DESIGN_CANVAS_SAVE_LONGEST_WAIT_MS);
+                        due = due.min(*session.save_deadline_ms.get_or_insert(latest));
+                    }
+                    session.timer_due_ms = Some((due, timer));
                 }
             }
             DesignCanvasSyncEffect::CancelTimer => {
                 if let Some(session) = self.sessions.get_mut(&sid) {
                     session.timer_due_ms = None;
+                    session.save_deadline_ms = None;
                 }
             }
             DesignCanvasSyncEffect::StartSave { doc, base_revision, undone, redone, undone_cards } => {

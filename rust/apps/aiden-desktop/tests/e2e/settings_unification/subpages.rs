@@ -5,6 +5,7 @@
 //! the control that opened it.
 
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_settings::SettingsHost as _;
 use aiden_feature_settings::mcp::detail::{MCP_DETAIL_BACK_KEY, MCP_DETAIL_HEADING_KEY};
 use aiden_feature_settings::mcp::view::connector_tile_key;
 use aiden_feature_settings::shell::{PAGE_KEY, nav_key};
@@ -157,4 +158,16 @@ fn the_transcription_models_take_the_place_of_voice_and_speech() {
     assert_subpage(&mut app, "Transcription models", MODELS_HEADING_KEY);
     app.click_key(&nav_key(SettingsPageId::VoiceSpeech));
     app.wait_until("the page itself", |a| page_headings(a) == ["Voice & Speech"]);
+}
+
+/// rust-only (`areNotificationPreviewsEnabled`): with a damaged `settings.json` banners show no
+/// message text, and Settings says so.
+#[test]
+fn notifications_shows_previews_as_off_while_the_saved_choice_cannot_be_read() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let settings = app.paths().user_data.join("settings.json");
+    assert!(app.state().notification_previews());
+    let app = app.relaunch_with(|_| std::fs::write(&settings, b"{\"settings\":{\"notif").expect("a damaged file"));
+    assert!(!app.state().notification_previews(), "no banner shows message text now");
 }

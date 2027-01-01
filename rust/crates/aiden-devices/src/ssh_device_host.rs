@@ -76,8 +76,36 @@ pub fn ssh_script_args(host: &SshDeviceHostConfig, remote_sh_command: &str) -> V
     args
 }
 
-/// Classifies an SSH bootstrap exit code + stderr into `MissingTool` or actionable error message.
-pub fn classify_ssh_script_failure(code: i32, stderr: &str) -> SshHostError {
+/// `SSH_CONNECTION_FAILED`: ssh's own exit code.
+const SSH_CONNECTION_FAILED: i32 = 255;
+
+/// Turns a failed ssh invocation into the sentence Settings and the Simulator tab show
+/// (`sshFailureMessage`).
+fn ssh_failure_message(label: &str, code: i32, stderr: &str) -> String {
+    let detail = stderr.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or_default();
+    let lower = stderr.to_lowercase();
+    if code == SSH_CONNECTION_FAILED && lower.contains("permission denied") {
+        format!(
+            "SSH to {label} was refused: {detail} Load the key into ssh-agent or set an identity file; Aiden never asks for passwords."
+        )
+    } else if code == SSH_CONNECTION_FAILED && lower.contains("host key verification failed") {
+        format!(
+            "SSH to {label} stopped at host key verification. Connect once in Terminal to accept the host key, then try again."
+        )
+    } else if code == SSH_CONNECTION_FAILED && detail.is_empty() {
+        format!("Could not connect to {label} over SSH.")
+    } else if code == SSH_CONNECTION_FAILED {
+        format!("Could not connect to {label} over SSH: {detail}")
+    } else if detail.is_empty() {
+        format!("The command on {label} failed (exit code {code}).")
+    } else {
+        detail.to_owned()
+    }
+}
+
+/// Classifies an SSH bootstrap exit code + stderr into `MissingTool` or an actionable message about
+/// the host named `label`.
+pub fn classify_ssh_script_failure(label: &str, code: i32, stderr: &str) -> SshHostError {
     if code == SSH_MISSING_TOOL_EXIT {
         for line in stderr.lines() {
             let trimmed = line.trim();
@@ -86,14 +114,7 @@ pub fn classify_ssh_script_failure(code: i32, stderr: &str) -> SshHostError {
             }
         }
     }
-    let detail = stderr
-        .trim()
-        .lines()
-        .last()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Could not connect to the SSH host.");
-    SshHostError::Failed(detail.to_string())
+    SshHostError::Failed(ssh_failure_message(label, code, stderr))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

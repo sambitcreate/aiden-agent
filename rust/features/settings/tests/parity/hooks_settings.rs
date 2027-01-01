@@ -97,6 +97,7 @@ fn render_hooks(host: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
         .padding(24.0)
         .child(hooks::page(host, &look))
         .children(hooks::overlays(host, &look))
+        .overlay_target(aiden_ui::components::overlay::INFO_HINTS)
 }
 
 fn mount(ov: Option<HooksOverview>) -> Harness<FakeSettingsHost> {
@@ -744,6 +745,23 @@ fn delete_asks_first_then_deletes_the_hook_by_id() {
 fn open_detail(h: &mut Harness<FakeSettingsHost>, id: &str) {
     h.click(&format!("hook-open-{id}"));
     assert!(h.by_key("hooks-detail-dialog").is_some());
+}
+
+/// rust-only (`HookDetailSheet`'s digest tooltip): the whole digest is drawn over the sheet, as wide
+/// as a tooltip gets, not inside the narrow row of its short form.
+#[test]
+fn the_whole_digest_shows_over_the_sheet() {
+    let mut h = mount(Some(overview(sample_hooks())));
+    let row = h.by_role("button", "Lint on edit").expect("Lint on edit").key().to_owned();
+    h.click(&row);
+    h.focus("hooks-detail-digest");
+    h.settle();
+    let tip = h.by_key("hooks-detail-digest-tip").expect("the whole digest");
+    assert_eq!(tip.name(), Some(digest("b").as_str()));
+    // `#p` is the window's own layer (`El::portal`).
+    assert!(tip.info.path.contains("/#p/"), "drawn inside its own row: {}", tip.info.path);
+    let short = h.by_key("hooks-detail-digest").expect("the short digest").info.rect;
+    assert!(tip.info.rect[2] > short[2] && tip.info.rect[1] + tip.info.rect[3] <= short[1], "{:?}", tip.info.rect);
 }
 
 fn test_result(id: &str) -> HookTestResult {
