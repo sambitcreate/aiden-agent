@@ -571,6 +571,35 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertEqual(machine.readCount, reads + 1)
     }
 
+    /// A row can leave the list while its answer is out, as when the machine
+    /// drops for a moment. The machine still took the answer.
+    func testAnAnswerThatLandsAfterItsRowLeftStillCounts() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1"), lost = id("chat-2")
+        for row in [row, lost] {
+            loader.appear(row, key: "v1")
+            machine.send(try approvalEvent(), to: row)
+            await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+            loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        }
+        await eventually("the answers to go out") { machine.answersOut == 2 }
+
+        loader.retain([])
+        XCTAssertNil(loader.entry(for: row))
+        machine.settleAnswer()
+        machine.settleAnswer(with: try serverError(409, code: "approval_resolved", details: #","details":{"decision":"deny"}"#))
+
+        await eventually("both Live Activities to hear of it") { machine.settlements.count == 2 }
+        XCTAssertEqual(machine.settlements, [
+            .approval(approvalID: "approval-1", decision: .allow),
+            .approval(approvalID: "approval-1", decision: .deny),
+        ])
+        XCTAssertEqual(machine.refreshed, [row, lost], "The rows' machine wasn't read again")
+        XCTAssertNil(loader.entry(for: row), "A row that left got a card back")
+        XCTAssertTrue(loader.failures.isEmpty)
+    }
+
     func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))

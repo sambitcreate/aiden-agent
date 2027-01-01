@@ -514,20 +514,24 @@ final class AidenPendingPromptLoader {
             self.answers[id] = nil
             // Whatever happened, a version seen meanwhile is read now.
             defer { self.readDeferred(id) }
-            guard case .answering = self.entries[id] else { return }
+            // The row may have left the list meanwhile. Its machine and its
+            // Live Activity hear how the answer went either way.
+            var isShown = false
+            if case .answering = self.entries[id] { isShown = true }
             switch outcome {
             case .success:
-                self.entries[id] = .answered(line)
+                if isShown { self.entries[id] = .answered(line) }
                 self.source.answered(id)
                 await self.source.settled(id, taken)
             case .failure(let error):
                 if let loser = AidenForeignRunResolution.loser(from: error) {
                     // Someone answered first: the card says so, and stays answered.
-                    self.entries[id] = .answered(loser.notice)
+                    if isShown { self.entries[id] = .answered(loser.notice) }
                     self.source.answered(id)
                     await self.source.settled(id, Self.settlement(lost: loser, prompt: prompt))
                     return
                 }
+                guard isShown else { return }
                 self.entries[id] = .loaded(prompt)
                 if !aidenIsCancellation(error) {
                     self.failures[id] = switch prompt {
