@@ -517,6 +517,60 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("the card to leave its skeleton") { loader.entry(for: row)?.prompt != nil }
     }
 
+    func testAnAnswerStoppedOnItsWayPutsThePromptBackWithoutSayingSo() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+        let before = loader.entry(for: row)
+        loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        await eventually("the answer to go out") { machine.answersOut == 1 }
+
+        machine.settleAnswer(with: URLError(.cancelled))
+        await eventually("the prompt to come back") { loader.entry(for: row) == before }
+        XCTAssertNil(loader.failures[row])
+        XCTAssertTrue(loader.answeredVersions.isEmpty)
+    }
+
+    func testAMachineOutOfReachWhenItsTurnComesLeavesTheRowPlainAndReadsItLater() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let rows = (1...4).map { id("chat-\($0)") }
+        for row in rows { loader.appear(row, key: "v1") }
+        XCTAssertEqual(machine.readCount, 3)
+
+        machine.access = .none
+        loader.disappear(rows[0])
+        XCTAssertNil(loader.entry(for: rows[3]), "Its skeleton waits on a read that isn't coming")
+        XCTAssertEqual(machine.readCount, 3)
+
+        machine.access = full
+        loader.appear(rows[3], key: "v1")
+        XCTAssertEqual(loader.entry(for: rows[3]), .loading)
+        XCTAssertEqual(machine.readCount, 4)
+    }
+
+    func testLeavingTheListStopsReadsAndKeepsPrompts() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let rows = (1...5).map { id("chat-\($0)") }
+        for row in rows { loader.appear(row, key: "v1") }
+        machine.send(try approvalEvent(), to: rows[0])
+        await eventually("the approval") { loader.entry(for: rows[0])?.prompt != nil }
+
+        loader.stopReading()
+
+        XCTAssertNotNil(loader.entry(for: rows[0])?.prompt)
+        for row in rows.dropFirst() { XCTAssertNil(loader.entry(for: row)) }
+        let reads = machine.readCount
+        loader.appear(rows[0], key: "v1")
+        XCTAssertEqual(machine.readCount, reads, "A prompt already read isn't read again")
+        loader.appear(rows[1], key: "v1")
+        XCTAssertEqual(machine.readCount, reads + 1)
+    }
+
     func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
         let machine = Machine(access: full)
         let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
