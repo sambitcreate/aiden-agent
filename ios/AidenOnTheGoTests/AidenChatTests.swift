@@ -17529,6 +17529,46 @@ private final class AidenManualPauses {
     }
 }
 
+final class AidenJumpButtonMachineTests: XCTestCase {
+    private typealias Machine = AidenJumpButtonMachine
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    /// No event is refused: both reports can come in any state, and a delay
+    /// that no longer counts is an old one.
+    func testEachStateTakesEachEvent() {
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let hidden = Machine()
+        let revealing = machine(after: .left)
+        let shown = machine(after: .left, .delayEnded(1))
+        let back = machine(after: .left, .returned)
+        let cases: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (hidden, .left, .revealing(1), [.startDelay(1)]),
+            (hidden, .returned, .hidden, []),
+            (hidden, .delayEnded(1), .hidden, []),
+            (revealing, .left, .revealing(1), []),
+            (revealing, .returned, .hidden, [.cancelDelay]),
+            (revealing, .delayEnded(1), .shown, []),
+            (revealing, .delayEnded(99), .revealing(1), []),
+            (shown, .left, .shown, []),
+            (shown, .returned, .hidden, []),
+            (shown, .delayEnded(1), .shown, []),
+            (back, .left, .revealing(2), [.startDelay(2)]),
+            (machine(after: .left, .returned, .left), .delayEnded(1), .revealing(2), []),
+        ]
+        for (start, event, state, effects) in cases {
+            var machine = start
+            XCTAssertEqual(machine.handle(event), effects, "\(start.state) + \(event)")
+            XCTAssertEqual(machine.state, state, "\(start.state) + \(event)")
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+}
+
 @MainActor
 final class AidenTranscriptFollowControllerTests: XCTestCase {
     private func metrics(_ distance: CGFloat, interacting: Bool = false) -> AidenChatScrollMetrics {
