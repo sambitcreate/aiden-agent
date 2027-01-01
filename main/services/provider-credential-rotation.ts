@@ -1,5 +1,4 @@
 import { logger } from "../platform.js";
-import { reportCustomProviderConnected } from "./analytics/analytics-feature-reports.js";
 import { configStore } from "./config-store.js";
 import {
   credentialAfterProviderRotation,
@@ -150,8 +149,12 @@ export function saveProviderWithCredentialRotation(
       await reconcilePendingProviderCredentialRotationNow();
       return saved;
     }),
-  ).then((saved) => {
-    if (added) reportCustomProviderConnected(saved);
+  ).then(async (saved) => {
+    if (added) {
+      const { reportCustomProviderConnected } =
+        await import("./analytics/analytics-feature-reports.js");
+      reportCustomProviderConnected(saved);
+    }
     return saved;
   });
 }

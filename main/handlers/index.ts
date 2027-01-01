@@ -127,6 +127,7 @@ export function registerHandlers(
     capabilities?: Pick<HostPlatformCapabilities, "bots" | "botComputers">;
     createImages?: boolean;
     loadTerminal?: () => Promise<unknown>;
+    ensureBotBubblesStarted?: () => Promise<void>;
   },
 ): LazyIpcGroup[] {
   logger.info("handlers", "Registering IPC handlers...");
@@ -757,6 +758,7 @@ export function registerHandlers(
           import("../services/bot-bubbles/bot-bubbles-main.js"),
           import("../windows/bot-bubbles-window.js"),
           ensureBotsStarted(),
+          options?.ensureBotBubblesStarted?.(),
         ]);
         return () =>
           bindTrustedIpcGroup(
