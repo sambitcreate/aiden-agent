@@ -1220,7 +1220,7 @@ struct AidenHomeEnvironmentSheet: View {
 
     private func machineRow(_ machine: AidenNewWorkMachine) -> some View {
         let isPicked = picker.target?.instanceId == machine.id
-        return Button { picker.pick(machine.id) } label: {
+        return Button { model.pick(machine.id, on: picker) } label: {
             HStack(spacing: AidenSpacing.m) {
                 AidenMachineChip(label: machine.label)
                     .accessibilityHidden(true)

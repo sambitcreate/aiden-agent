@@ -78,9 +78,7 @@ final class AidenHomeComposerModel {
     /// Text this model put in the field itself, so the field's change
     /// callback doesn't take it for the person typing (which clears the notice).
     @ObservationIgnored private var ownWrite: String?
-    /// The chip as Home last aimed it. A chip showing anything else was picked
-    /// by hand, and is left alone.
-    @ObservationIgnored private var aimed: (picker: ObjectIdentifier, machine: String?)?
+    @ObservationIgnored private var aiming = AidenHomeAimMachine()
 
     init(
         store: AidenChatDraftStore = .shared,
@@ -196,16 +194,23 @@ final class AidenHomeComposerModel {
             guard let picker else { throw AidenComposerSession.noComputerToTranscribe }
             return try await picker.transcribeSpeech(pcm16)
         }
-        let id = ObjectIdentifier(picker)
-        let current = picker.target?.instanceId
-        if let aimed, aimed.picker == id, aimed.machine != current, picker.canStart { return }
-        let last = lastMachine.flatMap { id in picker.machines.first { $0.id == id && $0.canBePicked }?.id }
-        if let last, current != last {
-            picker.pick(last)
-        } else if !picker.canStart {
-            picker.startOver(preferring: last, offeringHidden: false)
+        for effect in aiming.handle(.looked(AidenHomeAimMachine.Look(
+            picker: ObjectIdentifier(picker),
+            machine: picker.target?.instanceId,
+            last: lastMachine.flatMap { id in picker.machines.first { $0.id == id && $0.canBePicked }?.id },
+            canStart: picker.canStart
+        ))) {
+            switch effect {
+            case .pick(let machine): picker.pick(machine)
+            case .startOver: picker.startOver(offeringHidden: false)
+            }
         }
-        aimed = (id, picker.target?.instanceId)
+    }
+
+    /// The person picks the computer, which Home then leaves alone.
+    func pick(_ instanceId: String, on picker: AidenNewWorkPicker) {
+        guard picker.pick(instanceId) else { return }
+        _ = aiming.handle(.pickedByHand(picker: ObjectIdentifier(picker), machine: instanceId))
     }
 
     /// Send: hands the field's words to a new chat on exactly the machine the

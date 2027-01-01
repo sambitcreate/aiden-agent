@@ -779,7 +779,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
 
         home.aim(flow.homePicker)
         XCTAssertEqual(flow.homePicker.target?.instanceId, "mini")
-        XCTAssertTrue(flow.homePicker.pick("laptop"))
+        pickByHand("laptop", on: home, flow)
         // Home aims again whenever it reappears.
         home.aim(flow.homePicker)
         XCTAssertEqual(flow.homePicker.target?.instanceId, "laptop")
@@ -794,7 +794,34 @@ final class AidenNewWorkTargetTests: XCTestCase {
 
     /// The person picks a computer on Home, as its menu does.
     private func pickByHand(_ instanceId: String, on home: AidenHomeComposerModel, _ flow: AidenNewWorkChatFlow) {
-        flow.homePicker.pick(instanceId)
+        home.pick(instanceId, on: flow.homePicker)
+    }
+
+    func testAComputerPickedAfterASendElsewhereIsWhereTheNextSendGoes() async throws {
+        await connectAll()
+        for machine in ["studio", "mini"] { replyToNewChat(on: machine, workspaceId: "default") }
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+        home.aim(flow.homePicker)
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "studio", "Home starts on the default")
+
+        pickByHand("mini", on: home, flow)
+        home.session.text = "For Mini"
+        home.send(using: flow)
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertEqual(home.lastMachine, "mini")
+
+        pickByHand("studio", on: home, flow)
+        // Coming back to Home, or a computer joining the list, aims it again.
+        home.aim(flow.homePicker)
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "studio", "The pill keeps the computer the person picked")
+
+        home.session.text = "For Studio"
+        home.send(using: flow)
+        await assertSettles { home.pendingSends == 0 }
+        XCTAssertEqual(posts("/chats", on: "studio"), 1)
+        XCTAssertEqual(posts("/chats", on: "mini"), 1)
     }
 
     func testAComputerPickedByHandThatDropsGivesWayWhenHomeComesBack() async throws {
