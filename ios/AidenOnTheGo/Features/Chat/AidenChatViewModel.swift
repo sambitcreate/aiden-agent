@@ -869,6 +869,9 @@ final class AidenChatViewModel {
 
     var canSend: Bool {
         guard !isReadOnlyPresentation, !isRemoved, pendingSend == nil, sendRecoveryError == nil else { return false }
+        // The chat keeps one saved send. Guidance for a run that just ended may
+        // still be writing its own; once the Mac answers it, this can go out.
+        guard !isSubmittingRunInput || lastRunInputAttempt == nil else { return false }
         return (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) &&
         isConnected && coordinator.isLive(owner)
             && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments && !isUploadingAttachment && stagingAttachments.isEmpty && !isStreaming && hasTurnModelAuthority

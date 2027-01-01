@@ -2488,6 +2488,38 @@ final class AidenOwnerRoutingTests: XCTestCase {
         model.setViewPresent(false)
     }
 
+    /// A run can end while guidance for it is still being saved. Both would
+    /// write the chat's one saved send.
+    func testAMessageWaitsForGuidanceStillBeingSaved() async throws {
+        let entered = DispatchSemaphore(value: 0), leave = DispatchSemaphore(value: 0)
+        let armed = OSAllocatedUnfairLock(initialState: false)
+        drafts = AidenChatDraftStore(root: root.appending(path: "held-drafts", directoryHint: .isDirectory), excludeFromBackup: { _ in
+            guard armed.withLock({ armed in defer { armed = false }; return armed }) else { return }
+            entered.signal()
+            leave.wait()
+        })
+        let model = try chatModel()
+        model.setViewPresent(true)
+        await model.load(observeProgress: false)
+        model.streamState = .running
+        model.activeStreamID = "stream_1"
+        model.draft = "Guidance"
+        responder.fail(instanceId: "laptop", path: "/streams/stream_1/inputs", code: .networkConnectionLost)
+        armed.withLock { $0 = true }
+        let submit = Task { await model.submitRunInput(.steer) }
+        try await waitUntil("the guidance to reach the disk") { entered.wait(timeout: .now()) == .success }
+        XCTAssertNil(model.pendingSend)
+
+        model.activeStreamID = nil
+        model.streamState = nil
+        model.draft = "A new message"
+        XCTAssertFalse(model.canSend, "Two sends would write one record")
+
+        leave.signal()
+        await submit.value
+        model.setViewPresent(false)
+    }
+
     // MARK: A chat reads its own machine
 
     /// `workspace_app` on both machines, under different names.
