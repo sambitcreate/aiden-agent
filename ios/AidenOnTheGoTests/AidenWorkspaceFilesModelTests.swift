@@ -167,6 +167,25 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
         XCTAssertEqual(try entry("Notes.md", in: mac.model).id, rotatedId)
     }
 
+    func testWordsTypedWhileAFileSavesAreKept() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", file(notesId, "Notes.md", "edited\n", version: "3"))
+        let release = mac.responder.hold(instanceId: Self.host, path: "\(Self.root)/\(notesId)")
+        let saving = Task { await mac.model.save(coordinator: mac.coordinator) }
+        try await waitUntil("the save goes out") { mac.count("PUT \(Self.root)/\(self.notesId)") == 1 }
+
+        mac.model.draft = "edited\nand more\n"
+        release()
+        let saved = await saving.value
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(mac.model.draft, "edited\nand more\n", "Typing during the save was lost")
+        XCTAssertEqual(mac.model.document?.content, "edited\n")
+    }
+
     // MARK: The tree
 
     func testACancelledReadLeavesTheSavedTreeMarkedAsSaved() async throws {

@@ -252,7 +252,7 @@ final class AidenWorkspaceFilesModel {
         for effect in effects {
             switch effect {
             case .setDraft(let text): draft = text
-            case .settleDraft(_, let saved): draft = saved
+            case .settleDraft(let sent, let saved): if draft == sent { draft = saved }
             case .read, .write, .showSaveFailure: break
             }
         }

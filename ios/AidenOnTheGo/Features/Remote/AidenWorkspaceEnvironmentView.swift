@@ -434,6 +434,9 @@ private struct AidenWorkspaceFileEditorView: View {
             Button("Keep Editing", role: .cancel) {}
         }
         .onChange(of: model.document?.id) {
+            // A save can give the file a new handle. Words typed since it went
+            // out keep the editor open.
+            guard !isDirty else { return }
             isEditing = false
             mode = model.document.map(AidenWorkspaceHTMLPreview.initialMode(for:)) ?? .source
         }
