@@ -59,7 +59,7 @@ struct AidenForeignRunMachine: Equatable, Sendable {
             state = .looking
             return []
         // A lookup that broke off left its run here; the next one resumes it.
-        case (.lookupStarted, .settling), (.lookupStarted, .live):
+        case (.lookupStarted, .live):
             generation &+= 1
             return []
         case (.found(_, let runId), .looking):
@@ -83,7 +83,11 @@ struct AidenForeignRunMachine: Equatable, Sendable {
         case (.lookupReturned, .looking):
             state = .idle
             return []
-        case (.lookupReturned, .idle), (.lookupReturned, .settling), (.lookupReturned, .live):
+        // Nothing of it was shown, so the next lookup starts it over.
+        case (.lookupReturned, .settling):
+            state = .idle
+            return [.cancelSettling]
+        case (.lookupReturned, .idle), (.lookupReturned, .live):
             return []
         case (.ended, .idle), (.ended, .looking), (.ended, .settling), (.ended, .live):
             generation &+= 1
@@ -109,7 +113,7 @@ struct AidenForeignRunMachine: Equatable, Sendable {
         case (.answeredLocally, .idle), (.answeredLocally, .looking),
              (.answerUnconfirmed, .idle), (.answerUnconfirmed, .looking):
             return []
-        case (.lookupStarted, .looking),
+        case (.lookupStarted, .looking), (.lookupStarted, .settling),
              (.found, .idle), (.found, .settling), (.found, .live),
              (.updated, .idle), (.updated, .looking),
              (.settled, .idle), (.settled, .looking), (.settled, .live),
@@ -467,7 +471,10 @@ final class AidenForeignRunObserver {
         host: Host
     ) async {
         defer {
-            if lookup.finish(activeGeneration) { _ = machine.handle(.lookupReturned(activeGeneration)) }
+            if lookup.finish(activeGeneration),
+               machine.handle(.lookupReturned(activeGeneration)).contains(.cancelSettling) {
+                settling.cancel()
+            }
         }
         var reconnects = 0
         var retriedAnnouncedRun = false

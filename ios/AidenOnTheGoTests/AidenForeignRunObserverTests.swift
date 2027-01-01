@@ -464,6 +464,35 @@ final class AidenForeignRunObserverTests: XCTestCase {
         try await settle("the reply to move into the transcript") { cleared == 1 }
         XCTAssertEqual(reads, 2)
     }
+
+    /// A run found as a send was starting hadn't settled, so nothing of it was
+    /// shown. The next look at it starts over rather than waiting for good.
+    func testARunFoundDuringAFailedSendStillGoesLive() async throws {
+        let observer = AidenForeignRunObserver()
+        observer.reconnectSleep = { _ in }
+        observer.settleSleep = { _ in }
+        var isStarting = false
+        var continuation: AsyncThrowingStream<AidenRemoteRunEvent, Error>.Continuation?
+        let started = try startedEvent(runId: "run-1")
+        let host = makeHost(
+            isStarting: { isStarting },
+            openEventStream: { _, _ in AsyncThrowingStream { next in continuation = next; next.yield(started) } }
+        )
+        observer.settleSleep = { _ in try await Task.sleep(for: .milliseconds(200)) }
+        let first = observer.startObservation(context: sampleContext, reason: .load, host: host)
+        try await settle("the run to be found") { observer.projection != nil }
+        isStarting = true
+        continuation?.yield(try textDeltaEvent(runId: "run-1", sequence: 2, text: "Hi"))
+        await first?.value
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertFalse(observer.isLive)
+
+        isStarting = false
+        let second = observer.startObservation(context: sampleContext, reason: .announcedTurn, host: host)
+        try await settle("the run to go live") { observer.isLive }
+        continuation?.yield(try endedEvent(runId: "run-1", sequence: 3))
+        await second?.value
+    }
 }
 
 final class AidenForeignRunMachineTests: XCTestCase {
@@ -513,7 +542,7 @@ final class AidenForeignRunMachineTests: XCTestCase {
         let refused: [String: [Machine.Event]] = [
             "idle": [.found(0, runId: "x"), .updated(0, run), .settled(0), .setAside(0)],
             "looking": [.lookupStarted, .updated(1, run), .settled(1), .setAside(1)],
-            "settling": [.found(1, runId: "x")],
+            "settling": [.lookupStarted, .found(1, runId: "x")],
             "live": [.found(1, runId: "x"), .settled(1)],
         ]
         for (name, start) in states() {
@@ -563,6 +592,12 @@ final class AidenForeignRunMachineTests: XCTestCase {
         XCTAssertEqual(machine.state, .live(run))
         XCTAssertEqual(machine.generation, 2)
         XCTAssertEqual(machine.handle(.updated(1, run)), [])
+    }
+
+    func testARunStillSettlingGoesWithItsLookup() {
+        var machine = states()[2].machine
+        XCTAssertEqual(machine.handle(.lookupReturned(1)), [.cancelSettling])
+        XCTAssertEqual(machine.state, .idle)
     }
 
     func testAnAnswerWithNoRunLeftToHearItIsNoFault() {
