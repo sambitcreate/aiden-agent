@@ -21001,3 +21001,74 @@ extension AidenChatTests {
         XCTAssertNil(model.presentedError)
     }
 }
+
+// MARK: - Live progress and what was last known
+
+extension AidenChatTests {
+    /// Reads answer as the Mac does, then the channel stays open and silent.
+    private final class ProgressMac: Sendable {
+        private let state = Mutex<(opened: Int, answers: [String: (Int, Data)])>((0, [:]))
+        var opened: Int { state.withLock { $0.opened } }
+
+        func answer(_ read: String, _ status: Int, _ body: String = "") {
+            state.withLock { $0.answers[read] = (status, Data(body.utf8)) }
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            state.withLock { state in
+                let read = request.url?.lastPathComponent ?? ""
+                if request.url?.path.hasSuffix("/progress/events") == true {
+                    state.opened += 1
+                    return (AidenChatProgressLifecycleURLProtocol.openEventStreamStatus, "text/event-stream", Data())
+                }
+                return state.answers[read].map { ($0.0, "application/json", $0.1) }
+            }
+        }
+    }
+
+    @MainActor
+    func testProgressIsLastKnownWhileNobodyWatchesAndLiveAgainAfterTheNextRead() async throws {
+        let mac = ProgressMac()
+        let model = try await makeProgressLifecycleModel(mode: .open, responseOverride: { mac.response($0) })
+        defer { model.stopProgressObservation(); AidenChatProgressLifecycleURLProtocol.reset() }
+        model.stopProgressObservation()
+        XCTAssertFalse(model.isProgressStale, "There is nothing to be out of date")
+
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 1 }
+        let tasks = try XCTUnwrap(model.taskProgress)
+        let roster = try XCTUnwrap(model.agentRoster)
+        XCTAssertFalse(model.isTaskProgressStale)
+        XCTAssertFalse(model.isAgentRosterStale)
+
+        model.stopProgressObservation()
+        XCTAssertEqual(model.taskProgress, tasks)
+        XCTAssertEqual(model.agentRoster, roster)
+        XCTAssertTrue(model.isTaskProgressStale)
+        XCTAssertTrue(model.isAgentRosterStale)
+
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 2 }
+        XCTAssertFalse(model.isTaskProgressStale, "The same snapshot, read again, is current")
+        XCTAssertFalse(model.isAgentRosterStale)
+    }
+
+    @MainActor
+    func testLosingAccessToTasksLeavesTheAgentsOnScreen() async throws {
+        let mac = ProgressMac()
+        let model = try await makeProgressLifecycleModel(mode: .open, responseOverride: { mac.response($0) })
+        defer { model.stopProgressObservation(); AidenChatProgressLifecycleURLProtocol.reset() }
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 1 }
+        XCTAssertNotNil(model.taskProgress)
+        model.stopProgressObservation()
+
+        mac.answer("tasks", 403, #"{"error":{"code":"capability_denied","message":"Not allowed.","requestId":"tasks","retryable":false}}"#)
+        model.startProgressObservation()
+        try await waitUntil { mac.opened == 2 }
+        XCTAssertNil(model.taskProgress)
+        XCTAssertFalse(model.isTaskProgressStale)
+        XCTAssertNotNil(model.agentRoster)
+        XCTAssertFalse(model.isAgentRosterStale)
+    }
+}
