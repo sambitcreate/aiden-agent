@@ -62,6 +62,10 @@ enum AidenNotificationPermissionRow: Equatable {
     /// offers "Open Settings".
     case off(canAsk: Bool)
 
+    static func current() async -> AidenNotificationPermissionRow {
+        state(for: await UNUserNotificationCenter.current().notificationSettings().authorizationStatus)
+    }
+
     static func state(for status: UNAuthorizationStatus) -> AidenNotificationPermissionRow {
         switch status {
         case .authorized, .provisional, .ephemeral: .on

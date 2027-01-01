@@ -1486,7 +1486,7 @@ struct AidenAppShellView: View {
         case .settings:
             AidenAppSettingsView(coordinator: coordinator, appearance: appearance)
         case .appearance:
-            AidenAppearancePage(appearance: appearance)
+            AidenAppearancePage(coordinator: coordinator, appearance: appearance)
         case .scheduled:
             AidenScheduledTasksView(
                 coordinator: coordinator,

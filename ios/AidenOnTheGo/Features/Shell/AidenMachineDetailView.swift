@@ -3,13 +3,12 @@ import SwiftUI
 // MARK: Machine page facts
 
 extension AidenMachineStatus {
-    /// The dot beside the status word. The word says the same thing, so the
-    /// colour is never the only signal.
+    /// The colour of the status word. Online is how things should be, so it
+    /// stays as quiet as the line around it.
     var tone: AidenStatusTone {
         switch self {
-        case .online: .success
-        case .connecting: .warning
-        case .offline: .neutral
+        case .online, .offline: .neutral
+        case .connecting: .working
         case .needsPairing, .revoked: .danger
         }
     }
@@ -25,14 +24,11 @@ struct AidenMachineFact: Equatable, Identifiable {
 /// What a computer's page says about it, worked out from its row so the page
 /// only lays it out.
 enum AidenMachineDetailFacts {
-    /// The line under the name: its status, and when it was last reached if it
-    /// isn't online now.
-    static func statusLine(for row: AidenMachineRow, now: Date = Date()) -> String {
+    /// When it was last reached, for a computer that isn't online now.
+    static func lastReached(_ row: AidenMachineRow, now: Date = Date()) -> String? {
         switch row.status {
-        case .online, .connecting:
-            row.status.title
-        case .offline, .needsPairing, .revoked:
-            "\(row.status.title) · \(AidenInstallationPresentation.lastConnection(row.lastConnectedAt, now: now))"
+        case .online, .connecting: nil
+        case .offline, .needsPairing, .revoked: AidenInstallationPresentation.lastConnection(row.lastConnectedAt, now: now)
         }
     }
 
@@ -67,7 +63,6 @@ struct AidenMachineDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
     /// Nil where nothing put an Inbox store in the environment, such as a preview.
     @Environment(AidenUnifiedInboxStore.self) private var inboxStore: AidenUnifiedInboxStore?
     @State private var model: AidenMachinesModel
@@ -99,14 +94,11 @@ struct AidenMachineDetailView: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
-                    // Large, as the page it becomes: a bar pushed inline stays inline.
-                    .navigationBarTitleDisplayMode(.large)
+                    .navigationBarTitleDisplayMode(.inline)
             } else {
-                ContentUnavailableView(
-                    "Computer not found",
-                    systemImage: "desktopcomputer",
-                    description: Text("This computer is no longer paired.")
-                )
+                AidenPlainNotice("Computer not found", message: String(localized: "This computer is no longer paired."))
+                    .frame(maxHeight: .infinity)
+                    .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
                 .navigationTitle("Computer")
                 .navigationBarTitleDisplayMode(.inline)
             }
@@ -118,16 +110,19 @@ struct AidenMachineDetailView: View {
             let deviceId = coordinator.hosts.connection(for: instanceId)?.installation.deviceId
             await keepAwake.load(computerId: instanceId, deviceId: deviceId, transport: keepAwakeTransport())
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: keepAwake.showsRow)
+        .aidenAnimation(.change, value: keepAwake.showsRow)
         .onAppear { model.activateHaptics(scope: hapticScope) }
         .onDisappear { model.deactivateHaptics(scope: hapticScope) }
     }
 
     private func page(for row: AidenMachineRow) -> some View {
         AidenLargeTitlePage("\(row.name)") {
-            statusLine(row)
-
             AidenGroupedCard {
+                AidenSettingsRow(
+                    title: "Status",
+                    subtitle: AidenMachineDetailFacts.lastReached(row).map { "\($0)" },
+                    accessory: .status("\(row.status.title)", tone: row.status.tone)
+                )
                 ForEach(AidenMachineDetailFacts.facts(for: row, openChats: inboxStore?.openChatCount(on: instanceId))) { fact in
                     AidenSettingsRow(title: "\(fact.title)", accessory: .value("\(fact.value)"))
                 }
@@ -142,6 +137,9 @@ struct AidenMachineDetailView: View {
                     .disabled(!row.canReconnect)
                 }
             }
+            .aidenAnimation(.change, value: row.offersReconnectNow)
+
+            keepAwakeSlot(row)
 
             AidenSettingsSection(footer: "A hidden computer stays paired. Its chats, approvals and questions leave Chats and the Inbox; open it any time from Computers.") {
                 AidenSettingsRow(title: "Hide from Inbox", accessory: .toggle(Binding(
@@ -150,20 +148,13 @@ struct AidenMachineDetailView: View {
                 )))
             }
 
-            keepAwakeSlot(row)
+            AidenGroupedCard {
+                AidenSettingsRow(title: "Name and look", accessory: .chevron, action: { editing = true })
+            }
 
             // Last on the page, where a slip of the thumb won't reach it.
-            Button {
-                forget.ask(row)
-            } label: {
-                Text("Forget this computer")
-                    .aidenType(.rowTitle)
-                    .foregroundStyle(palette.dangerText)
-                    .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(model.isBusy)
+            AidenDangerTextRow("Forget this computer") { forget.ask(row) }
+                .disabled(model.isBusy)
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { moreMenu(row) }
@@ -177,22 +168,14 @@ struct AidenMachineDetailView: View {
                 onCancel: { editing = false }
             )
         }
-        .aidenConfirmOverlay(isPresented: forget.isAsking, onDismiss: { forget.cancel() }) {
-            AidenConfirmCard(
-                title: "Forget \(forget.subject?.name ?? row.name)?",
-                message: "\(forget.subject?.message ?? "")",
-                confirmTitle: "Forget",
-                onCancel: { forget.cancel() },
-                onConfirm: {
-                    Task {
-                        let isGone = await forget.confirm(
-                            hapticScope: hapticScope,
-                            fallback: String(localized: "The computer is still paired. Try again in a moment.")
-                        )
-                        if isGone { dismiss() }
-                    }
-                }
-            )
+        .aidenForgetConfirmation(forget) {
+            Task {
+                let isGone = await forget.confirm(
+                    hapticScope: hapticScope,
+                    fallback: String(localized: "The computer is still paired. Try again in a moment.")
+                )
+                if isGone { dismiss() }
+            }
         }
         .alert(
             "Could not complete that",
@@ -205,21 +188,6 @@ struct AidenMachineDetailView: View {
         } message: {
             Text(failure ?? forget.failure ?? "")
         }
-    }
-
-    /// One dot and one word, read as one phrase.
-    private func statusLine(_ row: AidenMachineRow) -> some View {
-        HStack(spacing: AidenSpacing.s) {
-            Circle()
-                .fill(Color(aidenHex: row.status.tone.fillHex(palette)))
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-            Text(AidenMachineDetailFacts.statusLine(for: row))
-                .aidenType(.footnote)
-                .foregroundStyle(palette.secondary)
-        }
-        // Shares the large title's leading edge, as the page's content does.
-        .accessibilityElement(children: .combine)
     }
 
     private func moreMenu(_ row: AidenMachineRow) -> some View {

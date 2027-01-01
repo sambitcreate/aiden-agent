@@ -56,26 +56,31 @@ enum AidenSettingsSummary {
         }
     }
 
-    /// The note under the main card: what Memory off does on the computer,
-    /// and where voice audio goes in the chosen mode. Both say what leaves
-    /// the phone, so they stay on the page rather than in a hint.
-    nonisolated static func mainFooter(voiceInput: AidenVoiceInputMode) -> String {
-        let memory = String(localized: "Memory off stops recall, saving and indexing on your computer, and keeps what it already knows.")
-        let voice: String = switch voiceInput {
+    /// Where voice audio goes in the chosen mode. It says what leaves the
+    /// phone, so it stays on the page rather than in a hint.
+    nonisolated static func voiceFooter(_ mode: AidenVoiceInputMode) -> String {
+        switch mode {
         case .onDevice: String(localized: "Voice input stays on this iPhone.")
         case .pairedMac: String(localized: "Voice audio goes to your paired computer over Aiden's encrypted connection and isn't kept.")
         }
-        return "\(memory) \(voice)"
     }
 
-    /// The note under Read Aloud: how to turn it on until it's ready, then
+    /// The note on Read aloud's page: how to turn it on until it's ready, then
     /// what the computer sends where, and how long the audio is kept.
     nonisolated static func readAloudFooter(ready: Bool) -> String {
         let retention = String(localized: "Audio is kept only for this session; replay doesn't make it again.")
         let lead = ready
-            ? String(localized: "Tap to check again. Your computer sends the reply you play to Google, and charges may apply.")
-            : String(localized: "Tap to check again. \(AidenReadAloudStatus.setupGuidance)")
+            ? String(localized: "Your computer sends the reply you play to Google, and charges may apply.")
+            : AidenReadAloudStatus.setupGuidance
         return "\(lead) \(retention)"
+    }
+
+    /// The Read aloud row's value, or nil until the computer has answered. A
+    /// status it can no longer vouch for isn't Ready.
+    nonisolated static func readAloudValue(ready: Bool?, failed: Bool) -> String? {
+        if failed { return String(localized: "Unavailable") }
+        guard let ready else { return nil }
+        return ready ? String(localized: "Ready") : String(localized: "Not set up")
     }
 
     /// "1.4 (47)" from a bundle's info dictionary; the short version alone
@@ -89,27 +94,6 @@ enum AidenSettingsSummary {
         case let (nil, build?): return build
         case (nil, nil): return nil
         }
-    }
-}
-
-/// Appearance's Lock Screen excerpts switch, which is Notifications' "Show
-/// reply text on Lock Screen". Both read and write the one stored record, so
-/// either page shows the other's change, and the Live Activity reads the same.
-enum AidenLockScreenExcerpts {
-    nonisolated static func isOn(in stored: Data) -> Bool {
-        decoded(stored).replyTextOnLockScreen
-    }
-
-    /// The stored record with only this switch changed. Unreadable data
-    /// starts from the defaults, as `AidenNotificationPreferences.load` does.
-    nonisolated static func setting(_ isOn: Bool, in stored: Data) -> Data {
-        var preferences = decoded(stored)
-        preferences.replyTextOnLockScreen = isOn
-        return (try? JSONEncoder().encode(preferences)) ?? stored
-    }
-
-    private nonisolated static func decoded(_ stored: Data) -> AidenNotificationPreferences {
-        (try? JSONDecoder().decode(AidenNotificationPreferences.self, from: stored)) ?? AidenNotificationPreferences()
     }
 }
 

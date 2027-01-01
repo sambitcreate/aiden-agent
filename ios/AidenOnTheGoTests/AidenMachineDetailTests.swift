@@ -624,24 +624,33 @@ final class AidenMachineDetailTests: XCTestCase {
         )
     }
 
-    func testTheStatusLineSaysWhenAComputerThatIsNotOnlineWasLastReached() {
+    func testAComputerThatIsNotOnlineSaysWhenItWasLastReached() throws {
         let now = Date()
-        XCTAssertEqual(AidenMachineDetailFacts.statusLine(for: factRow(.online), now: now), "Online")
-        XCTAssertEqual(AidenMachineDetailFacts.statusLine(for: factRow(.connecting), now: now), "Connecting")
-
-        let offline = AidenMachineDetailFacts.statusLine(
-            for: factRow(.offline, lastConnectedAt: now.addingTimeInterval(-3 * 3_600)), now: now
-        )
-        XCTAssertTrue(offline.hasPrefix("Offline"), offline)
-        XCTAssertTrue(offline.contains("Last connected"), offline)
+        XCTAssertNil(AidenMachineDetailFacts.lastReached(factRow(.online), now: now))
+        XCTAssertNil(AidenMachineDetailFacts.lastReached(factRow(.connecting), now: now))
+        let offline = try XCTUnwrap(AidenMachineDetailFacts.lastReached(
+            factRow(.offline, lastConnectedAt: now.addingTimeInterval(-3 * 3_600)), now: now
+        ))
         XCTAssertTrue(offline.contains("3 hours ago"), offline)
-        XCTAssertTrue(AidenMachineDetailFacts.statusLine(for: factRow(.revoked), now: now).contains("Never connected"))
+        XCTAssertEqual(AidenMachineDetailFacts.lastReached(factRow(.revoked), now: now), "Never connected")
     }
 
-    func testOnlyAComputerThatIsUpReadsAsGoodAndALostPairingReadsAsAProblem() {
+    func testALineInComputersSaysHowItIsReachedOrWhenItLastWas() {
+        let now = Date()
+        XCTAssertEqual(factRow(.online).summary(now: now), "Local Network")
+        XCTAssertEqual(factRow(.revoked).summary(now: now), "Never connected")
+        let twin = AidenMachineRow(
+            id: "studio", ownName: "Mac", name: "Mac", identitySuffix: "3f2a", kind: .imac, finish: .blue,
+            isHidden: true, isSelected: false, status: .online, isReconnecting: false,
+            transport: "Tailscale", lastConnectedAt: nil, workspaceCount: 0
+        )
+        XCTAssertEqual(twin.summary(now: now), "Tailscale · Hidden from Inbox · Identity 3f2a")
+    }
+
+    func testOnlyALostPairingReadsAsAProblem() {
         let statuses: [AidenMachineStatus] = [.online, .connecting, .offline, .needsPairing, .revoked]
-        XCTAssertEqual(statuses.filter { $0.tone == .success }, [.online])
         XCTAssertEqual(statuses.filter { $0.tone == .danger }, [.needsPairing, .revoked])
+        XCTAssertEqual(AidenMachineStatus.online.tone, .neutral)
     }
 
     func testTheDetailsCardCountsOpenChatsOnlyOnceTheInboxHasThem() {

@@ -26,70 +26,58 @@ struct AidenNotificationSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Allow notifications") {
-                    switch permission {
-                    case .on:
-                        Text("On")
-                    case .off(canAsk: true):
-                        Button("Turn on") { Task { await turnOn() } }
-                    case .off(canAsk: false):
-                        Button("Open Settings") { openSettings() }
-                    case nil:
-                        ProgressView()
-                    }
-                }
-            } footer: {
-                if case .off = permission {
-                    Text("Aiden can’t alert you about chats until notifications are on for this iPhone.")
-                }
+        AidenLargeTitlePage("Notifications") {
+            permissionCard
+            AidenSettingsSection("Tell me when", footer: "Alerts come while you’re away from a chat and the app is still connected to your computer.") {
+                toggle("A chat needs an answer", \.needsAnswer)
+                toggle("A reply is ready", \.responseReady)
+                toggle("A reply fails", \.runFailed)
+                toggle("A Bot hands me a step", \.botNeedsMe)
             }
-
-            Section {
-                Toggle("Needs my approval or answer", isOn: binding(\.needsAnswer))
-                    .aidenSwitchStyle()
-                Toggle("A response is ready", isOn: binding(\.responseReady))
-                    .aidenSwitchStyle()
-                Toggle("A response fails", isOn: binding(\.runFailed))
-                    .aidenSwitchStyle()
-                Toggle("A Bot hands me a step", isOn: binding(\.botNeedsMe))
-                    .aidenSwitchStyle()
-            } header: {
-                Text("Tell me when")
-            } footer: {
-                Text("Alerts come while you’re away from a chat and the app is still connected to your computer.")
-            }
-
-            Section {
-                Toggle("Show message text in alerts", isOn: binding(\.showMessageText))
-                    .aidenSwitchStyle()
-                Toggle("Show reply text on Lock Screen", isOn: binding(\.replyTextOnLockScreen))
-                    .aidenSwitchStyle()
-                Toggle("Quiet for the open chat", isOn: binding(\.quietInOpenChat))
-                    .aidenSwitchStyle()
-            } header: {
-                Text("Privacy")
-            } footer: {
-                Text("Message text shows the approval or question in an alert. Reply text adds the end of a reply to the Live Activity, only while message text is on. Quiet for the open chat skips alerts for the chat you’re looking at. Message text and replies stay on this iPhone.")
+            AidenSettingsSection("Privacy", footer: "Message text shows the approval or question in an alert. Reply text adds the end of a reply to the Live Activity, only while message text is on. Quiet for the open chat skips alerts for the chat you’re looking at. Message text and replies stay on this iPhone.") {
+                toggle("Show message text in alerts", \.showMessageText)
+                toggle("Show reply text on Lock Screen", \.replyTextOnLockScreen)
+                toggle("Quiet for the open chat", \.quietInOpenChat)
             }
         }
-        .navigationTitle("Notifications")
-        .navigationBarTitleDisplayMode(.inline)
+        .aidenAnimation(.change, value: permission)
         .task(id: scenePhase) {
-            if scenePhase == .active { await refreshPermission() }
+            if scenePhase == .active { permission = await .current() }
         }
     }
 
-    private func refreshPermission() async {
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        permission = AidenNotificationPermissionRow.state(for: status)
+    /// iOS's own answer. Off, the row is the button that changes it.
+    private var permissionCard: some View {
+        AidenGroupedCard(footer: isOff ? "Aiden can’t alert you about chats until notifications are on for this iPhone." : nil) {
+            switch permission {
+            case .on:
+                AidenSettingsRow(title: "Allow notifications", accessory: .value("On"))
+            case .off(canAsk: true):
+                AidenSettingsRow(title: "Turn on notifications", action: { Task { await turnOn() } })
+            case .off(canAsk: false):
+                AidenSettingsRow(title: "Turn on in Settings", accessory: .chevron, action: openSettings)
+            case nil:
+                AidenSettingsRow(title: "Allow notifications") { AidenSettingsValueSkeleton() }
+            }
+        }
+    }
+
+    private var isOff: Bool {
+        if case .off = permission { return true }
+        return false
+    }
+
+    private func toggle(
+        _ title: LocalizedStringKey,
+        _ keyPath: WritableKeyPath<AidenNotificationPreferences, Bool>
+    ) -> some View {
+        AidenSettingsRow(title: title, accessory: .toggle(binding(keyPath)))
     }
 
     private func turnOn() async {
         UserDefaults.standard.set(true, forKey: AidenRunAlertNotifier.permissionRequestedKey)
         _ = await UNUserNotificationCenter.current().requestAlertAuthorization()
-        await refreshPermission()
+        permission = await .current()
     }
 
     private func openSettings() {

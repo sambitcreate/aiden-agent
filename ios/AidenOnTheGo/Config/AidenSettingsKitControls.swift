@@ -109,6 +109,16 @@ struct AidenStatusText: View {
     }
 }
 
+extension AidenStatusTone {
+    /// "Needs pairing · Last connected 3 hours ago" for a card row's second
+    /// line, the word in this tone.
+    func line(_ word: String, detail: String? = nil, _ palette: AidenPalette) -> LocalizedStringKey {
+        let word = Text(verbatim: word).foregroundStyle(Color(aidenHex: textHex(palette)))
+        guard let detail else { return "\(word)" }
+        return "\(word) · \(detail)"
+    }
+}
+
 /// The old name for a status with no detail. New code uses `AidenStatusText`.
 struct AidenStatusChip: View {
     private let text: LocalizedStringKey

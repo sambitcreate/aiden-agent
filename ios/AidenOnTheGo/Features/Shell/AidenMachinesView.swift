@@ -15,15 +15,6 @@ enum AidenMachineStatus: Equatable {
         case .revoked: String(localized: "Access revoked")
         }
     }
-
-    var systemImage: String {
-        switch self {
-        case .online: "checkmark.circle.fill"
-        case .connecting: "arrow.triangle.2.circlepath"
-        case .offline: "wifi.slash"
-        case .needsPairing, .revoked: "exclamationmark.circle"
-        }
-    }
 }
 
 /// How the machine pages describe a pairing's transport and last connection.
@@ -328,90 +319,27 @@ struct AidenMachinesView: View {
     }
 
     var body: some View {
-        List {
+        AidenLargeTitlePage("Computers") {
             if model.hasNoMachines {
-                Section {
-                    ContentUnavailableView(
-                        "No computers paired",
-                        systemImage: "desktopcomputer",
-                        description: Text("Pair a computer to see its chats here.")
-                    )
-                    .listRowBackground(Color.clear)
-                }
+                AidenPlainNotice("No computers paired", message: String(localized: "Pair a computer to see its chats here."))
+                    .padding(.vertical, AidenSpacing.xxxl)
             } else {
-                let positions = AidenListCardPosition.positions(model.rows.map(\.id))
-                Section {
-                    ForEach(model.rows) { row in
-                        link(to: row)
-                        .aidenListCardRow(positions[row.id], hasDisclosure: true)
-                        // Label and value only: hiding the children from a link drops its activation.
-                        .accessibilityLabel(row.accessibilityLabel)
-                        .accessibilityValue(row.accessibilityValue)
-                        .swipeActions(edge: .trailing) {
-                            Button("Forget", role: .destructive) { forget.ask(row) }
-                                .disabled(model.isBusy)
-                        }
-                        .swipeActions(edge: .leading) {
-                            if row.offersReconnectNow {
-                                Button("Reconnect") { Task { await model.reconnect(row.id) } }
-                                    .disabled(!row.canReconnect)
-                                    .aidenSolidFillTint()
-                            }
-                        }
-                    }
-                    // A row, not the section's footer: a plain list draws a
-                    // footer on its own band with a hairline. This one is quiet
-                    // text on the canvas, like the headings above the cards.
-                    Text("Hiding a computer keeps it paired. It only leaves the Inbox, and you can still open it here.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, AidenSpacing.xl)
-                        .padding(.top, AidenSpacing.s)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(palette.canvas)
+                AidenGroupedCard(footer: "Hiding a computer keeps it paired. It only leaves the Inbox, and you can still open it here.") {
+                    ForEach(model.rows) { row in link(to: row) }
+                }
+                if AidenNewWorkPicker.defaultMachineChoices(coordinator: coordinator, preferences: preferences).count > 1 {
+                    AidenGroupedCard { AidenDefaultMachineMenuRow(coordinator: coordinator, preferences: preferences) }
                 }
             }
-
-            Section {
-                Button(action: addMachine) {
-                    AidenListRowLayout(isStacked: false, hasSummary: false) {
-                        AidenListRowGlyph(systemName: "plus", tint: palette.foreground)
-                    } title: {
-                        Text("Pair a computer")
-                            .font(.body)
-                            .foregroundStyle(palette.foreground)
-                    } summary: {
-                        EmptyView()
-                    } trailing: {
-                        EmptyView()
-                    }
-                }
-                .buttonStyle(.plain)
-                .aidenListCardRow(.only)
+            AidenGroupedCard {
+                AidenSettingsRow(title: "Pair a computer", accessory: .chevron, action: addMachine)
             }
         }
-        .listStyle(.plain)
-        .listSectionSpacing(AidenSpacing.l)
-        .scrollContentBackground(.hidden)
-        .background { palette.canvas.ignoresSafeArea() }
-        .navigationTitle("Computers")
-        .navigationBarTitleDisplayMode(.inline)
         .task(id: model.machineIDs) { model.register() }
         .onAppear { model.activateHaptics(scope: hapticScope) }
         .onDisappear { model.deactivateHaptics(scope: hapticScope) }
-        .confirmationDialog(
-            "Forget \(forget.subject?.name ?? "")?",
-            isPresented: Binding(get: { forget.isAsking }, set: { if !$0 { forget.cancel() } }),
-            titleVisibility: .visible
-        ) {
-            Button("Forget computer", role: .destructive) {
-                Task { await forget.confirm(hapticScope: hapticScope, fallback: String(localized: "It is still paired. Try again in a moment.")) }
-            }
-            Button("Cancel", role: .cancel) { forget.cancel() }
-        } message: {
-            Text(forget.subject?.message ?? "")
+        .aidenForgetConfirmation(forget) {
+            Task { await forget.confirm(hapticScope: hapticScope, fallback: String(localized: "It is still paired. Try again in a moment.")) }
         }
         .alert(
             "Could not forget this computer",
@@ -426,7 +354,73 @@ struct AidenMachinesView: View {
     /// Rows push `AidenAppRoute.machine`: the stack's path holds only routes,
     /// and the page is built only when a row is opened.
     private func link(to row: AidenMachineRow) -> some View {
-        NavigationLink(value: AidenAppRoute.machine(instanceId: row.id)) { AidenMachineRowView(row: row) }
+        AidenNavigationRow(
+            route: .machine(instanceId: row.id),
+            title: "\(row.name)",
+            subtitle: row.status.tone.line(row.status.title, detail: row.summary(), palette)
+        )
+        // Label and value only: hiding the children from a link drops its activation.
+        .accessibilityLabel(row.accessibilityLabel)
+        .accessibilityValue(row.accessibilityValue)
+        .contextMenu {
+            if row.offersReconnectNow {
+                Button("Reconnect", systemImage: "arrow.clockwise") { Task { await model.reconnect(row.id) } }
+                    .disabled(!row.canReconnect)
+            }
+            Button("Forget", systemImage: "trash", role: .destructive) { forget.ask(row) }
+                .disabled(model.isBusy)
+        }
+        .aidenSeparatorInset(hasIcon: false)
+    }
+}
+
+extension AidenMachineRow {
+    /// What follows the status on the computer's line.
+    func summary(now: Date = Date()) -> String {
+        [
+            status == .online ? transport : AidenInstallationPresentation.lastConnection(lastConnectedAt, now: now),
+            isHidden ? String(localized: "Hidden from Inbox") : nil,
+            identitySuffix.map { String(localized: "Identity \($0)") },
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension View {
+    /// "Forget Studio Mac?", over the whole window.
+    func aidenForgetConfirmation(_ forget: AidenMachineForgetModel, onConfirm: @escaping () -> Void) -> some View {
+        aidenConfirmCover(isPresented: forget.isAsking, onDismiss: { forget.cancel() }) {
+            AidenConfirmCard(
+                title: "Forget \(forget.subject?.name ?? "")?",
+                message: "\(forget.subject?.message ?? "")",
+                confirmTitle: "Forget",
+                onCancel: { forget.cancel() },
+                onConfirm: onConfirm
+            )
+        }
+    }
+}
+
+/// Computers → New work starts on. Shown only with more than one to choose from.
+private struct AidenDefaultMachineMenuRow: View {
+    let coordinator: AidenRemoteCoordinator
+    let preferences: AidenMachinePreferencesStore
+
+    var body: some View {
+        let machines = AidenNewWorkPicker.defaultMachineChoices(coordinator: coordinator, preferences: preferences)
+        AidenSettingsMenuRow(
+            title: "New work starts on",
+            selection: Binding(
+                get: { coordinator.defaultInstanceId ?? "" },
+                set: { id in
+                    if case .busy = coordinator.setDefaultMachine(id) {
+                        coordinator.presentedError = String(localized: "Another change is still running. Try again in a moment.")
+                    }
+                }
+            ),
+            options: machines.map(\.id),
+            label: { id in machines.first { $0.id == id }?.label.name ?? String(localized: "None") }
+        )
+        .accessibilityHint("You can pick another computer each time.")
     }
 }
 
@@ -453,74 +447,5 @@ struct AidenMachinesRouteView: View {
                     onPaired: { showsPairing = false }
                 )
             }
-    }
-}
-
-/// One machine on the page: its art, name, state, and what hiding it means.
-private struct AidenMachineRowView: View {
-    let row: AidenMachineRow
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var scaledChipSize: CGFloat = 40
-    private var chipSize: CGFloat { min(scaledChipSize, 56) }
-
-    var body: some View {
-        let stacked = dynamicTypeSize.isAccessibilitySize
-        HStack(spacing: 0) {
-            layout(stacked: stacked)
-            if !stacked, row.isSelected {
-                // Beside the row's words, not on their last line, so it
-                // centres with the link's chevron.
-                Image(systemName: "checkmark")
-                    .foregroundStyle(palette.secondary)
-                    .padding(.trailing, AidenSpacing.s)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
-
-    private func layout(stacked: Bool) -> some View {
-        AidenListRowLayout(isStacked: stacked, hasSummary: true, markStyle: .avatar(chipSize)) {
-            AidenMachineChipImage(kind: row.kind, finish: row.finish, size: chipSize)
-        } title: {
-            Text(row.name)
-                .font(.body)
-                .foregroundStyle(palette.foreground)
-                .lineLimit(stacked ? 4 : 2)
-                .truncationMode(.tail)
-        } summary: {
-            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.xs) {
-                    Image(systemName: row.status.systemImage)
-                        .imageScale(.small)
-                        .accessibilityHidden(true)
-                    Text("\(row.status.title) · \(row.transport)")
-                }
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-                if row.status != .online {
-                    Text(AidenInstallationPresentation.lastConnection(row.lastConnectedAt))
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-                if row.isHidden {
-                    Text("Hidden from Inbox · still paired")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-                if let suffix = row.identitySuffix {
-                    Text("Identity \(suffix)")
-                        .font(.footnote.monospaced())
-                        .foregroundStyle(palette.secondary)
-                }
-                if stacked, row.isSelected {
-                    Text("Default computer")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-        } trailing: {
-            EmptyView()
-        }
     }
 }
