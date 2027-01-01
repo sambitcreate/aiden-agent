@@ -455,6 +455,8 @@ struct AidenDock: View, Equatable {
             }
         }
         .coordinateSpace(name: Self.trackCoordinateSpace)
+        // The bar rides the keyboard: without this its pill trails the icons.
+        .geometryGroup()
     }
 
     private func tabButton(_ tab: AidenAppTab) -> some View {
