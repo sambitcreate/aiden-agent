@@ -4531,6 +4531,67 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         }
     }
 
+    /// An outbox as a phone has it on disk, one message in each state.
+    func testAnOutboxSavedEarlierReadsBackSendsEachWaitingMessageOnceAndIsWrittenTheSame() async throws {
+        let key = AidenBotSessionKey(instanceId: "mac_a", deviceId: "device_1", botID: botID)
+        let (store, root) = temporaryStore()
+        let writer = model(FakeBotSessionTransport(), key: key, store: store)
+        _ = await writer.send("Hi")
+        try await stored(store, key, count: 1)
+        writer.release()
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let file = try XCTUnwrap(files.first { $0.pathExtension == "json" })
+
+        func record(_ number: Int, _ text: String, _ rest: [String: Any]) -> [String: Any] {
+            [
+                "key": "00000000-0000-4000-8000-00000000000\(number)", "text": text, "enqueuedWhileRunning": false,
+                "createdAt": Date().timeIntervalSinceReferenceDate.rounded() - 100 + Double(number), "failed": false, "baseline": [String](),
+                "connectionAttempts": 0, "keepsKey": false, "foreignSubmissionIDs": [String](),
+            ].merging(rest) { $1 }
+        }
+        let saved = [
+            record(1, "Lost on the way", [
+                "request": ["text": "Lost on the way", "whenBusy": "steer"], "mode": "steer", "baseline": ["entry_1"],
+                "connectionAttempts": 2, "keepsKey": true,
+            ]),
+            record(2, "Never sent", [:]),
+            record(3, "Out of tries", [
+                "failed": true, "request": ["text": "Out of tries"], "connectionAttempts": 4, "keepsKey": true, "foreignSubmissionIDs": ["99"],
+            ]),
+            record(4, "Refused", ["failed": true, "request": ["text": "Refused"]]),
+            record(5, "Taken", ["submissionId": "16", "request": ["text": "Taken"]]),
+        ]
+        let envelope: [String: Any] = ["version": 1, "instanceId": "mac_a", "deviceId": "device_1", "botID": botID, "messages": saved]
+        try JSONSerialization.data(withJSONObject: envelope).write(to: file)
+
+        let transport = FakeBotSessionTransport()
+        let reader = model(transport, key: key, cache: AidenBotSessionCache(), store: store)
+        try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: file.path)
+        await reader.restoreOutbox()
+        XCTAssertEqual(reader.outbox.map(\.status), [.sending, .sending, .failed, .failed, .sent(submissionId: "16")])
+        let wasRewritten = { try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date != .distantPast }
+        try await eventually("the merged outbox on disk") { (try? wasRewritten()) == true }
+        XCTAssertEqual(try diskRecords(root) as NSArray, saved as NSArray, "field for field")
+
+        transport.queueReceiptID("17")
+        transport.queueReceiptID("18")
+        transport.queueSession(.success(try session(.idle)))
+        await reader.load()
+        XCTAssertEqual(transport.sendTexts, ["Lost on the way", "Never sent"])
+        XCTAssertEqual(transport.sendKeys.map(\.uuidString), ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"])
+        XCTAssertEqual(transport.sendModes, [.steer, nil], "the earlier request goes again as it was")
+
+        transport.queueReceiptID("19")
+        transport.queueReceiptID("20")
+        for text in ["Out of tries", "Refused"] {
+            let failed = try XCTUnwrap(reader.outbox.first { $0.text == text })
+            let isSent = await reader.retrySend(failed.id)
+            XCTAssertTrue(isSent)
+            XCTAssertEqual(transport.sendKeys.last == failed.key, text == "Out of tries", text)
+        }
+        XCTAssertEqual(transport.sendTexts.count, 4)
+    }
+
     /// Runs one message out of tries while another submission's same-text entry lands mid-flight.
     private func failBesideAnotherSubmission(_ model: AidenBotSessionModel, _ transport: FakeBotSessionTransport) async throws {
         for _ in 0..<AidenBotSessionModel.maxConnectionAttempts {
