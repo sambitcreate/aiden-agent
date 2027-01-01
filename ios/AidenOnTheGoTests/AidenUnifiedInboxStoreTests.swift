@@ -2459,6 +2459,22 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    private func storeListening(_ coordinator: AidenRemoteCoordinator, to hints: HintStreamController) -> AidenUnifiedInboxStore {
+        let fixedNow = now
+        let store = AidenUnifiedInboxStore(
+            hosts: coordinator.hosts,
+            preferences: preferences,
+            cache: cache,
+            clock: clock,
+            jitter: { 0 },
+            now: { fixedNow },
+            hintStream: { connection in hints.open(connection) }
+        )
+        store.connectScheduler = scheduler
+        store.setInboxVisible(true)
+        return store
+    }
+
     func testHostWithoutInboxEventsNeverOpensHintStreamAndKeepsStandardPolling() async throws {
         let coordinator = coordinator("studio")
         await connectAll(coordinator)
@@ -2482,6 +2498,82 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         XCTAssertEqual(hints.openCount, 0, "Rev <= 72 host without inbox:events must never open /inbox/events.")
         clock.advance(by: .seconds(15))
         await waitUntil("standard 15s poll on legacy host") { self.polls("studio") == 2 }
+        store.stop()
+    }
+
+    func testARefusedHintStreamIsNotOpenedAgainUntilItsMachineConnectsAgain() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let hints = HintStreamController()
+        let store = storeListening(coordinator, to: hints)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("the catch-up poll") { polls("studio") == 2 }
+        await untilAsleep(1)
+
+        let refusal = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: serverErrorJSON).error
+        hints.drop(with: AidenRemoteClientError.server(statusCode: 403, body: refusal))
+        try await Task.sleep(for: .milliseconds(50))
+        await store.refreshAll()
+        await untilAsleep(1)
+        XCTAssertEqual(polls("studio"), 3)
+        XCTAssertEqual(hints.openCount, 1)
+        clock.advance(by: .seconds(15))
+        await waitUntil("polling at its usual pace") { polls("studio") == 4 }
+        XCTAssertEqual(hints.openCount, 1)
+
+        await (try connection("studio", in: coordinator)).connect()
+        await waitUntil("a new stream on the new connection") { hints.openCount == 2 }
+        store.stop()
+    }
+
+    func testAStreamReplacedByANewConnectionLeavesTheNewOneLive() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let hints = HintStreamController()
+        let store = storeListening(coordinator, to: hints)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("the catch-up poll") { polls("studio") == 2 }
+
+        await (try connection("studio", in: coordinator)).connect()
+        await waitUntil("the new stream") { hints.openCount == 2 }
+        hints.send(.ready)
+        hints.continuations[0].yield(.hint(domains: [.chats]))
+        hints.continuations[0].finish(throwing: URLError(.networkConnectionLost))
+        await waitUntil("the old stream's end") { hints.cancelledCount == 1 }
+        await waitUntil("the new stream's catch-up poll") { polls("studio") >= 3 }
+        await untilAsleep(1)
+        let settled = polls("studio")
+
+        await advance(by: .seconds(60), asleep: 1)
+        XCTAssertEqual(polls("studio"), settled, "The old stream's end put the machine back on its short timer")
+        XCTAssertEqual(hints.openCount, 2)
+        store.stop()
+    }
+
+    func testARetryReadsAFailingMachineAtOnceAndEndsItsBackoff() async throws {
+        let coordinator = coordinator("studio")
+        await connectAll(coordinator)
+        responder.reply(instanceId: "studio", path: "/chat-summaries", status: 500, json: serverErrorJSON)
+        let store = makeStore(coordinator)
+        store.setInboxVisible(true)
+        await startAndSettle(store, machines: 1)
+        XCTAssertEqual(polls("studio"), 1)
+        await advance(by: .seconds(15), asleep: 1)
+        XCTAssertEqual(polls("studio"), 1, "It backs off")
+
+        serve([row("back", age: 1)], on: "studio")
+        await store.retry()
+        XCTAssertEqual(polls("studio"), 2)
+        XCTAssertEqual(store.snapshots["studio"]?.chats.map(\.id), ["back"])
+        await untilAsleep(1)
+        clock.advance(by: .seconds(15))
+        await waitUntil("the next poll, at the usual pace") { polls("studio") == 3 }
         store.stop()
     }
 }
