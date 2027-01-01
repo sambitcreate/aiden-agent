@@ -139,6 +139,24 @@ fn a_tolerant_match_leaves_the_rest_of_its_line_alone() {
     assert_eq!(edit("①②½ x’\n", "2 x'", "3 y'"), "121\u{2044}3 y'\n");
 }
 
+// rust-only: main folds blank text into the end of every line and joins the whole file.
+#[test]
+fn blank_text_only_matches_itself() {
+    let folder = Folder::new();
+    let before = "one\ntwo\n\nthree\n";
+    folder.write("a.txt", before);
+    for blank in ["  \n", "\t\n\n", "\n  ", "\u{a0}\n"] {
+        let error = folder
+            .call("edit_file", json!({"path": "a.txt", "old_string": blank, "new_string": "", "replace_all": true}))
+            .unwrap_err();
+        assert!(error.starts_with("old_string not found in a.txt."), "{blank:?}: {error}");
+        assert_eq!(folder.read("a.txt"), before);
+    }
+    let exact = json!({"path": "a.txt", "old_string": "\n\n", "new_string": "\n", "replace_all": true});
+    folder.call("edit_file", exact).unwrap();
+    assert_eq!(folder.read("a.txt"), "one\ntwo\nthree\n");
+}
+
 // rust-only: which match is meant is never guessed, in either comparison.
 #[test]
 fn edit_file_refuses_a_text_it_finds_twice_and_arguments_it_cannot_read() {

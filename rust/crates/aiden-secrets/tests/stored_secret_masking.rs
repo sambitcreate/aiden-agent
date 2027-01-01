@@ -49,6 +49,26 @@ fn a_saved_provider_or_voice_key_is_masked_until_it_is_replaced_or_removed() {
     assert!(!is_masked("velvet-comet-eleven-doors"));
 }
 
+/// rust-only: replacing a key leaves no moment in which neither the old nor the new one is masked.
+#[test]
+fn a_key_that_is_being_replaced_and_its_successor_are_both_masked() {
+    let root = TempRoot::new();
+    let id = "web-search:brave:api-key";
+    ProviderKeyStore::new(root.user_data(), storage()).set_key(id, "copper-lantern-six-boats").unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = {
+        let seen = Arc::clone(&seen);
+        Arc::new(move || {
+            seen.lock().unwrap().push((is_masked("copper-lantern-six-boats"), is_masked("silver-otter-ten-bridges")));
+        })
+    };
+    let store = ProviderKeyStore::new(root.user_data(), storage()).with_publish_hook(hook);
+    store.set_key(id, "silver-otter-ten-bridges").unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(true, true); 2], "before and after the file is replaced");
+    assert!(!is_masked("copper-lantern-six-boats"));
+    assert!(is_masked("silver-otter-ten-bridges"));
+}
+
 #[test]
 fn a_key_that_another_process_changed_is_masked_as_soon_as_it_is_read() {
     let root = TempRoot::new();

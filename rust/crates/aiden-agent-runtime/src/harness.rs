@@ -2425,9 +2425,14 @@ impl RuntimeHarness {
     /// applied, `AGENTS.md` and `mcp_servers` included) leads, then the context's non-system
     /// messages.
     fn install_messages(&self, messages: Vec<AgentMessage>) {
-        let state = self.0.agent.state();
-        let systems: Vec<Message> = state
-            .messages
+        let live = self.live_messages();
+        self.install_messages_after(messages, &live);
+    }
+
+    /// [`Self::install_messages`] with the system message of `source` in place of the live state's:
+    /// a section the host changed for the next request is in no earlier one.
+    fn install_messages_after(&self, messages: Vec<AgentMessage>, source: &[AgentMessage]) -> Vec<AgentMessage> {
+        let systems: Vec<Message> = source
             .iter()
             .filter_map(|m| match m {
                 AgentMessage::System(s) => Some(Message::System(s.clone())),
@@ -2437,7 +2442,8 @@ impl RuntimeHarness {
         let mut next: Vec<AgentMessage> =
             current_system_message(&systems).map(AgentMessage::System).into_iter().collect();
         next.extend(messages.into_iter().filter(|m| !matches!(m, AgentMessage::System(_))));
-        self.0.agent.set_messages(next);
+        self.0.agent.set_messages(next.clone());
+        next
     }
 
     async fn finish(
@@ -4316,16 +4322,7 @@ impl AgentHooks for HarnessHooks {
                             .as_ref()
                             .and_then(|u| u.context.as_ref())
                             .map_or_else(|| turn.context.messages.clone(), |c| c.messages.clone());
-                        let leading: Vec<AgentMessage> =
-                            base_msgs.iter().take_while(|m| matches!(m, AgentMessage::System(_))).cloned().collect();
-                        let next_msgs = if leading.is_empty() {
-                            messages
-                        } else {
-                            let mut out = leading;
-                            out.extend(messages.into_iter().skip_while(|m| matches!(m, AgentMessage::System(_))));
-                            out
-                        };
-                        harness.0.agent.set_messages(next_msgs.clone());
+                        let next_msgs = harness.install_messages_after(messages, &base_msgs);
                         lock(&harness.0.scratch).pending_emergency_checkpoint = false;
                         let refreshed = project_next_context_usage(&next_msgs, &proj_opts);
                         harness.emit_context_projection(&refreshed);

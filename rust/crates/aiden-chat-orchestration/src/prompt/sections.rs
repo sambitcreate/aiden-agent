@@ -400,7 +400,7 @@ pub fn without_mcp_servers_section(system_prompt: &str) -> String {
         let abs_start = cursor + rel_start;
         let match_start = if abs_start == 0 {
             0
-        } else if abs_start >= 2 && &system_prompt[abs_start - 2..abs_start] == "\n\n" {
+        } else if system_prompt[cursor..abs_start].ends_with("\n\n") {
             abs_start - 2
         } else {
             out.push_str(&system_prompt[cursor..abs_start + needle.len()]);

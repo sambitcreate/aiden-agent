@@ -774,7 +774,9 @@ impl PiRuntime {
                 .iter()
                 .filter_map(|message| match message {
                     Message::User(aiden_pi_ai::UserMessage { content: MessageContent::Blocks(blocks), .. }) => {
-                        let images = blocks.iter().filter(|block| matches!(block, Content::Image(_)));
+                        // A PDF for a model that reads it travels as an image block too.
+                        let images =
+                            blocks.iter().filter(|block| matches!(block, Content::Image(file) if !file.is_pdf()));
                         let attachment_kinds = images.map(|_| "image".to_owned()).collect();
                         Some(ImageLimitMessage { role: "user".to_owned(), attachment_kinds })
                     }
@@ -2396,6 +2398,15 @@ mod tests {
         let options = CompleteOptions::default();
         let err = runtime.start_with_options(&model, two_images, None, Some("chat-1"), None, options).unwrap_err();
         assert_eq!(err, "This model supports at most 1 images per message. Remove images or choose another model.");
+        let image_and_pdf = vec![Message::User(aiden_pi_ai::UserMessage {
+            content: MessageContent::Blocks(vec![
+                Content::Image(aiden_pi_ai::ImageContent { data: "a".into(), mime_type: "image/png".into() }),
+                Content::Image(aiden_pi_ai::ImageContent { data: "b".into(), mime_type: "application/pdf".into() }),
+            ]),
+            timestamp: 1.0,
+        })];
+        let options = CompleteOptions::default();
+        assert!(runtime.start_with_options(&model, image_and_pdf, None, Some("chat-1"), None, options).is_ok());
     }
 
     #[test]

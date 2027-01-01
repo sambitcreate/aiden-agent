@@ -521,6 +521,17 @@ async fn stripping_keeps_hostile_instruction_text_from_swallowing_the_host_promp
     assert_eq!(without_agents_instructions(&format!("{applied}\nTAIL")), "HOST\nTAIL");
 }
 
+/// Rust-only: a JavaScript string has no bytes to cut in two.
+#[test]
+fn a_letter_of_more_bytes_directly_before_the_block_is_no_line_break() {
+    let nonce = "00000000-0000-0000-0000-000000000000";
+    let block = format!("<agents-instructions-{nonce}>\nX\n</agents-instructions-{nonce}>");
+    for before in ["é", "日", "🙂"] {
+        assert_eq!(without_agents_instructions(&format!("{before}{block}")), before);
+        assert_eq!(without_agents_instructions(&format!("{before}\n\n{block}")), before);
+    }
+}
+
 /// ts: every refresher of one chat frames the block with the same nonce, and other chats cannot predict it
 #[tokio::test]
 async fn every_refresher_of_one_chat_frames_the_block_with_the_same_nonce_and_other_chats_cannot_predict_it() {

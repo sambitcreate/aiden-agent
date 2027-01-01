@@ -1544,8 +1544,7 @@ impl DesktopExtensions {
             },
             &ChatTurnAudienceParams::default(),
         );
-        let refusal = chat_turn_tool_refusal(surface, turn);
-        Some(Arc::new(move |name: &str| refusal(name, &Value::Null)))
+        Some(chat_turn_tool_refusal(surface, turn))
     }
 }
 

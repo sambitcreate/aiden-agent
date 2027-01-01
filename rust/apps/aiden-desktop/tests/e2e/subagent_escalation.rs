@@ -95,8 +95,9 @@ fn a_helpers_question_waits_in_its_chat_and_a_quick_choice_answers_it() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     let marker = "E2E escalation child (quick choice)";
     let child = start_asking_helper(&mut app, marker, "quick choice");
-    // The run shows that it is waiting for the person while the question is open.
-    assert!(app.has_text_containing("Waiting for answer"), "the helper shows it waits for an answer");
+    // The run waits on the person, not works, while the question is open (`subagentRunProgressLabel`,
+    // renderer/lib/subagent-panel-state.ts:132-137).
+    assert!(app.has_text_containing("Waiting on you: Which notes"), "the helper shows it waits for an answer");
     assert!(app.has_text_containing("Question"));
     assert!(app.button("notes/").is_some() && app.button("docs/").is_some());
     assert!(!app.has_text_containing("The scout reported back."), "the parent waits on the helper");
