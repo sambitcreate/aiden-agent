@@ -398,6 +398,23 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertTrue(stored.enabled, "Another computer's page never stops the save")
     }
 
+    /// The note goes with the setting it was about: once the computer is back
+    /// and read, it no longer asks the person to connect to it.
+    func testAGoodReadEndsTheNoteFromBefore() async {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        XCTAssertNil(model.setEnabled(true, transport: nil))
+        XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected)
+
+        await computer.configure(readFailure: URLError(.timedOut))
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected, "A read that failed says nothing new")
+
+        await computer.configure()
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertNil(model.errorMessage)
+    }
+
     func testColdOpenHydratesCachedKeepAwakeBeforeLiveReadCompletes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-keep-awake-swr-\(UUID().uuidString)", directoryHint: .isDirectory)

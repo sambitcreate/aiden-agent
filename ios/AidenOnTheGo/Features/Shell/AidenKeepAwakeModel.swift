@@ -104,6 +104,8 @@ final class AidenKeepAwakeModel {
             guard computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil else { return }
             status = loaded
             isUnavailable = !loaded.supported
+            // The switch matches the computer now, so nothing is left to say.
+            errorMessage = nil
             persistSnapshot(loaded, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
         } catch {
             guard computer == computerGeneration, !(error is CancellationError), !Task.isCancelled else { return }
