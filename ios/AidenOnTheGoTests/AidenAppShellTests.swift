@@ -1716,6 +1716,18 @@ final class AidenAppShellTests: XCTestCase {
         XCTAssertFalse(responder.requests(instanceId: "studio").contains { $0.hasPrefix("POST") })
     }
 
+    /// The connection can call a request off while the page still waits for it.
+    func testABotRouteWhoseReadIsDroppedSaysSoInsteadOfLoadingForever() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = try await olderBotMachine(responder: responder)
+        responder.fail(instanceId: "studio", path: "/bot-conversations", code: .cancelled)
+        let model = botRouteModel(id("bot_scout"))
+
+        await model.load(coordinator: coordinator)
+
+        guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
+    }
+
     func testAnOfflineBotRouteWithNothingSavedExplainsItself() async throws {
         let responder = AidenDemoResponder()
         var installation = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")

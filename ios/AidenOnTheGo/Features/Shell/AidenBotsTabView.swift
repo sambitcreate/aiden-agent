@@ -344,9 +344,9 @@ final class AidenBotRouteModel {
             let bot = try await client.bot(id: id.objectId)
             guard coordinator.holds(context), let chat else { return }
             send(.foundChat(token, chat, allowsMutations: aidenBotChatAllowsMutations(canWrite: canWrite, botHealth: bot.health)))
-        } catch where aidenIsCancellation(error) {
-            return
         } catch {
+            // The page went away. A request the connection dropped is a failure like any other.
+            if error is CancellationError || Task.isCancelled { return }
             if await coordinator.handleCredentialRevocation(error, context: context) {
                 send(.foundNothing(token, Self.machineGoneMessage))
                 return
