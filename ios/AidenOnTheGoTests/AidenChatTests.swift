@@ -20245,7 +20245,7 @@ extension AidenChatTests {
     @MainActor
     func testASendStopsTheSnapshotWaitAndStartsTheTitleReadsOver() async throws {
         defer { AidenChatProgressLifecycleURLProtocol.reset() }
-        let (model, mac, waits) = try await unsettledChat()
+        let (model, mac, _) = try await unsettledChat()
         await model.load(observeProgress: false)
         let waiting = try XCTUnwrap(model.visualSnapshotRefreshTask)
         model.draft = "Another question"
@@ -20474,7 +20474,7 @@ extension AidenChatTests {
         let root = FileManager.default.temporaryDirectory.appending(path: "aiden-expired-approval-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
         let cache = AidenChatCache(root: root)
-        let firstRead = OSAllocatedUnfairLock<Date?>(initialState: nil)
+        let firstRead = Mutex<Date?>(nil)
         let model = try await makeProgressLifecycleModel(mode: .controls, cache: cache, responseOverride: { request in
             guard request.url?.path.hasSuffix("/streams/stream-control/approval") == true else { return nil }
             let read = firstRead.withLock { date in
