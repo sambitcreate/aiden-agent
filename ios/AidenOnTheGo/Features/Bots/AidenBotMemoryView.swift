@@ -5,7 +5,7 @@ import SwiftUI
 enum AidenBotMemoryCopy {
     static let title = "Memory"
     static let aboutYou = "About you"
-    static let forgetAll = "Forget all"
+    static let forgetAll = "Forget everything"
     static let cantBeUndone = "This can’t be undone."
     static let unreadableTitle = "Memory couldn’t be read"
     static let blocked = "This can’t be saved because it looks like a password or an instruction to the Bot."
@@ -18,6 +18,7 @@ enum AidenBotMemoryCopy {
     static let edit = "Edit"
     static let delete = "Delete"
     static let save = "Save"
+    static let howToChange = "Tap a line to change or delete it."
 
     static func notesTitle(botName: String) -> String { "\(botName)’s notes" }
 
@@ -34,7 +35,7 @@ enum AidenBotMemoryCopy {
     }
 
     static func unreadableDetail(botName: String) -> String {
-        "Its files may be damaged. Choose Forget all to start \(botName)’s memory fresh."
+        "Its files may be damaged. Choose Forget everything to start \(botName)’s memory fresh."
     }
 
     static func overBudget(group: String) -> String {
@@ -44,6 +45,12 @@ enum AidenBotMemoryCopy {
     static func usage(used: Int, limit: Int, locale: Locale = .current) -> String {
         let format = IntegerFormatStyle<Int>.number.locale(locale)
         return "\(used.formatted(format)) of \(limit.formatted(format)) characters"
+    }
+
+    /// How full a group is, once that is worth saying: near its limit or past it.
+    static func visibleUsage(_ group: AidenBotMemoryGroup, locale: Locale = .current) -> String? {
+        guard group.limitChars > 0, group.usedChars * 10 >= group.limitChars * 9 else { return nil }
+        return usage(used: group.usedChars, limit: group.limitChars, locale: locale)
     }
 
     /// The quiet count on the Profile row.

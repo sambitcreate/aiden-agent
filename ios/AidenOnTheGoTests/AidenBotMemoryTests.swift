@@ -85,6 +85,19 @@ private final class FakeBotMemoryTransport: AidenBotMemoryTransport, @unchecked 
 
 @MainActor
 final class AidenBotMemoryTests: XCTestCase {
+    /// How full a group is only matters once the next memory might not fit.
+    func testUsageIsShownOnlyNearTheLimit() throws {
+        func usage(_ used: Int) throws -> String? {
+            AidenBotMemoryCopy.visibleUsage(
+                try AidenBotMemoryGroup(entries: [], usedChars: used, limitChars: 1_000, overBudget: used > 1_000),
+                locale: Locale(identifier: "en_US")
+            )
+        }
+        XCTAssertNil(try usage(899))
+        XCTAssertEqual(try usage(900), "900 of 1,000 characters")
+        XCTAssertEqual(try usage(1_200), "1,200 of 1,000 characters")
+    }
+
     private let botID = "bot_fixture_01"
 
     private func fixture() throws -> [String: Any] {

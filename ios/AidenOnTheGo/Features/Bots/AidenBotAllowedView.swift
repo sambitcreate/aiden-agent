@@ -109,36 +109,88 @@ struct AidenBotAllowedView: View {
     @Bindable var model: AidenBotAllowedModel
     let botName: String
     let canWrite: Bool
+
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
     var body: some View {
         List {
             if let error = model.error {
-                Section { Text(error).foregroundStyle(palette.danger); Button("Try Again") { Task { await model.load() } } }
+                AidenPlainNotice("\(error)") {
+                    Button("Try Again") { Task { await model.load() } }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, AidenSpacing.xl)
+                .modifier(AidenBotPlainLine(separated: false))
             }
             if model.isWaitingForFirstList {
-                Text("Loading allowed actions…").foregroundStyle(palette.secondary)
-            } else if model.entries.isEmpty {
-                Text("\(botName) asks before changes in your apps and on websites. Choose Always allow for \(botName) on a card to stop a question you keep answering.")
-                    .foregroundStyle(palette.secondary)
+                note("Loading allowed actions…")
+            } else if model.entries.isEmpty, model.error == nil {
+                note("\(botName) asks before changes in your apps and on websites. Choose Always allow for \(botName) on a card to stop a question you keep answering.")
             }
             ForEach(model.entries) { entry in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: entry.what).foregroundStyle(palette.foreground).textSelection(.enabled)
-                    Text("Added \(entry.addedAt.date.formatted(date: .abbreviated, time: .omitted))").font(.footnote).foregroundStyle(palette.secondary)
-                    if let uses = entry.uses { Text(uses == 0 ? "Not used yet" : "Used \(uses) \(uses == 1 ? "time" : "times")").font(.footnote).foregroundStyle(palette.secondary) }
-                    if model.removing == entry.id { Text("Removing…").font(.footnote).foregroundStyle(palette.secondary) }
-                }
-                .listRowBackground(palette.raised)
-                .swipeActions(allowsFullSwipe: false) {
-                    Button("Remove", role: .destructive) { Task { await model.remove(entry.id) } }
-                        .disabled(!canWrite || model.removing != nil || model.isLoading)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAction(named: "Remove") { if canWrite { Task { await model.remove(entry.id) } } }
+                row(entry).modifier(AidenBotPlainLine(separated: entry.id != model.entries.last?.id))
+            }
+            if canWrite, !model.entries.isEmpty {
+                Text("Swipe a line to remove it. \(botName) asks again after that.")
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .padding(.vertical, AidenSpacing.l)
+                    .modifier(AidenBotPlainLine(separated: false))
             }
         }
-        .scrollContentBackground(.hidden).background(palette.canvas.ignoresSafeArea())
-        .navigationTitle("Allowed without asking").navigationBarTitleDisplayMode(.inline)
-        .task { await model.load() }.refreshable { await model.load() }
+        .aidenBotPlainList()
+        .aidenAnimation(.settle, value: model.entries.map(\.id))
+        .aidenHaptic(.error, trigger: model.error)
+        .navigationTitle("Allowed without asking")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.load() }
+        .refreshable { await model.load() }
+    }
+
+    private func note(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .aidenType(.rowTitle)
+            .foregroundStyle(palette.secondary)
+            .padding(.vertical, AidenSpacing.m)
+            .modifier(AidenBotPlainLine(separated: false))
+    }
+
+    private func row(_ entry: AidenBotAllowedEntry) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text(verbatim: entry.what)
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.foreground)
+            Text(verbatim: model.removing == entry.id ? "Removing…" : detail(entry))
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+        }
+        .padding(.vertical, AidenSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .swipeActions(allowsFullSwipe: false) { removeButton(entry).tint(palette.fillDanger) }
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = entry.what
+                haptics?.play(.success)
+            }
+            removeButton(entry)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func detail(_ entry: AidenBotAllowedEntry) -> String {
+        let added = "Added \(entry.addedAt.date.formatted(date: .abbreviated, time: .omitted))"
+        guard let uses = entry.uses else { return added }
+        return "\(added) · \(uses == 0 ? "not used yet" : "used \(uses) \(uses == 1 ? "time" : "times")")"
+    }
+
+    private func removeButton(_ entry: AidenBotAllowedEntry) -> some View {
+        Button("Remove", systemImage: "trash", role: .destructive) {
+            haptics?.play(.firm)
+            Task { await model.remove(entry.id) }
+        }
+        .disabled(!canWrite || model.removing != nil || model.isLoading)
     }
 }
