@@ -15,6 +15,7 @@ private protocol BotSessionMachine: Equatable {
 }
 
 extension AidenBotApprovalMachine: BotSessionMachine {}
+extension AidenBotWaitingCardMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -148,5 +149,87 @@ final class AidenBotApprovalMachineTests: XCTestCase {
         XCTAssertNotNil(snapshot.card)
         XCTAssertEqual(snapshot.answeredButton, button)
         XCTAssertNil(snapshot.after(.turnMovedOn).answeredButton)
+    }
+}
+
+// MARK: - Cards answered once
+
+final class AidenBotWaitingCardMachineTests: XCTestCase {
+    private struct Card: AidenBotWaitingCard { let waitId: String }
+    private typealias Machine = AidenBotWaitingCardMachine<Card, String>
+    private let key = UUID()
+    private let failures: [AidenBotAnswerFailure] = [.gone, .cancelled, .refused, .unknown]
+
+    private func answering(isAccessRequest: Bool = false) -> Machine {
+        Machine(isAccessRequest: isAccessRequest).after(.received(Card(waitId: "first")), .answered("yes", newKey: key))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() {
+        expectStale([.landed(99)] + failures.map { .failed(99, $0) }, in: [
+            "idle": Machine(), "waiting": Machine().after(.received(Card(waitId: "first"))), "answering": answering(),
+            "answered": answering().after(.landed(1)),
+        ])
+    }
+
+    func testAnAnswerIsRefusedWithoutACardOrBesideAnother() {
+        expectRefused(.answered("no", newKey: UUID()), "answered", in: [
+            "idle": Machine(), "answering": answering(), "answering": answering().after(.received(Card(waitId: "second"))),
+        ])
+    }
+
+    func testEachEndingOfAnAnswerNothingInterrupted() {
+        for isAccessRequest in [false, true] {
+            let start = answering(isAccessRequest: isAccessRequest)
+            XCTAssertNil(start.card)
+            XCTAssertNil(start.after(.landed(1)).card)
+            for failure in failures {
+                let ended = start.after(.failed(1, failure))
+                XCTAssertEqual(ended.card, failure == .gone ? nil : Card(waitId: "first"), "\(failure)")
+                XCTAssertFalse(ended.isAnswering)
+            }
+        }
+    }
+
+    func testWhatTheMacSentSinceTheAnswerStands() {
+        let second = answering().after(.received(Card(waitId: "second")))
+        let cleared = answering().after(.received(nil))
+        for event in [Machine.Event.landed(1)] + failures.map({ .failed(1, $0) }) {
+            XCTAssertEqual(second.after(event).card?.waitId, "second", "\(event)")
+            XCTAssertNil(cleared.after(event).card, "\(event)")
+        }
+        for (isAccessRequest, stays) in [(false, true), (true, false)] {
+            let again = answering(isAccessRequest: isAccessRequest).after(.received(Card(waitId: "first")))
+            XCTAssertEqual(again.after(.landed(1)).card != nil, stays)
+            XCTAssertEqual(again.after(.failed(1, .gone)).card != nil, stays)
+            XCTAssertNotNil(again.after(.failed(1, .unknown)).card)
+        }
+    }
+
+    func testAWaitThatEndedTakesOnlyItsOwnCardAndLeavesAnAnswerAlone() {
+        for start in [Machine().after(.received(Card(waitId: "first"))), answering().after(.received(Card(waitId: "first")))] {
+            XCTAssertNotNil(start.after(.ended(waitID: "other")).card)
+            XCTAssertNil(start.after(.ended(waitID: "first")).card)
+            XCTAssertEqual(start.after(.ended(waitID: "first")).isAnswering, start.isAnswering)
+        }
+    }
+
+    func testWhichAnswersGoAgainUnderTheirKey() {
+        func nextKey(_ machine: Machine, _ answer: String) -> UUID? {
+            var machine = machine
+            guard case let .send(_, _, _, key)? = machine.handle(.answered(answer, newKey: UUID())).first else { return nil }
+            return key
+        }
+        for isAccessRequest in [false, true] {
+            let start = answering(isAccessRequest: isAccessRequest)
+            for failure in failures {
+                let ended = start.after(.failed(1, failure), .received(Card(waitId: "first")))
+                XCTAssertEqual(nextKey(ended, "yes") == key, failure == .cancelled || failure == .unknown, "\(failure)")
+                XCTAssertNotEqual(nextKey(ended, "no"), key)
+            }
+            XCTAssertNotEqual(nextKey(start.after(.failed(1, .unknown), .received(Card(waitId: "second"))), "yes"), key, "another card")
+            XCTAssertNotEqual(nextKey(start.after(.landed(1), .received(Card(waitId: "first"))), "yes"), key, "it landed")
+            let changedTwice = start.after(.failed(1, .unknown), .answered("no", newKey: UUID()), .failed(2, .unknown))
+            XCTAssertEqual(nextKey(changedTwice, "yes") == key, isAccessRequest)
+        }
     }
 }

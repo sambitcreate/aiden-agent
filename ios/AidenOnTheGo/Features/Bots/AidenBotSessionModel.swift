@@ -1443,7 +1443,9 @@ final class AidenBotSessionModel {
     @ObservationIgnored private var lastWakeAt: ContinuousClock.Instant?
     @ObservationIgnored private var currentFeedDeliveredFrame = false
     @ObservationIgnored private var attemptedFallbackSnapshot = false
-    @ObservationIgnored private var retainedQuestion: (waitId: String, request: AidenQuestionRespondRequest, key: UUID)?
+    @ObservationIgnored private var questionMachine = QuestionMachine()
+    @ObservationIgnored private var handoffMachine = HandoffMachine()
+    @ObservationIgnored private var accessRequestMachine = AccessRequestMachine(isAccessRequest: true)
     var allowedSupported = false
     var approvalSuccessNotice: String?
     /// Revision 61: the tapped button, whose `answered` line shows at once in
@@ -1455,9 +1457,6 @@ final class AidenBotSessionModel {
     /// Revision 61: what the Mac said about the last settings change answer (an Undo it couldn't make).
     private(set) var botUXNotice: String?
     @ObservationIgnored private var approvalMachine = AidenBotApprovalMachine()
-    @ObservationIgnored private var retainedAccessAnswers: [String: UUID] = [:]
-    @ObservationIgnored private var accessRequestWrites = 0
-    @ObservationIgnored private var retainedHandoff: (waitId: String, request: AidenBotHandoffAnswerRequest, key: UUID)?
     @ObservationIgnored private var retainedHandoffOpen: (waitId: String, key: UUID)?
     /// Revision 42: the request UUID of a card action, kept per card and action
     /// so a retried tap replays the Mac's receipt instead of running twice.
@@ -1488,9 +1487,11 @@ final class AidenBotSessionModel {
     /// How many times the Mac has written each field, so a failed action rolls
     /// back only what nothing newer replaced (R18).
     @ObservationIgnored private var stateWrites = 0
-    @ObservationIgnored private var questionWrites = 0
-    @ObservationIgnored private var handoffWrites = 0
     @ObservationIgnored private var issueWrites = 0
+
+    private typealias QuestionMachine = AidenBotWaitingCardMachine<AidenRemoteBotQuestion, AidenQuestionRespondRequest>
+    private typealias HandoffMachine = AidenBotWaitingCardMachine<AidenRemoteBotHandoff, AidenBotHandoffAnswerRequest>
+    private typealias AccessRequestMachine = AidenBotWaitingCardMachine<AidenRemoteBotAccessRequest, AidenBotAccessAnswerRequest>
 
     private enum Intent { case none, requested, acknowledged }
 
@@ -2055,8 +2056,7 @@ final class AidenBotSessionModel {
         case let .state(view):
             setStateView(view)
         case let .question(next):
-            question = next
-            questionWrites += 1
+            handleQuestion(.received(next))
         case let .approval(next):
             handleApproval(.received(next))
         case let .activity(next):
@@ -2075,15 +2075,13 @@ final class AidenBotSessionModel {
             queued = next
         case let .handoff(next):
             let previous = handoff?.waitId
-            handoff = next
-            handoffWrites += 1
+            handleHandoff(.received(next))
             if next?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
             if let next, next.waitId != previous { onHandoffArrived?(next) }
         case let .plan(next):
             adoptPlan(plansSupported ? next : nil)
         case let .accessRequest(next):
-            accessRequest = next
-            accessRequestWrites += 1
+            handleAccessRequest(.received(next))
         case let .issues(next):
             issues = next
             issueWrites += 1
@@ -2165,15 +2163,12 @@ final class AidenBotSessionModel {
         // A snapshot is the state to show now, not new text to reveal.
         revealPartialNow()
         setStateView(session.stateView)
-        question = session.question
+        handleQuestion(.received(session.question))
         handleApproval(.receivedInSnapshot(session.approval))
-        handoff = session.handoff
+        handleHandoff(.received(session.handoff))
         adoptPlan(plansSupported ? session.plan : nil)
-        accessRequest = session.accessRequest
-        accessRequestWrites += 1
+        handleAccessRequest(.received(session.accessRequest))
         issues = session.issues
-        questionWrites += 1
-        handoffWrites += 1
         issueWrites += 1
         if session.handoff?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
         activity = session.activity
@@ -2648,30 +2643,27 @@ final class AidenBotSessionModel {
     /// across an ambiguous failure, so retrying the same answer replays the Mac's
     /// receipt instead of answering twice; a different answer is a new request.
     func answerQuestion(_ response: AidenQuestionRespondRequest) async {
-        guard canAnswerQuestion, let shown = question else { return }
-        let waitId = shown.waitId
-        let key: UUID
-        if let retainedQuestion, retainedQuestion.waitId == waitId, retainedQuestion.request == response {
-            key = retainedQuestion.key
-        } else {
-            key = UUID()
-            retainedQuestion = (waitId, response, key)
-        }
-        let mark = questionWrites
-        question = nil
-        inFlight.insert(.answerQuestion)
-        defer { inFlight.remove(.answerQuestion) }
-        do {
-            _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotQuestion(botId: botID, waitId: waitId, request: response, idempotencyKey: key)
+        guard canAnswerQuestion else { return }
+        for case let .send(token, waitID, response, key) in handleQuestion(.answered(response, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.answerBotQuestion(botId: botID, waitId: waitID, request: response, idempotencyKey: key)
+                }
+                handleQuestion(.landed(token))
+            } catch {
+                let failure = AidenBotAnswerFailure(error)
+                handleQuestion(.failed(token, failure))
+                if failure != .cancelled { errorMessage = "That answer wasn’t sent. Please try again." }
             }
-            retainedQuestion = nil
-        } catch {
-            if questionWrites == mark { question = shown }
-            if error is CancellationError { return }
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedQuestion = nil }
-            errorMessage = "That answer wasn’t sent. Please try again."
         }
+    }
+
+    @discardableResult
+    private func handleQuestion(_ event: QuestionMachine.Event) -> [QuestionMachine.Effect] {
+        let effects = questionMachine.handle(event)
+        if question != questionMachine.card { question = questionMachine.card }
+        mark(.answerQuestion, inFlight: questionMachine.isAnswering)
+        return effects
     }
 
     // MARK: Tool approvals
@@ -2915,36 +2907,33 @@ final class AidenBotSessionModel {
     /// An uncertain retry reuses its key only for the same wait and choice.
     func answerAccessRequest(_ choice: AidenBotAccessChoice) async -> Bool {
         guard canAnswerAccessRequest, let shown = accessRequest, shown.choices.contains(choice) else { return false }
-        let action = "\(shown.waitId):\(choice.rawValue)"
-        retainedAccessAnswers = retainedAccessAnswers.filter { $0.key.hasPrefix("\(shown.waitId):") }
-        let request = AidenBotAccessAnswerRequest(choice: choice)
-        let key = retainedAccessAnswers[action] ?? UUID()
-        retainedAccessAnswers[action] = key
         errorMessage = nil
         accessSuccessNotice = nil
-        let mark = accessRequestWrites
-        accessRequest = nil
-        inFlight.insert(.answerAccessRequest)
-        defer { inFlight.remove(.answerAccessRequest) }
-        do {
-            let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotAccessRequest(botId: botID, waitId: shown.waitId, request: request, idempotencyKey: key)
+        for case let .send(token, waitID, request, key) in handleAccessRequest(
+            .answered(AidenBotAccessAnswerRequest(choice: choice), newKey: UUID())
+        ) {
+            do {
+                let receipt = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.answerBotAccessRequest(botId: botID, waitId: waitID, request: request, idempotencyKey: key)
+                }
+                handleAccessRequest(.landed(token))
+                if receipt.savedForFuture == true { accessSuccessNotice = "Folder approval recorded." }
+                return true
+            } catch {
+                let failure = AidenBotAnswerFailure(error, goneCodes: ["access_request_expired"])
+                handleAccessRequest(.failed(token, failure))
+                errorMessage = failure == .gone ? "That card was already answered or closed." : "That answer wasn't sent. Please try again."
             }
-            retainedAccessAnswers.removeAll()
-            if accessRequest?.waitId == shown.waitId { accessRequest = nil }
-            if receipt.savedForFuture == true { accessSuccessNotice = "Folder approval recorded." }
-            return true
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedAccessAnswers[action] = nil }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "access_request_expired" {
-                if accessRequest?.waitId == shown.waitId { accessRequest = nil }
-                errorMessage = "That card was already answered or closed."
-                return false
-            }
-            if accessRequestWrites == mark { accessRequest = shown }
-            errorMessage = "That answer wasn't sent. Please try again."
-            return false
         }
+        return false
+    }
+
+    @discardableResult
+    private func handleAccessRequest(_ event: AccessRequestMachine.Event) -> [AccessRequestMachine.Effect] {
+        let effects = accessRequestMachine.handle(event)
+        if accessRequest != accessRequestMachine.card { accessRequest = accessRequestMachine.card }
+        mark(.answerAccessRequest, inFlight: accessRequestMachine.isAnswering)
+        return effects
     }
 
     // MARK: Hand-offs (revision 37, `bot:handoffs`)
@@ -2981,36 +2970,32 @@ final class AidenBotSessionModel {
             errorMessage = AidenBotSessionCopy.handoffNoteTooLong
             return false
         }
-        let waitId = shown.waitId
-        let key: UUID
-        if let retainedHandoff, retainedHandoff.waitId == waitId, retainedHandoff.request == request {
-            key = retainedHandoff.key
-        } else {
-            key = UUID()
-            retainedHandoff = (waitId, request, key)
-        }
-        let mark = handoffWrites
-        handoff = nil
-        inFlight.insert(.answerHandoff)
-        defer { inFlight.remove(.answerHandoff) }
-        do {
-            _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
-                try await transport.answerBotHandoff(botId: botID, waitId: waitId, request: request, idempotencyKey: key)
+        for case let .send(token, waitID, request, key) in handleHandoff(.answered(request, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport, botID] in
+                    try await transport.answerBotHandoff(botId: botID, waitId: waitID, request: request, idempotencyKey: key)
+                }
+                handleHandoff(.landed(token))
+                return true
+            } catch {
+                let failure = AidenBotAnswerFailure(error, goneCodes: ["handoff_expired"])
+                handleHandoff(.failed(token, failure))
+                switch failure {
+                case .gone: errorMessage = AidenBotSessionCopy.handoffExpired
+                case .cancelled: break
+                case .refused, .unknown: errorMessage = AidenBotSessionCopy.handoffNotSent
+                }
             }
-            retainedHandoff = nil
-            return true
-        } catch {
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedHandoff = nil }
-            if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "handoff_expired" {
-                // Answered elsewhere or withdrawn: the card stays gone.
-                errorMessage = AidenBotSessionCopy.handoffExpired
-                return false
-            }
-            if handoffWrites == mark { handoff = shown }
-            if error is CancellationError { return false }
-            errorMessage = AidenBotSessionCopy.handoffNotSent
-            return false
         }
+        return false
+    }
+
+    @discardableResult
+    private func handleHandoff(_ event: HandoffMachine.Event) -> [HandoffMachine.Effect] {
+        let effects = handoffMachine.handle(event)
+        if handoff != handoffMachine.card { handoff = handoffMachine.card }
+        mark(.answerHandoff, inFlight: handoffMachine.isAnswering)
+        return effects
     }
 
     /// Send while a step waits: the composer's text is the step's note, and
@@ -3057,7 +3042,7 @@ final class AidenBotSessionModel {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedHandoffOpen = nil }
             if error is CancellationError { return }
             if case let AidenRemoteClientError.server(_, body) = error, body.code.rawValue == "handoff_expired" {
-                if handoff?.waitId == waitId { handoff = nil }
+                handleHandoff(.ended(waitID: waitId))
                 errorMessage = AidenBotSessionCopy.handoffExpired
                 return
             }

@@ -156,3 +156,122 @@ struct AidenBotApprovalMachine: Equatable, Sendable {
         return []
     }
 }
+
+// MARK: - Cards answered once
+
+protocol AidenBotWaitingCard: Equatable, Sendable {
+    var waitId: String { get }
+}
+
+extension AidenRemoteBotQuestion: AidenBotWaitingCard {}
+extension AidenRemoteBotHandoff: AidenBotWaitingCard {}
+extension AidenRemoteBotAccessRequest: AidenBotWaitingCard {}
+
+/// A question, a hand-off or an access request the Bot waits on, and the
+/// person's answer to it. The card goes as the answer is given and comes back
+/// if that doesn't land, unless the Mac has sent a card, or none, since.
+struct AidenBotWaitingCardMachine<Card: AidenBotWaitingCard, Answer: Equatable & Sendable>: Equatable, Sendable {
+    typealias Token = Int
+
+    enum State: Equatable, Sendable {
+        case idle
+        case answering(Token, Card, Answer, isNewest: Bool)
+    }
+
+    enum Event: Equatable, Sendable {
+        case received(Card?)
+        case answered(Answer, newKey: UUID)
+        case landed(Token)
+        case failed(Token, AidenBotAnswerFailure)
+        /// Something other than an answer found this wait over on the Mac.
+        case ended(waitID: String)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case send(Token, waitID: String, Answer, key: UUID)
+    }
+
+    private struct KeptKey: Equatable, Sendable {
+        let answer: Answer
+        let key: UUID
+    }
+
+    /// Each answer to an access request keeps its key until one lands, and the
+    /// Mac's word that the wait is over ends the card even when it was sent
+    /// again meanwhile. A question or hand-off keeps the last answer's key.
+    private let isAccessRequest: Bool
+    private(set) var state: State = .idle
+    private(set) var card: Card?
+    private var keptWaitID: String?
+    private var keys: [KeptKey] = []
+    private var lastToken: Token = 0
+
+    init(isAccessRequest: Bool = false) {
+        self.isAccessRequest = isAccessRequest
+    }
+
+    var isAnswering: Bool { state != .idle }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.received(let next), _):
+            card = next
+            if case .answering(let token, let card, let answer, _) = state {
+                state = .answering(token, card, answer, isNewest: false)
+            }
+            return []
+
+        case (.answered(let answer, let newKey), .idle):
+            guard let card else { return refuse(event) }
+            lastToken += 1
+            let key = takeKey(for: answer, waitID: card.waitId, newKey: newKey)
+            self.card = nil
+            state = .answering(lastToken, card, answer, isNewest: true)
+            return [.send(lastToken, waitID: card.waitId, answer, key: key)]
+
+        case (.landed(let token), .answering(let current, let answered, _, _)):
+            guard token == current else { return [] }
+            state = .idle
+            keys = []
+            if isAccessRequest { end(answered.waitId) }
+            return []
+        case (.failed(let token, let failure), .answering(let current, let answered, let answer, let isNewest)):
+            guard token == current else { return [] }
+            state = .idle
+            if !failure.keepsKey { keys.removeAll { $0.answer == answer } }
+            if failure == .gone {
+                if isAccessRequest { end(answered.waitId) }
+            } else if isNewest {
+                card = answered
+            }
+            return []
+        case (.landed, .idle), (.failed, .idle):
+            return []
+
+        case (.ended(let waitID), _):
+            end(waitID)
+            return []
+
+        case (.answered, .answering):
+            return refuse(event)
+        }
+    }
+
+    private mutating func end(_ waitID: String) {
+        if card?.waitId == waitID { card = nil }
+    }
+
+    private mutating func takeKey(for answer: Answer, waitID: String, newKey: UUID) -> UUID {
+        if keptWaitID != waitID { keys = [] }
+        keptWaitID = waitID
+        if !isAccessRequest { keys.removeAll { $0.answer != answer } }
+        if let kept = keys.first(where: { $0.answer == answer }) { return kept.key }
+        keys.append(KeptKey(answer: answer, key: newKey))
+        return newKey
+    }
+
+    private func refuse(_ event: Event) -> [Effect] {
+        AidenMachineTrace.refused(event, in: state, by: Self.self)
+        return []
+    }
+}
