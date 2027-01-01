@@ -173,6 +173,7 @@
 		A0D600000000000000000004 /* AidenRemoteCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D600000000000000000014 /* AidenRemoteCoordinator.swift */; };
 		A0D600000000000000000005 /* AidenPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D600000000000000000015 /* AidenPairingView.swift */; };
 		A11C5A000000000000000102 /* AidenPairingAttempt.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C5A000000000000000101 /* AidenPairingAttempt.swift */; };
+		A11C5A000000000000000302 /* AidenPairingCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C5A000000000000000301 /* AidenPairingCameraView.swift */; };
 		D5C23A000000000000000002 /* AidenAddComputerLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C23A000000000000000001 /* AidenAddComputerLayout.swift */; };
 		A8C200000000000000000001 /* AidenRelativeTimestamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000001 /* AidenRelativeTimestamp.swift */; };
 		A8C200000000000000000002 /* AidenNewAgentPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000002 /* AidenNewAgentPopover.swift */; };
@@ -304,6 +305,7 @@
 		D5C18C000000000000000002 /* AidenScheduledListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C18C000000000000000001 /* AidenScheduledListTests.swift */; };
 		D5C23C000000000000000002 /* AidenAddComputerLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C23C000000000000000001 /* AidenAddComputerLayoutTests.swift */; };
 		A11C5A000000000000000202 /* AidenPairingAttemptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C5A000000000000000201 /* AidenPairingAttemptTests.swift */; };
+		A11C5A000000000000000402 /* AidenPairingScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C5A000000000000000401 /* AidenPairingScannerTests.swift */; };
 		A0D000000000000000000004 /* AidenRemoteContractV1.json in Resources */ = {isa = PBXBuildFile; fileRef = A0D000000000000000000014 /* AidenRemoteContractV1.json */; };
 		A0D000000000000000000005 /* AidenManualPairingVectorV1.json in Resources */ = {isa = PBXBuildFile; fileRef = A0D000000000000000000015 /* AidenManualPairingVectorV1.json */; };
 		A0D000000000000000000076 /* AidenPushSealV1.json in Resources */ = {isa = PBXBuildFile; fileRef = A0D000000000000000000075 /* AidenPushSealV1.json */; };
@@ -660,6 +662,7 @@
 		A0D600000000000000000014 /* AidenRemoteCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRemoteCoordinator.swift; sourceTree = "<group>"; };
 		A0D600000000000000000015 /* AidenPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenPairingView.swift; sourceTree = "<group>"; };
 		A11C5A000000000000000101 /* AidenPairingAttempt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenPairingAttempt.swift; sourceTree = "<group>"; };
+		A11C5A000000000000000301 /* AidenPairingCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenPairingCameraView.swift; sourceTree = "<group>"; };
 		D5C23A000000000000000001 /* AidenAddComputerLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAddComputerLayout.swift; sourceTree = "<group>"; };
 		A8C100000000000000000001 /* AidenRelativeTimestamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRelativeTimestamp.swift; sourceTree = "<group>"; };
 		A8C100000000000000000002 /* AidenNewAgentPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNewAgentPopover.swift; sourceTree = "<group>"; };
@@ -802,6 +805,7 @@
 		D5C18C000000000000000001 /* AidenScheduledListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenScheduledListTests.swift; sourceTree = "<group>"; };
 		D5C23C000000000000000001 /* AidenAddComputerLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAddComputerLayoutTests.swift; sourceTree = "<group>"; };
 		A11C5A000000000000000201 /* AidenPairingAttemptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenPairingAttemptTests.swift; sourceTree = "<group>"; };
+		A11C5A000000000000000401 /* AidenPairingScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenPairingScannerTests.swift; sourceTree = "<group>"; };
 		351C0F1600000000000000A1 /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Shared.xcconfig; path = Config/Shared.xcconfig; sourceTree = "<group>"; };
 		1A2B3C4D5E6F700000000010 /* AidenOnTheGo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AidenOnTheGo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A2B3C4D5E6F700000000011 /* AidenOnTheGoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenOnTheGoApp.swift; sourceTree = "<group>"; };
@@ -1128,6 +1132,7 @@
 				D5C18C000000000000000001 /* AidenScheduledListTests.swift */,
 				D5C23C000000000000000001 /* AidenAddComputerLayoutTests.swift */,
 				A11C5A000000000000000201 /* AidenPairingAttemptTests.swift */,
+				A11C5A000000000000000401 /* AidenPairingScannerTests.swift */,
 				A0D900000000000000000013 /* AidenWorkspaceEnvironmentTests.swift */,
 				A0D000000000000000000013 /* AidenRemotePhase0Tests.swift */,
 				51A100000000000000000015 /* AidenSimulatorViewerTests.swift */,
@@ -1357,6 +1362,7 @@
 				A0D600000000000000000014 /* AidenRemoteCoordinator.swift */,
 				A0D600000000000000000015 /* AidenPairingView.swift */,
 				A11C5A000000000000000101 /* AidenPairingAttempt.swift */,
+				A11C5A000000000000000301 /* AidenPairingCameraView.swift */,
 				D5C23A000000000000000001 /* AidenAddComputerLayout.swift */,
 				A10520260000000000000002 /* AidenProvidersView.swift */,
 				A1B0C0DE0000000000000012 /* AidenInboxViews.swift */,
@@ -2037,6 +2043,7 @@
 				A0D600000000000000000004 /* AidenRemoteCoordinator.swift in Sources */,
 				A0D600000000000000000005 /* AidenPairingView.swift in Sources */,
 				A11C5A000000000000000102 /* AidenPairingAttempt.swift in Sources */,
+				A11C5A000000000000000302 /* AidenPairingCameraView.swift in Sources */,
 				D5C23A000000000000000002 /* AidenAddComputerLayout.swift in Sources */,
 				A10520260000000000000001 /* AidenProvidersView.swift in Sources */,
 				A8C200000000000000000001 /* AidenRelativeTimestamp.swift in Sources */,
@@ -2259,6 +2266,7 @@
 				D5C18C000000000000000002 /* AidenScheduledListTests.swift in Sources */,
 				D5C23C000000000000000002 /* AidenAddComputerLayoutTests.swift in Sources */,
 				A11C5A000000000000000202 /* AidenPairingAttemptTests.swift in Sources */,
+				A11C5A000000000000000402 /* AidenPairingScannerTests.swift in Sources */,
 				A0D900000000000000000003 /* AidenWorkspaceEnvironmentTests.swift in Sources */,
 				A0D000000000000000000003 /* AidenRemotePhase0Tests.swift in Sources */,
 				51A100000000000000000005 /* AidenSimulatorViewerTests.swift in Sources */,
