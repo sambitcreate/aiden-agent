@@ -912,15 +912,16 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(shell, /var chatListLoadState: ChatListLoadState = \.unresolved/u);
   assert.match(
     shell,
-    /case \.failure\(let error\):[\s\S]{0,180}chatListLoadState = \.failed\(error\.localizedDescription\)/u,
+    /case \.failure\(let error\):[\s\S]{0,180}tellListLoad\(\.failed\(attempt, error\.localizedDescription\)\)/u,
   );
-  assert.match(shell, /private struct LoadAttempt:[\s\S]{0,120}let id = UUID\(\)/u);
-  assert.match(shell, /loadingAttempt = attempt/u);
+  // Every read has its own token, and one that another took over from changes nothing.
+  assert.match(shell, /let attempt = nextReadToken\(\)/u);
+  assert.match(shell, /tellListLoad\(\.loadBegan\(attempt, readsChats: plan\.loadsChats\)\)/u);
   assert.match(
     shell,
-    /guard loadingAttempt == attempt, host\.holdsHomeContext\(context\) else \{ return \}/u,
+    /guard listLoad\.isCurrent\(attempt\), host\.holdsHomeContext\(context\) else \{ return \}/u,
   );
-  assert.match(shell, /if loadingAttempt == attempt \{[\s\S]{0,100}isLoading = false/u);
+  assert.match(shell, /defer \{ tellListLoad\(\.ended\(attempt\)\) \}/u);
   assert.match(
     shell,
     /catch let error where aidenIsCancellation\(error\) \{\s*throw CancellationError\(\)/u,

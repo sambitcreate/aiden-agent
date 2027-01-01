@@ -93,6 +93,60 @@ extension AidenRemoteCoordinator {
     }
 }
 
+/// Which step the New chat button's start is on. One runs at a time, and only
+/// the caller whose `began` was let through reports on it.
+struct AidenNewWorkStartMachine: Equatable, Sendable {
+    enum Step: Equatable, Sendable {
+        case creatingWorkspace
+        case preparingScratch
+        case openingChat
+    }
+
+    enum State: Equatable, Sendable {
+        case idle
+        case working(Step)
+        /// Held until the computer is connected, then on with the step.
+        case waiting(Step)
+    }
+
+    enum Event: Equatable, Sendable {
+        case began(Step)
+        case computerNotReady
+        /// It's connected, or it isn't going to be.
+        case waitEnded
+        case workspaceMade
+        case ended
+    }
+
+    enum Effect: Equatable, Sendable {
+        /// The start is the caller's to carry out.
+        case carryOut
+    }
+
+    private(set) var state: State = .idle
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.idle, .began(let step)):
+            state = .working(step)
+            return [.carryOut]
+        case (.working(let step), .computerNotReady):
+            state = .waiting(step)
+        case (.waiting(let step), .waitEnded):
+            state = .working(step)
+        case (.working(.creatingWorkspace), .workspaceMade), (.working(.preparingScratch), .workspaceMade):
+            state = .working(.openingChat)
+        case (.working, .ended), (.waiting, .ended):
+            state = .idle
+        case (.idle, .computerNotReady), (.idle, .waitEnded), (.idle, .workspaceMade), (.idle, .ended),
+             (.working, .began), (.working, .waitEnded), (.working(.openingChat), .workspaceMade),
+             (.waiting, .began), (.waiting, .computerNotReady), (.waiting, .workspaceMade):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+        }
+        return []
+    }
+}
+
 /// Starts a chat from a compose button, on the picked machine: choose where it
 /// runs, wait for the machine if it's still connecting, then hand the chat over.
 @MainActor
@@ -110,6 +164,7 @@ final class AidenNewWorkChatFlow {
     let picker: AidenNewWorkPicker
     let hapticScope = UUID()
 
+    @ObservationIgnored private var starting = AidenNewWorkStartMachine()
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let readinessWait: Duration
     /// The new chat, its id, and the message it sends as soon as it opens
@@ -258,9 +313,9 @@ final class AidenNewWorkChatFlow {
         case .newWorkspace:
             let name = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return }
-            await create(workspace: .folderless(name: name), status: String(localized: "Creating workspace…"), permission: permission)
+            await create(workspace: .folderless(name: name), step: .creatingWorkspace, permission: permission)
         case .scratch:
-            await create(workspace: .scratch, status: String(localized: "Preparing scratch workspace…"), permission: permission)
+            await create(workspace: .scratch, step: .preparingScratch, permission: permission)
         }
     }
 
@@ -270,27 +325,23 @@ final class AidenNewWorkChatFlow {
     }
 
     func create(in workspace: AidenWorkspace) async {
-        guard !isCreating, let target = picker.target else { return }
-        isCreating = true
-        status = String(localized: "Opening chat…")
-        defer { finish() }
+        guard let target = picker.target, tell(.began(.openingChat)) == [.carryOut] else { return }
+        defer { tell(.ended) }
         await createChat(in: workspace, on: target, feedback: .success)
     }
 
     func create(inNewWorkspaceNamed name: String) async {
         guard !name.isEmpty else { return }
-        await create(workspace: .folderless(name: name), status: String(localized: "Creating workspace…"))
+        await create(workspace: .folderless(name: name), step: .creatingWorkspace)
     }
 
     private func create(
         workspace create: AidenWorkspaceCreate,
-        status: String,
+        step: AidenNewWorkStartMachine.Step,
         permission: AidenWorkspacePermission? = nil
     ) async {
-        guard !isCreating, let target = picker.target else { return }
-        isCreating = true
-        self.status = status
-        defer { finish() }
+        guard let target = picker.target, tell(.began(step)) == [.carryOut] else { return }
+        defer { tell(.ended) }
         guard await awaitReady(target) else {
             reportUnavailable(target)
             return
@@ -298,7 +349,7 @@ final class AidenNewWorkChatFlow {
         do {
             guard let created = try await coordinator.createWorkspace(create, on: target) else { return }
             let application = await coordinator.applyDefaultPermission(to: created, on: target, permission: permission)
-            self.status = String(localized: "Opening chat…")
+            tell(.workspaceMade)
             await createChat(in: application.workspace, on: target, feedback: application.feedback)
         } catch let error where aidenIsCancellation(error) {
             return
@@ -307,9 +358,20 @@ final class AidenNewWorkChatFlow {
         }
     }
 
-    private func finish() {
-        isCreating = false
-        status = ""
+    @discardableResult
+    private func tell(_ event: AidenNewWorkStartMachine.Event) -> [AidenNewWorkStartMachine.Effect] {
+        let effects = starting.handle(event)
+        let isCreating = starting.state != .idle
+        let status = switch starting.state {
+        case .idle: ""
+        case .working(.creatingWorkspace): String(localized: "Creating workspace…")
+        case .working(.preparingScratch): String(localized: "Preparing scratch workspace…")
+        case .working(.openingChat): String(localized: "Opening chat…")
+        case .waiting: String(localized: "Waiting for your computer…")
+        }
+        if isCreating != self.isCreating { self.isCreating = isCreating }
+        if status != self.status { self.status = status }
+        return effects
     }
 
     /// Holds a compose tapped before the machine is ready, then lets it continue.
@@ -321,9 +383,8 @@ final class AidenNewWorkChatFlow {
             coordinator.hosts.connection(for: target.instanceId)?.connectionState
         }
         if state() == .connected { return true }
-        let resumedStatus = status
-        if showsStatus { status = String(localized: "Waiting for your computer…") }
-        defer { if showsStatus { status = resumedStatus } }
+        if showsStatus { tell(.computerNotReady) }
+        defer { if showsStatus { tell(.waitEnded) } }
         let deadline = ContinuousClock.now + readinessWait
         while ContinuousClock.now < deadline, !Task.isCancelled {
             switch state() {

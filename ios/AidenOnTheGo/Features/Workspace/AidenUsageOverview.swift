@@ -262,16 +262,27 @@ final class AidenUsageMemory {
 @MainActor
 @Observable
 final class AidenUsageOverviewModel {
-    private enum Request: Equatable { case loading, answered, failed }
+    private enum Request: Equatable {
+        case loading, answered, failed
+
+        init(_ phase: AidenKeyedRequest<RequestKey>.Phase) {
+            self = switch phase {
+            case .asking: .loading
+            case .answered: .answered
+            case .failed, .unsupported: .failed
+            }
+        }
+    }
 
     /// One computer's figures for one span.
-    private struct RequestKey: Hashable {
+    private struct RequestKey: Hashable, Sendable {
         let instanceId: String
         let window: AidenUsageWindow
     }
 
     /// All computers, or one.
     private(set) var scope: AidenMachineFilter = .all
+    /// Where each computer's figures stand, for the page: `asked` without its tokens.
     private var requests: [RequestKey: Request] = [:]
     /// Bumped by every change of figures, so the page redraws when memory does.
     private var revision = 0
@@ -282,8 +293,12 @@ final class AidenUsageOverviewModel {
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let memory: AidenUsageMemory
     @ObservationIgnored private let list: AidenNewWorkPicker
-    /// The newest request to each computer; an older answer that lands late is dropped.
-    @ObservationIgnored private var sequence: [String: Int] = [:]
+    @ObservationIgnored private var asked = AidenKeyedRequest<RequestKey>() {
+        didSet {
+            let shown = asked.phases.mapValues(Request.init)
+            if shown != requests { requests = shown }
+        }
+    }
     /// Spend by Bot for the same computers.
     let byBot: AidenUsageBotSpendModel
 
@@ -452,10 +467,10 @@ final class AidenUsageOverviewModel {
             let key = RequestKey(instanceId: reading.id, window: window)
             guard coordinator.hosts.connection(for: reading.id)?.connectionState == .connected else {
                 // Asked again once it's back.
-                requests[key] = nil
+                asked.forget { $0 == key }
                 continue
             }
-            if refresh || requests[key] != .answered { due.append(reading.id) }
+            if refresh || asked.isDue(key) { due.append(reading.id) }
         }
         let spendDue = scopedMachines.map(\.id)
         async let spend: Void = byBot.load(spendDue, refresh: refresh)
@@ -472,23 +487,21 @@ final class AidenUsageOverviewModel {
         guard let owner = try? coordinator.ownerContext(for: instanceId) else {
             // Nothing to ask it through: settle it as not answering, so the
             // page doesn't wait on it.
-            requests[key] = .failed
+            asked.settle(key, asked.begin(key), .failed)
             return
         }
-        let number = (sequence[instanceId] ?? 0) + 1
-        sequence[instanceId] = number
-        if requests[key] != .answered { requests[key] = .loading }
-        func isCurrent() -> Bool { sequence[instanceId] == number && coordinator.isLive(owner) }
+        let token = begin(key)
+        func isCurrent() -> Bool { asked.isCurrent(key, token) && coordinator.isLive(owner) }
         do {
             let summary = try await coordinator.remoteClient(for: owner).usage(range: window.range)
             guard isCurrent() else { return }
             // An answer for another span is never shown as this one.
             guard summary.range == window.range else {
-                requests[key] = .failed
+                asked.settle(key, token, .failed)
                 return
             }
             memory.remember(summary, for: instanceId)
-            requests[key] = .answered
+            asked.settle(key, token, .answered)
             revision += 1
             coordinator.readSnapshotCache.enqueueSave(
                 summary,
@@ -497,11 +510,11 @@ final class AidenUsageOverviewModel {
                 deviceId: owner.deviceId
             )
         } catch let error where aidenIsCancellation(error) {
-            if isCurrent(), requests[key] == .loading { requests[key] = nil }
+            if isCurrent() { asked.settle(key, token, .cancelled) }
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: owner) {
                 memory.forget(instanceId)
-                requests = requests.filter { $0.key.instanceId != instanceId }
+                asked.forget { $0.instanceId == instanceId }
                 revision += 1
                 return
             }
@@ -509,11 +522,26 @@ final class AidenUsageOverviewModel {
             if window == .month, AidenUsageWindow.refusesMonth(error) {
                 // The page moves to 30 days, and its load task asks again.
                 memory.refuseMonth(for: instanceId)
-                requests[key] = nil
+                asked.forget { $0 == key }
                 revision += 1
                 return
             }
-            requests[key] = .failed
+            asked.settle(key, token, .failed)
         }
+    }
+
+    /// A computer answers one span at a time: asking for this one drops an
+    /// answer on its way for another.
+    private func begin(_ key: RequestKey) -> AidenKeyedRequest<RequestKey>.Token {
+        var next = asked
+        for (other, phase) in asked.phases where other != key && other.instanceId == key.instanceId {
+            switch phase {
+            case .asking(let token), .answered(refreshing: let token?): next.settle(other, token, .cancelled)
+            case .answered(refreshing: nil), .failed, .unsupported: break
+            }
+        }
+        let token = next.begin(key)
+        asked = next
+        return token
     }
 }
