@@ -178,6 +178,7 @@ struct AidenBotAllowedView: View {
             removeButton(entry)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Remove") { if canRemove { remove(entry) } }
     }
 
     private func detail(_ entry: AidenBotAllowedEntry) -> String {
@@ -188,9 +189,15 @@ struct AidenBotAllowedView: View {
 
     private func removeButton(_ entry: AidenBotAllowedEntry) -> some View {
         Button("Remove", systemImage: "trash", role: .destructive) {
-            haptics?.play(.firm)
-            Task { await model.remove(entry.id) }
+            remove(entry)
         }
-        .disabled(!canWrite || model.removing != nil || model.isLoading)
+        .disabled(!canRemove)
+    }
+
+    private var canRemove: Bool { canWrite && model.removing == nil && !model.isLoading }
+
+    private func remove(_ entry: AidenBotAllowedEntry) {
+        haptics?.play(.firm)
+        Task { await model.remove(entry.id) }
     }
 }
