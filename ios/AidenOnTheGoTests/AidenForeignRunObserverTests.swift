@@ -301,4 +301,108 @@ final class AidenForeignRunObserverTests: XCTestCase {
         streamContinuation?.finish()
         await attach.value
     }
+
+    private func settle(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Plays one whole run: shown live, then ended.
+    private func playRun(_ runId: String) throws -> AsyncThrowingStream<AidenRemoteRunEvent, Error> {
+        let events = [
+            try startedEvent(runId: runId),
+            try textDeltaEvent(runId: runId, sequence: 2, text: "Hi"),
+            try endedEvent(runId: runId, sequence: 3),
+        ]
+        return AsyncThrowingStream { continuation in
+            Task {
+                continuation.yield(events[0])
+                try? await Task.sleep(for: .milliseconds(150))
+                for event in events.dropFirst() { continuation.yield(event) }
+                continuation.finish()
+            }
+        }
+    }
+
+    /// Six reads, then the reply stays as it is: it's the only copy the phone has.
+    func testRecoveryGivesUpAfterItsReadsAndKeepsTheReplyOnScreen() async throws {
+        let observer = AidenForeignRunObserver()
+        observer.settleSleep = { _ in }
+        observer.reconcileSleep = { _ in }
+        var reads = 0, cleared = 0
+        let host = makeHost(
+            openEventStream: { _, _ in try self.playRun("run-1") },
+            reconcileChat: { _ in reads += 1; return false },
+            onClearLiveOutput: { cleared += 1 },
+            onClearLiveOutputAndPrompts: { cleared += 1 }
+        )
+        await observer.startObservation(context: sampleContext, reason: .load, host: host)?.value
+        XCTAssertEqual(observer.shownLiveCount, 1)
+        try await settle("the recovery to end") { observer.reconcileTask == nil }
+        XCTAssertEqual(reads, 1 + AidenForeignRunObserver.maxReconcileAttempts)
+        XCTAssertEqual(cleared, 0)
+        XCTAssertEqual(observer.phase, .idle)
+    }
+
+    func testStoppingObservationDropsAReplyStillWaitingForItsTranscript() async throws {
+        let observer = AidenForeignRunObserver()
+        observer.settleSleep = { _ in }
+        observer.reconcileSleep = { _ in try await Task.sleep(for: .seconds(60)) }
+        var cleared = 0
+        let host = makeHost(
+            openEventStream: { _, _ in try self.playRun("run-1") },
+            reconcileChat: { _ in false }
+        )
+        await observer.startObservation(context: sampleContext, reason: .load, host: host)?.value
+        XCTAssertNotNil(observer.reconcileTask)
+        observer.stopProbe(hasActiveStream: false) { cleared += 1 }
+        XCTAssertNotNil(observer.reconcileTask, "Leaving the foreground keeps the recovery")
+        XCTAssertEqual(cleared, 0)
+        observer.stopObservation(hasActiveStream: false) { cleared += 1 }
+        XCTAssertNil(observer.reconcileTask)
+        XCTAssertEqual(cleared, 1)
+    }
+
+    /// A live run is followed on from where it was, whatever broke the attach.
+    func testALiveRunInterruptedByASendResumesFromItsLastEvent() async throws {
+        let observer = AidenForeignRunObserver()
+        observer.settleSleep = { _ in }
+        observer.reconnectSleep = { _ in }
+        var isStarting = false
+        var resumedFrom: [Int?] = []
+        var continuation: AsyncThrowingStream<AidenRemoteRunEvent, Error>.Continuation?
+        let started = try startedEvent(runId: "run-1")
+        let host = makeHost(
+            isStarting: { isStarting },
+            openEventStream: { _, projection in
+                resumedFrom.append(projection?.lastSequence)
+                return AsyncThrowingStream { next in
+                    continuation = next
+                    if projection == nil { next.yield(started) }
+                }
+            }
+        )
+        let first = observer.startObservation(context: sampleContext, reason: .load, host: host)
+        try await settle("the run to go live") { observer.isLive }
+        isStarting = true
+        continuation?.yield(try textDeltaEvent(runId: "run-1", sequence: 2, text: "missed"))
+        await first?.value
+        XCTAssertFalse(observer.isLookingForRun)
+        XCTAssertTrue(observer.isLive)
+        XCTAssertEqual(observer.phase, .live(generation: observer.generation, runId: "run-1"))
+
+        isStarting = false
+        let second = observer.startObservation(context: sampleContext, reason: .load, host: host)
+        try await settle("the second attach") { resumedFrom.count == 2 }
+        XCTAssertEqual(resumedFrom, [nil, 1])
+        continuation?.yield(try textDeltaEvent(runId: "run-1", sequence: 2, text: "caught up"))
+        try await settle("the missed text") { observer.projection?.liveText == "caught up" }
+        XCTAssertEqual(observer.shownLiveCount, 1)
+        continuation?.yield(try endedEvent(runId: "run-1", sequence: 3))
+        await second?.value
+        XCTAssertEqual(observer.phase, .idle)
+    }
 }
