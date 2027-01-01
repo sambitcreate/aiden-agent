@@ -339,6 +339,19 @@ final class AidenBotCreateCatalogMachineTests: XCTestCase {
         XCTAssertNil(failed.after(.connected).failure)
     }
 
+    func testAPickStaysWhileTheComputerStillOffersIt() throws {
+        var picked = try XCTUnwrap(try ready().draft)
+        picked.selectModel(providerID: "provider_fixture", modelID: "vision_model_fixture", catalog: try offer().catalog)
+        let machine = try ready().after(.picked(picked), .askedAgain, .offered(2, try offer("2"), isSaved: false))
+        XCTAssertEqual(machine.draft, picked)
+        XCTAssertEqual(machine.catalog?.revision, "2")
+        expectRefused(.picked(picked), "picked", in: [
+            "loading": Machine(target: studio), "failed": Machine(target: studio).after(.started(studio), .failed(1, "No")),
+        ])
+        let retried = Machine(target: studio, draft: picked).after(.started(studio), .offered(1, try offer(), isSaved: false))
+        XCTAssertEqual(retried.draft, picked, "what Try Again brought back")
+    }
+
     func testAComputerWithNoModelSaysWhetherABotCanStartThere() throws {
         let start = Machine(target: studio).after(.started(studio))
         XCTAssertTrue(start.after(.offered(1, try offer(allowsNoModel: true, hasModel: false), isSaved: false)).needsModel)

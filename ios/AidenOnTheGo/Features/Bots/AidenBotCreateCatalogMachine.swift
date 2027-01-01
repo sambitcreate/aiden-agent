@@ -101,7 +101,7 @@ struct AidenBotCreateCatalogMachine: Equatable, Sendable {
             if isSaved, catalog != nil { return [] }
             let reading = isSaved ? token : nil
             // A model already picked stays while the computer still offers it.
-            if let draft, draft.isSaveable(catalog: offer.catalog) {
+            if let draft, Self.isOffered(draft, by: offer.catalog) {
                 state = .ready(offer.catalog, draft, reading: reading)
             } else if let recommended = offer.recommended {
                 state = .ready(offer.catalog, recommended, reading: reading)
@@ -142,6 +142,14 @@ struct AidenBotCreateCatalogMachine: Equatable, Sendable {
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
         }
+    }
+
+    /// The sheet keeps the name apart from the pick, so the pick alone isn't
+    /// something that could be saved yet.
+    private static func isOffered(_ draft: AidenBotEditorDraft, by catalog: AidenBotCapabilityCatalog) -> Bool {
+        var named = draft
+        if named.name.isEmpty { named.name = "Bot" }
+        return named.isSaveable(catalog: catalog)
     }
 
     private mutating func read() -> Effect {
