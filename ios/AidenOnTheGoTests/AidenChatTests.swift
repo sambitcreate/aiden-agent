@@ -19516,7 +19516,7 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertTrue(after(settingUp, .setUp(1)) == (.ready(1), []))
         XCTAssertTrue(after(settingUp, .setUpFailed(1, .unavailable)) == (.unusable(1, .unavailable), []))
         XCTAssertTrue(after(ready, .shutterPressed) == (.capturing(1), [.showMessage(nil), .takePhoto(1)]))
-        XCTAssertTrue(after(ready, .switchPressed) == (.switching(1), [.switchCamera(1)]))
+        XCTAssertTrue(after(ready, .switchPressed) == (.switching(1), [.showMessage(nil), .switchCamera(1)]))
         XCTAssertTrue(after(capturing, .photoFinished(1, failed: false)) == (.ready(1), [.handOverPhoto]))
         XCTAssertTrue(after(capturing, .photoFinished(1, failed: true))
             == (.ready(1), [.showMessage("Photo capture failed. Try again."), .handOverPhoto]))
@@ -19525,13 +19525,12 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
             XCTAssertTrue(after(state, .photoFinished(1, failed: false)).state == everyState[state].state)
         }
         XCTAssertTrue(after(switching, .switched(1)) == (.ready(1), []))
+        XCTAssertTrue(after(switching, .switchFailed(1)) == (.ready(1), [.showMessage("Camera switching failed.")]))
         XCTAssertTrue(after(interrupted, .interruptionEnded) == (.interrupted(1), [.resume(1)]))
         XCTAssertTrue(after(interrupted, .resumed(1)) == (.ready(1), []))
         XCTAssertTrue(after(ready, .mediaServicesReset) == (.ready(1), [.resume(1)]))
         XCTAssertTrue(after(ready, .runtimeFailed) == (.unusable(1, .failed("Camera became unavailable.")), []))
     }
-
-    // MARK: Pinned bugs
 
     func testAPhotoThatArrivesDuringAnInterruptionLeavesItPaused() async {
         let controller = await readyController()
@@ -19580,11 +19579,15 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertEqual(controller.status, .idle)
     }
 
-    func testPinsThatAFailedSwitchTakesTheWorkingCameraAway() async {
+    func testAFailedSwitchKeepsTheCameraInUse() async {
         let controller = await readyController()
         camera.error = AidenAttachmentCameraError.sessionUnavailable
         controller.switchCamera()
-        await eventually("the failure") { controller.status == .failed("Camera switching failed.") }
-        XCTAssertTrue(camera.isRunning)
+        await eventually("the message") { controller.captureErrorMessage == "Camera switching failed." }
+        XCTAssertEqual(controller.status, .ready)
+        camera.error = nil
+        controller.switchCamera()
+        XCTAssertNil(controller.captureErrorMessage)
+        await eventually("ready") { controller.status == .ready }
     }
 }

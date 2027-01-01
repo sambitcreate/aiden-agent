@@ -151,8 +151,11 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
              (.setUpFailed(let id, let status), .unusable):
             state = .unusable(id, status)
             return []
-        case (.switchFailed(let id), .switching), (.switchFailed(let id), .interrupted), (.switchFailed(let id), .unusable):
-            state = .unusable(id, .failed("Camera switching failed."))
+        // The camera in use is let go only once the other one can be had.
+        case (.switchFailed(let id), .switching):
+            state = .ready(id)
+            return [.showMessage("Camera switching failed.")]
+        case (.switchFailed, .interrupted), (.switchFailed, .unusable):
             return []
 
         case (.shutterPressed, .ready(let id)):
@@ -162,7 +165,7 @@ struct AidenAttachmentCameraMachine: Equatable, Sendable {
             return [.showMessage(nil), .takePhoto(lastShotID)]
         case (.switchPressed, .ready(let id)):
             state = .switching(id)
-            return [.switchCamera(id)]
+            return [.showMessage(nil), .switchCamera(id)]
         case (.photoFinished(let id, let failed), _):
             guard id == shot else { return [] }
             shot = nil
