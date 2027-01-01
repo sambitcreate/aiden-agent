@@ -406,3 +406,114 @@ final class AidenForeignRunObserverTests: XCTestCase {
         XCTAssertEqual(observer.phase, .idle)
     }
 }
+
+final class AidenForeignRunMachineTests: XCTestCase {
+    private typealias Machine = AidenForeignRunMachine
+
+    private let run = AidenForeignRunProjection(runId: "run-1")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("idle", Machine()),
+            ("looking", machine(after: .lookupStarted)),
+            ("settling", machine(after: .lookupStarted, .found(1, runId: "run-1"))),
+            ("live", machine(after: .lookupStarted, .found(1, runId: "run-1"), .settled(1))),
+        ]
+    }
+
+    private func endedRun() throws -> AidenForeignRunProjection {
+        var ended = run
+        let json = #"{"protocolVersion":1,"streamId":"run-1","sequence":1,"timestamp":"2026-10-05T10:00:00Z","type":"run.ended","terminal":true,"payload":{"runId":"run-1","chatId":"chat-1","state":"done"}}"#
+        _ = ended.apply(try AidenRemoteJSONDecoder.decode(AidenRemoteRunEvent.self, from: Data(json.utf8)))
+        return ended
+    }
+
+    func testAnotherLookupsResultChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.found(99, runId: "x"), .updated(99, run), .settled(99), .setAside(99), .lookupReturned(99), .ended(99)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testWhatAStateCannotTakeIsRecordedAndChangesNothing() {
+        let refused: [String: [Machine.Event]] = [
+            "idle": [.found(0, runId: "x"), .updated(0, run), .settled(0), .setAside(0)],
+            "looking": [.lookupStarted, .updated(1, run), .settled(1), .setAside(1)],
+            "settling": [.found(1, runId: "x")],
+            "live": [.found(1, runId: "x"), .settled(1)],
+        ]
+        for (name, start) in states() {
+            for event in refused[name]! {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.state), [name])
+            }
+        }
+    }
+
+    func testARunGoesLiveOnlyOnceItSettlesUnfinished() throws {
+        var machine = machine(after: .lookupStarted)
+        XCTAssertEqual(machine.handle(.found(1, runId: "run-1")), [.startSettling(1)])
+        XCTAssertFalse(machine.isLive)
+        XCTAssertEqual(machine.handle(.settled(1)), [.goLive(run)])
+        XCTAssertTrue(machine.isLive)
+
+        var replayed = self.machine(after: .lookupStarted, .found(1, runId: "run-1"), .updated(1, try endedRun()))
+        XCTAssertEqual(replayed.handle(.settled(1)), [])
+        XCTAssertFalse(replayed.isLive)
+    }
+
+    func testEndingLeavesNothingInAnyStateAndOutdatesWhatIsWaiting() {
+        for (name, start) in states() {
+            var machine = start
+            XCTAssertEqual(machine.handle(.ended(start.generation)), [.cancelSettling], name)
+            XCTAssertEqual(machine.state, .idle, name)
+            XCTAssertEqual(machine.generation, start.generation + 1, name)
+        }
+    }
+
+    func testSettingAReplayAsideKeepsALiveRun() {
+        var settling = states()[2].machine, live = states()[3].machine
+        XCTAssertEqual(settling.handle(.setAside(1)), [.cancelSettling])
+        XCTAssertEqual(settling.state, .looking)
+        XCTAssertEqual(live.handle(.setAside(1)), [])
+        XCTAssertTrue(live.isLive)
+    }
+
+    func testALiveRunOutlivesItsLookupForTheNextOne() {
+        var machine = states()[3].machine
+        _ = machine.handle(.lookupReturned(1))
+        XCTAssertEqual(machine.projection, run)
+        _ = machine.handle(.lookupStarted)
+        XCTAssertEqual(machine.state, .live(run))
+        XCTAssertEqual(machine.generation, 2)
+        XCTAssertEqual(machine.handle(.updated(1, run)), [])
+    }
+
+    func testAnAnswerWithNoRunLeftToHearItIsNoFault() {
+        for (name, start) in states() {
+            var machine = start
+            _ = machine.handle(.answeredLocally("ap-1"))
+            XCTAssertEqual(machine.projection == nil, start.projection == nil, name)
+            _ = machine.handle(.answerUnconfirmed("ap-1"))
+            XCTAssertEqual(machine, start, name)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+}
