@@ -36,6 +36,135 @@ extension AidenOpenWorkAttempt: AidenDurablePendingAttempt {
     var pendingAttemptCreatedAt: Date { createdAt }
 }
 
+protocol AidenBotDraftedItem: Equatable, Identifiable, Sendable where ID == String {
+    var revision: String { get }
+}
+extension AidenOpenWorkItem: AidenBotDraftedItem {}
+
+/// What an unsaved draft is for, and whether the Mac's copy is still the one it
+/// started from. Shared by Open work and Watches. Every list the Mac sends is
+/// compared again, so a review ends by itself when the copies match. The
+/// draft's text stays with the owner, which has one unless this is `none`.
+struct AidenBotItemDraftMachine<Item: AidenBotDraftedItem>: Equatable, Sendable {
+    enum Standing: Equatable, Sendable {
+        case current
+        case changed(Item)
+        case removed
+    }
+
+    enum State: Equatable, Sendable {
+        case none
+        /// A new item. Open work adds to a revision of its list; Watches don't.
+        case adding(listRevision: String?, needsReview: Bool)
+        case editing(Item, Standing)
+    }
+
+    enum Event: Equatable, Sendable {
+        case began(Item?, listRevision: String?)
+        case listed([Item], revision: String?)
+        /// An add was refused because the list had moved on.
+        case addRefused
+        /// The person keeps their draft on the Mac's latest copy.
+        case keptWithLatest(listRevision: String?)
+        /// A change to an item, made outside its draft, was saved.
+        case itemSaved(Item)
+        /// Discarded, saved, or its item was deleted from here.
+        case ended
+    }
+
+    enum Effect: Equatable, Sendable {
+        case persist
+    }
+
+    private(set) var state: State
+
+    init(restoring item: Item?, listRevision: String?, hasDraft: Bool) {
+        state = if !hasDraft { .none } else { Self.start(item, listRevision: listRevision) }
+    }
+
+    var base: Item? {
+        if case .editing(let item, _) = state { return item }
+        return nil
+    }
+
+    /// The revision a save is sent against.
+    var revision: String? {
+        switch state {
+        case .none: nil
+        case .adding(let listRevision, _): listRevision
+        case .editing(let item, _): item.revision
+        }
+    }
+
+    var conflict: Item? {
+        if case .editing(_, .changed(let latest)) = state { return latest }
+        return nil
+    }
+
+    var wasRemoved: Bool {
+        if case .editing(_, .removed) = state { return true }
+        return false
+    }
+
+    var addNeedsReview: Bool {
+        if case .adding(_, needsReview: true) = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.began(let item, let listRevision), _):
+            state = Self.start(item, listRevision: listRevision)
+            return []
+
+        case (.listed, .none):
+            return []
+        case (.listed(_, let latest), .adding(let listRevision, _)):
+            state = .adding(listRevision: listRevision, needsReview: latest != listRevision)
+            return []
+        case (.listed(let items, _), .editing(let item, _)):
+            let latest = items.first { $0.id == item.id }
+            // Other facts about an item can change at the same revision.
+            state = switch latest {
+            case nil: .editing(item, .removed)
+            case let latest? where latest.revision == item.revision: .editing(latest, .current)
+            case let latest?: .editing(item, .changed(latest))
+            }
+            return []
+
+        case (.addRefused, .adding(let listRevision, _)):
+            state = .adding(listRevision: listRevision, needsReview: true)
+            return []
+
+        case (.keptWithLatest(let listRevision), .adding):
+            state = .adding(listRevision: listRevision, needsReview: false)
+            return [.persist]
+        case (.keptWithLatest, .editing(_, .changed(let latest))):
+            state = .editing(latest, .current)
+            return [.persist]
+
+        case (.itemSaved(let saved), .editing(let item, let standing)):
+            if saved.id == item.id { state = .editing(saved, standing) }
+            return []
+        case (.itemSaved, .none), (.itemSaved, .adding):
+            return []
+
+        case (.ended, _):
+            state = .none
+            return []
+
+        case (.addRefused, .none), (.addRefused, .editing),
+             (.keptWithLatest, .none), (.keptWithLatest, .editing(_, .current)), (.keptWithLatest, .editing(_, .removed)):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+
+    private static func start(_ item: Item?, listRevision: String?) -> State {
+        item.map { .editing($0, .current) } ?? .adding(listRevision: listRevision, needsReview: false)
+    }
+}
+
 @MainActor
 @Observable
 final class AidenBotOpenWorkModel {
@@ -51,7 +180,8 @@ final class AidenBotOpenWorkModel {
     private var isSending = false
     private(set) var loadError: String?
     var message: String?
-    var draft: AidenOpenWorkDraft? { didSet { persistDraft() } }
+    var draft: AidenOpenWorkDraft? { get { shownDraft } set { shownDraft = newValue; persistDraft() } }
+    private var shownDraft: AidenOpenWorkDraft?
     private(set) var baseline: AidenOpenWorkItem?
     private(set) var draftRevision: String?
     private(set) var conflict: AidenOpenWorkItem?
@@ -60,7 +190,7 @@ final class AidenBotOpenWorkModel {
     private(set) var evidence: AidenOpenWorkEvidence?
     private(set) var evidenceError: String?
     private(set) var isLoadingEvidence = false
-    @ObservationIgnored private var isRestoring = true
+    @ObservationIgnored private var review: AidenBotItemDraftMachine<AidenOpenWorkItem>
     /// The list itself is `snapshot`, which a change's answer also updates.
     @ObservationIgnored private var listRead = AidenReadPhase<Void>()
     @ObservationIgnored private var evidenceRead = AidenReadPhase<AidenOpenWorkEvidence>()
@@ -79,11 +209,10 @@ final class AidenBotOpenWorkModel {
             readErrorMessage: "This phone couldn’t read its saved Open work request. Inspect the computer before making changes."
         )
         self.mutation = restored.mutation
-        if let retained = restored.state {
-            baseline = retained.baseline; draftRevision = retained.draftRevision; draft = retained.draft
-        }
+        let retained = restored.state
+        self.review = AidenBotItemDraftMachine(restoring: retained?.baseline, listRevision: retained?.draftRevision, hasDraft: retained?.draft != nil)
+        shownDraft = retained?.draft; baseline = review.base; draftRevision = review.revision
         if let readErrorMessage = restored.message { message = readErrorMessage }
-        isRestoring = false
     }
 
     var canWrite: Bool { isCurrent() && mayWrite() && snapshot != nil && mutation.canWrite }
@@ -122,44 +251,39 @@ final class AidenBotOpenWorkModel {
     private func apply(_ loaded: AidenOpenWorkSnapshot) {
         // Revisions describe stored metadata; execution can change at equal revision.
         snapshot = loaded
-        if draft != nil {
-            if let baseline {
-                let current = loaded.items.first { $0.id == baseline.id }
-                wasRemoved = current == nil
-                if let current, current.revision == baseline.revision {
-                    self.baseline = current; conflict = nil
-                } else { conflict = current }
-            } else {
-                addNeedsReview = draftRevision != loaded.revision
+        send(.listed(loaded.items, revision: loaded.revision))
+        reconcile(loaded)
+    }
+
+    private func send(_ event: AidenBotItemDraftMachine<AidenOpenWorkItem>.Event) {
+        let effects = review.handle(event)
+        if baseline != review.base { baseline = review.base }
+        if draftRevision != review.revision { draftRevision = review.revision }
+        if conflict != review.conflict { conflict = review.conflict }
+        if wasRemoved != review.wasRemoved { wasRemoved = review.wasRemoved }
+        if addNeedsReview != review.addNeedsReview { addNeedsReview = review.addNeedsReview }
+        for effect in effects {
+            switch effect {
+            case .persist: persistDraft()
             }
         }
-        reconcile(loaded)
     }
 
     func begin(item: AidenOpenWorkItem? = nil) {
         guard !isBusy, !uncertain, let snapshot else { return }
-        baseline = item; draftRevision = item?.revision ?? snapshot.revision
-        conflict = nil; wasRemoved = false; addNeedsReview = false
+        send(.began(item, listRevision: snapshot.revision))
         draft = item.map(AidenOpenWorkDraft.init) ?? AidenOpenWorkDraft()
     }
 
     func discardDraft() {
         guard !isBusy, !uncertain else { return }
-        baseline = nil; draftRevision = nil; conflict = nil; wasRemoved = false; addNeedsReview = false
+        send(.ended)
         draft = nil
     }
 
     func useLatestRevision() {
-        guard canEditDraft else { return }
-        if baseline != nil {
-            guard let conflict else { return }
-            baseline = conflict; draftRevision = conflict.revision
-        } else {
-            guard let snapshot else { return }
-            draftRevision = snapshot.revision
-        }
-        conflict = nil; wasRemoved = false; addNeedsReview = false
-        persistDraft()
+        guard canEditDraft, let snapshot else { return }
+        send(.keptWithLatest(listRevision: snapshot.revision))
     }
 
     func saveDraft() async {
@@ -260,7 +384,7 @@ final class AidenBotOpenWorkModel {
                 }
                 guard resolution != .superseded else { return }
                 if case let .clearedDefiniteRefusal(blocked) = resolution {
-                    if refusal.code == .stale, command.mutation.action == .add { addNeedsReview = true }
+                    if refusal.code == .stale, command.mutation.action == .add { send(.addRefused) }
                     if !blocked { message = refusal.code.explanation }
                 } else {
                     message = refusal.code.explanation
@@ -289,10 +413,8 @@ final class AidenBotOpenWorkModel {
     @discardableResult
     private func settle(_ command: AidenOpenWorkAttempt, consumeDraft: Bool = true) -> Bool {
         if consumeDraft && command.consumesDraft {
-            isRestoring = true
-            baseline = nil; draftRevision = nil; conflict = nil; wasRemoved = false; addNeedsReview = false
-            draft = nil
-            isRestoring = false
+            send(.ended)
+            shownDraft = nil
         }
         return mutation.settle(matching: command.mutation.mutationId) { settlingID in
             persistStore(attempt: nil, settling: settlingID)
@@ -321,7 +443,6 @@ final class AidenBotOpenWorkModel {
     }
 
     private func persistStore(attempt: AidenOpenWorkAttempt?, settling mutationID: UUID? = nil) -> AidenDurablePendingMutation<AidenOpenWorkAttempt>.PersistOutcome {
-        guard !isRestoring else { return .saved }
         guard isCurrent() else { return .rejectedBeforeWrite }
         guard let store, let scope else { return .saved }
         do {

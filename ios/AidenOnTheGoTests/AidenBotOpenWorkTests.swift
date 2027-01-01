@@ -756,3 +756,114 @@ final class AidenBotOpenWorkTests: XCTestCase {
         window.isHidden = true
     }
 }
+
+final class AidenBotItemDraftMachineTests: XCTestCase {
+    private struct Item: AidenBotDraftedItem { let id: String; let revision: String; var note = "" }
+    private typealias Machine = AidenBotItemDraftMachine<Item>
+    private let one = Item(id: "a", revision: "1")
+    private let two = Item(id: "a", revision: "2")
+    private let other = Item(id: "b", revision: "1")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine(restoring: nil, listRevision: nil, hasDraft: false)
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("none", machine()),
+            ("adding", machine(after: .began(nil, listRevision: "l1"))),
+            ("adding to review", machine(after: .began(nil, listRevision: "l1"), .addRefused)),
+            ("editing", machine(after: .began(one, listRevision: "l1"))),
+            ("changed", machine(after: .began(one, listRevision: "l1"), .listed([two], revision: "l2"))),
+            ("removed", machine(after: .began(one, listRevision: "l1"), .listed([other], revision: "l2"))),
+        ]
+    }
+
+    func testAnEventAStateDoesNotAllowChangesNothingAndIsTraced() {
+        let allowed: [String: Set<String>] = [
+            "addRefused": ["adding", "adding to review"],
+            "keptWithLatest": ["adding", "adding to review", "changed"],
+        ]
+        let traced = ["none": "none", "editing": "editing", "changed": "editing", "removed": "editing"]
+        for (event, value) in [("addRefused", Machine.Event.addRefused), ("keptWithLatest", .keptWithLatest(listRevision: "l2"))] {
+            for (name, start) in states {
+                var machine = start
+                let effects = machine.handle(value)
+                if allowed[event]?.contains(name) == true {
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "\(event) in \(name)")
+                } else {
+                    XCTAssertEqual(effects, [], name); XCTAssertEqual(machine, start, name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [
+                        .init(machine: String(describing: Machine.self), state: traced[name] ?? "", event: event),
+                    ], "\(event) in \(name)")
+                }
+            }
+        }
+    }
+
+    func testEveryListIsComparedAgain() {
+        for (name, start) in states {
+            var same = start; _ = same.handle(.listed([one, other], revision: "l1"))
+            var moved = start; _ = moved.handle(.listed([two], revision: "l2"))
+            var gone = start; _ = gone.handle(.listed([other], revision: "l2"))
+            switch start.state {
+            case .none:
+                XCTAssertEqual([same, moved, gone], [start, start, start])
+            case .adding:
+                XCTAssertEqual(same.state, .adding(listRevision: "l1", needsReview: false), name)
+                XCTAssertEqual(moved.state, .adding(listRevision: "l1", needsReview: true), name)
+                XCTAssertEqual(gone.state, moved.state, name)
+            case .editing:
+                XCTAssertEqual(same.state, .editing(one, .current), name)
+                XCTAssertEqual(moved.state, .editing(one, .changed(two)), name)
+                XCTAssertEqual(gone.state, .editing(one, .removed), name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testTheSameRevisionTakesTheMacsNewerFactsAboutTheItem() {
+        var machine = machine(after: .began(one, listRevision: nil)); let running = Item(id: "a", revision: "1", note: "running")
+        _ = machine.handle(.listed([running], revision: nil))
+        XCTAssertEqual(machine.state, .editing(running, .current))
+    }
+
+    func testKeepingTheDraftMovesItToTheLatestCopyAndSavesThat() {
+        var changed = machine(after: .began(one, listRevision: "l1"), .listed([two], revision: "l2"))
+        XCTAssertEqual(changed.handle(.keptWithLatest(listRevision: "l2")), [.persist]); XCTAssertEqual(changed.state, .editing(two, .current)); XCTAssertEqual(changed.revision, "2")
+        var adding = machine(after: .began(nil, listRevision: "l1"), .listed([], revision: "l2"))
+        XCTAssertEqual(adding.handle(.keptWithLatest(listRevision: "l2")), [.persist]); XCTAssertEqual(adding.state, .adding(listRevision: "l2", needsReview: false))
+    }
+
+    func testBeginningAndEndingLeaveNothingOfTheLastDraftInAnyState() {
+        for (name, start) in states {
+            var began = start; XCTAssertEqual(began.handle(.began(other, listRevision: "l9")), [], name); XCTAssertEqual(began.state, .editing(other, .current), name)
+            var added = start; XCTAssertEqual(added.handle(.began(nil, listRevision: "l9")), [], name); XCTAssertEqual(added.state, .adding(listRevision: "l9", needsReview: false), name)
+            var ended = start; XCTAssertEqual(ended.handle(.ended), [], name); XCTAssertEqual(ended.state, .none, name)
+            XCTAssertNil(ended.base); XCTAssertNil(ended.conflict); XCTAssertNil(ended.revision); XCTAssertFalse(ended.wasRemoved); XCTAssertFalse(ended.addNeedsReview)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAnotherItemsSaveChangesNothingInAnyState() {
+        for (name, start) in states {
+            var machine = start
+            XCTAssertEqual(machine.handle(.itemSaved(Item(id: "b", revision: "9"))), [], name); XCTAssertEqual(machine, start, name)
+        }
+        var editing = machine(after: .began(one, listRevision: nil)); _ = editing.handle(.itemSaved(two)); XCTAssertEqual(editing.state, .editing(two, .current))
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testARestoredDraftIsUnreviewedUntilTheFirstList() {
+        XCTAssertEqual(Machine(restoring: one, listRevision: "1", hasDraft: true).state, .editing(one, .current))
+        XCTAssertEqual(Machine(restoring: nil, listRevision: "l1", hasDraft: true).state, .adding(listRevision: "l1", needsReview: false))
+        XCTAssertEqual(Machine(restoring: one, listRevision: "1", hasDraft: false).state, .none)
+    }
+}
