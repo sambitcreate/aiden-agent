@@ -21394,6 +21394,21 @@ extension AidenChatTests {
         XCTAssertEqual(model.presentedError, "No answer", "Nothing was recovering")
     }
 
+    /// The Mac can give the chat's two reads different reasons.
+    @MainActor
+    func testAnEmptyChatsLoadErrorGivesWayToTheOutageEvenInOtherWords() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        mac.fail("Could not load the chat")
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.presentedError, "Could not load the chat")
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertEqual(model.presentedError, "No answer", "The newest reason shows")
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertNil(model.presentedError, "The chat is readable again")
+    }
+
     /// Every request fails with the same words while the network is out.
     @MainActor
     func testAnActionsErrorWithTheSameWordsAsTheRecoveryWarningStays() async throws {

@@ -870,7 +870,7 @@ struct AidenChatAlertMachine: Equatable, Sendable {
         /// Something the person should read. It stays until they dismiss it.
         case error(String)
         /// The chat couldn't be read. It stays like any error, unless an outage
-        /// says the same: then it is that outage's warning.
+        /// turns out to be behind it: then it goes away with that.
         case unread(String)
         /// The chat can't reach its run and keeps trying.
         case recovering(String)
@@ -910,7 +910,7 @@ struct AidenChatAlertMachine: Equatable, Sendable {
         case .loadFailed(let message):
             state = message == lastWarning ? .recovering(message) : .unread(message)
         case .dismissed:
-            if case .recovering(let message) = state { dismissedWarning = message }
+            if case .recovering = state { dismissedWarning = lastWarning }
             state = .none
         case .cleared:
             state = .none
@@ -918,11 +918,12 @@ struct AidenChatAlertMachine: Equatable, Sendable {
             self = Self()
         case .recoveryFailed(let message):
             lastWarning = message
-            guard message != dismissedWarning else { return }
+            let isNews = message != dismissedWarning
             switch state {
-            case .none, .recovering, .unread(message): state = .recovering(message)
+            case .none, .recovering: if isNews { state = .recovering(message) }
+            case .unread(let shown): state = .recovering(isNews ? message : shown)
             // Not read yet. The next retry warns once it is.
-            case .error, .unread: break
+            case .error: break
             }
         case .recovered:
             if case .recovering = state { state = .none }

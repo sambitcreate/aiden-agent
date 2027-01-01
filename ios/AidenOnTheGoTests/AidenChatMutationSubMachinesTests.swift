@@ -853,7 +853,7 @@ final class AidenChatAlertMachineTests: XCTestCase {
         let table: [(path: [Machine.Event], recovered: Machine.State, failed: Machine.State)] = [
             ([], .none, .recovering("new")),
             ([.reported("e")], .error("e"), .error("e")),
-            ([.loadFailed("u")], .unread("u"), .unread("u")),
+            ([.loadFailed("u")], .unread("u"), .recovering("new")),
             ([.recoveryFailed("r")], .none, .recovering("new")),
         ]
         for (path, recovered, failed) in table {
@@ -895,12 +895,18 @@ final class AidenChatAlertMachineTests: XCTestCase {
         XCTAssertEqual(machine(read + [.loadFailed("r")]).state, .recovering("r"))
     }
 
-    func testAFailedLoadIsTheOutagesOnlyInTheSameWords() {
+    func testAFailedLoadBelongsToAnOutageThatIsStillFailing() {
         XCTAssertEqual(machine([.recoveryFailed("r"), .loadFailed("r")]).state, .recovering("r"))
         XCTAssertEqual(machine([.recoveryFailed("r"), .dismissed, .loadFailed("r")]).state, .recovering("r"))
         XCTAssertEqual(machine([.loadFailed("r"), .recoveryFailed("r")]).state, .recovering("r"))
         XCTAssertEqual(machine([.recoveryFailed("r"), .loadFailed("u")]).state, .unread("u"))
+        XCTAssertEqual(machine([.recoveryFailed("r"), .loadFailed("u"), .recoveryFailed("r")]).state, .recovering("r"))
         XCTAssertEqual(machine([.recoveryFailed("r"), .recovered, .loadFailed("r")]).state, .unread("r"))
+        // Its own warning was read already, so the load's words stay up.
+        let asked: [Machine.Event] = [.recoveryFailed("r"), .dismissed, .loadFailed("u"), .recoveryFailed("r")]
+        XCTAssertEqual(machine(asked).state, .recovering("u"))
+        XCTAssertEqual(machine(asked + [.recovered]).state, .none)
+        XCTAssertEqual(machine(asked + [.dismissed, .recoveryFailed("r")]).state, .none)
     }
 }
 
