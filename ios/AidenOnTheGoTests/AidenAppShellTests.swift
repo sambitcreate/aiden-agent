@@ -219,6 +219,22 @@ final class AidenAppShellTests: XCTestCase {
         XCTAssertNil(navigation.chatStartingVoice, "A voice start outlived the link that asked for it")
     }
 
+    /// The chat hasn't been built yet, so no screen is there to say it closed.
+    func testChoosingAnotherTabEndsAVoiceStart() {
+        let navigation = AidenAppNavigation()
+        navigation.open(.chat(id("chat_voice")), startsVoice: true)
+        navigation.selectFromDock(.bots)
+        navigation.selectFromDock(.chats)
+
+        XCTAssertEqual(navigation.openChat, id("chat_voice"))
+        XCTAssertNil(navigation.chatStartingVoice, "Coming back to the chat later opened the microphone")
+
+        navigation.open(.chat(id("chat_camera")), startsCamera: true)
+        navigation.selectChatsFilter(.inbox)
+        navigation.selectChatsFilter(.chats)
+        XCTAssertNil(navigation.chatStartingCamera, "Coming back to the chat later opened the camera")
+    }
+
     func testLeavingARouteDropsItAndWhatSitsOnIt() {
         let navigation = AidenAppNavigation()
         navigation.open(.workspace(id("w1")))

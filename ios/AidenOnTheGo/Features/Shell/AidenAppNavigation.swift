@@ -405,7 +405,10 @@ struct AidenSplitNavigationPath: Equatable {
 @MainActor @Observable
 final class AidenAppNavigation {
     var tab: AidenAppTab {
-        didSet { if tab.barTab == .chats { chatsFilter = tab } }
+        didSet {
+            if tab.barTab == .chats { chatsFilter = tab }
+            if tab != oldValue { endChatLaunch() }
+        }
     }
     /// The Chats tab's filter the person last chose, `.chats` (All) or
     /// `.inbox`. Coming back to Chats from another tab returns to it.
@@ -626,6 +629,11 @@ final class AidenAppNavigation {
         }
     }
 
+    /// Writes only with one waiting: what reads it would redraw on every tab change.
+    private func endChatLaunch() {
+        if chatLaunch.state != .idle { chatLaunch.handle(.wentElsewhere) }
+    }
+
     func chatClosed(_ id: AidenHostObjectID) {
         chatLaunch.handle(.closed(id))
     }
@@ -634,7 +642,7 @@ final class AidenAppNavigation {
     /// and widget buttons. Other tabs keep their stacks, so a Catch Up left
     /// on the Inbox is still there to go back to; emptying the Inbox ends it.
     func selectTabRoot(_ tab: AidenAppTab) {
-        chatLaunch.handle(.wentElsewhere)
+        endChatLaunch()
         self.tab = tab
         switch tab {
         case .chats: chatsPath = []
@@ -675,7 +683,7 @@ final class AidenAppNavigation {
     /// screen, so the chat selected there stays; on a stack the list is the
     /// tab's root.
     func showAllChats() {
-        chatLaunch.handle(.wentElsewhere)
+        endChatLaunch()
         tab = .chats
         guard !besideList, !chatsPath.isEmpty else { return }
         setPath([], of: .chats)
@@ -686,7 +694,7 @@ final class AidenAppNavigation {
     /// already open on another tab is gone back to there, so one chat never has
     /// two screens.
     func open(_ route: AidenAppRoute, on tab: AidenAppTab) {
-        chatLaunch.handle(.wentElsewhere)
+        endChatLaunch()
         let holders = AidenAppTab.allCases.filter { path(of: $0).contains { $0.screen == route.screen } }
         let tab = holders.contains(tab) ? tab : holders.first ?? tab
         self.tab = tab
@@ -699,7 +707,7 @@ final class AidenAppNavigation {
     /// Otherwise it opens as `open(_:)` does.
     func pick(_ route: AidenAppRoute, fromListOf tab: AidenAppTab) {
         guard besideList, tab.listsRow(for: route) else { return open(route) }
-        chatLaunch.handle(.wentElsewhere)
+        endChatLaunch()
         for other in AidenAppTab.listTabs where other != tab {
             var updated = path(of: other)
             Self.remove(route, from: &updated)
@@ -718,7 +726,7 @@ final class AidenAppNavigation {
         let holders = AidenAppTab.listTabs.filter { path(of: $0).contains(parent) }
         guard let holder = holders.contains(tab) ? tab : holders.first,
               let index = path(of: holder).firstIndex(of: parent) else { return open(route) }
-        chatLaunch.handle(.wentElsewhere)
+        endChatLaunch()
         tab = holder
         let updated = Array(path(of: holder)[...index]) + [route]
         if updated != self.path(of: holder) { setPath(updated, of: holder) }
@@ -801,7 +809,7 @@ final class AidenAppNavigation {
 
     /// A Catch Up step stays on the Inbox, Bot or not, so Back leads to the Inbox.
     private func openInInbox(_ route: AidenAppRoute) {
-        chatLaunch.handle(.wentElsewhere)
+        endChatLaunch()
         tab = .inbox
         show(route, onTab: .inbox)
     }
