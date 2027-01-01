@@ -21,9 +21,12 @@ final class AidenNewChatComposerTests: XCTestCase {
         remembered = AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults())
         root = FileManager.default.temporaryDirectory.appending(path: "new-chat-\(UUID().uuidString)", directoryHint: .isDirectory)
         launches = []
+        var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+        studio.deviceCapabilities += [.chatNewWorktree]
+        studio.serverCapabilities? += [.chatNewWorktree]
         coordinator = AidenDemoHosts.coordinator(
             installations: [
-                AidenDemoHosts.installation(instanceId: "studio", name: "Studio"),
+                studio,
                 AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop"),
             ],
             responder: responder,
@@ -298,6 +301,27 @@ final class AidenNewChatComposerTests: XCTestCase {
         XCTAssertEqual(sheet.session.text, "Half a thought")
     }
 
+    func testAnEmptyChatIsOfferedOnlyWhileNothingChosenWouldBeLost() async throws {
+        let flow = makeFlow()
+        let sheet = flow.sheetComposer
+        await sheet.restored()
+        sheet.begin(inWorkspace: true, using: flow)
+        XCTAssertTrue(sheet.canStartEmpty(on: "studio", using: flow))
+
+        let repository = try XCTUnwrap(flow.newChatChoices(on: "studio").allWorkspaces.first {
+            flow.homeOffersNewWorktree(in: $0.id, on: "studio")
+        })
+        sheet.chooseNewWorktree(of: repository.id, on: "studio")
+        XCTAssertFalse(sheet.canStartEmpty(on: "studio", using: flow), "Only a first message makes the worktree")
+        sheet.choose(folder: repository.id, on: "studio")
+        XCTAssertTrue(sheet.canStartEmpty(on: "studio", using: flow))
+
+        sheet.files.add([note("Plan")])
+        XCTAssertFalse(sheet.canStartEmpty(on: "studio", using: flow), "The file being read would stay behind")
+        await waitUntil { !sheet.files.isReading }
+        XCTAssertFalse(sheet.canStartEmpty(on: "studio", using: flow))
+    }
+
     func testAMessageFromTheSheetOpensItsChatOnlyWhileTheSheetIsUp() async {
         replyToNewChat()
         let flow = makeFlow()
@@ -393,7 +417,9 @@ final class AidenNewChatComposerTests: XCTestCase {
             func measure(isOpen: Bool) -> CGSize {
                 UIHostingController(rootView: AidenNewChatComposer(
                     flow: flow, model: home, picker: flow.homePicker, staysOpen: isOpen
-                ).environment(\.dynamicTypeSize, size)).sizeThatFits(in: CGSize(width: 296, height: 3_000))
+                )
+                .environment(\.dynamicTypeSize, size)
+                .environment(\.verticalSizeClass, .regular)).sizeThatFits(in: CGSize(width: 296, height: 3_000))
             }
             let resting = measure(isOpen: false), open = measure(isOpen: true)
             XCTAssertLessThanOrEqual(open.width, 296.5, "\(size)")

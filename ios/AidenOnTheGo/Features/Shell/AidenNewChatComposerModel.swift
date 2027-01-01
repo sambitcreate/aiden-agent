@@ -106,6 +106,14 @@ final class AidenNewChatComposerModel {
     /// Something to send.
     var hasContent: Bool { session.hasContent || !files.ready.isEmpty }
 
+    /// Whether a chat with no message can start here and lose nothing that's
+    /// been chosen: a new worktree is made only by a first message.
+    func canStartEmpty(on instanceId: String?, using flow: AidenNewWorkChatFlow) -> Bool {
+        guard !hasContent, files.isEmpty, pendingSends == 0 else { return false }
+        return !startsInNewWorktree
+            || !flow.homeOffersNewWorktree(in: sendFolder(on: instanceId, using: flow)?.id, on: instanceId)
+    }
+
     func picker(in flow: AidenNewWorkChatFlow) -> AidenNewWorkPicker {
         use == .home ? flow.homePicker : flow.picker
     }

@@ -103,7 +103,7 @@ struct AidenNewChatSheet: View {
                         .accessibilityIdentifier("newchat.cancel")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    if !model.hasContent, model.pendingSends == 0 {
+                    if model.canStartEmpty(on: instanceId, using: flow) {
                         Button("Start empty", action: startEmpty)
                             .disabled(!flow.canStart)
                             .accessibilityHint("Opens the chat with nothing sent yet.")
