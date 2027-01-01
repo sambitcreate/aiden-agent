@@ -2,18 +2,25 @@ import SwiftUI
 
 enum AidenBotRoutinesCopy {
     static let tryDailyCheckIn = "Try a daily check-in"
+
+    static func footer(botName: String) -> String {
+        "\(botName) does these without being asked. You can also ask for one in chat."
+    }
 }
 
-/// Profile → Routines: each routine's name, the host's schedule label, and an
-/// enabled switch that flips at once, plus "Add routine". A Bot with no routines on a Mac that
-/// serves `bot-proactive-v1` also offers "Try a daily check-in".
+/// Profile → Routines: what the Bot does by itself, when, how the last run went,
+/// and a switch that flips at once. A Bot with no routines on a Mac that serves
+/// `bot-proactive-v1` also offers "Try a daily check-in".
 struct AidenBotRoutinesPage: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     let model: AidenBotRoutinesModel
+    let botName: String
     /// False on a Mac that serves only the routines' models.
     let showsRoutines: Bool
     let canWrite: Bool
 
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var editing: AidenBotRoutineEditorTarget?
     @State private var modelRoutine: AidenBotRoutine?
@@ -22,29 +29,32 @@ struct AidenBotRoutinesPage: View {
 
     var body: some View {
         AidenLargeTitlePage("Routines") {
-            if showsRoutines { routines }
-            if offersModels {
-                AidenSettingsSection {
-                    NavigationLink {
-                        AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: model.machine, botID: model.botID)
-                    } label: {
-                        AidenSettingsRow(title: "Routine models", accessory: .chevron)
-                    }
-                    .buttonStyle(AidenSettingsRowButtonStyle())
+            if showsRoutines {
+                VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                    routines
+                    notes
                 }
+                .aidenAnimation(.settle, value: model.routines.map(\.id))
+                .aidenAnimation(.fade, value: model.phase)
+                .aidenAnimation(.change, value: model.errorMessage)
+            }
+            if showsActions {
+                AidenGroupedCard { actions }
+                    .aidenAnimation(.fade, value: model.phase)
             }
         }
         .refreshable { await model.load() }
         .sheet(item: $modelRoutine) { routine in
             AidenBotRoutineModelsView(
-                coordinator: coordinator, machine: model.machine, botID: model.botID, routineID: routine.id
+                coordinator: coordinator, machine: model.machine, botID: model.botID, botName: botName, routineID: routine.id
             )
         }
-        .sheet(item: $editing) { target in
+        .navigationDestination(item: $editing) { target in
             AidenBotRoutineEditorView(
                 coordinator: coordinator,
                 machine: model.machine,
                 botID: model.botID,
+                botName: botName,
                 routine: target.routine,
                 prefill: target.prefill,
                 onChange: model.apply
@@ -52,37 +62,71 @@ struct AidenBotRoutinesPage: View {
         }
     }
 
+    @ViewBuilder
     private var routines: some View {
-        AidenSettingsSection(footer: model.errorMessage.map { "\($0)" }) {
-            if model.phase == .loading, model.routines.isEmpty {
-                AidenSkeletonRow(showsIcon: false, showsSubtitle: true)
+        if model.routines.isEmpty {
+            if model.phase == .loading {
+                AidenGroupedCard {
+                    AidenSkeletonRow(showsIcon: false)
+                    AidenSkeletonRow(showsIcon: false, titleWidth: 0.4)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Loading routines")
             }
-            ForEach(model.routines) { routine in
-                row(routine)
+        } else {
+            AidenGroupedCard {
+                ForEach(model.routines) { routine in
+                    row(routine)
+                        .transition(.opacity)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var notes: some View {
+        if let error = model.errorMessage {
+            AidenBotPageNote(error, tone: .danger)
+                .transition(.aidenArrive(reduceMotion: reduceMotion))
+        }
+        if model.phase == .loaded || !model.routines.isEmpty {
+            AidenBotPageNote(
+                model.routines.isEmpty
+                    ? "Nothing yet. A routine is something \(botName) does at a set time, without being asked. You can also ask for one in chat."
+                    : AidenBotRoutinesCopy.footer(botName: botName)
+            )
+        }
+    }
+
+    private var canRetry: Bool { showsRoutines && model.phase == .failed && model.routines.isEmpty }
+    private var canAdd: Bool { showsRoutines && model.phase == .loaded && canWrite }
+    private var showsActions: Bool { canRetry || canAdd || offersModels }
+
+    @ViewBuilder
+    private var actions: some View {
+        if canRetry {
+            AidenSettingsRow(title: "Try again", action: { Task { await model.load() } })
+        }
+        if canAdd {
+            AidenSettingsRow(title: "Add routine", accessory: .chevron, action: { editing = .new })
             if model.routines.isEmpty, let suggestion = model.suggestion {
                 AidenSettingsRow(
                     title: "\(AidenBotRoutinesCopy.tryDailyCheckIn)",
                     subtitle: "\(suggestion.label)",
                     accessory: .chevron,
-                    disabledReason: nil,
-                    action: canWrite ? { editing = .suggestion(suggestion) } : nil
+                    action: { editing = .suggestion(suggestion) }
                 )
             }
-            switch model.phase {
-            case .loaded:
-                AidenSettingsRow(
-                    title: "Add routine",
-                    action: canWrite ? { editing = .new } : nil
+        }
+        if offersModels {
+            NavigationLink {
+                AidenBotRoutineModelDirectoryView(
+                    coordinator: coordinator, machine: model.machine, botID: model.botID, botName: botName
                 )
-            case .failed where model.routines.isEmpty:
-                AidenSettingsRow(
-                    title: "Try again",
-                    action: { Task { await model.load() } }
-                )
-            case .loading, .failed:
-                EmptyView()
+            } label: {
+                AidenSettingsRow(title: "Models", subtitle: "Also for watches and routines an event starts", accessory: .chevron)
             }
+            .buttonStyle(AidenSettingsRowButtonStyle())
         }
     }
 
@@ -98,7 +142,7 @@ struct AidenBotRoutinesPage: View {
         return HStack(spacing: 0) {
             AidenSettingsRow(
                 title: "\(routine.name)",
-                subtitle: "\(routine.label)",
+                subtitle: secondLine(routine),
                 action: canWrite ? { editing = .existing(routine) } : nil
             )
             Toggle(routine.name, isOn: isOn)
@@ -123,9 +167,15 @@ struct AidenBotRoutinesPage: View {
         // The row and its switch together are the card's row.
         .aidenSeparatorInset(hasIcon: false)
     }
+
+    private func secondLine(_ routine: AidenBotRoutine) -> LocalizedStringKey {
+        guard let run = routine.lastRun(now: Date()) else { return "\(routine.label)" }
+        let words = Text(verbatim: run.text).foregroundStyle(Color(aidenHex: run.tone.textHex(palette)))
+        return "\(routine.label) · \(words)"
+    }
 }
 
-enum AidenBotRoutineEditorTarget: Identifiable {
+enum AidenBotRoutineEditorTarget: Identifiable, Hashable {
     case new
     case existing(AidenBotRoutine)
     /// A new routine prefilled from the Mac's suggestion.
@@ -138,6 +188,9 @@ enum AidenBotRoutineEditorTarget: Identifiable {
         case let .suggestion(suggestion): "suggestion-\(suggestion.id)"
         }
     }
+
+    static func == (first: Self, second: Self) -> Bool { first.id == second.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     var routine: AidenBotRoutine? {
         if case let .existing(routine) = self { return routine }

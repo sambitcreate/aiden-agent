@@ -395,6 +395,29 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         )
     }
 
+    func testTheLastRunIsSaidInAFewWords() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        calendar.locale = Locale(identifier: "en_US")
+        let now = Date(timeIntervalSince1970: 1_796_122_800) // 1 December 2026, 11:00
+        func words(_ result: String?, at ranAt: String? = "2026-12-01T08:00:00.000Z") throws -> AidenRowStatus? {
+            var value = routine("brief")
+            value["lastResult"] = result
+            value["lastRunAt"] = ranAt
+            return try AidenRemoteJSONDecoder.decode(AidenBotRoutine.self, from: json(value)).lastRun(now: now, calendar: calendar)
+        }
+        XCTAssertNil(try words(nil, at: nil), "It hasn't run yet")
+        XCTAssertEqual(try words("success"), AidenRowStatus("done today", tone: .neutral))
+        XCTAssertEqual(try words("success", at: "2026-11-30T23:00:00.000Z")?.text, "done yesterday")
+        XCTAssertEqual(try words("success", at: "2026-11-03T08:00:00.000Z")?.text, "done Nov 3")
+        XCTAssertEqual(try words("success", at: "2025-11-03T08:00:00.000Z")?.text, "done Nov 3, 2025")
+        XCTAssertEqual(try words("error"), AidenRowStatus("failed today", tone: .danger))
+        XCTAssertEqual(try words("blocked"), AidenRowStatus("needs you", tone: .warning))
+        XCTAssertEqual(try words("silent")?.text, "ran today, nothing to report")
+        XCTAssertEqual(try words("skipped")?.text, "skipped today")
+        XCTAssertEqual(try words("success")?.asValue.text, "Done today")
+    }
+
     /// The Files sheet's model with its list read, and one file open unless `name` is nil.
     private func openedFiles(_ name: String? = "notes") async throws -> AidenBotConversationFilesModel {
         let tools = makeTools()

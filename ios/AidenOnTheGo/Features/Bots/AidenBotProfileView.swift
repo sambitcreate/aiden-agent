@@ -316,7 +316,8 @@ struct AidenBotProfileView: View {
         case .routines:
             if let routines {
                 AidenBotRoutinesPage(
-                    coordinator: coordinator, model: routines, showsRoutines: servesRoutines, canWrite: canWrite
+                    coordinator: coordinator, model: routines, botName: detail?.name ?? initialSummary.name,
+                    showsRoutines: servesRoutines, canWrite: canWrite
                 )
             }
         case .allowed:

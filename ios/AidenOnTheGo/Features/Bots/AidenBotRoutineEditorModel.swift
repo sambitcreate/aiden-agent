@@ -13,12 +13,20 @@ final class AidenBotRoutineEditorModel {
 
     private(set) var isBusy = false
     private(set) var message: String?
-    /// The sheet has nothing left to do.
-    private(set) var isDone = false
+    /// The page has nothing left to do, and why.
+    private(set) var ending: Ending?
+    var isDone: Bool { ending != nil }
+
+    enum Ending: Equatable {
+        case unchanged, saved, deleted
+        /// It changed or went on the computer, so this copy is no use any more.
+        case outdated
+    }
 
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let onChange: (AidenBotRoutineChange) -> Void
     @ObservationIgnored private var saving = AidenBotRoutineSaveMachine()
+    @ObservationIgnored private var landed: Ending = .outdated
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -37,8 +45,7 @@ final class AidenBotRoutineEditorModel {
     func save(_ draft: AidenBotRoutineDraft) async {
         if let routine {
             guard let request = try? draft.updateRequest(comparedTo: routine) else {
-                // Nothing changed.
-                isDone = true
+                ending = .unchanged
                 return
             }
             await run(send(.updateAsked(request)))
@@ -78,7 +85,7 @@ final class AidenBotRoutineEditorModel {
                     return .deleted(routine.id)
                 }
             case .reread(let why): onChange(.stale(why))
-            case .close: isDone = true
+            case .close: ending = landed
             }
         }
     }
@@ -86,7 +93,9 @@ final class AidenBotRoutineEditorModel {
     private func settle(_ request: (AidenRemoteClient) async throws -> AidenBotRoutineChange) async {
         do {
             let context = try coordinator.botContext(on: machine)
-            onChange(try await request(coordinator.remoteClient(for: context)))
+            let change = try await request(coordinator.remoteClient(for: context))
+            if case .deleted = change { landed = .deleted } else { landed = .saved }
+            onChange(change)
             await run(send(.landed))
         } catch {
             if aidenIsCancellation(error) { return await run(send(.stopped)) }

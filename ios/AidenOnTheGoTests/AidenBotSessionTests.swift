@@ -8024,9 +8024,9 @@ extension AidenBotSessionTests {
 
         let bot = "bot_far"
         let pages: [(String, AnyView)] = [
-            ("GET /bots/\(bot)/watches", AnyView(AidenBotWatchesView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/open-work", AnyView(AidenBotOpenWorkView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/routine-models", AnyView(AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: "laptop", botID: bot))),
+            ("GET /bots/\(bot)/watches", AnyView(AidenBotWatchesView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Scout"))),
+            ("GET /bots/\(bot)/open-work", AnyView(AidenBotOpenWorkView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Scout"))),
+            ("GET /bots/\(bot)/routine-models", AnyView(AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Scout"))),
             ("GET /bots/\(bot)/peers", AnyView(AidenBotPeersView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Far"))),
         ]
         for (request, page) in pages {

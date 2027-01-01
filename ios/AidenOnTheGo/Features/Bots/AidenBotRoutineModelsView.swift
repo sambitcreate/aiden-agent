@@ -1,197 +1,472 @@
 import SwiftUI
 
+/// One routine's model settings, read from and saved to the computer that was
+/// connected when they were opened.
+@MainActor
+struct AidenBotRoutineModelsSession {
+    let context: AidenRemoteRequestContext
+    let model: AidenBotRoutineModelsModel
+
+    /// Nil where the computer doesn't serve them. `isOpen` is false once the
+    /// page that asked is gone, which answers no more questions.
+    init?(
+        coordinator: AidenRemoteCoordinator, machine: String?, botID: String, routineID: String,
+        isOpen: @escaping @MainActor () -> Bool = { true }
+    ) {
+        guard coordinator.botServer(on: machine)?.supportsBotRoutineModels == true,
+              let context = try? coordinator.botContext(on: machine),
+              let client = try? coordinator.remoteClient(for: context) else { return nil }
+        self.context = context
+        model = AidenBotRoutineModelsModel(
+            botID: botID, routineID: routineID, transport: client,
+            isCurrent: {
+                isOpen() && coordinator.holds(context)
+                    && coordinator.botServer(on: machine)?.supportsBotRoutineModels == true
+            },
+            mayWrite: {
+                UIApplication.shared.applicationState == .active
+                    && coordinator.botConnectionState(on: machine) == .connected
+                    && coordinator.botInstallation(on: machine)?.canWriteBots == true
+            },
+            store: .shared,
+            scope: .init(instanceID: context.instanceId, deviceID: context.deviceId, botID: botID, routineID: routineID)
+        )
+    }
+}
+
+extension AidenBotRoutineModelsModel {
+    /// The saved choice as a row's value, once it is known.
+    func choice(botName: String) -> String? {
+        switch settings?.selection {
+        case nil: nil
+        case .inherit?: String(localized: "Same as \(botName)")
+        case .selected(let primary, _)?: catalog?.modelLabel(primary) ?? String(localized: "Its own")
+        }
+    }
+}
+
+/// A routine's or watch's model on its own, in a sheet.
 struct AidenBotRoutineModelsView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     /// The Bot's own machine; nil follows the selected one.
     let machine: String?
-    let botID: String; let routineID: String
+    let botID: String
+    let botName: String
+    let routineID: String
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
-    @State private var model: AidenBotRoutineModelsModel?
-    @State private var context: AidenRemoteRequestContext?
+    @State private var session: AidenBotRoutineModelsSession?
+
+    private var isOffered: Bool { coordinator.botServer(on: machine)?.supportsBotRoutineModels == true }
+
     var body: some View {
         NavigationStack {
             Group {
-                if let model, context.map(coordinator.holds) == true, coordinator.botServer(on: machine)?.supportsBotRoutineModels == true {
-                    AidenRoutineModelForm(model: model)
+                if let session, coordinator.holds(session.context), isOffered {
+                    AidenRoutineModelForm(model: session.model, botName: botName)
                 } else {
-                    ContentUnavailableView("Routine models unavailable", systemImage: "slider.horizontal.3",
-                        description: Text("Connect to a computer that supports routine models and grants Bot and chat access."))
+                    AidenPlainNotice(
+                        "Routine models unavailable",
+                        message: "Connect to a computer that supports routine models and grants Bot and chat access."
+                    )
+                    .frame(maxHeight: .infinity)
+                    .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+                    .navigationTitle("Model")
+                    .navigationBarTitleDisplayMode(.inline)
                 }
             }
-            .navigationTitle("Routine model")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .aidenBotBarButton()
+                }
+            }
         }
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            if let model { await model.load(); return }
-            guard coordinator.botServer(on: machine)?.supportsBotRoutineModels == true,
-                  let current = try? coordinator.botContext(on: machine), let client = try? coordinator.remoteClient(for: current) else { return }
-            context = current
-            model = AidenBotRoutineModelsModel(botID: botID, routineID: routineID, transport: client,
-                isCurrent: { isVisible && coordinator.holds(current) && coordinator.botServer(on: machine)?.supportsBotRoutineModels == true },
-                mayWrite: { UIApplication.shared.applicationState == .active && coordinator.botConnectionState(on: machine) == .connected && coordinator.botInstallation(on: machine)?.canWriteBots == true },
-                store: .shared, scope: .init(instanceID: current.instanceId, deviceID: current.deviceId, botID: botID, routineID: routineID))
-            await model?.load()
+            if session == nil {
+                session = AidenBotRoutineModelsSession(
+                    coordinator: coordinator, machine: machine, botID: botID, routineID: routineID, isOpen: { isVisible }
+                )
+            }
+            await session?.model.load()
         }
-        .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in if connected, scenePhase == .active { Task { await model?.load() } } }
+        .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
+            if connected, scenePhase == .active { Task { await session?.model.load() } }
+        }
     }
 }
 
+/// The model a routine runs on: the Bot's, or its own with an optional fallback.
+/// What was picked is kept until it is saved, so Back never loses it.
 struct AidenRoutineModelForm: View {
     @Bindable var model: AidenBotRoutineModelsModel
-    @Environment(\.aidenPalette) private var palette
+    let botName: String
+    var showsRuns = true
+
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @State private var isPickingFirst = false
+
     var body: some View {
-        Form {
-            Section {
-                Text("Choose models for future runs of this routine. Saving authorizes only these routine choices under the Bot’s rules and spending limits. Its default model stays the same.")
-                    .font(.subheadline).foregroundStyle(palette.secondary)
+        AidenLargeTitlePage("Model") {
+            if let message = model.message {
+                AidenBotPageNote(message)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
             }
-            if model.loading { Section { ProgressView("Loading routine models") } }
-            if let message = model.message { Section { Text(message).foregroundStyle(palette.secondary) } }
-            if model.pending != nil {
-                Section("Waiting for confirmation") {
-                    Text("The computer may have saved this selection. Other changes wait until its outcome is known.")
-                    Button("Refresh saved selection") { Task { await model.load() } }
-                    Button("Retry same request") { Task { await model.retry() } }.disabled(!model.canWrite || model.busy)
-                }
-            }
-            if model.needsReview {
-                Section("Changed on your computer") {
-                    Text("Review the current selection before saving your retained draft.")
-                    if let saved = model.settings { selectionSummary(saved.selection) }
-                    Button("Keep draft and use current revision") { model.keepDraft() }.disabled(!model.canEdit)
-                    Button("Use saved selection") { model.useSaved() }.disabled(!model.canEdit)
-                }
-            }
+            if model.pending != nil { pending }
+            if model.needsReview { review }
             if let selection = model.draft {
-                Section("Model") {
-                    Button { model.inherit() } label: {
-                        HStack { Text("Inherit Bot model"); Spacer(); if selection == .inherit { Image(systemName: "checkmark").accessibilityLabel("Selected") } }
-                    }.disabled(!model.canEdit)
-                    if let primary = selection.primary {
-                        choiceRow("Primary", choice: primary, fallback: false)
-                        if let fallback = selection.fallback {
-                            choiceRow("Fallback", choice: fallback, fallback: true)
-                            Button("Remove fallback") { model.clearFallback() }.disabled(!model.canEdit)
-                        } else { pickerLink("Add explicit fallback", fallback: true) }
-                    } else { pickerLink("Choose a model for this routine", fallback: false) }
-                    if selection.primary != nil { pickerLink("Change primary model", fallback: false) }
+                choice(selection)
+                if selection.primary != nil { own(selection) }
+            } else if model.loading {
+                AidenGroupedCard {
+                    AidenSkeletonRow(showsIcon: false, titleWidth: 0.4, showsSubtitle: false)
+                    AidenSkeletonRow(showsIcon: false, titleWidth: 0.55, showsSubtitle: false)
                 }
-                if selection.primary != nil {
-                    Section { Text("An unavailable explicit model stops with Needs you. Another model runs only when you configure a fallback here; access and spending limits still apply.").font(.footnote).foregroundStyle(palette.secondary) }
-                }
-                Section {
-                    Button("Save routine model") { Task { await model.save() } }
-                        .disabled(!model.canSave).accessibilityIdentifier("routine-model.save")
-                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Loading routine models")
+            } else {
+                Button("Try Again") { Task { await model.load() } }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                    .frame(maxWidth: .infinity)
             }
-            if !model.runs.isEmpty {
-                Section("Recent runs") {
-                    ForEach(model.runs) { run in NavigationLink { AidenRoutineModelRunView(run: run) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(run.model.providerLabel) · \(run.model.modelLabel)")
-                            Text("\(run.triggerKind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized) · \(date(run.admittedAt))")
-                                .font(.footnote).foregroundStyle(palette.secondary)
-                            if run.model.fallbackReason != nil { Text("Configured fallback used").font(.footnote).foregroundStyle(palette.secondary) }
-                        }
-                    } }
-                }
+            if showsRuns, !model.runs.isEmpty {
+                AidenSettingsSection("Runs so far") { AidenRoutineRunRows(runs: model.runs) }
             }
-            Section { Button("Refresh") { Task { await model.load() } }.disabled(model.loading || model.busy) }
         }
-        .scrollContentBackground(.hidden).background(palette.canvas)
+        .aidenAnimation(.settle, value: model.draft?.primary == nil)
+        .aidenAnimation(.change, value: model.pending == nil)
+        .aidenAnimation(.change, value: model.needsReview)
+        .aidenAnimation(.fade, value: model.message)
+        .refreshable { await model.load() }
+        .navigationDestination(isPresented: $isPickingFirst) { AidenRoutineModelPicker(model: model, fallback: false) }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if model.busy {
+                    ProgressView().accessibilityLabel("Saving")
+                } else {
+                    Button("Save") { Task { await save() } }
+                        .aidenBotBarButton()
+                        .disabled(!model.canSave)
+                        .accessibilityIdentifier("routine-model.save")
+                }
+            }
+        }
     }
-    @ViewBuilder private func choiceRow(_ title: String, choice: AidenRoutineModelChoice, fallback: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline)
-            Text(model.catalog?.label(choice) ?? "Saved model").foregroundStyle(palette.secondary)
-            Text("Thinking: \(choice.thinkingLevel.title)").font(.footnote).foregroundStyle(palette.secondary)
-            if model.catalog?.admits(choice) != true { Text("Unavailable — this choice is retained. Choose an available model and thinking level to change it.").font(.footnote).foregroundStyle(palette.secondary) }
-        }.accessibilityElement(children: .combine)
-        pickerLink("Change \(title.lowercased()) thinking or model", fallback: fallback)
+
+    private func save() async {
+        await model.save()
+        settled()
     }
-    private func pickerLink(_ title: String, fallback: Bool) -> some View {
-        NavigationLink(title) { AidenRoutineModelPicker(model: model, fallback: fallback) }
-            .disabled(!model.canEdit || model.catalog == nil)
+
+    /// Saved, or said why not.
+    private func settled() {
+        guard model.pending == nil, !model.needsReview, model.draft == model.settings?.selection else {
+            haptics?.play(.error)
+            return
+        }
+        haptics?.play(.success)
     }
-    @ViewBuilder private func selectionSummary(_ selection: AidenRoutineModelSelection) -> some View {
+
+    private func choice(_ selection: AidenRoutineModelSelection) -> some View {
+        AidenGroupedCard(
+            footer: "Choose models for future runs of this routine. Saving authorizes only these routine choices under the Bot’s rules and spending limits. Its default model stays the same."
+        ) {
+            AidenRadioListRow(title: "Same as \(botName)", isSelected: selection == .inherit) { model.inherit() }
+            AidenRadioListRow(title: "Its own model", isSelected: selection.primary != nil) {
+                if selection.primary == nil { isPickingFirst = true }
+            }
+            .disabled(model.catalog == nil)
+        }
+        .disabled(!model.canEdit)
+    }
+
+    private func own(_ selection: AidenRoutineModelSelection) -> some View {
+        AidenGroupedCard(
+            footer: "An unavailable explicit model stops with Needs you. Another model runs only when you configure a fallback here; access and spending limits still apply."
+        ) {
+            if let primary = selection.primary { row("Model", primary, fallback: false) }
+            if let fallback = selection.fallback {
+                row("Fallback", fallback, fallback: true)
+                AidenSettingsRow(title: "Remove fallback", action: {
+                    haptics?.play(.selection)
+                    model.clearFallback()
+                })
+            } else {
+                row("Fallback", nil, fallback: true)
+            }
+        }
+        .aidenAnimation(.settle, value: selection.fallback == nil)
+        .disabled(!model.canEdit)
+        .transition(.opacity)
+    }
+
+    private func row(_ title: LocalizedStringKey, _ choice: AidenRoutineModelChoice?, fallback: Bool) -> some View {
+        NavigationLink {
+            AidenRoutineModelPicker(model: model, fallback: fallback)
+        } label: {
+            AidenSettingsRow(
+                title: title,
+                subtitle: choice.map { detail($0) },
+                accessory: .valueChevron(choice.map { "\(model.catalog?.modelLabel($0) ?? "Saved model")" } ?? "None")
+            )
+        }
+        .buttonStyle(AidenSettingsRowButtonStyle())
+        .disabled(model.catalog == nil)
+        .aidenSeparatorInset(hasIcon: false)
+    }
+
+    private func detail(_ choice: AidenRoutineModelChoice) -> LocalizedStringKey {
+        if let catalog = model.catalog, !catalog.admits(choice) {
+            return "Thinking: \(choice.thinkingLevel.title) · Unavailable. It is kept until you choose another."
+        }
+        return "Thinking: \(choice.thinkingLevel.title)"
+    }
+
+    private var pending: some View {
+        AidenBotPendingCard(
+            title: "Waiting for confirmation",
+            detail: "The computer may have saved this selection. Other changes wait until its outcome is known.",
+            checkTitle: "Refresh saved selection",
+            retryTitle: "Retry same request",
+            canRetry: model.canWrite && !model.busy,
+            check: { Task { await model.load() } },
+            retry: {
+                Task {
+                    await model.retry()
+                    settled()
+                }
+            }
+        )
+    }
+
+    private var review: some View {
+        AidenSettingsSection(
+            "Changed on your computer",
+            footer: "Review the current selection before saving your retained draft."
+        ) {
+            if let saved = model.settings?.selection { summary(saved) }
+            AidenSettingsRow(title: "Keep draft and use current revision", action: {
+                haptics?.play(.soft)
+                model.keepDraft()
+            })
+            AidenSettingsRow(title: "Use saved selection", action: {
+                haptics?.play(.soft)
+                model.useSaved()
+            })
+        }
+        .disabled(!model.canEdit)
+        .transition(.opacity)
+    }
+
+    @ViewBuilder
+    private func summary(_ selection: AidenRoutineModelSelection) -> some View {
         if let primary = selection.primary {
-            Text("Primary: \(model.catalog?.label(primary) ?? "Saved model") · \(primary.thinkingLevel.title)")
-            if let fallback = selection.fallback { Text("Fallback: \(model.catalog?.label(fallback) ?? "Saved model") · \(fallback.thinkingLevel.title)") }
-        } else { Text("Inherit Bot model") }
+            saved("Model", primary)
+            if let fallback = selection.fallback { saved("Fallback", fallback) }
+        } else {
+            AidenSettingsRow(title: "Same as \(botName)")
+        }
+    }
+
+    private func saved(_ title: LocalizedStringKey, _ choice: AidenRoutineModelChoice) -> some View {
+        AidenSettingsRow(
+            title: title,
+            accessory: .value("\(model.catalog?.label(choice) ?? "Saved model") · \(choice.thinkingLevel.title)")
+        )
     }
 }
 
+/// The computer's models, one section per service. A model opens its thinking
+/// levels in place, and a level picks both.
 struct AidenRoutineModelPicker: View {
     @Bindable var model: AidenBotRoutineModelsModel
     let fallback: Bool
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    /// The model whose levels show; the chosen one's to begin with.
+    @State private var opened: String?
+    @State private var query = ""
+
+    private var chosen: AidenRoutineModelChoice? { fallback ? model.draft?.fallback : model.draft?.primary }
+
     var body: some View {
         List {
             ForEach(model.catalog?.providers ?? []) { provider in
-                Section(provider.label) {
-                    ForEach(provider.models) { option in
-                        DisclosureGroup {
-                            ForEach(option.thinkingLevels) { thinking in
-                                Button(thinking.title) {
-                                    model.select(.init(providerId: provider.id, modelId: option.id, thinkingLevel: thinking), fallback: fallback)
-                                    dismiss()
-                                }.disabled(!model.canEdit || !provider.available || !option.available)
-                            }
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(option.label)
-                                if !provider.available || !option.available { Text("Unavailable").font(.footnote) }
-                                else { Text(option.supportsImages ? "Supports images" : "Text only").font(.footnote) }
-                                if option.thinkingLevels.isEmpty { Text("No supported thinking level").font(.footnote) }
-                            }
+                let models = provider.models.filter { matches($0, in: provider) }
+                if !models.isEmpty {
+                    Section(provider.available ? provider.label : "\(provider.label) · Not set up") {
+                        ForEach(models) { option in
+                            rows(option, of: provider)
+                                .listRowBackground(AidenSettingsTokens.cardFill(palette))
+                                .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
                         }
                     }
                 }
             }
-        }.navigationTitle(fallback ? "Fallback model" : "Primary model")
+        }
+        .scrollContentBackground(.hidden)
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        .searchable(text: $query, prompt: "Search models")
+        .navigationTitle(fallback ? "Fallback" : "Model")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { opened = opened ?? chosen.map { "\($0.providerId)/\($0.modelId)" } }
     }
-}
-struct AidenRoutineModelRunView: View {
-    let run: AidenRoutineModelRun
-    var body: some View {
-        Form {
-            Section("Chosen") {
-                LabeledContent("Provider", value: run.model.chosenProviderLabel)
-                LabeledContent("Model", value: run.model.chosenModelLabel)
-                LabeledContent("Thinking", value: run.model.chosen.thinkingLevel.title)
+
+    private func matches(_ option: AidenRoutineModelOption, in provider: AidenRoutineModelProvider) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return needle.isEmpty || [option.label, provider.label].contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
+
+    @ViewBuilder
+    private func rows(_ option: AidenRoutineModelOption, of provider: AidenRoutineModelProvider) -> some View {
+        let isAvailable = provider.available && option.available
+        let id = "\(provider.id)/\(option.id)"
+        let level = chosen?.providerId == provider.id && chosen?.modelId == option.id ? chosen?.thinkingLevel : nil
+        Button {
+            withAidenMotion(.settle, reduceMotion: reduceMotion) { opened = opened == id ? nil : id }
+        } label: {
+            line(option.label, detail(option, isUsable: isAvailable), isSelected: level != nil)
+        }
+        .disabled(!isAvailable || option.thinkingLevels.isEmpty)
+        .accessibilityValue(opened == id ? "Expanded" : "Collapsed")
+        if opened == id {
+            ForEach(option.thinkingLevels) { thinking in
+                Button {
+                    if level != thinking { haptics?.play(.selection) }
+                    model.select(.init(providerId: provider.id, modelId: option.id, thinkingLevel: thinking), fallback: fallback)
+                    dismiss()
+                } label: {
+                    line("Thinking: \(thinking.title)", nil, isSelected: level == thinking)
+                        .padding(.leading, AidenSpacing.l)
+                }
+                .disabled(!model.canEdit)
             }
-            Section("Actual") {
-                LabeledContent("Provider", value: run.model.providerLabel)
-                LabeledContent("Model", value: run.model.modelLabel)
-                LabeledContent("Thinking", value: run.model.actual.thinkingLevel.title)
-                if let reason = run.model.fallbackReason {
-                    Text(reason == .modelUnavailable ? "Configured fallback used because the chosen model was unavailable." : "Configured fallback used because the chosen provider credentials were unavailable.")
+        }
+    }
+
+    private func detail(_ option: AidenRoutineModelOption, isUsable: Bool) -> String {
+        if !isUsable { return "Unavailable" }
+        if option.thinkingLevels.isEmpty { return "No supported thinking level" }
+        return option.supportsImages ? "Reads images" : "Text only"
+    }
+
+    private func line(_ title: String, _ detail: String?, isSelected: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                Text(title)
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                if let detail {
+                    Text(detail)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
                 }
             }
-            Section("Timing") {
-                LabeledContent("Trigger", value: run.triggerKind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
-                LabeledContent("Admitted", value: date(run.admittedAt))
-                if let started = run.startedAt { LabeledContent("Started", value: date(started)) }
-                else { Text("Not started yet") }
+            Spacer(minLength: AidenSpacing.s)
+            if isSelected {
+                Image(systemName: "checkmark").foregroundStyle(palette.accent).accessibilityLabel("Selected")
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// Every run the computer still has the model of.
+struct AidenRoutineRunsView: View {
+    let runs: [AidenRoutineModelRun]
+
+    var body: some View {
+        AidenLargeTitlePage("Runs so far") {
+            AidenGroupedCard(footer: "When each run started, and the model it ran on.") { AidenRoutineRunRows(runs: runs) }
+        }
+    }
+}
+
+private struct AidenRoutineRunRows: View {
+    let runs: [AidenRoutineModelRun]
+
+    var body: some View {
+        ForEach(runs) { run in
+            NavigationLink {
+                AidenRoutineModelRunView(run: run)
+            } label: {
+                AidenSettingsRow(title: "\(day(run.admittedAt))", subtitle: detail(run), accessory: .chevron)
+            }
+            .buttonStyle(AidenSettingsRowButtonStyle())
+        }
+    }
+
+    private func detail(_ run: AidenRoutineModelRun) -> LocalizedStringKey {
+        run.model.fallbackReason == nil ? "\(run.model.modelLabel)" : "\(run.model.modelLabel) · Configured fallback used"
+    }
+}
+
+struct AidenRoutineModelRunView: View {
+    let run: AidenRoutineModelRun
+
+    var body: some View {
+        AidenLargeTitlePage("Run") {
+            AidenSettingsSection("Model it ran on", footer: fallback) {
+                row("Service", run.model.providerLabel)
+                row("Model", run.model.modelLabel)
+                row("Thinking", run.model.actual.thinkingLevel.title)
+            }
+            if run.model.chosen != run.model.actual {
+                AidenSettingsSection("Model you chose") {
+                    row("Service", run.model.chosenProviderLabel)
+                    row("Model", run.model.chosenModelLabel)
+                    row("Thinking", run.model.chosen.thinkingLevel.title)
+                }
+            }
+            AidenSettingsSection("Timing") {
+                row("Started by", trigger)
+                row("Asked for", date(run.admittedAt))
+                row("Started", run.startedAt.map { date($0) } ?? "Not started yet")
                 if let scheduled = run.scheduledFor {
-                    LabeledContent("Scheduled for", value: date(scheduled, timezone: run.timezone))
-                    if let timezone = run.timezone { LabeledContent("Time zone", value: timezone) }
+                    row("Scheduled for", date(scheduled, timezone: run.timezone))
+                    if let timezone = run.timezone { row("Time zone", timezone) }
                     if let started = run.startedAt, started > scheduled {
-                        LabeledContent("Started late", value: Duration.seconds(Double(started - scheduled) / 1000).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)))
+                        row("Started late", Duration.seconds(Double(started - scheduled) / 1000)
+                            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)))
                     }
                 }
             }
-        }.navigationTitle("Run model")
+        }
+    }
+
+    private var fallback: LocalizedStringKey? {
+        switch run.model.fallbackReason {
+        case nil: nil
+        case .modelUnavailable: "Configured fallback used because the chosen model was unavailable."
+        default: "Configured fallback used because the chosen provider credentials were unavailable."
+        }
+    }
+
+    private var trigger: String { run.triggerKind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized }
+
+    private func row(_ title: LocalizedStringKey, _ value: String) -> some View {
+        AidenSettingsRow(title: title, accessory: .value("\(value)"))
     }
 }
+
+private func day(_ ms: Int) -> String {
+    Date(timeIntervalSince1970: Double(ms) / 1000).formatted(.dateTime.weekday(.wide).month().day().hour().minute())
+}
+
 private func date(_ ms: Int, timezone: String? = nil) -> String {
-    let formatter = DateFormatter(); formatter.dateStyle = .medium; formatter.timeStyle = .medium
+    let formatter = DateFormatter()
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .medium
     if let timezone { formatter.timeZone = TimeZone(identifier: timezone) }
     return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
 }

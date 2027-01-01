@@ -6,6 +6,7 @@ struct AidenBotRoutineModelDirectoryView: View {
     /// The Bot's own machine; nil follows the selected one.
     let machine: String?
     let botID: String
+    let botName: String
     @State private var selected: AidenRoutineModelDirectory.Routine?
     @State private var list = AidenReadPhase<Directory>()
 
@@ -22,29 +23,44 @@ struct AidenBotRoutineModelDirectoryView: View {
     private var isOffered: Bool { coordinator.botServer(on: machine)?.supportsBotRoutineModels == true }
 
     var body: some View {
-        List {
-            if isOffered, let routines {
-                if routines.isEmpty, !list.isLoading, list.failure == nil {
-                    ContentUnavailableView("No routines yet", systemImage: "calendar.badge.clock", description: Text("Create a routine or watch first. New routines inherit the Bot model."))
+        AidenLargeTitlePage("Models") {
+            if isOffered, let routines, !routines.isEmpty {
+                AidenGroupedCard(footer: "The model each one runs on. New ones use the same as \(botName).") {
+                    ForEach(routines) { routine in
+                        AidenSettingsRow(
+                            title: "\(routine.name)", subtitle: "\(routine.kind.rawValue.capitalized)", accessory: .chevron,
+                            action: { selected = routine }
+                        )
+                        .accessibilityHint("Opens model choices and recent run facts")
+                    }
                 }
-                ForEach(routines) { routine in
-                    Button { selected = routine } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(routine.name)
-                            Text(routine.kind.rawValue.capitalized).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }.accessibilityHint("Opens model choices and recent run facts")
+            } else if list.isLoading {
+                AidenGroupedCard {
+                    AidenSkeletonRow(showsIcon: false)
+                    AidenSkeletonRow(showsIcon: false, titleWidth: 0.4)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Loading routines")
+            } else if list.failure == nil, routines != nil {
+                AidenPlainNotice(
+                    "No routines yet", message: "Create a routine or watch first. New ones use the same model as \(botName)."
+                )
+                .padding(.top, AidenSpacing.xxxl)
             }
-            if list.isLoading {
-                ProgressView("Loading routines")
-            } else if let failure = list.failure {
-                Text(failure)
-                Button("Try again") { Task { await load() } }
+            if !list.isLoading, let failure = list.failure {
+                AidenPlainNotice("\(failure)") {
+                    Button("Try Again") { Task { await load() } }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+                .padding(.top, routines == nil ? AidenSpacing.xxxl : 0)
             }
         }
-        .navigationTitle("Routine models")
-        .sheet(item: $selected) { routine in AidenBotRoutineModelsView(coordinator: coordinator, machine: machine, botID: botID, routineID: routine.id) }
+        .aidenAnimation(.fade, value: list.isLoading)
+        .sheet(item: $selected) { routine in
+            AidenBotRoutineModelsView(
+                coordinator: coordinator, machine: machine, botID: botID, botName: botName, routineID: routine.id
+            )
+        }
         .task { await load() }
         .refreshable { await load() }
     }

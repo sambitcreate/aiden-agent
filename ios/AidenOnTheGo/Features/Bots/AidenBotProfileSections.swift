@@ -22,12 +22,12 @@ struct AidenBotProfileCards: View {
             }
             if server?.supportsBotWatches == true {
                 link("Watches") {
-                    AidenBotWatchesView(coordinator: coordinator, machine: machine, botID: detail.id)
+                    AidenBotWatchesView(coordinator: coordinator, machine: machine, botID: detail.id, botName: detail.name)
                 }
             }
             if server?.supportsBotOpenWork == true {
                 link("Open work") {
-                    AidenBotOpenWorkView(coordinator: coordinator, machine: machine, botID: detail.id)
+                    AidenBotOpenWorkView(coordinator: coordinator, machine: machine, botID: detail.id, botName: detail.name)
                 }
             }
             if let memory {
