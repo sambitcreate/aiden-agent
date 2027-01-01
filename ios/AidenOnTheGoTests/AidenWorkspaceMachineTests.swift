@@ -223,4 +223,162 @@ final class AidenWorkspaceMachineTests: XCTestCase {
         XCTAssertEqual(tree.handle(.pageRead(fifth, folder: "src/a", many)), [.sayTreeIsFull])
         XCTAssertEqual(tree.index?.entries.count, 3)
         XCTAssertNil(tree.state.folders["src/a"])
+    }
+
+    // MARK: Git review
+
+    private func review(_ branch: String) -> AidenGitReview {
+        AidenGitReview(kind: "review", branch: branch, uncommitted: 0, files: [])
+    }
+
+    func testTheReviewMovesEachStateOneWay() {
+        typealias Machine = AidenGitReviewMachine
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let main = review("main"), topic = review("topic"), may = AidenGitCapability(allowed: true, reason: nil)
+        let answered = Machine.Event.answered(1, main, snapshotId: "s1", may)
+        let unread = machine()
+        let saved = machine(.foundSaved(main))
+        let live = machine(.refresh, answered)
+        let failed = machine(.refresh, .failed(1, "No."))
+        let liveFailed = machine(.refresh, answered, .refresh, .failed(2, "No."))
+        let reading = machine(.refresh)
+        let rereading = machine(.refresh, answered, .refresh)
+
+        XCTAssertNil(saved.snapshotId, "A saved review can't be committed")
+        XCTAssertEqual(live.snapshotId, "s1")
+        XCTAssertEqual(failed.failure, "No.")
+        XCTAssertEqual(liveFailed.review, main)
+        XCTAssertEqual(liveFailed.failure, "No.")
+        XCTAssertEqual(rereading.review, main)
+
+        for var start in [unread, saved, live, failed, liveFailed] {
+            XCTAssertEqual(start.handle(.refresh).count, 1)
+            XCTAssertTrue(start.isReading)
+            XCTAssertNil(start.failure, "An old failure shows while the next read is out")
+        }
+        for var start in [reading, rereading] {
+            XCTAssertEqual(start.handle(.refresh), [])
+            XCTAssertEqual(start.handle(.reread).count, 1, "A read from before the change was trusted")
+        }
+
+        for var start in [unread, saved, live, failed, liveFailed, reading, rereading] {
+            let before = start
+            XCTAssertEqual(start.handle(.answered(99, topic, snapshotId: "s9", may)), [])
+            XCTAssertEqual(start.handle(.failed(99, "Late.")), [])
+            XCTAssertEqual(start.handle(.cancelled(99)), [])
+            XCTAssertEqual(start, before)
+        }
+
+        var cancelled = rereading
+        _ = cancelled.handle(.cancelled(2))
+        XCTAssertEqual(cancelled.state, live.state)
+        var overLive = live
+        _ = overLive.handle(.foundSaved(topic))
+        XCTAssertEqual(overLive.review, main, "A saved review covered the Mac's own")
+
+        // Away, a saved review stands. Refused, it goes.
+        var away = saved
+        _ = away.handle(.unreachable("Away."))
+        XCTAssertEqual(away.review, main)
+        XCTAssertEqual(away.failure, "Away.")
+        _ = away.handle(.refresh)
+        XCTAssertEqual(away.handle(.failed(1, "Gone.")), [.forgetSaved])
+        XCTAssertNil(away.review)
+        XCTAssertEqual(away.failure, "Gone.")
+        var nothing = unread
+        _ = nothing.handle(.unreachable("Away."))
+        XCTAssertEqual(nothing.failure, "Away.")
+    }
+
+    // MARK: Git changes
+
+    func testAGitChangeMovesEachStateOneWay() {
+        typealias Machine = AidenGitMutationMachine
+        let commit = AidenGitChange.Request.commit(snapshot: "s", message: "m", stagedOnly: false)
+        let push = AidenGitChange.Request.push(snapshot: "p", remote: "origin", branch: "main")
+        let first = UUID(), second = UUID()
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let sent = AidenGitChange(key: first, request: commit)
+        let idle = machine()
+        let running = machine(.make(commit, key: first))
+        let unsettled = machine(.make(commit, key: first), .ended(key: first, .unknown))
+        XCTAssertEqual(running.state, .running(sent))
+        XCTAssertEqual(unsettled.state, .unsettled(sent))
+        XCTAssertEqual([idle, running, unsettled].map(\.isRunning), [false, true, false])
+
+        var made = running
+        _ = made.handle(.ended(key: first, .made))
+        XCTAssertEqual(made.state, .idle)
+        var refused = running
+        _ = refused.handle(.ended(key: first, .refused))
+        XCTAssertEqual(refused.state, .idle)
+
+        var other = unsettled
+        XCTAssertEqual(other.handle(.make(push, key: second)), [.send(AidenGitChange(key: second, request: push))])
+        var retried = unsettled
+        XCTAssertEqual(retried.handle(.retry), [.send(sent)])
+
+        for var start in [idle, running, unsettled] {
+            let before = start
+            XCTAssertEqual(start.handle(.ended(key: second, .made)), [])
+            XCTAssertEqual(start, before)
+        }
+        _ = AidenMachineTrace.take(from: Machine.self)
+        var busy = running
+        XCTAssertEqual(busy.handle(.make(push, key: second)), [])
+        XCTAssertEqual(busy.handle(.retry), [])
+        var still = idle
+        XCTAssertEqual(still.handle(.retry), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.state), ["running", "running", "idle"])
+    }
+
+    func testAPushIsConfirmedOnceOnTheNewestAnswer() {
+        typealias Machine = AidenGitPushMachine
+        let allowed = AidenGitPushCapability(kind: "push-capability", allowed: true, reason: nil, remote: "origin", branch: "main")
+        let refused = AidenGitPushCapability(kind: "push-capability", allowed: false, reason: "Nothing to push.", remote: nil, branch: nil)
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let idle = machine(), asking = machine(.prepare), ready = machine(.prepare, .answered(1, allowed, snapshotId: "s"))
+        XCTAssertEqual(ready.ready, allowed)
+
+        for var start in [idle, asking, ready] {
+            guard case .ask? = start.handle(.prepare).first else { return XCTFail("Not asked") }
+            XCTAssertNil(start.ready, "An earlier answer can still be confirmed")
+        }
+        var no = asking
+        XCTAssertEqual(no.handle(.answered(1, refused, snapshotId: nil)), [.sayWhyNot("Nothing to push.")])
+        XCTAssertEqual(no.state, .idle)
+        var failed = asking
+        _ = failed.handle(.failed(1))
+        XCTAssertEqual(failed.state, .idle)
+        var confirmed = ready
+        XCTAssertEqual(confirmed.handle(.confirm), [.push(snapshot: "s", remote: "origin", branch: "main")])
+        XCTAssertEqual(confirmed.state, .idle)
+        var dismissed = ready
+        _ = dismissed.handle(.dismiss)
+        XCTAssertEqual(dismissed.state, .idle)
+
+        for var start in [idle, asking, ready] {
+            let before = start
+            XCTAssertEqual(start.handle(.answered(99, allowed, snapshotId: "old")), [])
+            XCTAssertEqual(start.handle(.failed(99)), [])
+            XCTAssertEqual(start, before)
+        }
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for var start in [idle, asking] {
+            XCTAssertEqual(start.handle(.confirm), [])
+            XCTAssertEqual(start.handle(.dismiss), [])
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), ["confirm", "confirm"])
 }

@@ -203,6 +203,10 @@
 		E71DA00000000000000000B2 /* AidenWorkspaceArtifactsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71DA00000000000000000F2 /* AidenWorkspaceArtifactsModel.swift */; };
 		A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */; };
 		C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000005 /* AidenWorkspaceGitView.swift */; };
+		5BED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift */; };
+		5BE065B40B92C7DCC93224E4 /* AidenGitReviewMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE065B40B92C7DCC93224E4 /* AidenGitReviewMachine.swift */; };
+		5B8E46C2BDBC91E006C5FB30 /* AidenGitPushMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A8E46C2BDBC91E006C5FB30 /* AidenGitPushMachine.swift */; };
+		5BAD79FC443F369A9C294947 /* AidenGitMutationMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AAD79FC443F369A9C294947 /* AidenGitMutationMachine.swift */; };
 		5B4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift */; };
 		5BAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift */; };
 		5B402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift */; };
@@ -699,6 +703,10 @@
 		DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceAccessModel.swift; sourceTree = "<group>"; };
 		A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDirectoryView.swift; sourceTree = "<group>"; };
 		C15A17000000000000000005 /* AidenWorkspaceGitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitView.swift; sourceTree = "<group>"; };
+		5AED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitModel.swift; sourceTree = "<group>"; };
+		5AE065B40B92C7DCC93224E4 /* AidenGitReviewMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitReviewMachine.swift; sourceTree = "<group>"; };
+		5A8E46C2BDBC91E006C5FB30 /* AidenGitPushMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitPushMachine.swift; sourceTree = "<group>"; };
+		5AAD79FC443F369A9C294947 /* AidenGitMutationMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitMutationMachine.swift; sourceTree = "<group>"; };
 		5A4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceTreeMachine.swift; sourceTree = "<group>"; };
 		5AAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceFilesModel.swift; sourceTree = "<group>"; };
 		5A402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDocumentMachine.swift; sourceTree = "<group>"; };
@@ -1578,6 +1586,10 @@
 				DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */,
 				A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */,
 				C15A17000000000000000005 /* AidenWorkspaceGitView.swift */,
+				5AED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift */,
+				5AE065B40B92C7DCC93224E4 /* AidenGitReviewMachine.swift */,
+				5A8E46C2BDBC91E006C5FB30 /* AidenGitPushMachine.swift */,
+				5AAD79FC443F369A9C294947 /* AidenGitMutationMachine.swift */,
 				5A4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift */,
 				5AAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift */,
 				5A402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift */,
@@ -2095,6 +2107,10 @@
 				DE7A119C7F55C6907C86AE78 /* AidenWorkspaceAccessModel.swift in Sources */,
 				A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */,
 				C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */,
+				5BED177E6FAFC586BDDA4379 /* AidenWorkspaceGitModel.swift in Sources */,
+				5BE065B40B92C7DCC93224E4 /* AidenGitReviewMachine.swift in Sources */,
+				5B8E46C2BDBC91E006C5FB30 /* AidenGitPushMachine.swift in Sources */,
+				5BAD79FC443F369A9C294947 /* AidenGitMutationMachine.swift in Sources */,
 				5B4C2A776B5BCF40442CF4FC /* AidenWorkspaceTreeMachine.swift in Sources */,
 				5BAF05632A25FDFAE905925C /* AidenWorkspaceFilesModel.swift in Sources */,
 				5B402797FF7E8A8DB6DF23D0 /* AidenWorkspaceDocumentMachine.swift in Sources */,

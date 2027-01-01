@@ -197,14 +197,12 @@ struct AidenWorkspaceGitView: View {
                     let base = compareBase.trimmingCharacters(in: .whitespacesAndNewlines)
                     Task {
                         await withRemoteContext { client, context in
-                            await model.compare(
+                            isShowingComparison = await model.compare(
                                 client: client,
                                 workspaceId: workspace.id,
                                 baseRef: base,
                                 isCurrent: { coordinator.holds(context) }
                             )
-                            guard coordinator.holds(context), model.errorMessage == nil else { return }
-                            isShowingComparison = model.comparison != nil
                         }
                     }
                 }
@@ -400,7 +398,7 @@ struct AidenWorkspaceGitView: View {
                 isCurrent: { coordinator.holds(context) }
             )
             guard coordinator.holds(context) else { return }
-            isConfirmingPush = model.pushCapability?.allowed == true
+            isConfirmingPush = model.pushCapability != nil
         }
     }
 
