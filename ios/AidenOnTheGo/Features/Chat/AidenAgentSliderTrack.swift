@@ -42,12 +42,15 @@ final class AidenAgentSliderGlide {
     private var landing: (() -> Void)?
     /// The part of the track a thumb let go at speed stays on.
     private(set) var range: ClosedRange<CGFloat>?
+    /// The thumb's own spring, when it was let go while moving.
+    fileprivate var spring: Animation?
 
     /// A finger came down, so what was under way never lands.
     func interrupt() {
         current += 1
         landing = nil
         range = nil
+        spring = nil
     }
 
     /// The thumb was drawn this far from where it was sent. The spring goes on
@@ -63,6 +66,7 @@ final class AidenAgentSliderGlide {
         reduceMotion: Bool,
         haptics: (any AidenHapticEmitting)?,
         within range: ClosedRange<CGFloat>? = nil,
+        spring: Animation? = nil,
         _ change: () -> Void,
         landed: @escaping () -> Void = {}
     ) {
@@ -70,6 +74,7 @@ final class AidenAgentSliderGlide {
         let mine = current
         landing = haptics.map { haptics in { haptics.play(.soft) } }
         self.range = range
+        self.spring = spring
         withAnimation(
             AidenMotion.settle.animation(reduceMotion: reduceMotion),
             completionCriteria: .logicallyComplete,
@@ -78,6 +83,7 @@ final class AidenAgentSliderGlide {
             guard self.current == mine else { return }
             self.landing?()
             self.landing = nil
+            self.spring = nil
             landed()
         }
     }
@@ -231,7 +237,7 @@ struct AidenAgentSliderTrack: View {
             case .land(let stop, let refused):
                 // The drag ends inside the animation, so the spring starts
                 // where the thumb is.
-                finish(on: stop, within: drag.hold?.range) { drag = next }
+                finish(on: stop, within: drag.hold?.range, spring: spring(to: stop, after: event)) { drag = next }
                 // It was felt and announced as it stopped the thumb.
                 if let refused { shown.say(refused) } else { shown.refused = nil }
                 return
@@ -260,8 +266,7 @@ struct AidenAgentSliderTrack: View {
         if effects.contains(.leapt), let wasAt, let thumb = next.thumb {
             leap.start(from: wasAt, to: mirrored(thumb), remaining: drawn.remaining)
         }
-        // Speed is kept for the spring that takes over when the finger lets go.
-        withTransaction(\.tracksVelocity, true) { drag = next }
+        drag = next
         if effects.contains(.limit) { haptics?.play(.limit) } else if effects.contains(.tick) { haptics?.play(.tick) }
         if shown.stop != hold.stop { shown.stop = hold.stop }
         let refused = hold.refused.map(AidenAgentSliderShown.Refusal.held)
@@ -269,6 +274,14 @@ struct AidenAgentSliderTrack: View {
             shown.refused = refused
             announceRefusal()
         }
+    }
+
+    /// The spring that takes the thumb on from the finger. One that was being
+    /// stopped wasn't moving, whatever the finger was doing.
+    private func spring(to stop: Int?, after event: AidenAgentSliderDrag.Event) -> Animation? {
+        guard case .released(let velocity) = event, let hold = drag.hold, !hold.isStopped else { return nil }
+        let end = rail.position(of: stop ?? state.position.thumbIndex)
+        return AidenMotion.settle(from: hold.thumb, to: end, velocity: velocity, reduceMotion: reduceMotion)
     }
 
     // MARK: Choosing
@@ -298,9 +311,10 @@ struct AidenAgentSliderTrack: View {
     private func finish(
         on index: Int?,
         within range: ClosedRange<CGFloat>? = nil,
+        spring: Animation? = nil,
         _ change: () -> Void
     ) {
-        glide.run(reduceMotion: reduceMotion, haptics: haptics, within: range) {
+        glide.run(reduceMotion: reduceMotion, haptics: haptics, within: range, spring: spring) {
             change()
             guard let index, state.views.indices.contains(index), index != state.position.stopIndex else {
                 shown.stop = nil
@@ -426,6 +440,10 @@ extension View {
             x: x, distance: leap.distance, target: x, limits: limits, count: leap.count, drawn: drawn, glide: glide,
             closing: AidenMotion.settle.animation(reduceMotion: reduceMotion)
         ))
+        // The thumb alone: at its speed anything else in the change would leap.
+        .transaction { change in
+            if change.animation != nil, let spring = glide.spring { change.animation = spring }
+        }
     }
 }
 

@@ -120,6 +120,8 @@ struct AidenAgentSliderDrag: Equatable, Sendable {
 
         fileprivate var held: CGFloat { min(max(reach, range.lowerBound), range.upperBound) }
         fileprivate var overshoot: CGFloat { reach - held }
+        /// The finger is past where the thumb can go.
+        var isStopped: Bool { overshoot != 0 }
         var thumb: CGFloat { rail.magnetized(held) }
     }
 
@@ -203,7 +205,7 @@ struct AidenAgentSliderDrag: Equatable, Sendable {
             return effects
         case (.dragging(let hold), .released(let velocity)):
             state = .idle
-            return [.land(Self.landing(hold, velocity: velocity), refused: hold.overshoot == 0 ? nil : hold.refused)]
+            return [.land(Self.landing(hold, velocity: velocity), refused: hold.isStopped ? hold.refused : nil)]
         case (.pressed, .released), (.pressed, .lifted), (.pressed, .cancelled), (.dragging, .cancelled), (.dragging, .lifted):
             state = .idle
             return [.rest]

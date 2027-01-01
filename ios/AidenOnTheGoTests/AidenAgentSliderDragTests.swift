@@ -325,6 +325,25 @@ final class AidenAgentSliderThumbMotionTests: XCTestCase {
         try await holdsStill(thumb, at: caught)
     }
 
+    /// The spring starts at the finger's speed, which would carry the thumb
+    /// off the end of its track.
+    func testAFlungThumbKeepsItsSpeedAndGivesALittleAtTheEnd() async throws {
+        let thumb = try await show()
+        thumb.x = 340
+        try await wait { thumb.drawn.x == 340 }
+        thumb.limits = 22...350
+        var settled = false
+        let spring = AidenMotion.settle(from: 340, to: 350, velocity: 1_600, reduceMotion: false)
+        thumb.glide.run(reduceMotion: false, haptics: nil, spring: spring) { thumb.x = 350 } landed: { settled = true }
+        var furthest: CGFloat = 0
+        try await wait {
+            furthest = max(furthest, thumb.drawn.x ?? 0)
+            return settled && abs((thumb.drawn.x ?? 0) - 350) < 0.5
+        }
+        XCTAssertGreaterThan(furthest, 352, "it lost the finger's speed")
+        XCTAssertLessThan(furthest, 356)
+    }
+
     private final class Felt: AidenHapticEmitting {
         var times: [ContinuousClock.Instant] = []
         func activate(scope: UUID) {}
