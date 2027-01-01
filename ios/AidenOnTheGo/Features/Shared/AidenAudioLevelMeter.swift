@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A few rounded bars that rise with the microphone's level while the person
-/// speaks: beside the composer's recording button and on the voice sheet.
+/// speaks, beside the composer's recording button.
 /// Under Reduce Motion the bars hold one still level instead of moving.
 struct AidenAudioLevelMeter: View {
     /// Recent levels, oldest first, each linear 0...1.
@@ -55,7 +55,7 @@ struct AidenAudioLevelMeter: View {
             }
         }
         .frame(height: maxHeight)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: heights)
+        .aidenAnimation(.level, value: heights)
         .accessibilityHidden(true)
     }
 }

@@ -1,3 +1,4 @@
+import SwiftUI
 import Synchronization
 import XCTest
 @testable import AidenOnTheGo
@@ -492,6 +493,105 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             (UInt8(5)...8).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
         )
         model.end()
+    }
+
+    // MARK: - What the screen shows
+
+    func testTheStatusLineSaysWhereTheCallIsAndOnWhichComputer() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let fresh = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        XCTAssertEqual(fresh.statusLine, "Connecting to Studio Mac…")
+        XCTAssertFalse(fresh.isHearable)
+
+        let model = await readyCall(computer: computer, microphone: microphone)
+        XCTAssertEqual(model.statusLine, "Listening on Studio Mac")
+        XCTAssertTrue(model.isHearable)
+        model.toggleMute()
+        XCTAssertEqual(model.statusLine, "Muted")
+        XCTAssertFalse(model.isHearable)
+
+        computer.feed.yield(.audio(Data(count: 480)))
+        await eventually("the reply") { model.phase == .speaking }
+        XCTAssertEqual(model.statusLine, "Muted")
+        XCTAssertTrue(model.isHearable, "Aiden is still heard over a muted microphone")
+        model.toggleMute()
+        XCTAssertEqual(model.statusLine, "Speaking")
+
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+        XCTAssertEqual(model.statusLine, "Paused while another call uses audio")
+        XCTAssertFalse(model.isHearable)
+
+        computer.feed.yield(.ended(reason: .timeLimit, message: nil))
+        await eventually("the end") { !model.phase.isLive }
+        XCTAssertEqual(model.statusLine, "The call reached its time limit.")
+        XCTAssertEqual(model.endedReason, model.statusLine)
+    }
+
+    func testTheCamerasPlaceIsKeptUntilTheComputerSaysItTakesNoStills() async {
+        for takesStills in [true, false] {
+            let computer = Computer(camera: takesStills)
+            let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: Microphone())
+            XCTAssertTrue(model.mayOfferCamera)
+            model.start()
+            XCTAssertTrue(model.mayOfferCamera)
+            computer.feed.yield(.ready)
+            await eventually("the call to be ready") { model.phase == .listening }
+            XCTAssertEqual(model.mayOfferCamera, takesStills)
+            model.end()
+        }
+    }
+
+    func testTheBarsRestInAQuietRoomAndSpreadTheNewestWordFromTheMiddle() {
+        XCTAssertEqual(AidenLiveVoiceBars.heights([]), [Double](repeating: 0, count: 7))
+        XCTAssertEqual(AidenLiveVoiceBars.heights([0.1, 0.05, 0.12, 0.1]), [Double](repeating: 0, count: 7))
+        XCTAssertFalse(AidenLiveVoiceBars.isSpeaking([0.1, 0.05]))
+
+        // A word that has only just begun stands in the middle alone.
+        let begun = AidenLiveVoiceBars.heights([0, 0, 0, 0.8])
+        XCTAssertEqual(begun[3], 1, accuracy: 0.001)
+        XCTAssertEqual(begun.filter { $0 == 0 }.count, 6)
+        // One moment later it has moved a bar out on each side.
+        let passed = AidenLiveVoiceBars.heights([0, 0, 0, 0.8, 0])
+        XCTAssertEqual(passed.map { $0 > 0 }, [false, false, true, false, true, false, false])
+        XCTAssertEqual(passed[2], passed[4])
+
+        // A louder voice stands taller, and nothing leaves the frame.
+        let soft = AidenLiveVoiceBars.heights([0.4, 0.4, 0.4, 0.4])
+        let loud = AidenLiveVoiceBars.heights([3, .nan, 0.9, 0.7])
+        XCTAssertGreaterThan(loud[3], soft[3])
+        XCTAssertTrue(loud.allSatisfy { (0...1).contains($0) })
+        XCTAssertTrue(AidenLiveVoiceBars.isSpeaking([0.7, 0, 0, 0]), "a gap between two words isn't the end of speech")
+    }
+
+    /// Nothing is felt while the microphone is open; then one tap says how the call ended.
+    func testACallIsFeltOnceAsItEndsAndNotWhileItRuns() async throws {
+        for endedByPerson in [true, false] {
+            let computer = Computer()
+            let model = await readyCall(computer: computer)
+            let haptics = AidenHapticCenter(
+                isApplicationActive: { true }, isAudioCaptureActive: { false }, supportsHaptics: true
+            )
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first, "no window scene")
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: AidenLiveVoiceCallView(model: model).environment(haptics))
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(200))
+
+            model.toggleMute()
+            computer.feed.yield(.audio(Data(count: 480)))
+            await eventually("the reply") { model.phase == .speaking }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(haptics.pulse.sequence, 0, "something was felt during the call")
+
+            if endedByPerson { model.end() } else { computer.feed.yield(.ended(reason: .idle, message: nil)) }
+            await eventually("the end to be felt") { haptics.pulse.sequence > 0 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(haptics.pulse.sequence, 1)
+            XCTAssertEqual(haptics.pulse.event, endedByPerson ? .actionStopped : .warning)
+        }
     }
 
     // MARK: - Overlapping facts and late answers

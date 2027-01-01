@@ -593,3 +593,45 @@ final class AidenLiveVoiceCallModel {
         return String(localized: "Your computer couldn't start the call.")
     }
 }
+
+/// What the call's screen says.
+extension AidenLiveVoiceCallModel {
+    /// Why the call stopped. Nil while one is up, and when the person hung up.
+    var endedReason: String? {
+        if case .ended(let message) = phase { message } else { nil }
+    }
+
+    /// One line for what the call is doing, or why it stopped.
+    var statusLine: String {
+        switch phase {
+        case .idle, .connecting: connectingLine
+        case .listening, .speaking:
+            if isPausedBySystem { String(localized: "Paused while another call uses audio") }
+            else if isMuted { String(localized: "Muted") }
+            else if phase == .speaking { String(localized: "Speaking") }
+            else { listeningLine }
+        case .ended(let message): message ?? String(localized: "Call ended")
+        }
+    }
+
+    var connectingLine: String { String(localized: "Connecting to \(machineName)…") }
+    var listeningLine: String { String(localized: "Listening on \(machineName)") }
+
+    /// A voice can be heard now: the person's, or Aiden's over a muted microphone.
+    var isHearable: Bool {
+        switch phase {
+        case .listening: !isMuted && !isPausedBySystem
+        case .speaking: !isPausedBySystem
+        case .idle, .connecting, .ended: false
+        }
+    }
+
+    /// Camera's place is kept while the computer hasn't said whether it takes
+    /// stills, so Mute and End don't slide under a finger when it does.
+    var mayOfferCamera: Bool {
+        switch phase {
+        case .idle, .connecting: true
+        case .listening, .speaking, .ended: offersCamera
+        }
+    }
+}

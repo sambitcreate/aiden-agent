@@ -83,6 +83,8 @@ private struct AidenLiveVoiceCover: ViewModifier {
         content.fullScreenCover(item: $launcher.call) { model in
             AidenLiveVoiceCallView(model: model)
         }
+        // On the tap, before the microphone opens and quiets haptics.
+        .aidenHaptic(.actionStarted, trigger: launcher.call.map(ObjectIdentifier.init))
     }
 }
 

@@ -17,6 +17,8 @@ enum AidenMotion: CaseIterable, Sendable {
     case fade
     /// An outcome the person was waiting for.
     case confirm
+    /// A bar following a live voice level, which changes many times a second.
+    case level
 
     /// Nil where Reduce Motion means nothing moves. The rest become one short
     /// ease, so what they animate must be opacity: a view that also slides or
@@ -24,7 +26,7 @@ enum AidenMotion: CaseIterable, Sendable {
     func animation(reduceMotion: Bool) -> Animation? {
         if reduceMotion {
             return switch self {
-            case .press, .choose, .settle: nil
+            case .press, .choose, .settle, .level: nil
             case .change, .fade, .confirm: .easeOut(duration: 0.15)
             }
         }
@@ -35,6 +37,7 @@ enum AidenMotion: CaseIterable, Sendable {
         case .change: .smooth(duration: 0.28)
         case .fade: .easeOut(duration: 0.18)
         case .confirm: .spring(duration: 0.38, bounce: 0.2)
+        case .level: .snappy(duration: 0.12)
         }
     }
 }

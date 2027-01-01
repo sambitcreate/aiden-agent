@@ -1,43 +1,27 @@
 import SwiftUI
 import UIKit
 
-/// A Live voice call, full screen (concept 09): the avatar's rings follow the
-/// voice, captions run under it, and Camera, Mute and End sit at the bottom.
-/// The call starts when this opens from the Live button and ends when it
-/// closes, or when Aiden leaves the screen.
+/// A Live voice call, full screen: bars that follow the voice, what was said
+/// under them, and Camera, Mute and End at the bottom. The call starts when
+/// this opens from the Live button and ends when it closes, or when Aiden
+/// leaves the screen.
 struct AidenLiveVoiceCallView: View {
     let model: AidenLiveVoiceCallModel
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var showsAbout = false
-    /// The screen's height inside the safe area, which sizes the avatar and
-    /// caps the captions so the controls always stay on screen.
-    @State private var height: CGFloat = 0
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     var body: some View {
-        VStack(spacing: AidenSpacing.l) {
-            topBar
-            // The middle gives way, never the bar or the controls: when even a
-            // smaller avatar and capped captions don't fit (the largest text
-            // sizes, or the ended message), it scrolls, newest at the bottom.
-            ViewThatFits(in: .vertical) {
-                middle
-                ScrollView {
-                    middle
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .defaultScrollAnchor(.bottom)
-            }
-            controls
+        VStack(spacing: 0) {
+            AidenLiveVoiceTopBar(model: model)
+            AidenLiveVoiceStage(model: model)
+            AidenLiveVoiceControls(model: model)
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.bottom, AidenSpacing.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .background(palette.canvas.ignoresSafeArea())
+        // A step darker than the canvas where that is white, so the round
+        // buttons and the cards keep an edge in every theme.
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
         .task {
             if model.phase == .idle { model.start() }
         }
@@ -47,9 +31,14 @@ struct AidenLiveVoiceCallView: View {
         .onChange(of: model.phase) { _, phase in
             // The person's own hang-up closes the screen; anything else stays to say why,
             // and says it aloud too, since the call's audio has just gone quiet.
+            // The microphone is closed by now, so either can be felt.
             switch phase {
-            case .ended(message: nil): dismiss()
-            case .ended(message: let message?): AccessibilityNotification.Announcement(message).post()
+            case .ended(message: nil):
+                haptics?.play(.actionStopped)
+                dismiss()
+            case .ended(message: let message?):
+                haptics?.play(.warning)
+                AccessibilityNotification.Announcement(message).post()
             default: break
             }
         }
@@ -68,62 +57,29 @@ struct AidenLiveVoiceCallView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.call")
     }
+}
 
-    private var middle: some View {
-        VStack(spacing: AidenSpacing.l) {
-            Spacer(minLength: 0)
-            // Reads the voice level in its own body: a level tick redraws the
-            // rings only, not `middle`, so `ViewThatFits` doesn't measure again.
-            LevelRings(model: model, state: avatarState, size: avatarSize)
-            VStack(spacing: AidenSpacing.xs) {
-                Text("Aiden")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(palette.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                statusRow
-            }
-            Spacer(minLength: 0)
-            AidenLiveVoiceCaptionCard(captions: model.captions, maxHeight: captionMaxHeight)
-        }
-    }
+private struct AidenLiveVoiceTopBar: View {
+    let model: AidenLiveVoiceCallModel
 
-    private struct LevelRings: View {
-        let model: AidenLiveVoiceCallModel
-        let state: AidenBotAvatarState?
-        let size: CGFloat
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenPalette) private var palette
+    @State private var showsAbout = false
 
-        var body: some View {
-            AidenLiveVoiceAvatarRings(level: model.levels.last ?? 0, state: state, size: size)
-        }
-    }
-
-    /// The concept's 280 points where there's room; less on a short screen,
-    /// and less again at accessibility text sizes, which give the words room.
-    private var avatarSize: CGFloat {
-        let largest: CGFloat = dynamicTypeSize.isAccessibilitySize ? 150 : 280
-        guard height > 0 else { return largest }
-        return min(largest, max(120, height * 0.36))
-    }
-
-    /// A long reply scrolls inside the card rather than pushing the controls away.
-    private var captionMaxHeight: CGFloat {
-        guard height > 0 else { return 200 }
-        return max(120, height * (dynamicTypeSize.isAccessibilitySize ? 0.34 : 0.28))
-    }
-
-    private var topBar: some View {
-        HStack(spacing: AidenSpacing.m) {
+    var body: some View {
+        let isLive = model.phase.isLive
+        AidenPageHeader {
             Button {
-                model.end()
-                dismiss()
+                // Hanging up closes the screen.
+                if isLive { model.end() } else { dismiss() }
             } label: {
-                Label("Close", systemImage: "chevron.down")
+                // Not a chevron, which would promise that the call goes on.
+                Label(isLive ? "Close and end call" : "Close", systemImage: "xmark")
             }
-            .accessibilityHint(model.phase.isLive ? "Ends the call." : "")
+            .accessibilityHint(isLive ? "Ends the call and goes back." : "")
+            .accessibilityInputLabels(["Close"])
             .accessibilityIdentifier("live.close")
-            Spacer(minLength: 0)
-            machinePill
-            Spacer(minLength: 0)
+        } trailing: {
             Button {
                 showsAbout = true
             } label: {
@@ -140,240 +96,299 @@ struct AidenLiveVoiceCallView: View {
                     .presentationCompactAdaptation(.popover)
             }
         }
-        .buttonStyle(AidenChromeIconButtonStyle())
     }
+}
 
-    private var machinePill: some View {
-        HStack(spacing: AidenSpacing.s) {
-            Circle()
-                .fill(model.phase.isLive ? palette.success : palette.secondary)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-            Text("Voice · \(model.machineName)")
-                .aidenType(.chipLabel)
-                .fontWeight(.semibold)
-                .foregroundStyle(palette.foreground)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, AidenSpacing.l)
-        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-        .aidenChromeGlass(in: Capsule())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Voice call with \(model.machineName)")
-        .accessibilityIdentifier("live.machine")
-    }
+/// The voice, who it is, and what was said. Everything here keeps its place as
+/// captions come and go. Where the largest text or a long reason doesn't fit,
+/// it scrolls, newest at the bottom, and the bar and the controls stay.
+private struct AidenLiveVoiceStage: View {
+    let model: AidenLiveVoiceCallModel
 
-    private var statusRow: some View {
-        HStack(spacing: AidenSpacing.s) {
-            if model.phase.isLive, !model.isMuted, !model.isPausedBySystem {
-                AidenAudioLevelMeter(levels: model.levels, barCount: 5, barWidth: 3, maxHeight: 14, tint: palette.foreground)
-                    .accessibilityHidden(true)
-            }
-            Text(statusText)
-                .aidenType(.rowValue)
-                .fontWeight(.medium)
-                .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.center)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("live.status")
-    }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var height: CGFloat = 0
 
-    private var statusText: LocalizedStringKey {
-        switch model.phase {
-        case .idle, .connecting: "Connecting…"
-        case .listening, .speaking:
-            if model.isPausedBySystem { "Paused while another call uses audio" }
-            else if model.isMuted { "Muted" }
-            else if model.phase == .speaking { "Speaking" }
-            else { "Listening" }
-        case .ended: "Call ended"
-        }
-    }
-
-    private var avatarState: AidenBotAvatarState? {
-        switch model.phase {
-        case .connecting: .thinking
-        case .listening: .waiting
-        case .speaking: .writing
-        case .idle, .ended: nil
-        }
-    }
-
-    @ViewBuilder
-    private var controls: some View {
-        if case .ended(let message) = model.phase {
-            VStack(spacing: AidenSpacing.m) {
-                if let message {
-                    Text(message)
-                        .aidenType(.rowValue)
-                        .foregroundStyle(palette.secondary)
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("live.endedMessage")
+    var body: some View {
+        // A phone on its side is too short for both.
+        let sideBySide = verticalSizeClass == .compact
+        let layout = sideBySide
+            ? AnyLayout(HStackLayout(spacing: AidenSpacing.xxl))
+            : AnyLayout(VStackLayout(spacing: AidenSpacing.xxl * 2))
+        ScrollView {
+            layout {
+                VStack(spacing: AidenSpacing.xxxl) {
+                    AidenLiveVoiceLevel(model: model, maxHeight: barsHeight(sideBySide: sideBySide))
+                    AidenLiveVoiceWords(model: model)
                 }
+                .frame(maxWidth: .infinity)
+                AidenLiveVoiceCaptions(
+                    captions: Array(model.captions.suffix(2)),
+                    height: captionsHeight(sideBySide: sideBySide)
+                )
+            }
+            .padding(.horizontal, AidenSpacing.xxxl)
+            .frame(maxWidth: AidenSettingsTokens.readableWidth)
+            .frame(maxWidth: .infinity, minHeight: height)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+    }
+
+    private func barsHeight(sideBySide: Bool) -> CGFloat {
+        let most: CGFloat = dynamicTypeSize.isAccessibilitySize ? 72 : 120
+        return height > 0 ? min(most, height * (sideBySide ? 0.4 : 0.22)) : most
+    }
+
+    private func captionsHeight(sideBySide: Bool) -> CGFloat {
+        guard height > 0 else { return 200 }
+        return sideBySide ? max(height - AidenSpacing.l, 0) : max(120, height * 0.38)
+    }
+}
+
+/// Reads the level in a body of its own: a level comes many times a second and
+/// redraws the bars alone.
+private struct AidenLiveVoiceLevel: View {
+    let model: AidenLiveVoiceCallModel
+    let maxHeight: CGFloat
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        AidenLiveVoiceBars(
+            levels: model.levels,
+            maxHeight: maxHeight,
+            tint: model.isHearable ? palette.foreground : palette.secondary
+        )
+    }
+}
+
+private struct AidenLiveVoiceWords: View {
+    let model: AidenLiveVoiceCallModel
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let reason = model.endedReason
+        VStack(spacing: AidenSpacing.xs) {
+            Text(reason == nil ? "Aiden" : "Call ended")
+                .aidenType(.pageTitle)
+                .foregroundStyle(palette.foreground)
+                .contentTransition(.opacity)
+                .aidenAnimation(.change, value: reason == nil)
+                .accessibilityAddTraits(.isHeader)
+            ZStack(alignment: .top) {
+                // Large text wraps the computer's name. Its room is kept, so
+                // the name and the captions don't shift with each turn.
+                line(model.connectingLine).hidden()
+                line(model.listeningLine).hidden()
+                line(model.statusLine)
+                    // A whole sentence crossfades; rolling its letters would be
+                    // busy. The screen is leaving when the person hangs up.
+                    .contentTransition(.opacity)
+                    .animation(
+                        model.phase == .ended(message: nil) ? nil : AidenMotion.change.animation(reduceMotion: reduceMotion),
+                        value: model.statusLine
+                    )
+                    .accessibilityIdentifier(reason == nil ? "live.status" : "live.endedMessage")
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private func line(_ words: String) -> some View {
+        Text(words)
+            .aidenType(.sectionCaption)
+            .foregroundStyle(palette.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The last thing each side said: the person's words quiet, Aiden's in ink. A
+/// long reply scrolls in place, kept on its newest words.
+private struct AidenLiveVoiceCaptions: View {
+    let captions: [AidenLiveVoiceCallModel.Caption]
+    let height: CGFloat
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @State private var hidden = HiddenEdges()
+
+    private struct HiddenEdges: Equatable {
+        var top = false
+        var bottom = false
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: AidenSpacing.m) {
+                ForEach(captions) { caption in
+                    Text(caption.text)
+                        .aidenType(.rowTitle)
+                        .lineSpacing(AidenSpacing.xs)
+                        .foregroundStyle(caption.role == .user ? palette.secondary : palette.foreground)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(
+                            caption.role == .user ? Text("You said: \(caption.text)") : Text("Aiden said: \(caption.text)")
+                        )
+                        .transition(.aidenArrive(reduceMotion: reduceMotion))
+                }
+            }
+            // Only a line coming or going moves. Words landing in one don't.
+            .aidenAnimation(.change, value: captions.map(\.id))
+            // Short words start at the top of a page that is always full, so
+            // the scroll is at its end already when they outgrow it.
+            .frame(maxWidth: .infinity, minHeight: height, alignment: .top)
+        }
+        .frame(height: height)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom)
+        .onScrollGeometryChange(for: HiddenEdges.self) { scroll in
+            HiddenEdges(
+                top: scroll.contentOffset.y > 1,
+                bottom: scroll.contentOffset.y + scroll.containerSize.height < scroll.contentSize.height - 1
+            )
+        } action: { _, edges in hidden = edges }
+        .mask {
+            VStack(spacing: 0) {
+                fade(from: hidden.top ? .clear : .black, to: .black)
+                Rectangle()
+                fade(from: .black, to: hidden.bottom ? .clear : .black)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Captions")
+        .accessibilityIdentifier("live.captions")
+    }
+
+    private func fade(from top: Color, to bottom: Color) -> some View {
+        LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+            .frame(height: AidenSpacing.xxl)
+    }
+}
+
+/// Camera, Mute and End, or Close and Call again once the call has ended by
+/// itself. Each set takes the other's place without moving what's above.
+private struct AidenLiveVoiceControls: View {
+    let model: AidenLiveVoiceCallModel
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
+    var body: some View {
+        let hasEnded = model.endedReason != nil
+        // One set is gone before the other shows, so they never mix.
+        let leave = AidenMotion.fade.animation(reduceMotion: reduceMotion)
+        let arrive = leave?.delay(0.14)
+        ZStack {
+            callControls
+                .opacity(hasEnded ? 0 : 1)
+                .animation(hasEnded ? leave : arrive, value: hasEnded)
+                .disabled(hasEnded)
+                .accessibilityHidden(hasEnded)
+            if hasEnded {
                 HStack(spacing: AidenSpacing.m) {
                     Button("Close") { dismiss() }
                         .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                         .accessibilityIdentifier("live.ended.close")
-                    Button("Call again") { model.start() }
-                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-                        .accessibilityIdentifier("live.again")
+                    Button("Call again") {
+                        // Felt before the microphone opens, which quiets haptics.
+                        haptics?.play(.actionStarted)
+                        model.start()
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                    .accessibilityIdentifier("live.again")
                 }
+                .frame(maxWidth: AidenSettingsTokens.readableWidth)
+                .transition(.asymmetric(insertion: .opacity.animation(arrive), removal: .opacity.animation(leave)))
             }
-        } else {
-            HStack(spacing: AidenSpacing.xxl) {
-                if model.offersCamera {
-                    AidenLiveVoiceRoundButton(
-                        title: "Camera",
-                        systemImage: "camera",
-                        isOn: false
-                    ) { model.openCamera() }
-                    .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
+        }
+        .aidenAnimation(.fade, value: hasEnded)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, AidenSpacing.l)
+        .padding(.vertical, AidenSpacing.m)
+    }
+
+    private var callControls: some View {
+        HStack(alignment: .top, spacing: AidenSpacing.l) {
+            if model.mayOfferCamera {
+                AidenLiveVoiceRoundButton(title: "Camera", systemImage: "camera") { model.openCamera() }
+                    .disabled(!model.offersCamera || !UIImagePickerController.isSourceTypeAvailable(.camera))
                     .accessibilityHint("Shows your computer one photo.")
                     .accessibilityIdentifier("live.camera")
-                }
-                AidenLiveVoiceRoundButton(
-                    title: model.isMuted ? "Unmute" : "Mute",
-                    systemImage: model.isMuted ? "mic.slash" : "mic",
-                    isOn: model.isMuted
-                ) { model.toggleMute() }
+                    .transition(.opacity)
+            }
+            AidenLiveVoiceRoundButton(
+                title: model.isMuted ? "Unmute" : "Mute",
+                systemImage: model.isMuted ? "mic.slash" : "mic",
+                isOn: model.isMuted
+            ) { model.toggleMute() }
                 .accessibilityIdentifier("live.mute")
-                Button {
-                    model.end()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.title2.weight(.semibold))
-                        .frame(width: 64, height: 64)
-                }
-                .buttonStyle(AidenSolidFillButtonStyle(tone: .danger, shape: Circle()))
+            AidenLiveVoiceRoundButton(title: "End", systemImage: "phone.down.fill", isDanger: true) { model.end() }
                 .accessibilityLabel("End call")
+                .accessibilityInputLabels(["End", "End call"])
                 .accessibilityIdentifier("live.end")
-            }
-            .frame(maxWidth: .infinity)
-            .disabled(!model.phase.isLive)
         }
+        .aidenAnimation(.change, value: model.mayOfferCamera)
+        // Like a bar, the controls keep their size, and a held press shows one large.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 
-/// The avatar in its two rings; the rings swell with the voice, and stay
-/// still under Reduce Motion.
-struct AidenLiveVoiceAvatarRings: View {
-    let level: Float
-    let state: AidenBotAvatarState?
-    let size: CGFloat
-
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-
-    var body: some View {
-        let still = reduceMotion || systemReduceMotion
-        let swell = still ? 0 : CGFloat(level)
-        ZStack {
-            Circle()
-                .fill(palette.foreground.opacity(0.05))
-                .scaleEffect(1 + swell * 0.08)
-            Circle()
-                .fill(palette.foreground.opacity(0.08))
-                .padding(size * 0.11)
-                .scaleEffect(1 + swell * 0.05)
-            AidenBotSemanticAvatarView(
-                avatar: .recipe(AidenBotAvatarRecipe(shape: .orb, color: .sky)),
-                name: "Aiden",
-                size: size * 0.43,
-                state: state
-            )
-        }
-        .frame(width: size, height: size)
-        .animation(still ? nil : .easeOut(duration: 0.12), value: level)
-        .accessibilityHidden(true)
-    }
-}
-
-/// The running captions: what the person said, then Aiden's reply. The card
-/// hugs short lines; a long reply scrolls inside it, kept on its newest words.
-struct AidenLiveVoiceCaptionCard: View {
-    let captions: [AidenLiveVoiceCallModel.Caption]
-    let maxHeight: CGFloat
-
-    @Environment(\.aidenPalette) private var palette
-    @State private var contentHeight: CGFloat = 0
-
-    var body: some View {
-        let shown = Array(captions.suffix(2))
-        if !shown.isEmpty {
-            ScrollView {
-                lines(shown)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(.bottom)
-            .frame(height: contentHeight > 0 ? min(contentHeight, maxHeight) : nil)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Captions")
-            .accessibilityIdentifier("live.captions")
-        }
-    }
-
-    private func lines(_ shown: [AidenLiveVoiceCallModel.Caption]) -> some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            ForEach(shown) { caption in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(caption.role == .user ? "You" : "Aiden")
-                        .aidenType(.sectionCaption)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(palette.secondary)
-                    Text(caption.text)
-                        .aidenType(caption.role == .user ? .rowValue : .rowTitle)
-                        .foregroundStyle(caption.role == .user ? palette.secondary : palette.foreground)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .padding(AidenSpacing.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// A round call control: a soft fill at rest, the foreground fill when on.
+/// A round call control with its name under it. `isOn` fills it with ink.
 private struct AidenLiveVoiceRoundButton: View {
     let title: LocalizedStringKey
     let systemImage: String
-    let isOn: Bool
+    var isOn = false
+    var isDanger = false
     let action: () -> Void
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+
+    private static let circle: CGFloat = 64
+    /// As wide as the longest name, so swapping Mute for Unmute moves nothing.
+    private static let width: CGFloat = 84
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.title2.weight(.medium))
-                .foregroundStyle(isOn ? palette.canvas : palette.foreground)
-                .frame(width: 64, height: 64)
-                .background(isOn ? palette.foreground : palette.foreground.opacity(0.1), in: Circle())
-                .opacity(isEnabled ? 1 : 0.4)
-                .contentShape(Circle())
+            VStack(spacing: AidenSpacing.s) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 24, weight: .medium))
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .foregroundStyle(ink)
+                    .frame(width: Self.circle, height: Self.circle)
+                    .background(fill, in: Circle())
+                Text(title)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                    .aidenValueTransition()
+            }
+            .frame(width: Self.width)
+            .contentShape(Rectangle())
+            .aidenAnimation(.choose, value: isOn)
         }
-        .buttonStyle(AidenLiveVoicePressStyle())
+        .buttonStyle(AidenPressStyle(scale: 0.94))
         .accessibilityLabel(title)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityShowsLargeContentViewer { Label(title, systemImage: systemImage) }
     }
-}
 
-/// Shrinks a round control a touch while pressed, still under Reduce Motion.
-private struct AidenLiveVoicePressStyle: ButtonStyle {
-    @Environment(\.aidenReduceMotion) private var reduceMotion
+    private var ink: Color {
+        if isDanger { return Color(aidenHex: palette.solidFill(.danger).contentHex) }
+        return isOn ? AidenSettingsTokens.pageBackground(palette) : palette.foreground
+    }
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+    private var fill: Color {
+        if isDanger { return Color(aidenHex: palette.solidFill(.danger).fillHex) }
+        return isOn ? palette.foreground : AidenSettingsTokens.cardFill(palette)
     }
 }
 

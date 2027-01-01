@@ -45,11 +45,16 @@ enum AidenDemoLiveVoice {
         + "once before giving up. Want me to raise it to 30?"
 }
 
-/// A scripted call: ready, the person's question, a spoken reply with its
-/// caption, then the call holds until it's hung up (or the time limit, when asked).
+/// A scripted call: ready, the person's question as they say it, a reply that
+/// arrives faster than it plays, as a real one does, then the call holds until
+/// it's hung up (or the time limit, when asked).
 struct AidenDemoLiveVoiceTransport: AidenLiveVoiceTransport {
     var endsWithTimeLimit = false
     var longReply = false
+
+    /// When the person starts to speak and for how long, after the microphone opens.
+    static let questionStart = 1.0
+    static let questionSeconds = 1.8
 
     func liveVoiceStatus() async throws -> AidenLiveVoiceStatus {
         .available(camera: true, maxDurationSeconds: 900)
@@ -76,16 +81,21 @@ struct AidenDemoLiveVoiceTransport: AidenLiveVoiceTransport {
         return AsyncThrowingStream { continuation in
             let script = Task {
                 do {
-                    continuation.yield(.ready)
+                    // The session itself took 0.3 s.
                     try await Task.sleep(for: .milliseconds(400))
-                    continuation.yield(.caption(line: 1, role: .user, text: AidenDemoLiveVoice.question, isFinal: true))
-                    try await Task.sleep(for: .milliseconds(300))
-                    continuation.yield(.caption(line: 2, role: .model, text: answer, isFinal: true))
-                    // Half a second of a soft tone, so the rings move as Aiden speaks.
-                    for index in 0..<12 {
-                        continuation.yield(.audio(Self.tone(frames: 1_000, amplitude: 0.15 + 0.03 * Float(index % 4))))
-                        try await Task.sleep(for: .milliseconds(40))
+                    continuation.yield(.ready)
+                    try await Task.sleep(for: .seconds(Self.questionStart - 0.7 + 0.2))
+                    try await Self.say(AidenDemoLiveVoice.question, line: 1, role: .user, over: Self.questionSeconds - 0.2, to: continuation)
+                    try await Task.sleep(for: .milliseconds(500))
+
+                    let replySeconds = endsWithTimeLimit ? 1.0 : 3.6
+                    continuation.yield(.audio(Self.speech(seconds: replySeconds)))
+                    if longReply {
+                        continuation.yield(.caption(line: 2, role: .model, text: answer, isFinal: true))
+                    } else {
+                        try await Self.say(answer, line: 2, role: .model, over: replySeconds * 0.6, to: continuation)
                     }
+                    try await Task.sleep(for: .seconds(replySeconds * 0.5))
                     continuation.yield(.turnComplete)
                     if endsWithTimeLimit {
                         try await Task.sleep(for: .milliseconds(400))
@@ -104,19 +114,42 @@ struct AidenDemoLiveVoiceTransport: AidenLiveVoiceTransport {
         }
     }
 
-    /// 24 kHz mono 16-bit little-endian sine audio.
-    static func tone(frames: Int, amplitude: Float) -> Data {
+    /// A caption that grows word by word.
+    private static func say(
+        _ text: String, line: Int, role: AidenLiveVoiceCaptionRole, over seconds: Double,
+        to continuation: AsyncThrowingStream<AidenLiveVoiceEvent, Error>.Continuation
+    ) async throws {
+        let words = text.split(separator: " ")
+        for count in 1...words.count {
+            let said = words.prefix(count).joined(separator: " ")
+            continuation.yield(.caption(line: line, role: role, text: said, isFinal: count == words.count))
+            try await Task.sleep(for: .seconds(seconds / Double(words.count)))
+        }
+    }
+
+    /// How loud speech is at a moment: syllables, with a breath between phrases.
+    static func loudness(at time: Double) -> Double {
+        let syllable = abs(sin(time * 3.4 * .pi))
+        let stress = 0.65 + 0.35 * sin(time * 5.3)
+        let breath = time.truncatingRemainder(dividingBy: 1.7) < 1.45 ? 1.0 : 0
+        return syllable * stress * breath
+    }
+
+    /// 24 kHz mono 16-bit little-endian audio as loud as speech.
+    private static func speech(seconds: Double) -> Data {
+        let rate = Double(AidenLiveVoiceWire.outputSampleRate)
+        let frames = Int(seconds * rate)
         var data = Data(capacity: frames * 2)
-        for index in 0..<frames {
-            let value = sin(Float(index) * 2 * .pi * 220 / Float(AidenLiveVoiceWire.outputSampleRate)) * amplitude
-            let sample = Int16(max(-1, min(1, value)) * Float(Int16.max))
+        for frame in 0..<frames {
+            let time = Double(frame) / rate
+            let sample = Int16(sin(time * 2 * .pi * 220) * 0.4 * loudness(at: time) * Double(Int16.max))
             withUnsafeBytes(of: sample.littleEndian) { data.append(contentsOf: $0) }
         }
         return data
     }
 }
 
-/// A microphone that hears a gentle swell every 40 ms and plays nothing.
+/// A microphone that hears the scripted question, then a quiet room, and plays nothing.
 @MainActor
 final class AidenDemoLiveVoiceAudio: AidenLiveVoiceAudioIO {
     private var feed: Task<Void, Never>?
@@ -126,11 +159,12 @@ final class AidenDemoLiveVoiceAudio: AidenLiveVoiceAudioIO {
         let (stream, continuation) = AsyncStream.makeStream(of: AidenLiveVoiceAudioSignal.self, bufferingPolicy: .bufferingNewest(16))
         let silence = Data(count: AidenLiveVoiceWire.chunkMs * AidenLiveVoiceWire.inputSampleRate / 1_000 * 2)
         feed = Task {
-            var tick = 0
+            let opened = ContinuousClock.now
             while !Task.isCancelled {
-                let level = 0.35 + 0.25 * sin(Float(tick) / 3)
-                continuation.yield(.input(silence, level: level))
-                tick += 1
+                let said = (ContinuousClock.now - opened) / .seconds(1) - AidenDemoLiveVoiceTransport.questionStart
+                let isSpeaking = (0..<AidenDemoLiveVoiceTransport.questionSeconds).contains(said)
+                let level = isSpeaking ? 0.2 + 0.6 * AidenDemoLiveVoiceTransport.loudness(at: said) : 0.05
+                continuation.yield(.input(silence, level: Float(level)))
                 try? await Task.sleep(for: .milliseconds(AidenLiveVoiceWire.chunkMs))
             }
             continuation.finish()
