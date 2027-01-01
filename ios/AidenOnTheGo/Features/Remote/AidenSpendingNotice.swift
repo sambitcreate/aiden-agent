@@ -1,4 +1,5 @@
 import Observation
+import os
 import SwiftUI
 
 /// Revision 47: what a chat or Bot says about its spending limit above the
@@ -10,16 +11,21 @@ enum AidenSpendingCopy {
         let allowMore: String
     }
 
-    /// "$5.00", "$1,250.00"; an amount under half a cent reads "less than $0.01".
-    static func usd(_ amount: Double) -> String {
-        guard amount.isFinite, amount > 0 else { return "$0.00" }
-        if amount < 0.005 { return "less than $0.01" }
+    private static let usdFormatter = OSAllocatedUnfairLock<NumberFormatter>(uncheckedState: {
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "en_US")
         formatter.numberStyle = .decimal
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
-        return "$" + (formatter.string(from: NSNumber(value: amount)) ?? String(format: "%.2f", amount))
+        return formatter
+    }())
+
+    /// "$5.00", "$1,250.00"; an amount under half a cent reads "less than $0.01".
+    static func usd(_ amount: Double) -> String {
+        guard amount.isFinite, amount > 0 else { return "$0.00" }
+        if amount < 0.005 { return "less than $0.01" }
+        let formatted = usdFormatter.withLock { $0.string(from: NSNumber(value: amount)) }
+        return "$" + (formatted ?? String(format: "%.2f", amount))
     }
 
     /// Nothing while the chat or Bot is under 80% of its limit.
@@ -238,46 +244,35 @@ struct AidenSpendingNotice: View {
     var body: some View {
         if let notice = AidenSpendingCopy.notice(spending, botName: botName) {
             if spending.state == .nearing {
-                Label {
-                    Text(notice.title)
-                } icon: {
-                    Image(systemName: "dollarsign.circle")
-                        .foregroundStyle(palette.warning)
-                }
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
-                .padding(.bottom, 6)
+                Text(notice.title)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.warningText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, AidenSpacing.xs)
+                    .padding(.bottom, AidenSpacing.xs)
             } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label {
-                        Text(notice.title)
-                            .foregroundStyle(palette.foreground)
-                    } icon: {
-                        Image(systemName: "dollarsign.circle.fill")
-                            .foregroundStyle(palette.warning)
-                    }
-                    .font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                    Text(notice.title)
+                        .aidenType(.rowTitle)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
                     Text(notice.body)
-                        .font(.footnote)
+                        .aidenType(.control)
                         .foregroundStyle(palette.secondary)
                     if let errorMessage {
                         Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(palette.danger)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.dangerText)
                     }
                     Button(notice.allowMore, action: onAllowMore)
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
                         .disabled(isAllowing || !canAllow)
                 }
-                .padding(16)
+                .padding(AidenSpacing.l)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
                 .accessibilityElement(children: .contain)
-                .padding(.bottom, 8)
+                .padding(.bottom, AidenSpacing.s)
             }
         }
     }

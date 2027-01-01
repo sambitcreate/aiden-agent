@@ -2,8 +2,8 @@ import Observation
 import SwiftUI
 
 /// Revision 49 (`chat:jobs`): what the agent left running for a chat on the
-/// Mac (a dev server, a watcher, a long test run). The words match the Mac
-/// and Android.
+/// Mac (a dev server, a watcher, a long test run). The sheet status words match
+/// the Mac and Android; the chat line reads "N running in the background".
 enum AidenBackgroundJobCopy {
     /// "45s", "2m", "1h 5m".
     static func elapsed(from start: Date, to now: Date) -> String {
@@ -40,9 +40,9 @@ enum AidenBackgroundJobCopy {
         return job.ports.map { "localhost:\($0)" }.joined(separator: ", ") + " on your computer"
     }
 
-    /// The chip above the composer: shown only while something runs.
+    /// The quiet line above the composer: shown only while something runs.
     static func chip(running: Int) -> String? {
-        running > 0 ? "\(running) in background" : nil
+        running > 0 ? "\(running) running in the background" : nil
     }
 
     static func chipAccessibilityLabel(running: Int) -> String {
@@ -230,21 +230,16 @@ final class AidenBackgroundJobsModel {
     }
 }
 
-/// "2 in background" beside the composer's other chips; opens the list.
+/// "1 running in the background" above the composer; opens the list.
 struct AidenBackgroundJobsChip: View {
     let running: Int
     let action: () -> Void
 
     var body: some View {
         if let title = AidenBackgroundJobCopy.chip(running: running) {
-            Button(action: action) {
-                AidenProgressChipLabel(systemImage: "terminal", title: title, stale: false)
-            }
-            .buttonStyle(.plain)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .accessibilityLabel(Text(AidenBackgroundJobCopy.chipAccessibilityLabel(running: running)))
-            .accessibilityHint(Text("Opens background jobs"))
+            AidenQuietLine(title, action: action)
+                .accessibilityLabel(Text(AidenBackgroundJobCopy.chipAccessibilityLabel(running: running)))
+                .accessibilityHint(Text("Opens background jobs"))
         }
     }
 }
@@ -274,7 +269,7 @@ struct AidenBackgroundJobsSheet: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let errorMessage = model.errorMessage {
-                            Text(errorMessage).foregroundStyle(palette.danger)
+                            Text(errorMessage).foregroundStyle(palette.dangerText)
                         }
                         Text("These run on your computer. Open an address in a browser there.")
                             .foregroundStyle(palette.secondary)
@@ -299,18 +294,18 @@ struct AidenBackgroundJobsSheet: View {
     }
 
     private func row(_ job: AidenBackgroundJob, now: Date) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: job.state == .running ? "terminal" : "terminal.fill")
-                .foregroundStyle(job.state == .running ? palette.accent : palette.secondary)
-                .accessibilityHidden(true)
+        HStack(alignment: .center, spacing: AidenSpacing.m) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.label)
-                    .font(.subheadline.weight(.medium))
+                    .aidenType(.control)
+                    .fontWeight(.medium)
                     .foregroundStyle(palette.foreground)
                     .lineLimit(2)
                 Text(AidenBackgroundJobCopy.status(job, now: now))
-                    .font(.footnote)
-                    .foregroundStyle(job.state == .failed && !job.fromCommand ? palette.danger : palette.secondary)
+                    .aidenType(.footnote)
+                    .foregroundStyle(job.state == .failed && !job.fromCommand ? palette.dangerText : palette.secondary)
+                    .aidenValueTransition()
+                    .aidenAnimation(.fade, value: job.state)
                 if let addresses = AidenBackgroundJobCopy.addresses(job) {
                     Text(addresses)
                         .font(.footnote.monospaced())
@@ -318,12 +313,10 @@ struct AidenBackgroundJobsSheet: View {
                         .textSelection(.enabled)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: AidenSpacing.s)
             if job.state == .running, canStop {
                 Button("Stop", role: .destructive) { onStop(job.id) }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .softDanger))
                     .disabled(model.stoppingJobIds.contains(job.id))
                     .accessibilityLabel(Text("Stop \(job.label)"))
             }

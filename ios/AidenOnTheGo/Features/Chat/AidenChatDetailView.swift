@@ -1134,34 +1134,45 @@ struct AidenChatDetailView: View {
             )
         }
         if let message = model.sendRecoveryMessage {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(message).font(.footnote).accessibilityAddTraits(.updatesFrequently)
-                HStack {
-                    Button("Retry message") { Task { await model.send(retry: true) } }.disabled(!model.canRetrySend)
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                Text(message)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.foreground)
+                    .accessibilityAddTraits(.updatesFrequently)
+                HStack(spacing: AidenSpacing.s) {
+                    Button("Retry message") { Task { await model.send(retry: true) } }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                        .disabled(!model.canRetrySend)
                     Button("I checked — dismiss") { Task { await model.discardPendingSend() } }
-                }.font(.footnote)
-            }.padding(12).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+            }
+            .padding(.horizontal, AidenSpacing.xs)
+            .padding(.bottom, AidenSpacing.xs)
+            .transition(.opacity)
         }
         if model.isSettingUpWorktree {
             AidenNewWorktreeSetupRow { model.cancelWorktreeSetup() }
+                .transition(.opacity)
         }
         if simulators.deviceCount > 0 || backgroundJobs.runningCount > 0 || showsNewWorktreeChip {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 if simulators.deviceCount > 0 {
                     AidenSimulatorDeviceButton(count: simulators.deviceCount) {
                         simulatorViewer = simulators.makeViewer(client: model.simulatorsClient)
                     }
                 }
                 AidenBackgroundJobsChip(running: backgroundJobs.runningCount) {
+                    backgroundJobs.haptics = coordinator?.haptics
                     showsBackgroundJobs = true
                 }
                 if showsNewWorktreeChip {
                     AidenNewWorktreeChip(isOn: $model.startsInNewWorktree)
                         .disabled(model.isStarting)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, simulators.deviceCount > 0 ? 0 : 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, AidenSpacing.xs)
         }
         AidenChatProgressControls(
             taskProgress: model.taskProgress,

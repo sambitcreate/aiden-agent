@@ -2038,26 +2038,8 @@ final class AidenChatTests: XCTestCase {
         )
         let host = UIHostingController(rootView: controls.frame(width: 320))
         let size = host.sizeThatFits(in: CGSize(width: 320, height: 200))
-        // Chip buttons keep a 44pt hit target even though the capsule
-        // visual stays compact; the row adds its 6pt bottom padding on top.
+        // Quiet line buttons keep a 44pt hit target plus the row's 6pt bottom padding.
         XCTAssertGreaterThanOrEqual(size.height, 50)
-
-        // The Reduce Transparency chrome path renders the same chip title and
-        // icon through the deterministic override rather than the read-only
-        // system environment.
-        for reduceTransparency in [true, false] {
-            let renderer = ImageRenderer(content:
-                AidenProgressChipLabel(
-                    systemImage: "checklist",
-                    title: "Step 1 of 2 · Working",
-                    stale: false,
-                    reduceTransparency: reduceTransparency
-                )
-                .frame(width: 320)
-            )
-            renderer.scale = 2
-            XCTAssertNotNil(renderer.cgImage)
-        }
     }
 
     @MainActor

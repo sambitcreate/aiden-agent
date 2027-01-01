@@ -38,36 +38,16 @@ final class AidenChatSimulatorsModel {
     }
 }
 
-/// The composer's device button: an iPhone glyph with a count badge when the
-/// chat has more than one device.
+/// The quiet simulator entry line above the composer.
 struct AidenSimulatorDeviceButton: View {
-    @Environment(\.aidenPalette) private var palette
-
     let count: Int
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "iphone")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(palette.accent)
-                .frame(width: 36, height: 36)
-                .aidenChromeGlass(isInteractive: true, in: Circle())
-                .overlay(alignment: .topTrailing) {
-                    if count > 1 {
-                        Text(count, format: .number)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(palette.onFillAccent)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 16, minHeight: 16)
-                            .background(palette.fillAccent, in: Capsule())
-                            .offset(x: 4, y: -4)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
+        AidenQuietLine(
+            count == 1 ? String(localized: "1 simulator running") : String(localized: "\(count) simulators running"),
+            action: action
+        )
         .accessibilityLabel(count == 1 ? Text("View device") : Text("View \(count) devices"))
         .accessibilityHint(Text("Watch and control simulators open in this chat"))
     }
