@@ -5,24 +5,12 @@ import Observation
 /// an owner context, so opening a chat never moves the selection.
 @MainActor @Observable
 final class AidenChatRouteModel {
-    enum State {
-        case loading
-        case ready(AidenChat, owner: AidenRemoteRequestContext)
-        /// A Bot's chat. Sending needs the Bot's own health check, so it belongs
-        /// on a `.bot` route for this Bot.
-        case botChat(AidenHostObjectID)
-        case unavailable(String)
-    }
-
     let id: AidenHostObjectID
-    private(set) var state = State.loading
+    private(set) var state = AidenChatRouteMachine.Shown.loading
     @ObservationIgnored private let cache: AidenChatCache
     @ObservationIgnored private let receipt: AidenChat?
-    @ObservationIgnored private var loading: Task<Void, Never>?
-    /// Counts loads started, so only the newest one clears `isLoading`.
-    @ObservationIgnored private var loadsStarted = 0
-    /// A load is under way.
-    @ObservationIgnored private(set) var isLoading = false
+    @ObservationIgnored private var machine = AidenChatRouteMachine()
+    @ObservationIgnored private var loading = AidenTaskSlot<UUID>()
 
     /// `receipt` is the chat as the machine just created it, when there is one.
     init(id: AidenHostObjectID, cache: AidenChatCache = .shared, receipt: AidenChat? = nil) {
@@ -31,100 +19,87 @@ final class AidenChatRouteModel {
         self.receipt = receipt
     }
 
-    /// Loads again, in place of any load under way: the screen appeared, or
-    /// its machine's connection changed. The load is the model's, not the
-    /// view's, so it isn't cancelled when SwiftUI reports the screen gone. A
-    /// chat a link chose on a tab that wasn't showing appeared and disappeared
-    /// in one update as the tab came forward, and never appeared again, so a
-    /// view task's load was cancelled and the chat spun for good. Returns
-    /// the load, for tests.
+    /// The load it starts is the model's, not the view's, so it isn't cancelled
+    /// when SwiftUI reports the screen gone. A chat a link chose on a tab that
+    /// wasn't showing appeared and disappeared in one update as the tab came
+    /// forward, and never appeared again, so a view task's load was cancelled
+    /// and the chat spun for good. Returns the load, for tests.
     @discardableResult
-    func startLoading(coordinator: AidenRemoteCoordinator) -> Task<Void, Never> {
-        loading?.cancel()
-        loadsStarted += 1
-        let started = loadsStarted
-        isLoading = true
-        let load = Task<Void, Never> { [weak self] in
-            await self?.load(coordinator: coordinator)
-            guard let self, self.loadsStarted == started else { return }
-            self.isLoading = false
+    func connectionChanged(coordinator: AidenRemoteCoordinator) -> Task<Void, Never>? {
+        send(.connectionChanged(load: UUID()), coordinator: coordinator)
+    }
+
+    /// Tries a chat that couldn't load again. Returns the load, for tests.
+    @discardableResult
+    func appeared(coordinator: AidenRemoteCoordinator) -> Task<Void, Never>? {
+        send(.appeared(load: UUID()), coordinator: coordinator)
+    }
+
+    /// The load this started, if it started one.
+    private func send(
+        _ event: AidenChatRouteMachine.Event, coordinator: AidenRemoteCoordinator
+    ) -> Task<Void, Never>? {
+        var started: Task<Void, Never>?
+        for effect in machine.handle(event) {
+            switch effect {
+            case .load(let load):
+                started = loading.start(load) { [weak self] in
+                    guard let self else { return }
+                    let found = await self.find(coordinator: coordinator)
+                    self.loading.finish(load)
+                    _ = self.send(.found(load, found), coordinator: coordinator)
+                }
+            }
         }
-        loading = load
-        return load
+        if machine.shown != state { state = machine.shown }
+        return started
     }
 
-    /// Loads again only when the chat isn't open and no load is under way: the
-    /// screen appeared. The first appearance comes right after the connection
-    /// handler started the first load, and replacing that load would ask the
-    /// machine for the chat twice. Returns the load it started, for tests.
-    @discardableResult
-    func loadIfIdle(coordinator: AidenRemoteCoordinator) -> Task<Void, Never>? {
-        if case .ready = state { return nil }
-        guard !isLoading else { return nil }
-        return startLoading(coordinator: coordinator)
-    }
-
-    func load(coordinator: AidenRemoteCoordinator) async {
-        if case .ready = state { return }
+    /// Nil when there's nothing to say yet: the machine is still connecting, and
+    /// the view loads again once it has.
+    private func find(coordinator: AidenRemoteCoordinator) async -> AidenChatRouteMachine.Shown? {
         guard let owner = try? coordinator.ownerContext(for: id.instanceId), owner.deviceId == id.deviceId else {
-            settle(.unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat.")))
-            return
+            return .unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat."))
         }
         if let receipt {
-            await present(receipt, owner: owner, coordinator: coordinator)
-            return
+            return await present(receipt, owner: owner, coordinator: coordinator)
         }
         // Saved transcript first: the chat opens at once and refreshes itself.
         if let saved = await cache.admittedChat(instanceId: id.instanceId, chatId: id.objectId) {
-            await present(await cache.presenting(saved, instanceId: id.instanceId), owner: owner, coordinator: coordinator)
-            return
+            return await present(
+                await cache.presenting(saved, instanceId: id.instanceId), owner: owner, coordinator: coordinator
+            )
         }
         do {
             let chat = try await coordinator.remoteClient(for: owner).chat(id: id.objectId)
-            await present(chat, owner: owner, coordinator: coordinator)
+            return await present(chat, owner: owner, coordinator: coordinator)
         } catch where Task.isCancelled || error is CancellationError {
-            // A newer load is under way. A request the machine's pin refused
-            // also reports itself cancelled (URLError.cancelled), but nothing
-            // loads again after that, so it says so below.
-            return
+            return nil
         } catch {
+            // A request the machine's pin refused reports itself cancelled too
+            // (URLError.cancelled). Nothing loads again after that, so it's said here.
             if await coordinator.handleCredentialRevocation(error, context: owner) {
-                settle(.unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat.")))
-                return
+                return .unavailable(String(localized: "This computer is no longer paired. Pair it again to open this chat."))
             }
-            // The view loads again once the machine settles.
-            if coordinator.hosts.connection(for: id.instanceId)?.connectionState == .connecting { return }
-            settle(.unavailable(error.localizedDescription))
+            if coordinator.hosts.connection(for: id.instanceId)?.connectionState == .connecting { return nil }
+            return .unavailable(error.localizedDescription)
         }
     }
 
-    /// A replaced load says nothing: the newer one decides.
-    private func settle(_ next: State) {
-        if !Task.isCancelled { state = next }
-    }
-
-    private func present(_ chat: AidenChat, owner: AidenRemoteRequestContext, coordinator: AidenRemoteCoordinator) async {
-        guard coordinator.isLive(owner), chat.id == id.objectId else {
-            settle(.unavailable(String(localized: "This chat is no longer available.")))
-            return
-        }
+    private func present(
+        _ chat: AidenChat, owner: AidenRemoteRequestContext, coordinator: AidenRemoteCoordinator
+    ) async -> AidenChatRouteMachine.Shown {
+        let gone = AidenChatRouteMachine.Shown.unavailable(String(localized: "This chat is no longer available."))
+        guard coordinator.isLive(owner), chat.id == id.objectId else { return gone }
         if let botId = chat.botId {
             let installation = coordinator.installationStore.installations.first { $0.id == id.instanceId }
             if let explanation = AidenBotsAvailability.resolve(installation).tabExplanation {
-                settle(.unavailable(explanation))
-            } else {
-                settle(.botChat(AidenHostObjectID(instanceId: id.instanceId, deviceId: id.deviceId, objectId: botId)))
+                return .unavailable(explanation)
             }
-            return
-        } else if let refusal = await workspaceRefusal(of: chat, coordinator: coordinator) {
-            settle(.unavailable(refusal))
-            return
+            return .botChat(AidenHostObjectID(instanceId: id.instanceId, deviceId: id.deviceId, objectId: botId))
         }
-        settle(
-            coordinator.isLive(owner)
-                ? .ready(chat, owner: owner)
-                : .unavailable(String(localized: "This chat is no longer available."))
-        )
+        if let refusal = await workspaceRefusal(of: chat, coordinator: coordinator) { return .unavailable(refusal) }
+        return coordinator.isLive(owner) ? .ready(chat, owner: owner) : gone
     }
 
     /// Why this chat's workspace rules it out. Only a machine that's answering

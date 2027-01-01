@@ -163,6 +163,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostConnectScheduler.swift",
   "AidenOnTheGo/Features/Shell/AidenAppNavigation.swift",
   "AidenOnTheGo/Features/Shell/AidenChatLaunchMachine.swift",
+  "AidenOnTheGo/Features/Shell/AidenChatRouteMachine.swift",
   "AidenOnTheGo/Features/Shell/AidenChatRouteModel.swift",
   "AidenOnTheGo/Features/Shell/AidenAppShellView.swift",
   "AidenOnTheGo/Features/Shell/AidenBotsTabView.swift",

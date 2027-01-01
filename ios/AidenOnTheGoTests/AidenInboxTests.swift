@@ -1382,7 +1382,7 @@ extension AidenInboxTests {
 
         fixture.responder.fail(instanceId: "studio", path: "*", code: .notConnectedToInternet)
         let route = AidenChatRouteModel(id: try fixture.id("chat1", on: "studio"), cache: fixture.cache)
-        await route.load(coordinator: fixture.coordinator)
+        await route.connectionChanged(coordinator: fixture.coordinator)?.value
         guard case .ready = route.state else { return XCTFail("A first open offline got \(route.state)") }
     }
 

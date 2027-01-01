@@ -92,6 +92,7 @@
 		A0E200000000000000000008 /* AidenHostConnectSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E200000000000000000018 /* AidenHostConnectSchedulerTests.swift */; };
 		A2E000000000000000000001 /* AidenAppNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E000000000000000000011 /* AidenAppNavigation.swift */; };
 		C0A761B4BBE698713C6D9ADA /* AidenChatLaunchMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A77287269FAD6AC343B155 /* AidenChatLaunchMachine.swift */; };
+		C0A70A6CB0C5285ADF710B1F /* AidenChatRouteMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A79B87444D6E40C8EF7DB3 /* AidenChatRouteMachine.swift */; };
 		C0A7996926DA1CEC3ACE8E24 /* AidenChatRouteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A78F6FF2ED17B8EDB2F98A /* AidenChatRouteModel.swift */; };
 		A2E000000000000000000002 /* AidenAppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E000000000000000000012 /* AidenAppShellView.swift */; };
 		A2E000000000000000000003 /* AidenAppShellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E000000000000000000013 /* AidenAppShellTests.swift */; };
@@ -591,6 +592,7 @@
 		A0E200000000000000000018 /* AidenHostConnectSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenHostConnectSchedulerTests.swift; sourceTree = "<group>"; };
 		A2E000000000000000000011 /* AidenAppNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAppNavigation.swift; sourceTree = "<group>"; };
 		C0A77287269FAD6AC343B155 /* AidenChatLaunchMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatLaunchMachine.swift; sourceTree = "<group>"; };
+		C0A79B87444D6E40C8EF7DB3 /* AidenChatRouteMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatRouteMachine.swift; sourceTree = "<group>"; };
 		C0A78F6FF2ED17B8EDB2F98A /* AidenChatRouteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatRouteModel.swift; sourceTree = "<group>"; };
 		A2E000000000000000000012 /* AidenAppShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAppShellView.swift; sourceTree = "<group>"; };
 		A2E000000000000000000013 /* AidenAppShellTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAppShellTests.swift; sourceTree = "<group>"; };
@@ -1411,6 +1413,7 @@
 			children = (
 				A2E000000000000000000011 /* AidenAppNavigation.swift */,
 				C0A77287269FAD6AC343B155 /* AidenChatLaunchMachine.swift */,
+				C0A79B87444D6E40C8EF7DB3 /* AidenChatRouteMachine.swift */,
 				C0A78F6FF2ED17B8EDB2F98A /* AidenChatRouteModel.swift */,
 				A2E000000000000000000012 /* AidenAppShellView.swift */,
 				A2E000000000000000000014 /* AidenBotsTabView.swift */,
@@ -2194,6 +2197,7 @@
 				A0E200000000000000000007 /* AidenHostConnectScheduler.swift in Sources */,
 				A2E000000000000000000001 /* AidenAppNavigation.swift in Sources */,
 				C0A761B4BBE698713C6D9ADA /* AidenChatLaunchMachine.swift in Sources */,
+				C0A70A6CB0C5285ADF710B1F /* AidenChatRouteMachine.swift in Sources */,
 				C0A7996926DA1CEC3ACE8E24 /* AidenChatRouteModel.swift in Sources */,
 				A2E000000000000000000002 /* AidenAppShellView.swift in Sources */,
 				A2E000000000000000000004 /* AidenBotsTabView.swift in Sources */,

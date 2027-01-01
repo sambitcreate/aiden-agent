@@ -1637,11 +1637,10 @@ private struct AidenChatRouteView: View {
             isConfirmingNext: $isConfirmingNext
         )
         .onChange(of: coordinator.hosts.connection(for: model.id.instanceId)?.connectionState, initial: true) {
-            model.startLoading(coordinator: coordinator)
+            model.connectionChanged(coordinator: coordinator)
         }
-        // Back to a chat that couldn't load tries again.
         .onAppear {
-            model.loadIfIdle(coordinator: coordinator)
+            model.appeared(coordinator: coordinator)
         }
     }
 }
