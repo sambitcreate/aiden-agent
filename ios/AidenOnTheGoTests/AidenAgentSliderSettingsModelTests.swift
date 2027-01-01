@@ -119,14 +119,23 @@ final class AidenAgentSliderSettingsModelTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, AidenAgentSliderSettingsModel.couldNotLoad, "no way left to try again")
     }
 
-    /// Pins today's dead end: the pairing was replaced under the same computer,
-    /// so the answer says nothing and the skeleton stays.
-    func testAReadWhoseConnectionWasReplacedLeavesTheSkeleton() async {
+    /// The pairing was replaced under the same computer while it was asked, and
+    /// nothing else would ask again, so the skeleton would stay for good.
+    func testAReadWhoseConnectionWasReplacedAsksOverTheNewOne() async {
         let model = AidenAgentSliderSettingsModel()
+        var connections = [(current: false, name: "old pairing"), (current: true, name: "new pairing")]
         await model.load(instanceId: "studio") {
-            .init(read: { self.catalog("old pairing") }, isCurrent: { false })
+            let connection = connections.removeFirst()
+            return .init(read: { self.catalog(connection.name) }, isCurrent: { connection.current })
         }
-        XCTAssertNil(model.catalog)
+        XCTAssertEqual(name(model), "new pairing")
         XCTAssertNil(model.errorMessage)
+
+        var unpaired = [false]
+        await model.load(instanceId: "studio") {
+            guard let current = unpaired.popLast() else { return nil }
+            return .init(read: { throw URLError(.timedOut) }, isCurrent: { current })
+        }
+        XCTAssertEqual(model.errorMessage, AidenAgentSliderSettingsModel.notConnected)
     }
 }

@@ -32,17 +32,22 @@ final class AidenAgentSliderSettingsModel {
             phase.cancel(token)
             publish()
         }
-        guard let source = source() else {
-            phase.fail(token, Self.notConnected)
+        // A pairing replaced under the same computer starts no new read by
+        // itself, so this one asks again over the connection there is now.
+        while !Task.isCancelled, phase.isCurrent(token) {
+            guard let source = source() else {
+                phase.fail(token, Self.notConnected)
+                return
+            }
+            let answer: Result<AidenModelCatalog, any Error>
+            do { answer = .success(try await source.read()) } catch { answer = .failure(error) }
+            guard !Task.isCancelled else { return }
+            guard source.isCurrent() else { continue }
+            switch answer {
+            case .success(let value): phase.finish(token, value)
+            case .failure: phase.fail(token, Self.couldNotLoad)
+            }
             return
-        }
-        do {
-            let value = try await source.read()
-            guard source.isCurrent(), !Task.isCancelled else { return }
-            phase.finish(token, value)
-        } catch {
-            guard source.isCurrent(), !Task.isCancelled else { return }
-            phase.fail(token, Self.couldNotLoad)
         }
     }
 
