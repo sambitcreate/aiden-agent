@@ -1,5 +1,7 @@
-//! `bot.create` and `bot.mcp_grant`.
+//! `bot.create` and `bot.mcp_grant`, on the card's own thread: what a Bot may use asks every connector, and
+//! one that does not answer takes ten seconds.
 
+use aiden_app_proposals::IsCurrent;
 use aiden_bots::application_service::{AppBotAccessUpdate, CreateBotApplicationInput};
 use aiden_bots::capability::shared::{
     BOT_WEB_SEARCH_CAPABILITY_LABEL, BotCapabilityCatalog, BotCustomSelection, BotFileScopeKind, BotNoticeDecision,
@@ -9,8 +11,8 @@ use aiden_bots::types::{BotCreateInput, parse_bot_avatar_appearance};
 use aiden_chat_orchestration::app_tools::bots::grant_payload;
 use aiden_mcp::exposure::mcp_server_offers_tools;
 
-use super::{Approved, Committed, changed, done};
-use crate::app::App;
+use super::{Approved, Committed, Host, changed, done};
+use crate::app_proposals::OWNER_GONE;
 use crate::bots::runtime::DESKTOP_AUDIENCE_ID;
 
 const NOT_SUPPORTED: &str = "Bots are not supported on this platform.";
@@ -50,8 +52,18 @@ fn minimal_access(catalog: BotCapabilityCatalog, web_search: bool, shell: bool) 
     })
 }
 
-pub fn create(s: &mut App, change: &Approved) -> Committed {
-    let bots = s.services.bots.clone();
+/// Whoever approved it can be gone by the time the connectors have answered.
+fn assert_current(is_current: &IsCurrent) -> Result<(), String> {
+    if is_current() { Ok(()) } else { Err(OWNER_GONE.to_owned()) }
+}
+
+/// Shows the change in the window.
+fn show(host: &Host) {
+    host.window.post(|s| s.sync());
+}
+
+pub fn create(host: &Host, change: &Approved, is_current: &IsCurrent) -> Committed {
+    let bots = &host.bots;
     if !bots.capabilities.bots {
         return Err(NOT_SUPPORTED.to_owned());
     }
@@ -78,6 +90,7 @@ pub fn create(s: &mut App, change: &Approved) -> Committed {
         let catalog = service.capability_catalog(DESKTOP_AUDIENCE_ID, None).map_err(|error| error.to_string())?;
         Some(minimal_access(catalog, web_search, change.flag("enableShell"))?)
     };
+    assert_current(is_current)?;
     let created = service
         .create_bot(CreateBotApplicationInput {
             audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
@@ -94,19 +107,18 @@ pub fn create(s: &mut App, change: &Approved) -> Committed {
             grant_full_web_search: full && web_search,
         })
         .map_err(|error| error.to_string())?;
-    s.sync();
+    show(host);
     let access = if full { "Full access" } else { "Custom minimal access" };
     done(format!("Created Bot \"{}\" ({access}).", created.name))
 }
 
-pub fn grant(s: &mut App, change: &Approved) -> Committed {
-    let bots = s.services.bots.clone();
+pub fn grant(host: &Host, change: &Approved, is_current: &IsCurrent) -> Committed {
+    let bots = &host.bots;
     if !bots.capabilities.bots {
         return Err(NOT_SUPPORTED.to_owned());
     }
     let (bot_id, server_id) = (change.need("botId")?, change.need("mcpServerId")?);
-    let server = s
-        .services
+    let server = host
         .mcp
         .configured_servers()
         .iter()
@@ -122,6 +134,7 @@ pub fn grant(s: &mut App, change: &Approved) -> Committed {
     if grant_payload(bot_id, &server.to_value()) != change.payload {
         return Err(changed("MCP server", &server.name));
     }
+    assert_current(is_current)?;
     let outcome = bots
         .runtime
         .app_service
@@ -131,6 +144,6 @@ pub fn grant(s: &mut App, change: &Approved) -> Committed {
         return done(format!("Bot already has access to \"{}\".", server.name));
     }
     bots.refresh_connect_cards_async(bot_id);
-    s.sync();
+    show(host);
     done(format!("Granted \"{}\" to the Bot.", server.name))
 }

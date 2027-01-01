@@ -201,6 +201,15 @@ struct CacheEntry {
     snapshot: Arc<SkillRegistrySnapshot>,
 }
 
+impl CacheEntry {
+    /// It was read of `workspace` as it is now.
+    fn is_of(&self, workspace: &RegistryWorkspace, disabled_key: &str) -> bool {
+        self.workspace_root == workspace.folder_path
+            && self.workspace_permission == workspace.permission
+            && self.disabled_skills_key == disabled_key
+    }
+}
+
 /// `SkillRegistry`.
 pub struct SkillRegistry {
     dependencies: Arc<dyn SkillRegistryDependencies>,
@@ -257,9 +266,7 @@ impl SkillRegistry {
             let mut cache = lock(&self.cache);
             if let Some(cached) = cache.get(&workspace.id)
                 && cached.expires_at > now
-                && cached.workspace_root == workspace.folder_path
-                && cached.workspace_permission == workspace.permission
-                && cached.disabled_skills_key == disabled_key
+                && cached.is_of(&workspace, &disabled_key)
             {
                 return Ok(Arc::clone(&cached.snapshot));
             }
@@ -292,6 +299,19 @@ impl SkillRegistry {
                 Err(error)
             }
         }
+    }
+
+    /// The last snapshot of this workspace as it is now, and whether it still counts as fresh. Reads
+    /// no skill folder. `None` when there is none, or the workspace has changed since.
+    pub async fn last_snapshot(&self, workspace: &RegistryWorkspace) -> Option<(Arc<SkillRegistrySnapshot>, bool)> {
+        if !self.dependencies.is_enabled().await {
+            return Some((Arc::new(self.project(workspace, &[])), true));
+        }
+        let now = self.dependencies.now();
+        let cache = lock(&self.cache);
+        let cached =
+            cache.get(&workspace.id).filter(|cached| cached.is_of(workspace, &disabled_skills_key(workspace)))?;
+        Some((Arc::clone(&cached.snapshot), cached.expires_at > now))
     }
 
     /// `catalog(workspaceId)`.

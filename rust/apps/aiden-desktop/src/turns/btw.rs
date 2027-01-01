@@ -584,6 +584,10 @@ impl BtwCardHost for App {
         self.sync();
     }
 
+    fn btw_keys(&self) -> aiden_kernel::composer_keys::ComposerKeys {
+        self.composer_keys_now()
+    }
+
     fn btw_toast_error(&mut self, message: &str) {
         self.toast_error_now(message, None);
     }

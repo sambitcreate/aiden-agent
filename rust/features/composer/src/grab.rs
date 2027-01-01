@@ -110,6 +110,13 @@ pub fn remove_grabbed_element(state: &mut ComposerState, id: &str) -> bool {
     true
 }
 
+/// Whether a picture other than a grabbed element's thumbnail is among `attachments`.
+pub fn shows_image(attachments: &[aiden_protocol::Attachment]) -> bool {
+    attachments
+        .iter()
+        .any(|a| a.kind == aiden_protocol::AttachmentKind::Image && !is_grabbed_element_thumbnail_id(&a.id))
+}
+
 /// `withoutGrabbedElementThumbnails`: the attachments the generic strip shows (a grabbed
 /// element's linked thumbnail lives in its chip, not as a second card).
 pub fn visible_attachment_indices(state: &ComposerState) -> Vec<usize> {

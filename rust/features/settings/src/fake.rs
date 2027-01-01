@@ -462,7 +462,12 @@ fn apply_to_overrides(overrides: &mut FakeOverrides, mutation: &ShortcutMutation
                 .iter()
                 .map(|c| c.id)
                 .filter(|id| {
-                    *id != *command_id && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                    *id != *command_id
+                        && effective_from_overrides(overrides, *id).as_deref() == Some(binding.as_str())
+                        && aiden_keymap::command_scopes_overlap(
+                            aiden_keymap::command(*command_id),
+                            aiden_keymap::command(*id),
+                        )
                 })
                 .collect();
             for owner in owners {
@@ -1223,8 +1228,8 @@ impl SettingsHost for FakeSettingsHost {
         &mut self,
         _agent_name: &str,
         _scope_key: &str,
-    ) -> Result<crate::subagents::SubagentRefinementProposal, String> {
-        self.subagent_refinement_proposal.clone().ok_or_else(|| "No proposal available.".to_owned())
+    ) -> Option<Result<crate::subagents::SubagentRefinementProposal, String>> {
+        Some(self.subagent_refinement_proposal.clone().ok_or_else(|| "No proposal available.".to_owned()))
     }
 
     fn subagent_refinement_apply(

@@ -699,7 +699,7 @@
                           "children": [
                             {
                               "role": "StaticText",
-                              "name": "Unassigned",
+                              "name": "↩",
                               "states": [],
                               "children": []
                             }
@@ -707,7 +707,7 @@
                         },
                         {
                           "role": "switch",
-                          "name": "Enable Send message",
+                          "name": "Disable Send message",
                           "states": [
                             "checked"
                           ],
@@ -751,7 +751,7 @@
                           "children": [
                             {
                               "role": "StaticText",
-                              "name": "Unassigned",
+                              "name": "⇧↩",
                               "states": [],
                               "children": []
                             }
@@ -759,7 +759,7 @@
                         },
                         {
                           "role": "switch",
-                          "name": "Enable Insert new line",
+                          "name": "Disable Insert new line",
                           "states": [
                             "checked"
                           ],
@@ -803,7 +803,7 @@
                           "children": [
                             {
                               "role": "StaticText",
-                              "name": "Unassigned",
+                              "name": "⌘↩",
                               "states": [],
                               "children": []
                             }
@@ -811,7 +811,7 @@
                         },
                         {
                           "role": "switch",
-                          "name": "Enable Alternate busy send",
+                          "name": "Disable Alternate busy send",
                           "states": [
                             "checked"
                           ],

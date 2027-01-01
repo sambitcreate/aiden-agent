@@ -44,7 +44,7 @@ fn drop_on_composer(app: &mut AppHarness, paths: Vec<PathBuf>) {
     app.h.settle();
     let rect = app.h.by_key(COMPOSER_KEY).expect("the composer").info.rect;
     app.h.rt.drop_files(paths, Some((rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)));
-    app.pump();
+    app.wait_until("the files to be read", |a| !a.state().composer.attach_op.is_busy());
 }
 
 /// What the catalog says the chosen model reads.
@@ -82,16 +82,17 @@ fn pdfs_are_picked_dropped_and_pasted_and_the_chip_says_how_the_model_reads_them
     app.h.update(request_attach);
     app.wait_until("the file dialog", |a| a.h.rt.file_dialog().is_some());
     app.h.rt.resolve_file_dialog_files(Some(vec![report])).expect("answer the dialog");
-    app.pump();
-    assert_eq!(attached(&app), [document("report.pdf")]);
+    app.wait_until("the picked file", |a| attached(a) == [document("report.pdf")]);
 
     let notes = write(&app, "notes", pdf(&["No ending"]));
     drop_on_composer(&mut app, vec![notes]);
+    app.wait_until("the dropped file", |a| attached(a) == [document("report.pdf"), document("notes")]);
     let copied = write(&app, "copied.pdf", pdf(&["From the Finder"]));
     app.h.focus(COMPOSER_INPUT_KEY);
     app.h.rt.paste_content(rune::ClipboardContent::default().with_files([copied]));
-    app.pump();
-    assert_eq!(attached(&app), [document("report.pdf"), document("notes"), document("copied.pdf")]);
+    app.wait_until("the pasted file", |a| {
+        attached(a) == [document("report.pdf"), document("notes"), document("copied.pdf")]
+    });
 
     let size = app.state().composer.attachments[0].size;
     for (vision, kinds, reads) in [

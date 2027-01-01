@@ -124,6 +124,8 @@ pub const FEATURES: &[&dyn Feature<App>] = &[
     &crate::hosts::voice::VoiceDownloads,
     &crate::hosts::transcript::OpenedTranscripts,
     &crate::hosts::transcript::PricedContext,
+    &crate::subagent_refinements::RefinementRunCounts,
+    &crate::shell_wiring::WritesApart,
     &Stages,
     &Teardown,
 ];

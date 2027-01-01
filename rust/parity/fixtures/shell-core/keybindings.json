@@ -1,7 +1,7 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/shell-core/keybindings.mjs",
-    "tsCommit": "c99113fb0",
+    "tsCommit": "dd8a4181d",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures shell-core`."
   },
@@ -73,6 +73,9 @@
     "designCanvas.find",
     "chat.find",
     "composer.attach",
+    "composer.submit",
+    "composer.newline",
+    "composer.submitAlternate",
     "workspace.access",
     "workspace.settings",
     "shortcuts.show"
@@ -1756,6 +1759,78 @@
         "electron": "CommandOrControl+U",
         "pretty": "Ctrl+U",
         "aria": "Control+U"
+      }
+    },
+    {
+      "id": "composer.submit",
+      "title": "Send message",
+      "category": "Chat",
+      "scope": "composer",
+      "global": false,
+      "defaultBinding": "Return",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Return",
+      "darwin": {
+        "electron": "Return",
+        "pretty": "↩",
+        "aria": "Enter"
+      },
+      "linux": {
+        "electron": "Return",
+        "pretty": "Enter",
+        "aria": "Enter"
+      }
+    },
+    {
+      "id": "composer.newline",
+      "title": "Insert new line",
+      "category": "Chat",
+      "scope": "composer",
+      "global": false,
+      "defaultBinding": "Shift+Return",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Shift+Return",
+      "darwin": {
+        "electron": "Shift+Return",
+        "pretty": "⇧↩",
+        "aria": "Shift+Enter"
+      },
+      "linux": {
+        "electron": "Shift+Return",
+        "pretty": "Shift+Enter",
+        "aria": "Shift+Enter"
+      }
+    },
+    {
+      "id": "composer.submitAlternate",
+      "title": "Alternate busy send",
+      "category": "Chat",
+      "scope": "composer",
+      "global": false,
+      "defaultBinding": "Command+Return",
+      "defaultEnabled": null,
+      "nativeMenu": null,
+      "requiresCapability": null,
+      "showInPalette": false,
+      "showInSettings": true,
+      "effective": "Command+Return",
+      "darwin": {
+        "electron": "Command+Return",
+        "pretty": "⌘↩",
+        "aria": "Meta+Enter"
+      },
+      "linux": {
+        "electron": "CommandOrControl+Return",
+        "pretty": "Ctrl+Enter",
+        "aria": "Control+Enter"
       }
     }
   ],

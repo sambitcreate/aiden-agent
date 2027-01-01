@@ -4,7 +4,7 @@
 //! `SelectTrigger`.
 
 use aiden_theme::generated::RADII;
-use rune::{Align, El, HasPopup, KeyEvent, TextEdit, Tx, el, icon, row, text, text_input};
+use rune::{Align, El, HasPopup, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use super::DISABLED_OPACITY;
 use crate::focus::FocusExt;
@@ -325,6 +325,13 @@ pub fn textarea<S: 'static>(
         shell = shell.opacity(DISABLED_OPACITY).disabled(true);
     }
     shell
+}
+
+/// The box of a multi-line `field`, to give a `max_h`: it grows with its text up to there and then
+/// scrolls with the caret in view, as a `<textarea>` with `max-height` does. A field with a bare
+/// `max_h` draws its later lines below its own box.
+pub fn scrolling_field(key: &str, field: El) -> El {
+    col().key(key.to_owned()).w_full().scroll(ScrollSpec::default()).child(field.w_full())
 }
 
 /// `TextEntryShell`: a wrapper whose focus-within fill is `control-active`, with no border and no

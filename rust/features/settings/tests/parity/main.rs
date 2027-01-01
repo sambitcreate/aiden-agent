@@ -12,6 +12,7 @@ mod bot_bubbles_settings;
 mod bot_computers_settings;
 mod chat_sidebar_settings;
 mod compaction_budget_settings;
+mod composer_shortcuts;
 mod computer_use_settings;
 mod gemini_live_settings;
 mod hooks_settings;

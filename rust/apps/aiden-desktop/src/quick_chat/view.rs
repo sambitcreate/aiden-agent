@@ -5,11 +5,12 @@
 //! `Motion`, `RADII`, `lucide` icons). Never invents colors, spacing, or radii.
 
 use aiden_icons::lucide;
+use aiden_kernel::composer_keys::{ComposerKeyAction, ComposerPress, insert_newline};
 use aiden_shell_core::quick_chat::QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER;
 use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{ActivityMark, MarkProps, view as activity_mark};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::Focus;
+use aiden_ui::components::field::{Focus, scrolling_field};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, MenuTone, menu, menu_trigger};
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{Motion, Pal, Type, pal::Tone, pal::to_shadow};
@@ -530,10 +531,6 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
         .px(6.0)
         .py(2.0)
         .read_only(heard.is_some());
-    // `max-h-[140px]`, or as much as the compact card leaves.
-    if !compact {
-        input = input.max_h(140.0);
-    }
     if heard.is_none() {
         input = input.on_edit(|s: &mut H| &mut s.qc_state_mut().input);
     }
@@ -552,11 +549,17 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
         }
         clip.text().is_empty()
     });
+    let listening = heard.is_some();
+    let input = input
+        .on_input_key(move |s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let press = s.qc_composer_keys().press(ev, tx);
+            run_press(s, press, listening)
+        })
+        .on_submit(move |s: &mut H, _tx: &mut Tx| {
+            let press = s.qc_composer_keys().plain_return();
+            let _ = run_press(s, press, listening);
+        });
     let input = input.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
-        if ev.key == Key::Enter && !ev.mods.shift {
-            handle_send(s);
-            return true;
-        }
         if ev.key == Key::Escape {
             if s.qc_state().model_popover_open() {
                 aiden_feature_models::popover::set_popover_open(s, false, tx);
@@ -570,6 +573,9 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
         false
     });
     // floating-composer.tsx's top row: the textarea, then (starter only) Expand to Aiden.
+    // `max-h-[140px]`, or as much as the compact card leaves.
+    let input = scrolling_field("quick-chat-input-scroll", input);
+    let input = if compact { input.h_full() } else { input.max_h(140.0) };
     let mut input_row =
         row().key("quick-chat-input-row").w_full().items_start().gap(8.0).child(input.grow(1.0).min_w(0.0));
     if is_starter {
@@ -580,7 +586,7 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
         );
     }
     if compact {
-        input_row = input_row.min_h(0.0).grow(1.0);
+        input_row = input_row.min_h(0.0).shrink().grow(1.0);
     }
     let shell = shell.child(input_row).child(composer_toolbar(host, is_starter, p, t, m));
     if !st.drag_active {
@@ -590,6 +596,19 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
     // the card's colour, here it lies on it, so the card does not turn see-through.
     let tint = el().key(DRAG_TINT_KEY).a11y_hidden().absolute(0.0, 0.0).w_full().h_full().fill(p.list_hover);
     shell.child(if compact { tint } else { tint.squircle(RADII.composer) })
+}
+
+/// Does what a press in the message box means; both send keys send. The words of a live dictation
+/// are not the draft yet, so they take no line break.
+fn run_press<H: QuickChatHost + ModelsHost>(host: &mut H, press: ComposerPress, listening: bool) -> bool {
+    match press {
+        ComposerPress::Pass => return false,
+        ComposerPress::Unclaimed | ComposerPress::Repeat => {}
+        ComposerPress::Act(ComposerKeyAction::Submit | ComposerKeyAction::SubmitAlternate) => handle_send(host),
+        ComposerPress::Act(ComposerKeyAction::Newline) if listening => {}
+        ComposerPress::Act(ComposerKeyAction::Newline) => insert_newline(&mut host.qc_state_mut().input),
+    }
+    true
 }
 
 /// The bottom row: [+] [target chip (starter only)] ... [model trigger] [mic] [send or stop].

@@ -5,13 +5,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use aiden_chats::NewChat;
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_git::executable::{ExecPlatform, GitExecutableResolver};
 use aiden_git::service::{GitService, GitServiceOptions};
 use aiden_icons::lucide;
 use aiden_json::Value;
-use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, MenuState, menu};
@@ -479,6 +477,7 @@ struct UnsentDraft {
     text: String,
     typed: bool,
     attachments: Vec<aiden_protocol::Attachment>,
+    grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
 }
 
 impl UnsentDraft {
@@ -487,17 +486,19 @@ impl UnsentDraft {
             text: s.composer.edit.text.clone(),
             typed: s.composer.is_typed(),
             attachments: s.composer.attachments.clone(),
+            grabbed_elements: s.composer.grabbed_elements.clone(),
         }
     }
 
     fn put_in(self, s: &mut App) {
         s.composer.put_back(&self.text, self.typed);
         s.composer.attachments = self.attachments;
+        s.composer.grabbed_elements = self.grabbed_elements;
     }
 }
 
-/// "Continue in a new chat" menu item action: forks the current chat's messages into
-/// `dest_workspace_id` and carries over the unsent composer draft + attachments.
+/// "Continue in a new chat" menu item action: forks the current chat into `dest_workspace_id` and
+/// carries over the unsent composer draft + attachments.
 pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
     if s.held_by_open_work() {
         return;
@@ -508,73 +509,10 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
     };
     let unsent = UnsentDraft::of(s);
 
-    let source_doc = match s.services.chats.get(&source_chat_id) {
-        Ok(Some(doc)) => doc,
-        Ok(None) => {
-            s.toast_error_now("Couldn't continue in a new chat.", Some("The original chat was not found."));
-            return;
-        }
-        Err(err) => {
-            s.toast_error_now("Couldn't continue in a new chat.", Some(&err.to_string()));
-            return;
-        }
-    };
-    let title = source_doc.get("title").and_then(Value::as_str).map(str::to_owned);
-    let provider_id = source_doc.get("providerId").and_then(Value::as_str).map(str::to_owned);
-    let model = source_doc.get("model").and_then(Value::as_str).map(str::to_owned);
-    let messages = source_doc.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-
-    // Allocate a fresh private folder if continuing in No workspace.
-    let target_workspace_id = if s.workspaces.iter().any(|w| w.id == dest_workspace_id && w.no_workspace) {
-        match crate::workspaces::create_no_workspace(s) {
-            Ok(created) => {
-                s.reload_workspaces();
-                created.get("id").and_then(Value::as_str).unwrap_or(dest_workspace_id).to_owned()
-            }
-            Err(err) => {
-                s.toast_error_now("Couldn't continue in a new chat.", Some(&err));
-                return;
-            }
-        }
-    } else {
-        dest_workspace_id.to_owned()
-    };
-
-    let created = match s.services.chats.create(NewChat {
-        workspace_id: Some(target_workspace_id.clone()),
-        title,
-        provider_id: provider_id.clone(),
-        model: model.clone(),
-        ..NewChat::default()
-    }) {
-        Ok(meta) => meta,
-        Err(err) => {
-            s.toast_error_now("Couldn't continue in a new chat.", Some(&err.to_string()));
-            return;
-        }
-    };
-    let Some(new_chat_id) = created.get("id").and_then(Value::as_str).map(str::to_owned) else {
-        return;
-    };
-    for msg in &messages {
-        if let Err(err) = s.services.chats.append_message(
-            &new_chat_id,
-            msg,
-            aiden_chats::AppendMeta {
-                provider_id: provider_id.clone(),
-                model: model.clone(),
-                auto_title: false,
-                ..aiden_chats::AppendMeta::default()
-            },
-        ) {
-            s.toast_error_now("Couldn't continue in a new chat.", Some(&err.to_string()));
-            return;
-        }
+    if let Err(error) = crate::turns::fork::continue_in_new_chat(s, &source_chat_id, dest_workspace_id) {
+        return s.toast_error_now(&error, None);
     }
-
     s.workspace_folder.missing = None;
-    s.reload_chats();
-    s.navigate(Route::Chat { chat_id: new_chat_id });
     // Carry over the unsent message and its attachments to the new chat's composer.
     unsent.put_in(s);
     s.sync();
