@@ -2775,6 +2775,70 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
     }
 
+    /// The shell can take routes from two places in the same turn.
+    @MainActor
+    func testTwoForegroundPassesTakeOneRouteOnce() async throws {
+        let coordinator = try await connectedDemoMachines(AidenDemoResponder())
+        let intents = AidenForegroundIntentRouter()
+        intents.submit(route: .machine(instanceId: "laptop"), startsVoice: true)
+
+        XCTAssertEqual(intents.takeRoutes(openableOn: coordinator, isForeground: { true }).map(\.startsVoice), [true])
+        XCTAssertEqual(intents.takeRoutes(openableOn: coordinator, isForeground: { true }), [])
+    }
+
+    @MainActor
+    func testATabAskedForDropsWaitingChatsAndAChatAskedForDropsTheTab() {
+        let intents = AidenForegroundIntentRouter()
+        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+        intents.submit(tab: .bots)
+        XCTAssertEqual(intents.actions, [])
+        XCTAssertEqual(intents.pendingTab, .bots)
+
+        intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false)
+        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+        XCTAssertNil(intents.pendingTab)
+        XCTAssertEqual(intents.actions.map(\.instanceID), ["studio", "laptop"])
+
+        intents.submit(tab: .workspaces)
+        XCTAssertEqual(intents.takePendingTab(), .workspaces)
+        XCTAssertNil(intents.takePendingTab())
+        intents.submit(tab: .workspaces)
+        intents.discardActions()
+        XCTAssertNil(intents.pendingTab)
+    }
+
+    /// Another chat asked for while the first is being created takes nothing
+    /// from it. A tab or a link does, and the tab waits for the shell.
+    @MainActor
+    func testOnlyATabOrALinkTakesTheMicrophoneFromAChatBeingCreated() async throws {
+        for interruption in ["chat", "tab", "link"] {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["studio", "laptop"])
+            let release = responder.hold(instanceId: "laptop", path: "/chats")
+            let intents = AidenForegroundIntentRouter()
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
+            let creating = Task { await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }) }
+            await waitUntil { responder.requests(instanceId: "laptop").contains("POST /chats") }
+            XCTAssertEqual(intents.actions, [], interruption)
+
+            switch interruption {
+            case "chat": intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false)
+            case "tab": intents.submit(tab: .bots)
+            default: intents.discardActions()
+            }
+            release()
+            await creating.value
+
+            XCTAssertEqual(
+                intents.takeRoutes(openableOn: coordinator, isForeground: { true }).map(\.startsVoice),
+                interruption == "chat" ? [true, false] : [false],
+                interruption
+            )
+            XCTAssertEqual(intents.pendingTab, interruption == "tab" ? .bots : nil, interruption)
+        }
+    }
+
     @MainActor
     func testRoutesSurviveDiscardingActions() {
         let intents = AidenForegroundIntentRouter()
