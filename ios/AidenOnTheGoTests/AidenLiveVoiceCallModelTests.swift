@@ -772,6 +772,38 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         model.end()
     }
 
+    func testALateStillFromAnEarlierCallDoesNotCloseOrReachTheNextCallsCamera() async {
+        let computer = Computer(camera: true)
+        let model = await readyCall(computer: computer)
+        model.openCamera()
+        let firstPresentation = model.cameraPresentation
+        XCTAssertNotNil(firstPresentation)
+
+        computer.feed.yield(.ended(reason: .timeLimit, message: nil))
+        await eventually("the first call to end") { !model.phase.isLive }
+        XCTAssertFalse(model.isCameraOpen)
+
+        model.start()
+        await eventually("the second call's session") { model.offersCamera }
+        model.openCamera()
+        let secondPresentation = model.cameraPresentation
+        XCTAssertNotNil(secondPresentation)
+        XCTAssertNotEqual(firstPresentation, secondPresentation)
+
+        // Call 1's detached JPEG encode finishes while Call 2's camera is open.
+        model.closeCamera(with: Data([9, 8, 7]), for: firstPresentation)
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(model.isCameraOpen, "a late still from an earlier call must not close the active camera")
+        XCTAssertEqual(model.cameraPresentation, secondPresentation)
+        XCTAssertEqual(computer.state.withLock { $0.stills }, [], "a late still from an earlier call must not be sent to the next call")
+
+        // Call 2's own still still goes through.
+        model.closeCamera(with: Data([4, 5, 6]), for: secondPresentation)
+        XCTAssertFalse(model.isCameraOpen)
+        await eventually("the second call's still to arrive") { computer.state.withLock { $0.stills } == [Data([4, 5, 6])] }
+        model.end()
+    }
+
     func testAMicrophoneThatOpensAfterTheHangUpIsClosedAgain() async {
         let computer = Computer()
         let microphone = Microphone()

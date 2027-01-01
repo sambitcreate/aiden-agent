@@ -49,8 +49,8 @@ struct AidenLiveVoiceCallView: View {
             ).post()
         }
         .onDisappear { model.end() }
-        .sheet(isPresented: Binding { model.isCameraOpen } set: { if !$0 { model.closeCamera() } }) {
-            AidenLiveVoiceCameraPicker { model.closeCamera(with: $0) }
+        .sheet(item: Binding { model.cameraPresentation } set: { if $0 == nil { model.closeCamera() } }) { presentation in
+            AidenLiveVoiceCameraPicker { model.closeCamera(with: $0, for: presentation) }
                 .ignoresSafeArea()
         }
         // A container, so the screen's id doesn't replace its controls' own.

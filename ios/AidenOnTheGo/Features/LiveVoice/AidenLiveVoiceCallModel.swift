@@ -294,8 +294,15 @@ final class AidenLiveVoiceCallModel {
     private(set) var isPausedBySystem = false
     /// The computer accepts camera stills on this call.
     private(set) var offersCamera = false
+    /// One open camera sheet, so a late still from an earlier sheet or an
+    /// earlier call cannot dismiss a newer sheet or send into a newer call.
+    struct CameraPresentation: Identifiable, Equatable, Sendable {
+        let id = UUID()
+    }
+
     /// The camera is up, for one still.
-    private(set) var isCameraOpen = false
+    private(set) var cameraPresentation: CameraPresentation?
+    var isCameraOpen: Bool { cameraPresentation != nil }
 
     @ObservationIgnored private let transport: any AidenLiveVoiceTransport
     @ObservationIgnored private let audio: any AidenLiveVoiceAudioIO
@@ -348,15 +355,17 @@ final class AidenLiveVoiceCallModel {
     }
 
     func openCamera() {
-        guard offersCamera, machine.session != nil else { return }
-        isCameraOpen = true
+        guard offersCamera, machine.session != nil, cameraPresentation == nil else { return }
+        cameraPresentation = CameraPresentation()
     }
 
     /// Puts the camera away and sends the still it took. Nil when the person
-    /// took none. A still that comes after the camera went is dropped.
-    func closeCamera(with jpeg: Data? = nil) {
-        guard isCameraOpen else { return }
-        isCameraOpen = false
+    /// took none. A still that comes after the camera went, or from an earlier
+    /// camera presentation, is dropped.
+    func closeCamera(with jpeg: Data? = nil, for presentation: CameraPresentation? = nil) {
+        guard let current = cameraPresentation else { return }
+        if let presentation, presentation != current { return }
+        cameraPresentation = nil
         if let jpeg { sendFrame(jpeg) }
     }
 
@@ -404,7 +413,7 @@ final class AidenLiveVoiceCallModel {
             replyLevels.clear()
             hasWholeReply = false
             isPausedBySystem = false
-            isCameraOpen = false
+            cameraPresentation = nil
         case .stopAudio:
             audio.stop()
         case .hangUp(let sessionId):
