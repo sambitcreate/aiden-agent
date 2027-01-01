@@ -90,7 +90,9 @@ final class AidenChatViewModel {
     @ObservationIgnored private var isViewGone = false
     /// Work a left-behind chat stopped, kept so the view can pick it up again.
     @ObservationIgnored private var leftBehindWork: LeftBehindWork?
-    @ObservationIgnored private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var progressObserver = AidenTaskSlot<UInt64>()
+    /// Moves on with every start and every stop, so a load that began before a
+    /// stop knows not to start an observer, even if none was running.
     @ObservationIgnored private var progressObservationGeneration: UInt64 = 0
     @ObservationIgnored private var titleRefresh = AidenTaskSlot<UUID>()
     @ObservationIgnored private var terminalReconciliation = AidenTaskSlot<UUID>()
@@ -381,7 +383,7 @@ final class AidenChatViewModel {
     /// dispatch twice and the control can show progress.
     private(set) var interruptingAgentIds: Set<String> = []
     var isProgressStale: Bool { isTaskProgressStale || isAgentRosterStale }
-    var isProgressObservationRunning: Bool { progressTask != nil }
+    var isProgressObservationRunning: Bool { progressObserver.isRunning }
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
@@ -575,7 +577,7 @@ final class AidenChatViewModel {
         pendingStreamingScrollTriggerTask?.cancel()
         pendingStreamingRevealTask?.cancel()
         streamTask?.cancel()
-        progressTask?.cancel()
+        progressObserver.task?.cancel()
         titleRefresh.task?.cancel()
         visualSnapshotRefresh.task?.cancel()
         terminalReconciliation.task?.cancel()
@@ -1140,7 +1142,7 @@ final class AidenChatViewModel {
               isCurrentProgressObservation(observationGeneration, context: context) else { return }
         // A running observer already owns a live progress channel whose
         // snapshots supersede a one-off fetch, so a reload does not duplicate it.
-        guard progressTask == nil else { return }
+        guard !progressObserver.isRunning else { return }
         await loadProgressSnapshot(
             context: context,
             observationGeneration: observationGeneration
@@ -1378,11 +1380,11 @@ final class AidenChatViewModel {
         // so the chat checks for one while it is in the foreground.
         startForeignRunProbeIfNeeded()
         clearProgressStateForLostAccess()
-        guard progressTask == nil,
+        guard !progressObserver.isRunning,
               canReadTaskProgress || canReadAgentRoster || canReadAppControls else { return }
         progressObservationGeneration &+= 1
         let generation = progressObservationGeneration
-        progressTask = Task { [weak self] in
+        progressObserver.start(generation) { [weak self] in
             await self?.observeProgress(
                 generation: generation,
                 initialSnapshotLoaded: initialSnapshotLoaded
@@ -1394,8 +1396,7 @@ final class AidenChatViewModel {
     func stopProgressObservation() {
         stopForeignRunProbe()
         progressObservationGeneration &+= 1
-        progressTask?.cancel()
-        progressTask = nil
+        progressObserver.cancel()
         clearProgressStateForLostAccess()
         isTaskProgressStale = taskProgress != nil
         isAgentRosterStale = agentRoster != nil
@@ -1405,7 +1406,7 @@ final class AidenChatViewModel {
     /// starting a new one. A finished observer releases its own handle inside
     /// its task body, so this returns only after that release has happened.
     func waitForProgressObservation() async {
-        await progressTask?.value
+        await progressObserver.task?.value
     }
 
     private func loadProgressSnapshot(
@@ -1552,8 +1553,7 @@ final class AidenChatViewModel {
     /// handle only if this is still the current generation so an older
     /// cancelled observer cannot clear a newly started observer.
     private func finishProgressObservation(generation: UInt64) {
-        guard generation == progressObservationGeneration else { return }
-        progressTask = nil
+        guard progressObserver.finish(generation) else { return }
         isTaskProgressStale = taskProgress != nil
         isAgentRosterStale = agentRoster != nil
     }
