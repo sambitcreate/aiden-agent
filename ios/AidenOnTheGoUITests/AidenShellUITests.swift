@@ -1566,7 +1566,9 @@ final class AidenShellUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 1)
             let screen = XCUIScreen.main.screenshot().image
             let clock = CGRect(x: 0, y: 0, width: screen.size.width * 0.3, height: 50)
-            XCTAssertGreaterThan(try XCTUnwrap(lightness(of: screen, in: clock)).upperBound, 0.9, "The clock is dark on the camera: \(mode)")
+            // Black with no white. A Live Activity may cover the clock, or hide it.
+            let bar = try XCTUnwrap(lightness(of: screen, in: clock))
+            XCTAssertFalse(bar.lowerBound < 0.1 && bar.upperBound < 0.9, "The clock is dark on the camera: \(mode)")
 
             type.tap()
             let title = app.navigationBars["Address and code"].staticTexts["Address and code"]
