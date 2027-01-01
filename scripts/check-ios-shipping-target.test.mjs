@@ -314,6 +314,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shell/AidenKeepAwakeModel.swift",
   "AidenOnTheGo/Features/Shell/AidenPendingPromptLoader.swift",
   "AidenOnTheGo/Features/Shell/AidenRunOnSheet.swift",
+  "AidenOnTheGo/Features/Shell/AidenRunOnChoice.swift",
   "AidenOnTheGo/Features/Shell/AidenSearchPage.swift",
   "AidenOnTheGo/Features/Shell/AidenTabDeck.swift",
   "AidenOnTheGo/Features/Shell/AidenTabSwitchProbe.swift",

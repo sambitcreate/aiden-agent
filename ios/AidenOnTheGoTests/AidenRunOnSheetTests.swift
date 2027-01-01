@@ -139,6 +139,149 @@ final class AidenRunOnSheetTests: XCTestCase {
         let listed = computers([row("studio", "Studio Mac")], activity: ["studio": .init(runningBots: 3)])
         XCTAssertEqual(listed.first?.accessibilityLabel, "Studio Mac, Online · 3 Bots running")
     }
+
+    // MARK: Choosing one
+
+    /// The sheet's side of a choice, with the tries to reach a computer held
+    /// until the test answers them.
+    @MainActor
+    private final class Sheet {
+        let choice = AidenRunOnChoice()
+        var refusal: String?
+        var down: Set<String> = []
+        private(set) var defaults: [String] = []
+        private(set) var closes = 0
+        private(set) var droppedErrors = 0
+        private(set) var tries: [String: CheckedContinuation<Bool, Never>] = [:]
+
+        func choose(_ computer: AidenRunOnComputer) {
+            choice.choose(computer, with: AidenRunOnChoice.Actions(
+                makeDefault: { [self] computer in
+                    if let refusal { return refusal }
+                    defaults.append(computer.id)
+                    return nil
+                },
+                isDown: { [self] in down.contains($0) },
+                reach: { [self] id in await withCheckedContinuation { tries[id] = $0 } },
+                dropConnectError: { [self] in droppedErrors += 1 },
+                close: { [self] in closes += 1 }
+            ))
+        }
+
+        func answer(_ id: String, _ answered: Bool) async {
+            tries.removeValue(forKey: id)?.resume(returning: answered)
+            for _ in 0..<20 { await Task.yield() }
+        }
+
+        func waitForATry(of id: String) async {
+            for _ in 0..<200 where tries[id] == nil { await Task.yield() }
+        }
+    }
+
+    @MainActor
+    func testChoosingAComputerThatIsUpClosesTheSheet() {
+        let sheet = Sheet()
+        sheet.choose(computers([row("studio", "Studio Mac")])[0])
+        XCTAssertEqual(sheet.defaults, ["studio"])
+        XCTAssertEqual(sheet.closes, 1)
+        XCTAssertNil(sheet.choice.failure)
+    }
+
+    @MainActor
+    func testAChoiceThatCantBeSavedStaysAndSaysWhy() {
+        let sheet = Sheet()
+        sheet.refusal = "Couldn’t switch."
+        let studio = computers([row("studio", "Studio Mac")])[0]
+        sheet.choose(studio)
+        XCTAssertEqual(sheet.closes, 0)
+        XCTAssertEqual(sheet.choice.failure, "Couldn’t switch.")
+
+        sheet.refusal = nil
+        sheet.choose(studio)
+        XCTAssertNil(sheet.choice.failure)
+        XCTAssertEqual(sheet.closes, 1)
+    }
+
+    @MainActor
+    func testAComputerThatIsDownIsTriedBeforeTheSheetCloses() async {
+        for answered in [true, false] {
+            let sheet = Sheet()
+            sheet.down = ["studio"]
+            sheet.choose(computers([row("studio", "Studio Mac", status: .offline)])[0])
+            await sheet.waitForATry(of: "studio")
+            XCTAssertEqual(sheet.defaults, ["studio"], "New work starts there either way")
+            XCTAssertEqual(sheet.closes, 0)
+
+            await sheet.answer("studio", answered)
+            XCTAssertEqual(sheet.closes, answered ? 1 : 0)
+            XCTAssertEqual(sheet.droppedErrors, answered ? 0 : 1)
+            XCTAssertEqual(
+                sheet.choice.failure,
+                answered ? nil : "Studio Mac didn’t answer. New work still starts there once it’s back."
+            )
+        }
+    }
+
+    @MainActor
+    func testAnOlderChoicesAnswerSaysNothingAboutANewerOne() async {
+        let sheet = Sheet()
+        sheet.down = ["studio", "mini"]
+        let listed = computers([row("studio", "Studio Mac", status: .offline), row("mini", "Mini", status: .offline)])
+        sheet.choose(listed[0])
+        await sheet.waitForATry(of: "studio")
+        sheet.choose(listed[1])
+        await sheet.waitForATry(of: "mini")
+
+        await sheet.answer("studio", false)
+        XCTAssertNil(sheet.choice.failure)
+        await sheet.answer("mini", false)
+        XCTAssertEqual(sheet.choice.failure, "Mini didn’t answer. New work still starts there once it’s back.")
+    }
+
+    @MainActor
+    func testClosingTheSheetEndsTheTry() async {
+        let sheet = Sheet()
+        sheet.down = ["studio"]
+        sheet.choose(computers([row("studio", "Studio Mac", status: .offline)])[0])
+        await sheet.waitForATry(of: "studio")
+        sheet.choice.closed()
+        await sheet.answer("studio", true)
+        XCTAssertEqual(sheet.closes, 0, "It has already closed")
+        XCTAssertNil(sheet.choice.failure)
+    }
+
+    @MainActor
+    func testEveryMoveOfAChoice() {
+        typealias Choice = AidenRunOnChoiceMachine
+        func choice(_ events: Choice.Event...) -> Choice {
+            var machine = Choice()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let moves: [(from: Choice, event: Choice.Event, state: Choice.State, effects: [Choice.Effect])] = [
+            (choice(.chose), .moved(isDown: false), .idle, [.close]),
+            (choice(.chose), .moved(isDown: true), .reaching(1), [.reach(1)]),
+            (choice(.chose), .couldNotMove("No."), .failed("No."), []),
+            (choice(.chose, .moved(isDown: true)), .chose, .idle, [.stopReaching]),
+            (choice(.chose, .moved(isDown: true)), .reached(1), .idle, [.close]),
+            (choice(.chose, .moved(isDown: true)), .reached(7), .reaching(1), []),
+            (choice(.chose, .moved(isDown: true)), .noAnswer(1, "Away."), .failed("Away."), []),
+            (choice(.chose, .moved(isDown: true)), .noAnswer(7, "Away."), .reaching(1), []),
+            (choice(.chose, .moved(isDown: true)), .closed, .idle, [.stopReaching]),
+            (choice(.chose, .couldNotMove("No.")), .chose, .idle, []),
+            (choice(.chose, .couldNotMove("No.")), .closed, .idle, []),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) from \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) from \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Choice.self)
+        var failed = choice(.chose, .couldNotMove("No."))
+        XCTAssertEqual(failed.handle(.moved(isDown: false)), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: Choice.self).map(\.event), ["moved"])
+    }
 }
 
 /// The line under a search result's title, which tells two results with the
