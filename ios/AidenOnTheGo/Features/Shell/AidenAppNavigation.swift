@@ -76,8 +76,8 @@ enum AidenAppRoute: Hashable, Codable {
     /// A page of grouped cards on the settings page ground, not the canvas.
     var isGroupedPage: Bool {
         switch self {
-        case .machine, .settings, .appearance, .scheduled, .usage: true
-        case .chat, .fork, .bot, .workspace, .allChats, .machines, .catchUpFinished: false
+        case .machines, .machine, .settings, .appearance, .scheduled, .usage: true
+        case .chat, .fork, .bot, .workspace, .allChats, .catchUpFinished: false
         }
     }
 

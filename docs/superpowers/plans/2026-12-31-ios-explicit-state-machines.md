@@ -132,19 +132,19 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [ ] `bots-memory-load`, `bots-memory-edits` in AidenBotMemoryView.swift
 - [ ] `bots-routines-list`, `bots-routine-editor-save`, `bots-routine-directory-load` in AidenBotRoutinesView.swift, AidenBotRoutineModelsView.swift
 - [ ] `remote-bot-chat-tools-load`, `remote-bot-files-document` in AidenBotChatToolsView.swift
-- [ ] `remote-directory-rename-draft` in AidenWorkspaceDirectoryView.swift
-- [ ] `remote-folder-browser-load` in AidenFolderBrowserView.swift
-- [ ] `remote-git-review-load`, `remote-git-mutation`, `remote-git-diff-compare`, `remote-workspace-file-document`, `remote-workspace-file-index`, `remote-workspace-folder-pages` in AidenWorkspaceEnvironmentView.swift
-- [ ] `remote-git-push` in AidenWorkspaceGitView.swift
-- [ ] `remote-visual-viewer-page` in AidenVisualViewer.swift
-- [ ] `remote-workspace-access-switch` in AidenWorkspaceAccessModel.swift
-- [ ] `remote-mac-speech-models`, `remote-settings-per-computer-readings` in AidenMacTranscriptionSettingsView.swift, AidenAppSettingsView.swift
+- [x] `remote-directory-rename-draft` in AidenWorkspaceDirectoryView.swift
+- [x] `remote-folder-browser-load` in AidenFolderBrowserView.swift
+- [x] `remote-git-review-load`, `remote-git-mutation`, `remote-git-diff-compare`, `remote-workspace-file-document`, `remote-workspace-file-index`, `remote-workspace-folder-pages` in AidenWorkspaceEnvironmentView.swift
+- [x] `remote-git-push` in AidenWorkspaceGitView.swift
+- [x] `remote-visual-viewer-page` in AidenVisualViewer.swift
+- [x] `remote-workspace-access-switch`. The switch is gone: access is chosen in Workspace Settings, and its draft asks before Save
+- [x] `remote-mac-speech-models`, `remote-settings-per-computer-readings` in AidenMacTranscriptionSettingsView.swift, AidenAppSettingsView.swift
 - [x] `chat-agent-slider-settings-load` in AidenAgentSliderSettingsModel.swift
-- [ ] `remote-approval-mode-load`, `remote-approval-rules-writes`, `remote-approval-picker-load` in AidenApprovalSettingsModel.swift, AidenApprovalSettingsView.swift
-- [ ] `remote-providers-load`, `remote-provider-creation-save` in AidenProvidersView.swift
-- [ ] `shell-machine-forget` in AidenMachinesView.swift
-- [ ] `remote-scheduled-list-load`, `remote-scheduled-enabled-sync`, `remote-scheduled-editor-inventory`, `remote-scheduled-preview`, `remote-scheduled-detail-runs` in AidenScheduledTasksView.swift
-- [ ] `remote-scheduled-assistant-chat-start` in AidenScheduledTasksListView.swift
+- [x] `remote-approval-mode-load`, `remote-approval-rules-writes`, `remote-approval-picker-load` in AidenApprovalSettingsModel.swift, AidenApprovalSettingsView.swift
+- [x] `remote-providers-load`, `remote-provider-creation-save` in AidenProvidersView.swift
+- [x] `shell-machine-forget` in AidenMachinesView.swift
+- [x] `remote-scheduled-list-load`, `remote-scheduled-enabled-sync`, `remote-scheduled-editor-inventory`, `remote-scheduled-preview`, `remote-scheduled-detail-runs` in AidenScheduledTasksView.swift
+- [x] `remote-scheduled-assistant-chat-start` in AidenScheduledTasksListView.swift
 - [x] `shell-home-machine-aim`, `shell-home-send`, `shell-home-draft-restore`, `shell-home-composer-focus` in AidenHomeView.swift, now the `AidenNewChat…Machine` files
 - [x] `remote-new-chat-agent-label` in AidenNewChatSheet.swift, now AidenNewChatAgent.swift
 - [x] `shell-chat-autostart`, `shell-chat-route-load`, `shell-drawer`, `shell-sheet-handoff` in AidenAppShellView.swift, AidenAppNavigation.swift, AidenDrawerView.swift, now in their own machine files
@@ -156,7 +156,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 - [ ] `shell-dock-loupe` in AidenDock.swift
 - [ ] `chat-scroll-gesture-session` in AidenChatScrollPolicy.swift
 - [ ] `io-chat-cache-presence` in AidenChatCache.swift
-- [ ] `remote-memory-switch` in AidenMemorySettingsModel.swift
+- [x] `remote-memory-switch` in AidenMemorySettingsModel.swift
 
 ## Left as they are
 
@@ -353,7 +353,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 | `remote-mac-speech-models` | AidenMacTranscriptionSettingsView | Reading the computer's speech models and following a download until it ends. | loading, shown(status, idle), shown(status, polling), failed(message, status?) |
 | `remote-settings-per-computer-readings` | AidenAppSettingsView (loadAgentSlider, loadReadAloudStatus) | A value read from the selected computer for one settings row; two copies of the same machine. | loading(computer), shown(computer, value), failed(computer), notConnected |
 | `remote-memory-switch` | AidenMemorySettingsModel | Settings' Memory switch for one computer: read, optimistic flip, save, rollback. | noComputer, loading(computer), unavailable(computer, message), shown(settings, message?), saving(settings, wanted) |
-| `remote-workspace-access-switch` | AidenWorkspaceAccessModel (used by AidenChatsView) | A workspace's access switch: chosen, confirmed, saving, saved or refused. | settled(saved), confirming(saved, choice), saving(saved, choice, arrived?) |
+| `remote-workspace-access-switch` | AidenWorkspaceAccessModel, since removed | A workspace's access switch: chosen, confirmed, saving, saved or refused. | settled(saved), confirming(saved, choice), saving(saved, choice, arrived?) |
 | `remote-folder-browser-load` | AidenFolderBrowserView and AidenFolderPageView | Reading the approved roots, one folder's page, and further pages. | roots: loading \| loaded(context, roots) \| failed(message), page: loading \| loaded(page) \| loadingMore(page) \| failed(message), add: idle \| refused(message) |
 | `remote-providers-load` | AidenProvidersView | Reading the providers of the connected computer. | loading, loaded(catalog), failed(message, catalog?), notConnected |
 | `remote-provider-creation-save` | AidenProviderCreationView | Saving a new provider, with the same request key on a retry of the same form. | editing(message?), saving(request, key), retryable(request, key, message), finished |

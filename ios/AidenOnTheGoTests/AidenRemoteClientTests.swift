@@ -3202,12 +3202,12 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertEqual(usage.models.first?.modelLabel, "GPT-5.6")
         XCTAssertEqual(usage.models.first?.requests, 8)
 
-        let heatmap = AidenUsagePresentation.heatmapDays(for: usage)
-        XCTAssertEqual(heatmap.count, 30)
-        XCTAssertEqual(heatmap.first?.date, "2026-07-21")
-        XCTAssertEqual(heatmap.first?.tokens, 0)
-        XCTAssertEqual(heatmap.last?.date, "2026-08-19")
-        XCTAssertEqual(heatmap.last?.tokens, 67)
+        let days = AidenUsagePresentation.dayTotals(for: usage)
+        XCTAssertEqual(days.count, 30)
+        XCTAssertEqual(days.first?.date, "2026-07-21")
+        XCTAssertEqual(days.first?.tokens, 0)
+        XCTAssertEqual(days.last?.date, "2026-08-19")
+        XCTAssertEqual(days.last?.tokens, 67)
         XCTAssertEqual(AidenUsagePresentation.ratio(3, of: 12), 0.25)
         XCTAssertEqual(AidenUsagePresentation.ratio(1, of: 0), 0)
         XCTAssertEqual(

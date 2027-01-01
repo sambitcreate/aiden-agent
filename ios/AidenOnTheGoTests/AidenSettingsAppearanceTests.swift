@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import AidenOnTheGo
 
-/// Settings' row values and Appearance's Lock Screen switch and theme choice.
+/// Settings' row values and Appearance's theme choice.
 @MainActor
 final class AidenSettingsAppearanceTests: XCTestCase {
     private func stop(_ id: String, _ label: String) -> AidenAgentSliderStop {
@@ -38,20 +38,17 @@ final class AidenSettingsAppearanceTests: XCTestCase {
     // MARK: Disclosures
 
     /// Where voice audio goes is on the page, and it follows the mode.
-    func testMainFooterSaysWhereVoiceAudioGoes() {
-        let onDevice = AidenSettingsSummary.mainFooter(voiceInput: .onDevice)
-        let computer = AidenSettingsSummary.mainFooter(voiceInput: .pairedMac)
+    func testTheVoiceNoteSaysWhereVoiceAudioGoes() {
+        let onDevice = AidenSettingsSummary.voiceFooter(.onDevice)
+        let computer = AidenSettingsSummary.voiceFooter(.pairedMac)
         XCTAssertTrue(onDevice.contains("stays on this iPhone"))
         XCTAssertFalse(onDevice.contains("paired computer"))
         XCTAssertTrue(computer.contains("goes to your paired computer"))
         XCTAssertTrue(computer.contains("isn't kept"))
-        for footer in [onDevice, computer] {
-            XCTAssertTrue(footer.contains("Memory off stops recall"), "What Memory off does is on the page in both modes")
-        }
     }
 
-    /// Until Read Aloud is ready the note says how to turn it on; either way
-    /// it says the audio is kept only for this session.
+    /// Until it's ready the note says how to turn it on; either way it says
+    /// the audio is kept only for this session.
     func testReadAloudFooterKeepsTheRetentionNote() {
         let notReady = AidenSettingsSummary.readAloudFooter(ready: false)
         let ready = AidenSettingsSummary.readAloudFooter(ready: true)
@@ -61,6 +58,16 @@ final class AidenSettingsAppearanceTests: XCTestCase {
         for footer in [notReady, ready] {
             XCTAssertTrue(footer.contains("only for this session"))
         }
+    }
+
+    /// A computer that hasn't answered, or couldn't be asked, isn't one that
+    /// has to be set up.
+    func testReadAloudSaysNotSetUpOnlyOnceTheComputerHasSaidSo() {
+        XCTAssertNil(AidenSettingsSummary.readAloudValue(ready: nil, failed: false))
+        XCTAssertEqual(AidenSettingsSummary.readAloudValue(ready: nil, failed: true), "Unavailable")
+        XCTAssertEqual(AidenSettingsSummary.readAloudValue(ready: true, failed: true), "Unavailable")
+        XCTAssertEqual(AidenSettingsSummary.readAloudValue(ready: false, failed: false), "Not set up")
+        XCTAssertEqual(AidenSettingsSummary.readAloudValue(ready: true, failed: false), "Ready")
     }
 
     // MARK: Agent Slider
@@ -115,46 +122,6 @@ final class AidenSettingsAppearanceTests: XCTestCase {
         XCTAssertEqual(AidenSettingsSummary.versionValue(info: ["CFBundleVersion": "47"]), "47")
         XCTAssertNil(AidenSettingsSummary.versionValue(info: [:]))
         XCTAssertNil(AidenSettingsSummary.versionValue(info: nil))
-    }
-
-    // MARK: Lock Screen excerpts
-
-    /// Appearance's switch writes the record Notifications and the Live Activity
-    /// read, and leaves every other notification choice as it was.
-    func testLockScreenExcerptsChangeOnlyTheLockScreenChoice() throws {
-        let suiteName = "AidenSettingsAppearanceTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        var chosen = AidenNotificationPreferences()
-        chosen.needsAnswer = false
-        chosen.showMessageText = false
-        chosen.save(to: defaults)
-        let stored = try XCTUnwrap(defaults.data(forKey: AidenNotificationPreferences.defaultsKey))
-        XCTAssertFalse(AidenLockScreenExcerpts.isOn(in: stored))
-
-        defaults.set(AidenLockScreenExcerpts.setting(true, in: stored), forKey: AidenNotificationPreferences.defaultsKey)
-        let loaded = AidenNotificationPreferences.load(from: defaults)
-        XCTAssertTrue(loaded.replyTextOnLockScreen)
-        XCTAssertFalse(loaded.needsAnswer, "Turning excerpts on reset another choice")
-        XCTAssertFalse(loaded.showMessageText, "Turning excerpts on reset another choice")
-        XCTAssertTrue(loaded.responseReady)
-
-        let off = AidenLockScreenExcerpts.setting(false, in: try XCTUnwrap(defaults.data(forKey: AidenNotificationPreferences.defaultsKey)))
-        XCTAssertFalse(AidenLockScreenExcerpts.isOn(in: off))
-    }
-
-    /// Nothing stored yet (a fresh install) or a record this build can't read
-    /// starts from the defaults, with excerpts off.
-    func testLockScreenExcerptsStartFromTheDefaults() throws {
-        XCTAssertFalse(AidenLockScreenExcerpts.isOn(in: Data()))
-        XCTAssertFalse(AidenLockScreenExcerpts.isOn(in: Data("not json".utf8)))
-
-        let written = AidenLockScreenExcerpts.setting(true, in: Data())
-        let decoded = try JSONDecoder().decode(AidenNotificationPreferences.self, from: written)
-        var expected = AidenNotificationPreferences()
-        expected.replyTextOnLockScreen = true
-        XCTAssertEqual(decoded, expected)
     }
 
     // MARK: Themes

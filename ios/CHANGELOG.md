@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **2027-01-01 — Calmer Settings and the pages under it.**
+  - Settings is a short set of groups. Each choice says its value on its row, and each page keeps its privacy and safety notes.
+  - Approvals lists its rules in one card, in the order your computer keeps them, and each says what happens now. **Add a rule** says what a choice will do before you add it.
+  - Usage opens on the token count with a bar for each day. The hosted cost is a row under it.
+  - Scheduled shows when each task runs and whether it failed or is running, and its switch is always there. A task's page has its next run, past runs and **Run now**. A new task is one short page, then a review.
+  - Forgetting a computer, running a task now and deleting one ask on a card first.
+  - A list that couldn't be read says so with Try again, instead of saying there is nothing in it.
+  - A choice made while a page is refreshing is no longer undone by the older answer.
+
 - **2027-01-01 — A calmer Home.** Client-only; no Remote wire or revision change.
   - On iPhone, Home is a greeting, one row of Bots, **Needs you** (up to three), **Running** (up to two) and **Recent** (up to twelve), then **All chats**, a page of every chat by day. A section with nothing in it isn't shown, a chat changing section moves there, and rows never reorder under a finger or during a scroll.
   - The All / Inbox filter and the red dots are gone at that width. **Needs you**, on Home and now at the top of the drawer with its count, opens the Inbox, which has a Back button and still holds Done and Snoozed. Beside a list the filter stays.
@@ -29,6 +38,14 @@
 - **2027-01-01 — A calmer Live call.** The call follows the app's light or dark look. Seven voice bars move with the voice being heard, yours or Aiden's, and lie down to dots when nobody speaks; under Reduce Motion one still shape fades in instead. Captions are plain words pinned to the newest, and Camera, Mute and End carry their names. **Close** says it ends the call. A reply arrives faster than it's spoken, so the bars and "Speaking" now last until it has been heard. The camera closes when the call ends; it used to stay open over an ended call. Starting, hanging up and a call that stops by itself each have one haptic. No Remote wire or revision change.
 
 - **2027-01-01 — The Model sheet is one fat slider.** The chip's sheet is the stop's name, its model, and one track you drag: the thumb follows the finger, ticks as it passes each stop and springs home. A stop that can't run stops the thumb and says why in the line under the name; tapping it does the same. The list of stops is gone. **Other models** is a page of the same sheet, and **Back to my usual** (was Reset to home) names its stop. Settings → Agent Slider has the same quiet rows, and no longer stays on its loading shape when the pairing is replaced while it reads. No Remote wire or revision change.
+
+- **2026-12-31 — Calmer workspaces.**
+  - Workspaces is a plain list by computer, with Archived folded under it. **+** opens one sheet with a new workspace, a scratch copy and the folders you approved.
+  - A workspace's page holds Files, Git and Artifacts in one card over its chats. What Aiden may do there is set in Workspace Settings, which asks before a change is saved.
+  - Git shows the branch, what the commit takes, and Push and Compare after it. Commit and Push still ask first. Branches and Compare are lists instead of menus.
+  - A file opens as numbered lines that scroll sideways. Words typed while a file saves are kept, and so are words when a reload fails. A late save can't land on another file.
+  - A workspace whose chats can't be loaded says so with Try again, instead of loading for good.
+  - Committing again after a lost answer can't make a second commit.
 
 - **2026-12-20 — Models open without a freeze.** The composer's model chip and the Agent Slider's **Other models** open a searchable list by provider instead of a menu. A model with thinking levels opens a page of them. The menu built every model and every level before it appeared, so a long catalog stalled the app; the list builds only the rows on screen. Provider artwork is decoded once instead of on every draw. No Remote wire or revision change.
 

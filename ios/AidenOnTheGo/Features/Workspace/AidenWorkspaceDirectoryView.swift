@@ -8,20 +8,14 @@ struct AidenWorkspacesDirectoryView: View {
     let tabChrome: AidenWorkspacesTabChrome
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @State private var scope: AidenWorkspacesListScope = .active
-    @State private var isShowingFolderBrowser = false
-    @State private var isShowingNewWorkspace = false
-    @State private var isConfirmingScratch = false
-    @State private var newWorkspaceName = ""
-    @State private var workspacePendingRename: AidenWorkspace?
-    @State private var workspacePendingFirstArchive: AidenWorkspace?
-    @State private var workspacePendingRemoval: AidenWorkspace?
+    @State private var showsArchived = false
+    private static let archivedRow = "workspaces-archived"
+    @State private var isAdding = false
+    @State private var prompt = AidenWorkspacePromptMachine()
     @State private var renameText = ""
-    @State private var retainedRenameDraftWorkspaceID: String?
     /// Why a rename or removal sent nothing.
     @State private var refusalNotice: String?
     @State private var hapticScope = UUID()
-    @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw = AidenWorkspacePermission.ask.rawValue
 
     private var archivedWorkspaceIDs: Set<String> {
         archiveStore.archivedWorkspaceIDs(for: coordinator.defaultInstanceId)
@@ -36,8 +30,9 @@ struct AidenWorkspacesDirectoryView: View {
         AidenNoWorkspace.choices(coordinator.workspaces).filter { archivedWorkspaceIDs.contains($0.id) }
     }
 
-    private var placeholder: AidenWorkspacesListPlaceholder {
-        AidenWorkspacesListPlaceholder.resolve(
+    private func placeholder(for scope: AidenWorkspacesListScope) -> AidenWorkspacesListPlaceholder {
+        if let machines = tabChrome.machines { return machines.placeholder(for: scope) }
+        return AidenWorkspacesListPlaceholder.resolve(
             scope: scope,
             connectionState: coordinator.connectionState,
             hasLoadedWorkspaces: !coordinator.workspaces.isEmpty,
@@ -46,43 +41,103 @@ struct AidenWorkspacesDirectoryView: View {
         )
     }
 
-    /// Every shown machine's workspaces in `scope`: the strip, then each
-    /// machine's under its name when the strip says All. Skeletons hold the
-    /// list while any shown machine is still bringing its first one, sections
-    /// or not. The selected machine's rows keep their actions; another
-    /// machine's open its page, where Settings works on it, or unarchive.
+    private var archivedCount: Int {
+        guard let machines = tabChrome.machines else { return archivedWorkspaces.count }
+        return machines.sections(for: .archived).reduce(0) { $0 + $1.rows.count }
+    }
+
+    /// The workspaces in `scope`: each shown machine's under its name when the
+    /// strip says All, or the one machine's. The selected machine's rows keep
+    /// their actions; another machine's open its page, where Settings works on
+    /// it, or unarchive.
     @ViewBuilder
-    private func machineRows(_ machines: AidenWorkspacesTabMachines, scope: AidenWorkspacesListScope) -> some View {
-        AidenMachineStrip(labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter)
-            .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: 0, bottom: AidenSpacing.xs, trailing: 0))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-        placeholderRows(machines.placeholder(for: scope))
-        ForEach(machines.sections(for: scope)) { section in
-            if !section.rows.isEmpty {
-                Section {
-                    ForEach(section.rows) { row in
-                        machineRow(row, scope: scope, card: .only)
+    private func rows(_ scope: AidenWorkspacesListScope) -> some View {
+        placeholderRows(placeholder(for: scope))
+        if let machines = tabChrome.machines {
+            ForEach(machines.sections(for: scope)) { section in
+                if !section.rows.isEmpty {
+                    Section {
+                        ForEach(section.rows) { machineRow($0, scope: scope) }
+                    } header: {
+                        machineHeader(section.instanceId, machines: machines)
                     }
-                } header: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if machines.filter.wrappedValue == .all {
-                            AidenListSectionHeader(title: machines.roster.labels[section.instanceId]?.name ?? "")
-                        }
-                        AidenMachineSectionStatus(
-                            coordinator: coordinator,
-                            instanceId: section.instanceId,
-                            savedListName: String(localized: "workspaces")
-                        )
-                        .textCase(nil)
-                        .padding(.horizontal, AidenSpacing.xl)
-                        .padding(.bottom, AidenSpacing.s)
-                    }
-                    // The header row is this stack, so the zero inset goes
-                    // here for its titles to line up with the other lists'.
-                    .listRowInsets(EdgeInsets())
                 }
             }
+        } else {
+            ForEach(scope == .active ? activeWorkspaces : archivedWorkspaces) { workspace in
+                interactiveRow(
+                    workspace,
+                    isArchived: scope == .archived,
+                    scrollRow: scope == .active ? AnyHashable(workspace.id) : nil
+                )
+            }
+        }
+    }
+
+    private func machineHeader(_ instanceId: String, machines: AidenWorkspacesTabMachines) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if machines.filter.wrappedValue == .all {
+                AidenListSectionHeader(title: machines.roster.labels[instanceId]?.name ?? "")
+            }
+            AidenMachineSectionStatus(
+                coordinator: coordinator,
+                instanceId: instanceId,
+                savedListName: String(localized: "workspaces")
+            )
+            .textCase(nil)
+            .padding(.horizontal, AidenSpacing.xl)
+            .padding(.bottom, AidenSpacing.s)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.canvas)
+        // The header row is this stack, so the zero inset goes here for its
+        // titles to line up with the other lists'.
+        .listRowInsets(EdgeInsets())
+    }
+
+    /// What's archived on this device, folded under the list. Archive is this
+    /// device's, so opening it never waits on the computer.
+    @ViewBuilder private var archived: some View {
+        let waiting = placeholder(for: .archived) == .loading
+        if archivedCount > 0 || waiting {
+            Section {
+                Button {
+                    withAidenMotion(.change, reduceMotion: reduceMotion) { showsArchived.toggle() }
+                } label: {
+                    HStack(spacing: AidenSpacing.s) {
+                        AidenTextRow(title: String(localized: "Archived"))
+                        if archivedCount > 0 {
+                            Text("\(archivedCount)")
+                                .aidenType(.rowValue)
+                                .monospacedDigit()
+                                .aidenValueTransition(Double(archivedCount))
+                                .aidenAnimation(.change, value: archivedCount)
+                        }
+                        AidenDisclosureMark(isExpanded: showsArchived)
+                    }
+                    .foregroundStyle(palette.secondary)
+                    .padding(.trailing, AidenSpacing.s)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AidenTextRowButtonStyle())
+                .aidenListRow()
+                .accessibilityLabel(archivedCount > 0 ? Text("Archived, \(archivedCount)") : Text("Archived"))
+                .accessibilityValue(showsArchived ? Text("Expanded") : Text("Collapsed"))
+                .accessibilityIdentifier("workspaces-archived")
+                .id(Self.archivedRow)
+                if showsArchived {
+                    // A row on the canvas rather than a section footer, which a
+                    // plain list draws on its own opaque band.
+                    Text("Hidden only on this device, with their chats. Tap one to bring it back.")
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .padding(.bottom, AidenSpacing.s)
+                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            if showsArchived { rows(.archived) }
         }
     }
 
@@ -117,20 +172,6 @@ struct AidenWorkspacesDirectoryView: View {
         UIAccessibility.post(notification: .announcement, argument: notice)
     }
 
-    /// Active or Archived, under the large title. Archive is this device's, so
-    /// switching never waits on the computer.
-    private var scopePicker: some View {
-        AidenPillSegmentedControl(
-            selection: $scope.animation(reduceMotion ? nil : .snappy(duration: 0.22)),
-            options: AidenWorkspacesListScope.allCases,
-            accessibilityLabel: "Show"
-        ) { "\($0.title)" }
-        .accessibilityIdentifier("workspaces-scope")
-        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.xl, bottom: AidenSpacing.s, trailing: AidenSpacing.xl))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-    }
-
     @ViewBuilder
     private func placeholderRows(_ placeholder: AidenWorkspacesListPlaceholder) -> some View {
         switch placeholder {
@@ -139,80 +180,55 @@ struct AidenWorkspacesDirectoryView: View {
         case .loading:
             ForEach(0..<3, id: \.self) { index in
                 AidenSkeletonRow(titleWidth: [0.5, 0.62, 0.42][index])
-                    .padding(.vertical, AidenSpacing.m)
-                    .aidenListCardRow(.only)
+                    .padding(.horizontal, AidenSpacing.s - AidenSettingsTokens.rowHPadding)
+                    .frame(minHeight: AidenSettingsTokens.twoLineRowMinHeight)
+                    .aidenListRow()
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Loading workspaces")
                     .accessibilityHidden(index > 0)
             }
         case .empty(.active):
-            ContentUnavailableView(
-                "No Workspaces",
-                image: AidenChromeSymbols.workspaces,
-                description: Text("Create a workspace or add a folder to get started.")
-            )
+            AidenPlainNotice("No Workspaces", message: String(localized: "Create a workspace or add a folder to get started.")) {
+                Button("Add workspace") { isAdding = true }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+            }
+            .padding(.vertical, AidenSpacing.xxxl)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         case .empty(.archived):
-            ContentUnavailableView(
-                "No Archived Workspaces",
-                systemImage: "archivebox",
-                description: Text("Workspaces archived on this device appear here.")
-            )
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            EmptyView()
         }
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                // Archived sits at the end of the list, so what it opens would
+                // be under the tab bar.
+                .onChange(of: showsArchived) { _, shown in
+                    guard shown else { return }
+                    withAidenMotion(.change, reduceMotion: reduceMotion) { proxy.scrollTo(Self.archivedRow, anchor: .top) }
+                }
+        }
+    }
+
+    private var list: some View {
         List {
-            scopePicker
+            if let machines = tabChrome.machines {
+                AidenMachineStrip(labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter)
+                    .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: 0, bottom: AidenSpacing.xs, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
             if let notice = listNotice {
                 AidenWorkspaceSaveNoticeRow(message: notice.message, onDismiss: notice.dismiss)
-                    .listRowInsets(EdgeInsets(
-                        top: 0,
-                        leading: AidenListRowBackground.cardInset + AidenSpacing.s,
-                        bottom: 0,
-                        trailing: AidenListRowBackground.cardInset + AidenSpacing.s
-                    ))
+                    .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
-            switch scope {
-            case .active:
-                if let machines = tabChrome.machines {
-                    machineRows(machines, scope: .active)
-                } else {
-                    placeholderRows(placeholder)
-                    ForEach(activeWorkspaces) { workspace in
-                        interactiveRow(workspace, isArchived: false, scrollRow: AnyHashable(workspace.id), card: .only)
-                    }
-                }
-            case .archived:
-                if let machines = tabChrome.machines {
-                    machineRows(machines, scope: .archived)
-                } else {
-                    placeholderRows(placeholder)
-                    ForEach(archivedWorkspaces) { workspace in
-                        interactiveRow(workspace, isArchived: true, card: .only)
-                    }
-                }
-                // A row on the canvas rather than a section footer, which a
-                // plain list draws on its own opaque band.
-                Text("Archived workspaces and their chats are hidden only on this device.")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .listRowInsets(EdgeInsets(
-                        top: 0,
-                        leading: AidenListRowBackground.cardInset + AidenSpacing.s,
-                        bottom: 0,
-                        trailing: AidenListRowBackground.cardInset + AidenSpacing.s
-                    ))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
+            rows(.active)
+            archived
         }
-        .listRowSpacing(AidenSpacing.s)
         .listStyle(.plain)
         .listSectionSpacing(AidenSpacing.l)
         .aidenKeepsListScroll()
@@ -230,7 +246,12 @@ struct AidenWorkspacesDirectoryView: View {
         .onAppear { coordinator.haptics.activate(scope: hapticScope) }
         .onDisappear { coordinator.haptics.deactivate(scope: hapticScope) }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { addWorkspaceMenu }
+            ToolbarItem(placement: .primaryAction) {
+                // The title is what shows when the bar folds this into its
+                // overflow beside the detail.
+                Button { isAdding = true } label: { Label("Add Workspace", systemImage: "plus") }
+                    .accessibilityLabel("Add workspace")
+            }
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
                 AidenNewWorkComposeButton(
@@ -241,74 +262,17 @@ struct AidenWorkspacesDirectoryView: View {
             }
             .aidenKeptLongestInBar()
         }
-        .sheet(isPresented: $isShowingFolderBrowser) {
-            AidenFolderBrowserView(coordinator: coordinator) { workspace in
-                Task {
-                    let application = await applyGlobalDefault(to: workspace)
-                    coordinator.haptics.play(
-                        application.feedback,
-                        scope: hapticScope,
-                        dedupeKey: "workspace-folder-add:\(workspace.id):\(workspace.revision)"
-                    )
-                    isShowingFolderBrowser = false
-                }
-            }
-        }
-        .alert("New Workspace", isPresented: $isShowingNewWorkspace) {
-            TextField("Workspace name", text: $newWorkspaceName)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                let name = newWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    let outcome = await coordinator.createWorkspaceOutcome(.folderless(name: name))
-                    if case .success(let workspace) = outcome {
-                        let application = await applyGlobalDefault(to: workspace)
-                        coordinator.haptics.play(application.feedback, scope: hapticScope, dedupeKey: "workspace-create:\(workspace.id):\(workspace.revision)")
-                    } else if outcome.isDefinitiveFailure {
-                        coordinator.haptics.play(.error, scope: hapticScope)
-                    }
-                }
-            }
-            .disabled(newWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text("Creates a workspace registry entry without a folder. You can add a folder later from Aiden Agent.")
-        }
-        .confirmationDialog(
-            "Create a managed scratch workspace?",
-            isPresented: $isConfirmingScratch,
-            titleVisibility: .visible
-        ) {
-            Button("Create Managed Scratch") {
-                Task {
-                    let outcome = await coordinator.createWorkspaceOutcome(.scratch)
-                    if case .success(let workspace) = outcome {
-                        let application = await applyGlobalDefault(to: workspace)
-                        coordinator.haptics.play(application.feedback, scope: hapticScope, dedupeKey: "workspace-create:\(workspace.id):\(workspace.revision)")
-                    } else if outcome.isDefinitiveFailure {
-                        coordinator.haptics.play(.error, scope: hapticScope)
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Aiden Agent will create and manage the worktree on your computer.")
-        }
+        .sheet(isPresented: $isAdding) { AidenAddWorkspaceSheet(coordinator: coordinator) }
         .alert(
             "Rename Workspace",
-            isPresented: Binding(
-                get: { workspacePendingRename != nil },
-                set: { if !$0 { workspacePendingRename = nil } }
-            )
-        ) {
+            isPresented: isAsking(.name),
+            presenting: prompt.workspace
+        ) { workspace in
             TextField("Workspace name", text: $renameText)
-            Button("Cancel", role: .cancel) {
-                retainedRenameDraftWorkspaceID = nil
-                workspacePendingRename = nil
-            }
+            Button("Cancel", role: .cancel) { prompt.handle(.forgetName(workspaceId: workspace.id)) }
             Button("Rename") {
-                guard let workspace = workspacePendingRename else { return }
                 let trimmedName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                workspacePendingRename = nil
+                prompt.handle(.sentName(renameText, workspaceId: workspace.id))
                 // The new name shows at once and queues behind this phone's
                 // other changes to the workspace; a refusal puts the old name
                 // back with a notice, and the typed name stays for a retry.
@@ -319,48 +283,37 @@ struct AidenWorkspacesDirectoryView: View {
                 }
                 coordinator.haptics.play(.success, scope: hapticScope, dedupeKey: "workspace-rename:\(workspace.id):\(trimmedName)")
                 Task {
-                    if case .success = await save.value { retainedRenameDraftWorkspaceID = nil }
+                    if case .success = await save.value { prompt.handle(.forgetName(workspaceId: workspace.id)) }
                 }
             }
             .disabled(
                 renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || renameText.trimmingCharacters(in: .whitespacesAndNewlines) == workspacePendingRename?.name
+                    || renameText.trimmingCharacters(in: .whitespacesAndNewlines) == workspace.name
                     || coordinator.connectionState != .connected
             )
-        } message: {
+        } message: { _ in
             Text("This updates the workspace name in Aiden Agent on your computer and paired clients. It does not rename the folder on disk.")
         }
         .alert(
             "Archive on This Device?",
-            isPresented: Binding(
-                get: { workspacePendingFirstArchive != nil },
-                set: { if !$0 { workspacePendingFirstArchive = nil } }
-            )
-        ) {
-            Button("Cancel", role: .cancel) { workspacePendingFirstArchive = nil }
+            isPresented: isAsking(.firstArchive),
+            presenting: prompt.workspace
+        ) { workspace in
+            Button("Cancel", role: .cancel) {}
             Button("Archive on This Device") {
-                guard let workspace = workspacePendingFirstArchive else { return }
                 archiveStore.acknowledgeDeviceOnlyArchive()
-                archiveStore.archive(
-                    workspaceID: workspace.id,
-                    instanceID: coordinator.defaultInstanceId
-                )
-                workspacePendingFirstArchive = nil
+                setArchived(true, workspace.id, on: coordinator.defaultInstanceId)
             }
-        } message: {
+        } message: { _ in
             Text("This hides the workspace and its chats only on this iPhone or iPad. It stays available in Aiden Agent on your computer and on other devices.")
         }
         .alert(
             "Remove from Aiden Agent?",
-            isPresented: Binding(
-                get: { workspacePendingRemoval != nil },
-                set: { if !$0 { workspacePendingRemoval = nil } }
-            )
-        ) {
-            Button("Cancel", role: .cancel) { workspacePendingRemoval = nil }
+            isPresented: isAsking(.removal),
+            presenting: prompt.workspace
+        ) { workspace in
+            Button("Cancel", role: .cancel) {}
             Button("Remove from Aiden Agent", role: .destructive) {
-                guard let workspace = workspacePendingRemoval else { return }
-                workspacePendingRemoval = nil
                 // The row goes at once and the removal queues behind this
                 // phone's other changes to the workspace; a refusal brings
                 // the row back with a notice.
@@ -376,43 +329,17 @@ struct AidenWorkspacesDirectoryView: View {
                 }
             }
             .disabled(coordinator.connectionState != .connected)
-        } message: {
+        } message: { _ in
             Text("This unregisters the workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it.")
         }
-    }
-
-    private var addWorkspaceMenu: some View {
-        Menu {
-            Button {
-                newWorkspaceName = ""
-                isShowingNewWorkspace = true
-            } label: {
-                Label("New Workspace", systemImage: "folder.badge.plus")
-            }
-
-            Button { isConfirmingScratch = true } label: {
-                Label("New Managed Scratch", systemImage: "hammer")
-            }
-
-            Button { isShowingFolderBrowser = true } label: {
-                Label("Add Folder", systemImage: "folder.badge.plus")
-            }
-        } label: {
-            // The bar shows only the icon; the title is what the menu reads
-            // when the bar folds this into its overflow beside the detail.
-            Label("Add Workspace", systemImage: "plus")
-        }
-        .accessibilityLabel("Add workspace")
     }
 
     /// A workspace on any machine: the default machine's can be changed from
     /// here, another's only opened, or unarchived on this device.
     @ViewBuilder
-    private func machineRow(
-        _ row: AidenMachineWorkspaceRow, scope: AidenWorkspacesListScope, card: AidenListCardPosition?
-    ) -> some View {
+    private func machineRow(_ row: AidenMachineWorkspaceRow, scope: AidenWorkspacesListScope) -> some View {
         if row.id.instanceId == coordinator.defaultInstanceId {
-            interactiveRow(row.workspace, isArchived: scope == .archived, scrollRow: AnyHashable(row.id), card: card)
+            interactiveRow(row.workspace, isArchived: scope == .archived, scrollRow: AnyHashable(row.id))
         } else if scope == .archived {
             AidenWorkspaceInteractiveRow(
                 coordinator: coordinator,
@@ -420,11 +347,8 @@ struct AidenWorkspacesDirectoryView: View {
                 isArchived: true,
                 tabChrome: tabChrome,
                 scrollRow: AnyHashable(row.id),
-                card: card,
                 onRename: nil,
-                onToggleArchive: {
-                    archiveStore.unarchive(workspaceID: row.workspace.id, instanceID: row.id.instanceId)
-                },
+                onToggleArchive: { setArchived(false, row.workspace.id, on: row.id.instanceId) },
                 onRemove: nil
             )
         } else {
@@ -432,59 +356,53 @@ struct AidenWorkspacesDirectoryView: View {
                 workspace: row.workspace,
                 route: .workspace(row.id),
                 tabChrome: tabChrome,
-                scrollRow: AnyHashable(row.id),
-                card: card
+                scrollRow: AnyHashable(row.id)
             )
             .contextMenu { AidenDrawerPinButton(pin: AidenDrawerPin(kind: .workspace, id: row.id)) }
         }
     }
 
-    private func interactiveRow(
-        _ workspace: AidenWorkspace, isArchived: Bool, scrollRow: AnyHashable? = nil, card: AidenListCardPosition? = nil
-    ) -> some View {
+    private func interactiveRow(_ workspace: AidenWorkspace, isArchived: Bool, scrollRow: AnyHashable?) -> some View {
         AidenWorkspaceInteractiveRow(
             coordinator: coordinator,
             workspace: workspace,
             isArchived: isArchived,
             tabChrome: tabChrome,
             scrollRow: scrollRow,
-            card: card,
             onRename: { requestRename(workspace) },
             onToggleArchive: { toggleArchive(workspace, isArchived: isArchived) },
             onRemove: workspace.isManagedWorktree || coordinator.workspaces.count <= 1
                 ? nil
-                : { workspacePendingRemoval = workspace }
+                : { prompt.handle(.ask(.removal, workspace)) }
         )
     }
 
     private func requestRename(_ workspace: AidenWorkspace) {
-        if retainedRenameDraftWorkspaceID != workspace.id {
-            renameText = workspace.name
-        }
-        retainedRenameDraftWorkspaceID = workspace.id
-        workspacePendingRename = workspace
+        renameText = prompt.startingName(for: workspace)
+        prompt.handle(.ask(.name, workspace))
+    }
+
+    private func isAsking(_ question: AidenWorkspacePromptMachine.Question) -> Binding<Bool> {
+        Binding(get: { prompt.isAsking(question) }, set: { if !$0 { prompt.handle(.closed) } })
     }
 
     private func toggleArchive(_ workspace: AidenWorkspace, isArchived: Bool) {
-        if isArchived {
-            archiveStore.unarchive(
-                workspaceID: workspace.id,
-                instanceID: coordinator.defaultInstanceId
-            )
-        } else if archiveStore.hasAcknowledgedDeviceOnlyArchive {
-            archiveStore.archive(
-                workspaceID: workspace.id,
-                instanceID: coordinator.defaultInstanceId
-            )
+        if !isArchived, !archiveStore.hasAcknowledgedDeviceOnlyArchive {
+            prompt.handle(.ask(.firstArchive, workspace))
         } else {
-            workspacePendingFirstArchive = workspace
+            setArchived(!isArchived, workspace.id, on: coordinator.defaultInstanceId)
         }
     }
 
-    @MainActor
-    private func applyGlobalDefault(to workspace: AidenWorkspace) async -> AidenWorkspaceDefaultApplication {
-        let permission = AidenWorkspacePermission(rawValue: defaultWorkspacePermissionRaw) ?? .ask
-        return await .applying(permission, to: workspace) { await coordinator.updateWorkspace(workspace, permission: $0) }
+    private func setArchived(_ archived: Bool, _ workspaceId: String, on instanceId: String?) {
+        coordinator.haptics.play(.firm, scope: hapticScope)
+        withAidenMotion(.change, reduceMotion: reduceMotion) {
+            if archived {
+                archiveStore.archive(workspaceID: workspaceId, instanceID: instanceId)
+            } else {
+                archiveStore.unarchive(workspaceID: workspaceId, instanceID: instanceId)
+            }
+        }
     }
 }
 
@@ -495,7 +413,6 @@ private struct AidenWorkspaceInteractiveRow: View {
     let isArchived: Bool
     let tabChrome: AidenWorkspacesTabChrome
     let scrollRow: AnyHashable?
-    let card: AidenListCardPosition?
     /// Nil on another machine's row, which this list can only unarchive.
     let onRename: (() -> Void)?
     let onToggleArchive: () -> Void
@@ -511,13 +428,13 @@ private struct AidenWorkspaceInteractiveRow: View {
         Group {
             if isArchived {
                 Button(action: onToggleArchive) {
-                    AidenWorkspaceRow(workspace: workspace)
+                    AidenWorkspaceRow(workspace: workspace, trailing: "Unarchive")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AidenTextRowButtonStyle())
                 .accessibilityHint("Unarchives this workspace on this device.")
-                .aidenListCardRow(card)
+                .aidenListRow()
             } else {
-                AidenWorkspaceOpenRow(workspace: workspace, route: tabChrome.route(workspace), tabChrome: tabChrome, scrollRow: scrollRow, card: card)
+                AidenWorkspaceOpenRow(workspace: workspace, route: tabChrome.route(workspace), tabChrome: tabChrome, scrollRow: scrollRow)
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -584,40 +501,46 @@ private struct AidenWorkspaceInteractiveRow: View {
     }
 }
 
+/// A workspace as words: its name over its branch and how much has changed.
+/// The glyph tells a folder, a worktree Aiden manages and no folder apart.
 struct AidenWorkspaceRow: View {
     let workspace: AidenWorkspace
+    /// What a tap does, where that isn't opening it.
+    var trailing: LocalizedStringKey? = nil
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    // The folder sits in the mark column the other lists use, at a size that
-    // grows with the text but never outgrows its column.
-    @ScaledMetric(relativeTo: .body) private var scaledMarkSize: CGFloat = 24
-    private var markSize: CGFloat { min(scaledMarkSize, 40) }
-
-    private var detail: String { AidenWorkspaceRowDetail.text(for: workspace) }
 
     var body: some View {
-        let isStacked = dynamicTypeSize.isAccessibilitySize
-        AidenListRowLayout(isStacked: isStacked, hasSummary: true, markStyle: .avatar(markSize)) {
-            Image(systemName: workspace.isManagedWorktree ? "hammer" : workspace.hasFolder ? "folder" : "folder.badge.questionmark")
-                .resizable()
-                .scaledToFit()
-                .frame(width: markSize * 0.8, height: markSize * 0.8)
-                .foregroundStyle(palette.secondary)
-                .accessibilityHidden(true)
-        } title: {
-            Text(workspace.name)
-                .font(.body)
-                .foregroundStyle(palette.foreground)
-                .lineLimit(isStacked ? nil : 1)
-        } summary: {
-            Text(detail)
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-                .lineLimit(isStacked ? nil : 1)
+        AidenTextRow(title: workspace.name, detail: AidenWorkspaceRowDetail.text(for: workspace)) {
+            AidenRowGlyph(workspace.isManagedWorktree ? "hammer" : workspace.hasFolder ? "folder" : "folder.badge.questionmark")
         } trailing: {
-            EmptyView()
+            if let trailing {
+                Text(trailing)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
+            }
         }
-        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What kind of thing a canvas row is, in the quieter ink. It goes at the
+/// largest text sizes, where the words need the width.
+struct AidenRowGlyph: View {
+    let symbol: String
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenUIFontSize) private var uiFontSize
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
+
+    init(_ symbol: String) { self.symbol = symbol }
+
+    var body: some View {
+        if AidenSettingsTokens.showsRowIcon(at: dynamicTypeSize) {
+            Image(systemName: symbol)
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.secondary)
+                .frame(width: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: percent), alignment: .leading)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -626,25 +549,21 @@ struct AidenWorkspaceRow: View {
 /// rather than a link that pushes on the stack it sits in. On a stack it reads
 /// as a link; beside the page it opened it's highlighted.
 private struct AidenWorkspaceOpenRow: View {
-    @Environment(\.aidenPalette) private var palette
     let workspace: AidenWorkspace
     let route: AidenAppRoute
     let tabChrome: AidenWorkspacesTabChrome
     /// The row's identity in a list that keeps its place across a fold.
     var scrollRow: AnyHashable? = nil
-    /// The row's place in its section's card.
-    var card: AidenListCardPosition? = nil
 
     private var isSelected: Bool { tabChrome.selection == route }
 
     var body: some View {
         Button { tabChrome.onOpen(route) } label: {
             AidenWorkspaceRow(workspace: workspace)
-                .contentShape(Rectangle())
                 .aidenListScrollRow(scrollRow)
         }
-        .buttonStyle(.plain)
-        .aidenListCardRow(card, isSelected: tabChrome.besideList && isSelected)
+        .buttonStyle(AidenTextRowButtonStyle())
+        .aidenListRow(isSelected: tabChrome.besideList && isSelected)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 }

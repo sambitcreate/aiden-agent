@@ -151,6 +151,99 @@ struct AidenScheduledSettingsMutation: Encodable, Equatable, Sendable {
 }
 
 enum AidenScheduledTaskPresentation {
+    private final class FormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var moments: [String: DateFormatter] = [:]
+        private var weekdays: [String: [String]] = [:]
+        private var ordinals: [String: NumberFormatter] = [:]
+        private var clocks: [String: DateFormatter] = [:]
+        private static let utcCalendar: Calendar = {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            return calendar
+        }()
+
+        func moment(_ date: Date, locale: Locale) -> String {
+            lock.withLock {
+                let key = locale.identifier
+                let formatter = moments[key] ?? {
+                    let f = DateFormatter()
+                    f.locale = locale
+                    f.dateStyle = .medium
+                    f.timeStyle = .short
+                    f.doesRelativeDateFormatting = true
+                    moments[key] = f
+                    return f
+                }()
+                return formatter.string(from: date)
+            }
+        }
+
+        func weekdaySymbol(index: Int, locale: Locale) -> String {
+            lock.withLock {
+                let key = locale.identifier
+                let symbols = weekdays[key] ?? {
+                    let f = DateFormatter()
+                    f.locale = locale
+                    let value = f.weekdaySymbols ?? []
+                    weekdays[key] = value
+                    return value
+                }()
+                return symbols[index]
+            }
+        }
+
+        func ordinal(_ day: Int, locale: Locale) -> String {
+            lock.withLock {
+                let key = locale.identifier
+                let formatter = ordinals[key] ?? {
+                    let f = NumberFormatter()
+                    f.locale = locale
+                    f.numberStyle = .ordinal
+                    ordinals[key] = f
+                    return f
+                }()
+                return formatter.string(from: NSNumber(value: day)) ?? "\(day)"
+            }
+        }
+
+        func clock(hour: Int, minute: Int, locale: Locale) -> String {
+            let date = Self.utcCalendar.date(from: DateComponents(year: 2024, month: 1, day: 1, hour: hour, minute: minute))!
+            return lock.withLock {
+                let key = locale.identifier
+                let formatter = clocks[key] ?? {
+                    let f = DateFormatter()
+                    f.locale = locale
+                    f.timeZone = Self.utcCalendar.timeZone
+                    f.setLocalizedDateFormatFromTemplate("jm")
+                    clocks[key] = f
+                    return f
+                }()
+                return formatter.string(from: date)
+            }
+        }
+    }
+
+    private static let formatters = FormatterCache()
+
+    /// "Today at 8:00 AM", "Tomorrow at 8:00 AM", else the date with the time.
+    static func moment(_ date: Date, locale: Locale = .autoupdatingCurrent) -> String {
+        formatters.moment(date, locale: locale)
+    }
+
+    /// How a finished run went, when it's worth a word: a run that worked says
+    /// what it found instead.
+    static func status(of run: AidenScheduledRun) -> AidenRowStatus? {
+        switch run.status {
+        case "succeeded", "success": nil
+        case "failed", "error":
+            run.errorCode == "blocked"
+                ? AidenRowStatus(String(localized: "Blocked"), tone: .warning)
+                : AidenRowStatus(String(localized: "Failed"), tone: .danger)
+        default: AidenRowStatus(run.status.capitalized, tone: .neutral)
+        }
+    }
+
     static func cadence(
         schedule: String,
         locale: Locale = .autoupdatingCurrent
@@ -206,9 +299,7 @@ enum AidenScheduledTaskPresentation {
                 return String(localized: "Custom schedule")
             }
             let normalizedWeekday = weekday == 7 ? 0 : weekday
-            let formatter = DateFormatter()
-            formatter.locale = locale
-            let weekdayName = formatter.weekdaySymbols[normalizedWeekday]
+            let weekdayName = formatters.weekdaySymbol(index: normalizedWeekday, locale: locale)
             return String(localized: "Every \(weekdayName) at \(time)")
         }
 
@@ -230,10 +321,7 @@ enum AidenScheduledTaskPresentation {
     }
 
     private static func ordinalDay(_ day: Int, locale: Locale) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .ordinal
-        return formatter.string(from: NSNumber(value: day)) ?? "\(day)"
+        formatters.ordinal(day, locale: locale)
     }
 
     private static func interval(_ value: String, range: ClosedRange<Int>) -> Int? {
@@ -242,14 +330,7 @@ enum AidenScheduledTaskPresentation {
     }
 
     private static func clockLabel(hour: Int, minute: Int, locale: Locale) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let date = calendar.date(from: DateComponents(year: 2024, month: 1, day: 1, hour: hour, minute: minute))!
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate("jm")
-        return formatter.string(from: date)
+        formatters.clock(hour: hour, minute: minute, locale: locale)
     }
 }
 
@@ -510,7 +591,6 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
     let title: String
     let cadenceLabel: String
     let subtitle: String
-    let systemImage: String
     let prefillPrompt: String
 
     /// Default composer prefill when choosing "Ask Aiden" on Scheduled Tasks.
@@ -522,7 +602,6 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
             title: String(localized: "Daily brief"),
             cadenceLabel: String(localized: "Weekdays, 8:00 AM"),
             subtitle: String(localized: "Summarize open work and important updates each weekday morning."),
-            systemImage: "calendar.badge.clock",
             prefillPrompt: String(localized: "Let’s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM.")
         ),
         Self(
@@ -530,7 +609,6 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
             title: String(localized: "Weekly review"),
             cadenceLabel: String(localized: "Fridays, 4:00 PM"),
             subtitle: String(localized: "Review progress, risks, and next actions every Friday afternoon."),
-            systemImage: "gauge.with.dots.needle.67percent",
             prefillPrompt: String(localized: "Let’s start a scheduled task named \"Weekly review\". Review this week’s work, unresolved risks, and the best next actions every Friday at 4:00 PM.")
         ),
         Self(
@@ -538,7 +616,6 @@ struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
             title: String(localized: "Follow-up monitor"),
             cadenceLabel: String(localized: "Weekdays, 9:00 AM"),
             subtitle: String(localized: "Check for noteworthy updates every weekday and alert when action is needed."),
-            systemImage: "bell.badge",
             prefillPrompt: String(localized: "Let’s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed.")
         ),
     ]

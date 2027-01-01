@@ -64,13 +64,13 @@ final class AidenUsageOverviewTests: XCTestCase {
         XCTAssertEqual(overview.totalTokens, 1_700)
         XCTAssertEqual(overview.totalRequests, 176)
         XCTAssertEqual(overview.days.count, 30)
-        XCTAssertEqual(overview.days.last, AidenUsageHeatmapDay(date: "2026-08-19", tokens: 1_500))
+        XCTAssertEqual(overview.days.last, AidenUsageDayTotal(date: "2026-08-19", tokens: 1_500))
         XCTAssertEqual(overview.days.first { $0.date == "2026-08-10" }?.tokens, 200)
         XCTAssertEqual(overview.models.map(\.label), ["Large", "Small", "Fast"], "Most runs first, three at most")
         XCTAssertEqual(overview.models.map(\.requests), [128, 41, 5])
     }
 
-    func testTheHeatmapEndsOnTheNewestDayAnyMachineReported() {
+    func testTheDaysEndOnTheNewestDayAnyMachineReported() {
         let fresh = summary(end: "2026-08-19", days: ["2026-08-19": 10])
         let saved = summary(end: "2026-08-01", days: ["2026-08-01": 7, "2026-07-01": 3])
 
@@ -80,7 +80,7 @@ final class AidenUsageOverviewTests: XCTestCase {
         XCTAssertEqual(overview.days.last?.date, "2026-08-19")
         XCTAssertEqual(overview.days.first { $0.date == "2026-08-01" }?.tokens, 7)
         XCTAssertNil(overview.days.first { $0.date == "2026-07-01" }, "A day outside the window isn't drawn")
-        XCTAssertEqual(overview.totalTokens, 17, "The figure covers the heatmap's days, not a saved day before them")
+        XCTAssertEqual(overview.totalTokens, 17, "The figure covers the days shown, not a saved day before them")
     }
 
     func testASavedSummaryThatEndedBeforeTheWindowAddsNothingToIt() {
@@ -113,7 +113,7 @@ final class AidenUsageOverviewTests: XCTestCase {
         XCTAssertEqual(AidenUsagePresentation.spokenDay("2026-08-01", locale: locale), "August 1", "No time zone moves it a day")
 
         let overview = AidenUsageOverview.make([reading("studio", .answered, summary(end: "2026-08-19", days: ["2026-08-19": 4]))])
-        XCTAssertFalse(overview.heatmapSummary.contains("2026-08-19"), overview.heatmapSummary)
+        XCTAssertFalse(overview.daysSummary.contains("2026-08-19"), overview.daysSummary)
     }
 
     func testAMachineWithoutFiguresIsLeftOutAndOneThatDoesntShareIsNeverCounted() {
@@ -162,5 +162,29 @@ final class AidenUsageOverviewTests: XCTestCase {
 
         XCTAssertEqual(memory.summary(for: "studio"), figures)
         XCTAssertNil(memory.summary(for: "laptop"))
+    }
+
+    private func dayTotals(_ count: Int, endingOn day: Int) -> [AidenUsageDayTotal] {
+        (0..<count).map { AidenUsageDayTotal(date: String(format: "2026-08-%02d", day - count + 1 + $0), tokens: $0) }
+    }
+
+    func testTheBarsSayTodayOnlyWhenTheLastOneIs() throws {
+        let locale = Locale(identifier: "en_US")
+        let days = dayTotals(19, endingOn: 19)
+        let current = try XCTUnwrap(AidenUsagePresentation.dayBarLabels(days, today: "2026-08-19", locale: locale))
+        XCTAssertEqual(current.first, "Aug 1")
+        XCTAssertEqual(current.last, "Today")
+        // A computer that has been away ends on its last day, and says which.
+        let saved = try XCTUnwrap(AidenUsagePresentation.dayBarLabels(days, today: "2026-08-22", locale: locale))
+        XCTAssertEqual(saved.last, "Aug 19")
+        // Early in a month two labels would meet under a few bars.
+        XCTAssertNil(try XCTUnwrap(AidenUsagePresentation.dayBarLabels(dayTotals(2, endingOn: 2), today: "2026-08-02", locale: locale)).first)
+        XCTAssertNil(AidenUsagePresentation.dayBarLabels([], today: "2026-08-02"))
+    }
+
+    func testTodayIsThePhonesDayNotGreenwichs() throws {
+        let late = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-18T23:30:00Z"))
+        XCTAssertEqual(AidenUsagePresentation.dayKey(for: late, in: try XCTUnwrap(TimeZone(identifier: "UTC"))), "2026-08-18")
+        XCTAssertEqual(AidenUsagePresentation.dayKey(for: late, in: try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))), "2026-08-19")
     }
 }

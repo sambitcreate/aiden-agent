@@ -116,6 +116,9 @@ private struct AidenConfirmOverlayModifier<Card: View>: ViewModifier {
                             .accessibilityAddTraits(.isModal)
                             .accessibilityAction(.escape, onDismiss)
                             .transition(.aidenArrive(reduceMotion: reduceMotion))
+                            // A leaving view loses its place in the stack, and the
+                            // scrim would darken the card as both fade.
+                            .zIndex(1)
                     }
                 }
                 .aidenAnimation(.change, value: isPresented)

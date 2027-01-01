@@ -3,6 +3,7 @@ import SwiftUI
 struct AidenWorkspaceSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     @Bindable var coordinator: AidenRemoteCoordinator
     /// The unsaved edits and the workspace they edit, held by the shell
     /// (`AidenWorkspaceSettingsSheet`) so a fold or a rename on the computer
@@ -27,167 +28,71 @@ struct AidenWorkspaceSettingsView: View {
         coordinator.hosts.connection(for: context.instanceId)?.workspaces.count ?? 0
     }
 
+    private var computerName: String {
+        coordinator.hosts.connection(for: context.instanceId)?.installation.name ?? String(localized: "your computer")
+    }
+
+    private var canRemove: Bool { workspace.isManagedWorktree || machineWorkspaceCount > 1 }
+
     var body: some View {
         NavigationStack {
-            Form {
+            AidenLargeTitlePage("Workspace Settings") {
                 if let notice = refusalNotice ?? coordinator.workspaceSaveNotices[draft.id] {
-                    Section {
-                        AidenWorkspaceSaveNoticeRow(message: notice) {
-                            if refusalNotice != nil {
-                                refusalNotice = nil
-                            } else {
-                                coordinator.dismissWorkspaceSaveNotice(draft.id)
-                            }
+                    AidenWorkspaceSaveNoticeRow(message: notice) {
+                        if refusalNotice != nil {
+                            refusalNotice = nil
+                        } else {
+                            coordinator.dismissWorkspaceSaveNotice(draft.id)
                         }
                     }
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                    .transition(.aidenArrive(reduceMotion: reduceMotion))
                 }
-                Section {
-                    TextField("Name", text: $draft.name)
-                    LabeledContent("Folder", value: workspace.hasFolder ? "Connected" : "None")
-                    LabeledContent("Managed worktree", value: workspace.isManagedWorktree ? "Yes" : "No")
-                    if let repository = workspace.repositoryName {
-                        LabeledContent("Repository", value: repository)
-                    }
-                } header: {
-                    Text("Workspace")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let nameOnComputer = draft.nameOnComputer {
-                            Text("Renamed “\(nameOnComputer)” on your computer. Save to use the name above instead.")
-                        }
-                        Text("Renaming updates Aiden Agent and paired clients. It does not rename the folder on disk.")
-                    }
-                }
-
-                Section {
-                    Picker("Permission", selection: $draft.permission) {
-                        ForEach(AidenWorkspacePermission.allCases, id: \.self) { permission in
-                            Text(permission.title).tag(permission)
-                        }
-                    }
-                } header: {
-                    Text("Permission")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let permissionOnComputer = draft.permissionOnComputer {
-                            Text("Changed to “\(permissionOnComputer.title)” on your computer. Save to use the choice above instead.")
-                        }
-                        Text("\(draft.permission.detail) This setting overrides the app default for this workspace.")
-                    }
-                }
-
-                Section {
-                    Toggle("Use memory", isOn: $draft.memoryEnabled)
-                        .aidenSwitchStyle()
-                } header: {
-                    Text("Memory")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let memoryOnComputer = draft.memoryOnComputer {
-                            Text("Memory was turned \(memoryOnComputer ? "on" : "off") on your computer. Save to use the setting above instead.")
-                        }
-                        Text("When off, Aiden does not index this workspace or expose memory tools in its chats. Existing memory stays on your computer.")
-                    }
-                }
-
-                Section("Workspace tools") {
-                    NavigationLink {
-                        AidenWorkspaceFilesView(
-                            coordinator: coordinator,
-                            workspace: workspace,
-                            owner: context
-                        )
-                    } label: {
-                        Label("Files", systemImage: "doc.text")
-                    }
-                    .disabled(!workspace.hasFolder)
-
-                    NavigationLink {
-                        AidenWorkspaceGitView(coordinator: coordinator, workspace: workspace, context: context)
-                    } label: {
-                        Label("Git", systemImage: "arrow.triangle.branch")
-                    }
-                    .disabled(!workspace.hasFolder)
-                }
-
-                if workspace.isManagedWorktree || machineWorkspaceCount > 1 {
-                    Section {
-                        Button(
-                            workspace.isManagedWorktree ? "Delete Managed Worktree" : "Remove from Aiden Agent",
-                            role: .destructive
-                        ) {
-                            isConfirmingRemoval = true
-                        }
-                    } footer: {
-                        Text(workspace.isManagedWorktree
-                             ? "Deleting an Aiden-managed worktree removes its checkout and may remove its branch when safe."
-                             : "Removing unregisters this workspace from Aiden Agent and paired clients. Its folder, files, and chats stay on your computer, but its chats will no longer be listed.")
-                    }
-                }
+                name
+                access
+                memory
+                folder
+                if canRemove { removal }
             }
-            .navigationTitle("Workspace Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .aidenAnimation(.change, value: refusalNotice ?? coordinator.workspaceSaveNotices[draft.id])
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        // Against the workspace as the computer last described
-                        // it, so a field the person left alone stays as it is there.
-                        let workspace = self.workspace
-                        let changes = draft.changes
-                        let context = self.context
-                        // The edit shows at once and the sheet closes; the
-                        // computer's answer settles it, and a failure puts the
-                        // workspace back with a notice on it.
-                        // No dedupe key: each Save is its own edit, even on
-                        // the same confirmed copy.
-                        // The coordinator keeps the queued save, so closing
-                        // the sheet doesn't cancel it.
-                        let save = coordinator.enqueueWorkspaceSave(
-                            workspace,
-                            name: changes.name,
-                            permission: changes.permission,
-                            memoryEnabled: changes.memoryEnabled,
-                            on: context
-                        )
-                        guard save != nil else {
-                            // Nothing was sent, so the sheet stays and says why.
-                            refuse(Self.refusal(on: coordinator, context: context))
-                            return
-                        }
-                        coordinator.haptics.play(.success, scope: hapticScope)
-                        dismiss()
+                        if !draft.askAboutAccess() { save() }
                     }
                     .disabled(!draft.canSave || !coordinator.holds(context))
                 }
             }
-            .confirmationDialog(
-                workspace.isManagedWorktree ? "Delete \(workspace.name)?" : "Remove \(workspace.name) from Aiden Agent?",
-                isPresented: $isConfirmingRemoval,
-                titleVisibility: .visible
-            ) {
-                Button(workspace.isManagedWorktree ? "Delete Managed Worktree" : "Remove from Aiden Agent", role: .destructive) {
-                    // The workspace goes from the list at once and the sheet
-                    // closes; the coordinator keeps the queued removal, and a
-                    // refusal brings the workspace back with a notice on it.
-                    guard coordinator.enqueueWorkspaceRemoval(workspace, on: context) != nil else {
-                        refuse(Self.refusal(on: coordinator, context: context))
-                        return
+            .aidenConfirmCover(isPresented: draft.isAskingAboutAccess, onDismiss: draft.cancelAccess) {
+                AidenConfirmCard(
+                    title: "Change access to \(draft.permission.title)?",
+                    message: "\(draft.permission.detail)",
+                    confirmTitle: "Change to \(draft.permission.title)",
+                    isDestructive: false,
+                    onCancel: draft.cancelAccess,
+                    onConfirm: {
+                        guard draft.confirmAccess() else { return }
+                        save()
                     }
-                    coordinator.haptics.play(
-                        .success,
-                        scope: hapticScope,
-                        dedupeKey: "workspace-remove:\(workspace.id):\(workspace.revision)"
-                    )
-                    onRemoved()
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(workspace.isManagedWorktree
-                     ? "This destructive Git operation is performed by Aiden Agent using its persisted worktree ownership record."
-                     : "The folder, its files, and chats remain on your computer, but the chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it.")
+                )
+            }
+            .aidenConfirmCover(isPresented: isConfirmingRemoval, onDismiss: { isConfirmingRemoval = false }) {
+                AidenConfirmCard(
+                    title: workspace.isManagedWorktree ? "Delete \(workspace.name)?" : "Remove \(workspace.name) from Aiden Agent?",
+                    message: workspace.isManagedWorktree
+                        ? "This destructive Git operation is performed by Aiden Agent using its persisted worktree ownership record."
+                        : "The folder, its files, and chats remain on your computer, but the chats will no longer be listed. Delete the folder separately in your system file manager if you no longer need it.",
+                    confirmTitle: workspace.isManagedWorktree ? "Delete Managed Worktree" : "Remove from Aiden Agent",
+                    onCancel: { isConfirmingRemoval = false },
+                    onConfirm: {
+                        isConfirmingRemoval = false
+                        remove()
+                    }
+                )
             }
         }
         // The shell's alert sits under this sheet, so an error from a page
@@ -209,7 +114,129 @@ struct AidenWorkspaceSettingsView: View {
     }
 }
 
+// MARK: - Groups
+
 extension AidenWorkspaceSettingsView {
+    private var name: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenLabeledField("Name") {
+                TextField("Name", text: $draft.name)
+                    .submitLabel(.done)
+            }
+            if let nameOnComputer = draft.nameOnComputer {
+                footnote("Renamed “\(nameOnComputer)” on your computer. Save to use the name above instead.")
+            }
+            footnote("Renaming updates Aiden Agent and paired clients. It does not rename the folder on disk.")
+        }
+        .aidenAnimation(.change, value: draft.nameOnComputer)
+    }
+
+    private var access: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenSettingsSection("What Aiden may do here") {
+                ForEach(AidenWorkspacePermission.allCases, id: \.self) { permission in
+                    AidenRadioListRow(
+                        title: "\(permission.title)",
+                        subtitle: "\(permission.detail)",
+                        isSelected: draft.permission == permission
+                    ) { draft.permission = permission }
+                        .accessibilityIdentifier("workspace-access-\(permission.rawValue)")
+                }
+            }
+            if let permissionOnComputer = draft.permissionOnComputer {
+                footnote("Changed to “\(permissionOnComputer.title)” on your computer. Save to use the choice above instead.")
+            }
+            footnote("This setting overrides the app default for this workspace.")
+        }
+        .aidenAnimation(.change, value: draft.permissionOnComputer)
+    }
+
+    private var memory: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenGroupedCard {
+                AidenSettingsRow(title: "Use memory", accessory: .toggle($draft.memoryEnabled))
+            }
+            if let memoryOnComputer = draft.memoryOnComputer {
+                footnote(memoryOnComputer
+                    ? "Memory was turned on on your computer. Save to use the setting above instead."
+                    : "Memory was turned off on your computer. Save to use the setting above instead.")
+            }
+            footnote("When off, Aiden does not index this workspace or expose memory tools in its chats. Existing memory stays on your computer.")
+        }
+        .aidenAnimation(.change, value: draft.memoryOnComputer)
+    }
+
+    private var folder: some View {
+        AidenGroupedCard {
+            AidenSettingsRow(title: "Folder", accessory: .value(workspace.hasFolder ? "Connected" : "None"))
+            if let repository = workspace.repositoryName {
+                AidenSettingsRow(title: "Repository", accessory: .value("\(repository)"))
+            }
+            if workspace.isManagedWorktree {
+                AidenSettingsRow(title: "Worktree", accessory: .value("Managed by Aiden"))
+            }
+        }
+    }
+
+    private var removal: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            AidenDangerTextRow(workspace.isManagedWorktree ? "Delete Managed Worktree" : "Remove from Aiden Agent") {
+                isConfirmingRemoval = true
+            }
+            footnote(workspace.isManagedWorktree
+                ? "Deleting an Aiden-managed worktree removes its checkout and may remove its branch when safe."
+                : "Its folder, files and chats stay on \(computerName), but its chats will no longer be listed.")
+        }
+    }
+
+    private func footnote(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .aidenType(.footnote)
+            .foregroundStyle(palette.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+    }
+
+    /// The edit shows at once and the sheet closes; the computer's answer
+    /// settles it, and a failure puts the workspace back with a notice on it.
+    /// Against the workspace as the computer last described it, so a field the
+    /// person left alone stays as it is there. The coordinator keeps the queued
+    /// save, so closing the sheet doesn't cancel it.
+    private func save() {
+        let changes = draft.changes
+        // No dedupe key: each Save is its own edit, even on the same copy.
+        guard coordinator.enqueueWorkspaceSave(
+            workspace,
+            name: changes.name,
+            permission: changes.permission,
+            memoryEnabled: changes.memoryEnabled,
+            on: context
+        ) != nil else {
+            // Nothing was sent, so the sheet stays and says why.
+            refuse(Self.refusal(on: coordinator, context: context))
+            return
+        }
+        coordinator.haptics.play(.success, scope: hapticScope)
+        dismiss()
+    }
+
+    /// The workspace goes from the list at once and the sheet closes; the
+    /// coordinator keeps the queued removal, and a refusal brings the
+    /// workspace back with a notice on it.
+    private func remove() {
+        guard coordinator.enqueueWorkspaceRemoval(workspace, on: context) != nil else {
+            refuse(Self.refusal(on: coordinator, context: context))
+            return
+        }
+        coordinator.haptics.play(
+            .success,
+            scope: hapticScope,
+            dedupeKey: "workspace-remove:\(workspace.id):\(workspace.revision)"
+        )
+        onRemoved()
+    }
+
     /// Shows why a tap sent nothing, with a warning haptic, and reads it to
     /// VoiceOver, since focus stays on the button the person pressed.
     private func refuse(_ notice: String) {
@@ -246,6 +273,8 @@ final class AidenWorkspaceSettingsDraft: Identifiable {
     private var renamedOnComputer = false
     private var permissionChangedOnComputer = false
     private var memoryChangedOnComputer = false
+    /// Save was pressed with a new access choice, and waits for a yes to it.
+    private(set) var isAskingAboutAccess = false
     /// The workspace as the machine itself last confirmed it, without this
     /// phone's unanswered edits. Nil when the opener didn't know it.
     private var confirmed: AidenWorkspace?
@@ -279,6 +308,23 @@ final class AidenWorkspaceSettingsDraft: Identifiable {
     var canSave: Bool {
         let changes = changes
         return !trimmedName.isEmpty && (changes.name != nil || changes.permission != nil || changes.memoryEnabled != nil)
+    }
+
+    /// True when Save has to ask first, because it would change what Aiden may do.
+    func askAboutAccess() -> Bool {
+        isAskingAboutAccess = changes.permission != nil
+        return isAskingAboutAccess
+    }
+
+    /// The person decided against it: the sheet and every edit stay.
+    func cancelAccess() {
+        isAskingAboutAccess = false
+    }
+
+    /// True once: the answer to the question that was asked.
+    func confirmAccess() -> Bool {
+        defer { isAskingAboutAccess = false }
+        return isAskingAboutAccess
     }
 
     /// The name the computer gave the workspace while the person was editing
@@ -328,6 +374,8 @@ final class AidenWorkspaceSettingsDraft: Identifiable {
             memoryChangedOnComputer = true
         }
         workspace = latest
+        // The computer already made that choice, so the question is moot.
+        if changes.permission == nil { isAskingAboutAccess = false }
     }
 }
 
@@ -503,21 +551,21 @@ struct AidenWorkspaceSaveNoticeRow: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.circle")
-                .foregroundStyle(palette.warningText)
-                .accessibilityHidden(true)
+        HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.m) {
             Text(message)
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
+                .aidenType(.footnote)
+                .foregroundStyle(palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onDismiss) {
                 Text("Dismiss")
-                    .font(.footnote.weight(.semibold))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.secondary)
+                    .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(AidenPressStyle(scale: 1))
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace-save-notice")

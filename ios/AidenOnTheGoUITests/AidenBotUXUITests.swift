@@ -125,13 +125,18 @@ final class AidenBotUXUITests: XCTestCase {
         if !approvals.isHittable { app.swipeUp() }
         approvals.tap()
         XCTAssertTrue(app.staticTexts["When Aiden asks"].firstMatch.waitForExistence(timeout: 10), "Approvals did not open")
-        XCTAssertTrue(app.staticTexts["Send email"].firstMatch.waitForExistence(timeout: 10), "No rules")
+        XCTAssertTrue(app.buttons["Send email"].firstMatch.waitForExistence(timeout: 10), "No rules")
         shoot("approvals-mode")
         app.swipeUp()
         shoot("approvals-rules")
-        app.navigationBars.buttons["Add Rule"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Calendar"].firstMatch.waitForExistence(timeout: 10), "No picker")
-        app.staticTexts["Calendar"].firstMatch.tap()
+        let add = app.buttons["Add a rule"].firstMatch
+        for _ in 0..<4 where !(add.exists && add.isHittable) { app.swipeUp() }
+        add.tap()
+        let calendar = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Calendar")).firstMatch
+        XCTAssertTrue(calendar.waitForExistence(timeout: 10), "No picker")
+        calendar.tap()
+        XCTAssertTrue(calendar.isSelected, "The picked app isn't marked as picked")
+        XCTAssertTrue(app.buttons["Block"].firstMatch.waitForExistence(timeout: 5), "Picking an app doesn't ask what happens")
         shoot("approvals-add-rule")
         app.terminate()
 

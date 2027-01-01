@@ -16,15 +16,14 @@ struct AidenGitReviewFile: Identifiable, Equatable, Sendable {
             }
         }
 
-        /// The semantic tone of the change's label. Only a file that needs
-        /// attention or adds or removes a whole file is coloured; an edit
-        /// stays quiet so the list doesn't shout.
-        var tone: AidenStatusTone {
+        func title(in folder: String) -> LocalizedStringKey {
             switch self {
-            case .added, .untracked: .success
-            case .deleted: .danger
-            case .conflicted: .warning
-            case .modified, .renamed: .neutral
+            case .added: "Added in \(folder)"
+            case .modified: "Modified in \(folder)"
+            case .deleted: "Deleted from \(folder)"
+            case .renamed: "Renamed in \(folder)"
+            case .untracked: "New in \(folder)"
+            case .conflicted: "Conflict in \(folder)"
             }
         }
     }
@@ -46,12 +45,22 @@ struct AidenGitReviewFile: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The Git review page: the branch as its title with the commit's line totals
-/// under it, the changed files each marked when the commit includes it, a
-/// filled message field, and Commit pinned at the bottom. Loading and
-/// committing belong to the caller; this lays the page out and reports what
-/// the person chose.
+/// The Git review page: the branch, the files a commit takes, what can follow
+/// a commit, and the message over Commit at the foot. Loading and committing
+/// belong to the caller; this lays the page out and reports what the person
+/// chose.
 struct AidenGitReviewScreen: View {
+    /// What the page opens besides a file. A nil one has no row.
+    struct Actions {
+        var openBranches: (() -> Void)?
+        var push: (() -> Void)?
+        var compare: (() -> Void)?
+        /// The computer is being asked whether a push is allowed.
+        var isPreparingPush = false
+        /// False while the computer is out of reach or making a change.
+        var isEnabled = true
+    }
+
     let branch: String
     let files: [AidenGitReviewFile]
     let included: Set<String>
@@ -66,12 +75,12 @@ struct AidenGitReviewScreen: View {
     /// Why the review couldn't be read, shown in place of the files so an
     /// unknown tree never reads as a clean one.
     var unavailableReason: String?
-    var onRetry: (() -> Void)?
+    var onRetry: () async -> Void = {}
     /// A line under the files: why some aren't included, or why Commit waits.
     var notice: String?
-    /// With a toggle each file's mark is a checkbox; without one the marks
-    /// only show what the commit takes.
-    var onToggleFile: ((AidenGitReviewFile) -> Void)?
+    var actions = Actions()
+    /// The file whose diff is on its way.
+    var openingFile: String?
     var onOpenFile: ((AidenGitReviewFile) -> Void)?
     /// True once the page should put the caret in the message field, as when
     /// a run's Commit opened it and the review can be committed.
@@ -79,41 +88,9 @@ struct AidenGitReviewScreen: View {
     let onCommit: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isMessageFocused: Bool
-
-    init(
-        branch: String,
-        files: [AidenGitReviewFile],
-        included: Set<String>,
-        message: Binding<String>,
-        isLoading: Bool = false,
-        isCommitting: Bool = false,
-        canCommitSnapshot: Bool = true,
-        hiddenChanges: Int? = nil,
-        unavailableReason: String? = nil,
-        onRetry: (() -> Void)? = nil,
-        notice: String? = nil,
-        onToggleFile: ((AidenGitReviewFile) -> Void)? = nil,
-        onOpenFile: ((AidenGitReviewFile) -> Void)? = nil,
-        focusesMessage: Bool = false,
-        onCommit: @escaping () -> Void
-    ) {
-        self.branch = branch
-        self.files = files
-        self.included = included
-        _message = message
-        self.isLoading = isLoading
-        self.isCommitting = isCommitting
-        self.canCommitSnapshot = canCommitSnapshot
-        self.hiddenChanges = hiddenChanges
-        self.unavailableReason = unavailableReason
-        self.onRetry = onRetry
-        self.notice = notice
-        self.onToggleFile = onToggleFile
-        self.onOpenFile = onOpenFile
-        self.focusesMessage = focusesMessage
-        self.onCommit = onCommit
-    }
 
     /// Commit needs a message and at least one included file.
     static func canCommit(message: String, included: Set<String>, files: [AidenGitReviewFile]) -> Bool {
@@ -132,85 +109,139 @@ struct AidenGitReviewScreen: View {
         )
     }
 
+    private var chosen: [AidenGitReviewFile] { files.filter { included.contains($0.id) } }
+
+    /// A tree with nothing to commit has no use for a message or a button.
+    private var showsCommit: Bool { isLoading || isCommitting || !files.isEmpty }
+
     var body: some View {
-        let chosen = files.filter { included.contains($0.id) }
-        AidenLargeTitlePage("\(branch)") {
-            VStack(alignment: .leading, spacing: AidenSpacing.m) {
-                if let totals = Self.totals(of: chosen) {
-                    AidenLineCounts(additions: totals.additions, deletions: totals.deletions)
-                        .aidenType(.rowValue)
-                        .contentTransition(.numericText())
-                        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
-                }
-                filesCard
+        AidenLargeTitlePage("Git") {
+            AidenGroupedCard {
+                AidenSettingsRow(
+                    title: "Branch",
+                    accessory: actions.openBranches == nil ? .value("\(branch)") : .valueChevron("\(branch)"),
+                    action: actions.openBranches
+                )
+                .accessibilityIdentifier("git-branch")
+            }
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                changes
                 if let notice {
-                    Text(notice)
+                    Text(verbatim: notice)
                         .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                        .id(notice)
+                        .transition(.aidenArrive(reduceMotion: reduceMotion))
                 }
             }
-            messageField
+            if actions.push != nil || actions.compare != nil { afterCommitting }
         }
+        .aidenAnimation(.change, value: files)
+        .aidenAnimation(.change, value: notice)
+        .aidenAnimation(.fade, value: isLoading)
+        .aidenAnimation(.fade, value: unavailableReason)
+        .scrollDismissesKeyboard(.interactively)
         .aidenBottomActionBar {
-            Button(action: onCommit) {
-                ZStack {
-                    Text("Commit").opacity(isCommitting ? 0 : 1)
-                    if isCommitting { ProgressView().controlSize(.small) }
+            if showsCommit {
+                VStack(spacing: AidenSpacing.s) {
+                    messageField
+                    commitButton
                 }
-                .frame(maxWidth: .infinity)
+                .transition(.opacity)
             }
-            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-            .disabled(isCommitting || !canCommitSnapshot || !Self.canCommit(message: message, included: included, files: files))
-            .accessibilityLabel(chosen.count == 1 ? Text("Commit 1 file") : Text("Commit \(chosen.count) files"))
-            .accessibilityIdentifier("git-commit")
+        }
+        .aidenAnimation(.change, value: showsCommit)
+    }
+
+    private var commitTitle: LocalizedStringKey {
+        switch chosen.count {
+        case 0: "Commit"
+        case 1: "Commit 1 file"
+        default: "Commit \(chosen.count) files"
         }
     }
 
-    private var filesCard: some View {
-        AidenGroupedCard {
-            if isLoading && files.isEmpty {
-                AidenSkeletonRow(showsIcon: false, titleWidth: 0.5)
-                    .padding(.vertical, AidenSpacing.m)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Loading changes")
-                AidenSkeletonRow(showsIcon: false, titleWidth: 0.62)
-                    .padding(.vertical, AidenSpacing.m)
-                    .accessibilityHidden(true)
-                AidenSkeletonRow(showsIcon: false, titleWidth: 0.42)
-                    .padding(.vertical, AidenSpacing.m)
-                    .accessibilityHidden(true)
-            } else if files.isEmpty, let unavailableReason {
-                AidenSettingsRow(
-                    icon: "exclamationmark.triangle",
-                    title: "Changes unavailable",
-                    subtitle: "\(unavailableReason)",
-                    accessory: onRetry == nil ? .none : .value("Try Again"),
-                    action: onRetry
-                )
+    private var commitButton: some View {
+        AidenBusyButton(commitTitle, isBusy: isCommitting) {
+            isMessageFocused = false
+            onCommit()
+        }
+        .aidenValueTransition(Double(chosen.count))
+        .aidenAnimation(.change, value: chosen.count)
+        .disabled(isCommitting || !canCommitSnapshot || !Self.canCommit(message: message, included: included, files: files))
+        .accessibilityIdentifier("git-commit")
+    }
+
+    @ViewBuilder private var changes: some View {
+        if files.isEmpty, let unavailableReason {
+            AidenLoadFailureLine("Changes unavailable", reason: unavailableReason, retry: onRetry)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("git-review-unavailable")
-            } else if files.isEmpty, let hiddenChanges {
-                AidenSettingsRow(
-                    icon: "eye.slash",
-                    title: "^[\(hiddenChanges) change](inflect: true) hidden",
-                    subtitle: "The computer didn't share these files with this phone."
-                )
-            } else if files.isEmpty {
-                AidenSettingsRow(icon: "checkmark.circle", title: "Nothing to commit", subtitle: "The working tree is clean.")
-            } else {
+        } else if files.isEmpty, !isLoading {
+            words(
+                hiddenChanges.map { "^[\($0) change](inflect: true) hidden" } ?? "Nothing to commit",
+                detail: hiddenChanges == nil
+                    ? "The working tree is clean." : "The computer didn't share these files with this phone."
+            )
+        } else {
+            AidenSettingsSection("In this commit") {
+                if files.isEmpty {
+                    ForEach(0..<3, id: \.self) { index in
+                        AidenSkeletonRow(showsIcon: false, titleWidth: [0.5, 0.62, 0.42][index])
+                            .accessibilityHidden(index > 0)
+                    }
+                }
                 ForEach(files) { file in
                     AidenGitFileRow(
                         file: file,
                         isIncluded: included.contains(file.id),
-                        onToggle: onToggleFile.map { toggle in { toggle(file) } },
+                        isOpening: openingFile == file.id,
                         onOpen: onOpenFile.map { open in { open(file) } }
                     )
+                }
+            } trailing: {
+                if let totals = Self.totals(of: chosen) {
+                    AidenLineCounts(additions: totals.additions, deletions: totals.deletions, style: .quiet)
+                        .aidenType(.footnote)
                 }
             }
         }
     }
 
-    /// Filled like the cards around it; focus shows in the caret alone.
+    private func words(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text(title)
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.foreground)
+            Text(detail)
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var afterCommitting: some View {
+        AidenSettingsSection("After committing") {
+            if let push = actions.push {
+                if actions.isPreparingPush {
+                    AidenSettingsRow(title: "Push") { ProgressView().controlSize(.small) }
+                        .accessibilityValue(Text("Checking"))
+                } else {
+                    AidenSettingsRow(title: "Push", accessory: .chevron, action: push)
+                }
+            }
+            if let compare = actions.compare {
+                AidenSettingsRow(title: "Compare", accessory: .chevron, action: compare)
+            }
+        }
+        .disabled(!actions.isEnabled)
+    }
+
+    /// Filled like the cards over it; focus shows in the caret alone.
     private var messageField: some View {
         TextField(
             "Commit message",
@@ -218,8 +249,9 @@ struct AidenGitReviewScreen: View {
             prompt: Text("Commit message").foregroundStyle(palette.secondary),
             axis: .vertical
         )
-            .aidenType(.rowValue)
-            .lineLimit(1...6)
+            .aidenType(.rowTitle)
+            // The field and the button share what the keyboard leaves.
+            .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? 2 : 5))
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, AidenSettingsTokens.rowHPadding)
             .padding(.vertical, AidenSpacing.m)
@@ -237,57 +269,62 @@ struct AidenGitReviewScreen: View {
     }
 }
 
-/// A changed file: a mark that shows whether the commit includes it, its name
-/// and folder, and its line counts. With `onToggle` the mark is a checkbox;
-/// with `onOpen` the name opens the diff. The two are separate buttons.
-/// A file the commit leaves out is dimmed.
+/// A changed file: whether the commit takes it, its name over what happened to
+/// it and where, and its line counts. A tap opens its diff.
 struct AidenGitFileRow: View {
     let file: AidenGitReviewFile
-    let isIncluded: Bool
-    var onToggle: (() -> Void)?
+    /// Nil where nothing is being committed, as in a comparison.
+    var isIncluded: Bool?
+    var isOpening = false
     var onOpen: (() -> Void)?
-
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var folder: String { (file.path as NSString).deletingLastPathComponent }
+
     var body: some View {
-        HStack(spacing: 0) {
-            mark
+        Group {
             if let onOpen {
-                Button(action: onOpen) { details.contentShape(Rectangle()) }
+                Button(action: onOpen) { label.contentShape(Rectangle()) }
                     .buttonStyle(AidenSettingsRowButtonStyle())
                     .accessibilityHint("Shows the diff")
             } else {
-                details
+                label
             }
         }
-        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-        .aidenSeparatorInset(AidenSettingsTokens.rowHPadding - AidenSpacing.m + AidenSettingsTokens.minimumHitSize)
+        .accessibilityValue(isIncluded.map { $0 ? Text("Included") : Text("Not included") } ?? Text(""))
+        .aidenSeparatorInset(AidenSettingsTokens.rowHPadding + (isIncluded == nil ? 0 : markWidth + AidenSpacing.m))
     }
 
-    /// A checkbox only when it toggles; otherwise a plain check or dash, so a
-    /// mark the person can't change never looks like a control.
-    @ViewBuilder
-    private var mark: some View {
-        let name = onToggle == nil
-            ? (isIncluded ? "checkmark" : "minus")
-            : (isIncluded ? "checkmark.square.fill" : "square")
-        let symbol = Image(systemName: name)
-            .aidenType(.rowTitle)
-            .foregroundStyle(isIncluded ? palette.foreground : palette.secondary)
-            .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
-            .contentShape(Rectangle())
-        Group {
-            if let onToggle {
-                Button(action: onToggle) { symbol }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Include \(file.path)"))
-                    .accessibilityAddTraits(isIncluded ? .isSelected : [])
-            } else {
-                symbol.accessibilityHidden(true)
+    private var markWidth: CGFloat { AidenSpacing.xl }
+
+    private var label: some View {
+        HStack(spacing: AidenSpacing.m) {
+            // A plain check or dash, since the person can't change it here.
+            if let isIncluded {
+                Image(systemName: isIncluded ? "checkmark" : "minus")
+                    .aidenType(.control)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(isIncluded ? palette.foreground : palette.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(minWidth: markWidth)
+                    .accessibilityHidden(true)
+            }
+            details
+            if isOpening {
+                ProgressView().controlSize(.small)
+            } else if onOpen != nil {
+                Image(systemName: "chevron.right")
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(AidenSettingsTokens.chevron(palette))
+                    .accessibilityHidden(true)
             }
         }
-        .padding(.leading, AidenSettingsTokens.rowHPadding - AidenSpacing.m)
+        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+        .padding(.vertical, AidenSettingsTokens.rowVPadding)
+        .frame(minHeight: AidenSettingsTokens.twoLineRowMinHeight)
+        .aidenAnimation(.change, value: isIncluded)
     }
 
     private var details: some View {
@@ -296,58 +333,42 @@ struct AidenGitFileRow: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
             : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
         return layout {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: (file.path as NSString).lastPathComponent)
                     .aidenType(.rowTitle)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
+                    .foregroundStyle(isIncluded == false ? palette.secondary : palette.foreground)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.middle)
-                HStack(spacing: AidenSpacing.xs) {
-                    Text(file.change.title)
-                        .foregroundStyle(file.change.tone == .neutral
-                            ? palette.secondary
-                            : Color(aidenHex: file.change.tone.textHex(palette)))
-                        .fixedSize()
-                    let folder = (file.path as NSString).deletingLastPathComponent
-                    if !folder.isEmpty {
-                        Text(verbatim: "· \(folder)")
-                            .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
-                }
-                .aidenType(.footnote)
+                Text(folder.isEmpty ? file.change.title : file.change.title(in: folder))
+                    .aidenType(.footnote)
+                    .foregroundStyle(file.change == .conflicted ? palette.warningText : palette.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    .truncationMode(.middle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if file.additions != nil || file.deletions != nil {
-                AidenLineCounts(additions: file.additions ?? 0, deletions: file.deletions ?? 0)
+                AidenLineCounts(additions: file.additions ?? 0, deletions: file.deletions ?? 0, style: .quiet)
                     .aidenType(.footnote)
+                    .fixedSize()
             }
         }
-        .padding(.vertical, AidenSettingsTokens.rowVPadding)
-        .padding(.trailing, AidenSettingsTokens.rowHPadding)
-        .opacity(isIncluded ? 1 : 0.55)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(onToggle == nil ? (isIncluded ? Text("Included") : Text("Not included")) : Text(""))
     }
 }
 
 #Preview("Git review") {
-    @Previewable @State var included: Set<String> = ["Sources/App.swift", "README.md"]
     @Previewable @State var message = ""
     NavigationStack {
         AidenGitReviewScreen(
             branch: "feature/upload-retry",
             files: [
                 AidenGitReviewFile(path: "Sources/App.swift", change: .modified, additions: 18, deletions: 4),
-                AidenGitReviewFile(path: "README.md", change: .modified, additions: 3, deletions: 1),
+                AidenGitReviewFile(path: "README.md", change: .conflicted, additions: 3, deletions: 1),
                 AidenGitReviewFile(path: "Sources/Upload/Retry.swift", change: .added, additions: 64, deletions: 0),
             ],
-            included: included,
+            included: ["Sources/App.swift", "Sources/Upload/Retry.swift"],
             message: $message,
-            onToggleFile: { file in
-                if included.contains(file.id) { included.remove(file.id) } else { included.insert(file.id) }
-            },
+            actions: .init(openBranches: {}, push: {}, compare: {}),
             onOpenFile: { _ in },
             onCommit: {}
         )

@@ -187,15 +187,38 @@ final class AidenHostConnection {
         )
     }
 
+    /// Which connect failures raise the shell-wide alert.
+    enum ErrorReporting: Sendable {
+        /// Every interactive failure (manual Retry, switching computers).
+        case all
+        /// Serious failures (e.g. untrusted certificate), skipping plain out-of-reach
+        /// on app launch because the page already shows it with Try again.
+        case excludingOutOfReach
+        /// Suppresses the alert (foreground reconnect while an editor sheet may be up).
+        case none
+
+        func reports(_ error: Error, fromConnectAttempt: Bool) -> Bool {
+            switch self {
+            case .all: true
+            case .excludingOutOfReach: !(fromConnectAttempt && AidenConnectionIssue.classify(error).isOutOfReach)
+            case .none: false
+            }
+        }
+    }
+
     /// `timeout` bounds the whole attempt. Past it, a machine that hasn't
     /// answered goes offline and whatever is still running stops.
-    func connect(over route: ConnectRoute = .interactive, timeout: TimeInterval? = nil) async {
+    func connect(
+        over route: ConnectRoute = .interactive,
+        timeout: TimeInterval? = nil,
+        errorReporting: ErrorReporting = .all
+    ) async {
         guard let started = lifecycle.beginConnect(over: route) else { return }
         let attempt = started.attempt
         if started.notifyWillConnect {
             delegate?.hostConnectionWillConnect(self)
         }
-        let work = Task { await run(attempt: attempt, over: route) }
+        let work = Task { await run(attempt: attempt, over: route, errorReporting: errorReporting) }
         connectInFlightTask = ConnectInFlightTask(attempt: attempt, work: work)
         let waitForDeadline = waitForDeadline
         let deadline = timeout.map { timeout in
@@ -204,7 +227,7 @@ final class AidenHostConnection {
                 // An attempt that ended can still be running, such as a revocation
                 // finishing its purge.
                 guard !Task.isCancelled, isCurrent(attempt: attempt) else { return }
-                await expire(attempt: attempt, over: route)
+                await expire(attempt: attempt, over: route, errorReporting: errorReporting)
                 work.cancel()
             }
         }
@@ -684,7 +707,7 @@ final class AidenHostConnection {
         lifecycle.isCurrent(attempt: attempt)
     }
 
-    private func run(attempt: Int, over route: ConnectRoute) async {
+    private func run(attempt: Int, over route: ConnectRoute, errorReporting: ErrorReporting) async {
         await seedSavedWorkspaces(attempt: attempt)
         do {
             let credential = try nonEmptyCredential()
@@ -694,20 +717,21 @@ final class AidenHostConnection {
             try await load(using: client, attempt: attempt, over: route)
         } catch {
             guard isCurrent(attempt: attempt) else { return }
-            await record(error, over: route, fromConnectAttempt: true)
+            await record(error, over: route, fromConnectAttempt: true, errorReporting: errorReporting)
         }
     }
 
-    private func expire(attempt: Int, over route: ConnectRoute) async {
+    private func expire(attempt: Int, over route: ConnectRoute, errorReporting: ErrorReporting) async {
         guard lifecycle.expireConnect(attempt: attempt) else { return }
-        await record(URLError(.timedOut), over: route, fromConnectAttempt: true)
+        await record(URLError(.timedOut), over: route, fromConnectAttempt: true, errorReporting: errorReporting)
     }
 
     private func record(
         _ error: Error,
         over route: ConnectRoute,
         fromConnectAttempt: Bool = false,
-        recordsFailureState: Bool = true
+        recordsFailureState: Bool = true,
+        errorReporting: ErrorReporting = .all
     ) async {
         if let clientError = error as? AidenRemoteClientError, clientError.isCredentialRevoked {
             if let delegate {
@@ -739,10 +763,7 @@ final class AidenHostConnection {
                 issue: AidenConnectionIssue.classify(error)
             ) else { return }
         }
-        // The page says a computer is out of reach, with Try again. An alert
-        // saying it once more would only be in the way.
-        let pageSaysIt = fromConnectAttempt && AidenConnectionIssue.classify(error).isOutOfReach
-        if route == .interactive, !pageSaysIt {
+        if route == .interactive, errorReporting.reports(error, fromConnectAttempt: fromConnectAttempt) {
             delegate?.hostConnection(self, didFailWith: error)
         }
     }

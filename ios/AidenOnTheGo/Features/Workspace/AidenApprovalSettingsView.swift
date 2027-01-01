@@ -1,60 +1,28 @@
 import SwiftUI
 
-/// Contract revision 61 (`approvals:settings`): Settings → Approvals. The
-/// mode with its one-line helper, then the rules grouped as on the Mac.
+/// Contract revision 61 (`approvals:settings`): Settings → Approvals. When
+/// Aiden asks, then the rules that decide for one tool or app.
 struct AidenApprovalSettingsView: View {
     @State var model: AidenApprovalSettingsModel
-    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var isAddingRule = false
 
     var body: some View {
-        Form {
-            modeSection
-            if let rules = model.rules {
-                if rules.unreadable {
-                    Section("Rules") {
-                        Text(AidenApprovalSettingsCopy.unreadable)
-                            .foregroundStyle(palette.secondary)
-                        Button("Try Again") { Task { await model.load() } }
-                    }
-                } else {
-                    ForEach([AidenApprovalRuleGroup.allow, .ask, .block], id: \.self) { group in
-                        ruleSection(group)
-                    }
-                    let macRows = model.rows(in: .mac)
-                    if !macRows.isEmpty {
-                        Section {
-                            ForEach(macRows) { row in ruleRow(row) }
-                        } header: {
-                            Text(AidenApprovalSettingsCopy.groupTitle(.mac))
-                        } footer: {
-                            Text("Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them.")
-                        }
-                    }
-                }
-            } else if model.isLoading {
-                Section("Rules") { skeletonRows }
-            }
-            if let error = model.errorMessage {
-                Section {
-                    Text(error).foregroundStyle(palette.dangerText)
+        AidenLargeTitlePage("Approvals") {
+            if model.mode == nil, model.rules == nil, !model.isLoading, let failure = model.loadFailure {
+                AidenLoadFailureLine("Couldn't load your approvals.", reason: failure) { await model.load() }
+            } else {
+                modes
+                rules
+                if !model.rows(in: .mac).isEmpty { allowedOnComputer }
+                if let failure = model.loadFailure {
+                    AidenRefusalText(failure)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
-        .navigationTitle("Approvals")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    isAddingRule = true
-                } label: {
-                    Label("Add Rule", systemImage: "plus")
-                }
-                .disabled(model.rules == nil || model.rules?.unreadable == true)
-            }
-        }
+        .aidenAnimation(.change, value: model.mode == nil)
+        .aidenAnimation(.change, value: model.rules)
+        .aidenAnimation(.change, value: model.errorMessage)
         .task { await model.load() }
         .refreshable { await model.load() }
         .sheet(isPresented: $isAddingRule) {
@@ -62,123 +30,134 @@ struct AidenApprovalSettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private var modeSection: some View {
-        Section {
-            if let mode = model.mode {
-                ForEach(AidenApprovalMode.allCases) { option in
-                    let disabled = option == .auto && !mode.autoAvailable
-                    Button {
-                        Task { await model.setMode(option) }
-                    } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: mode.mode == option ? "largecircle.fill.circle" : "circle")
-                                .foregroundStyle(mode.mode == option ? palette.accent : palette.secondary)
-                                .font(.title3)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(AidenApprovalSettingsCopy.title(option))
-                                    .foregroundStyle(palette.foreground)
-                                Text(disabled ? AidenApprovalSettingsCopy.autoUnavailable : AidenApprovalSettingsCopy.help(option))
-                                    .font(.footnote)
-                                    .foregroundStyle(palette.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 0)
+    private var modes: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenSettingsSection("When Aiden asks", footer: "Passwords and codes always come to you.") {
+                if let mode = model.mode {
+                    ForEach(AidenApprovalMode.allCases) { option in
+                        let isOffered = option != .auto || mode.autoAvailable
+                        AidenRadioListRow(
+                            title: "\(AidenApprovalSettingsCopy.title(option))",
+                            subtitle: "\(isOffered ? AidenApprovalSettingsCopy.help(option) : AidenApprovalSettingsCopy.autoUnavailable)",
+                            isSelected: mode.mode == option,
+                            isEnabled: isOffered
+                        ) {
+                            Task { await settle { await model.setMode(option) } failed: { model.modeFailure } }
                         }
-                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("aiden.approval-mode.\(option.rawValue)")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(disabled || model.isSavingMode)
-                    .opacity(disabled ? 0.55 : 1)
-                    .accessibilityAddTraits(mode.mode == option ? [.isSelected] : [])
-                    .accessibilityIdentifier("aiden.approval-mode.\(option.rawValue)")
+                } else {
+                    skeletonRows
                 }
-            } else {
-                skeletonRows
             }
-        } header: {
-            Text("When Aiden asks")
+            // One choice at a time reaches the computer. The rows keep their
+            // ink while it does, because it's nearly always instant.
+            .allowsHitTesting(!model.isSavingMode)
+            if let failure = model.modeFailure {
+                AidenRefusalText(failure)
+            }
+        }
+    }
+
+    @ViewBuilder private var rules: some View {
+        if let listed = model.rules, listed.unreadable {
+            VStack(alignment: .leading, spacing: 0) {
+                AidenSectionCaption("Rules") { EmptyView() }
+                AidenLoadFailureLine("Couldn't read your rules.", reason: AidenApprovalSettingsCopy.unreadable) { await model.load() }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                AidenSettingsSection(
+                    "Rules",
+                    footer: "Rules decide for one tool or app, so you aren't asked again. What you block is stopped in every mode."
+                ) {
+                    if model.rules == nil, model.isLoading {
+                        skeletonRows
+                    } else {
+                        ForEach(model.decided) { row in ruleRow(row) }
+                        AidenSettingsRow(title: "Add a rule", accessory: .chevron) {
+                            model.beginAdding()
+                            isAddingRule = true
+                        }
+                        .disabled(model.rules == nil)
+                    }
+                }
+                if let failure = model.ruleFailure {
+                    AidenRefusalText(failure)
+                }
+            }
+        }
+    }
+
+    private var allowedOnComputer: some View {
+        AidenSettingsSection(
+            "Allowed on your computer",
+            footer: "Commands, file changes and Computer Use you allowed for a workspace, a Bot or a chat. Remove one to be asked again in Ask and Auto; Never ask goes ahead without them."
+        ) {
+            ForEach(model.rows(in: .mac)) { row in ruleRow(row) }
         }
     }
 
     private var skeletonRows: some View {
-        ForEach(0..<3, id: \.self) { _ in
-            VStack(alignment: .leading, spacing: 6) {
-                AidenBotSkeletonBlock(width: 90, height: 14, radius: 7, reduceMotion: false)
-                AidenBotSkeletonBlock(width: 220, height: 12, radius: 6, reduceMotion: false)
-            }
-            .padding(.vertical, 4)
-            .accessibilityHidden(true)
-        }
-    }
-
-    private func ruleSection(_ group: AidenApprovalRuleGroup) -> some View {
-        let rows = model.rows(in: group)
-        return Section {
-            if rows.isEmpty {
-                Text(AidenApprovalSettingsCopy.groupEmpty(group))
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-            } else {
-                ForEach(rows) { row in ruleRow(row) }
-            }
-        } header: {
-            Text(AidenApprovalSettingsCopy.groupTitle(group))
+        ForEach(0..<3, id: \.self) { index in
+            AidenSkeletonRow(showsIcon: false, titleWidth: [0.3, 0.5, 0.4][index])
+                .accessibilityHidden(index > 0)
         }
     }
 
     private func ruleRow(_ row: AidenApprovalRuleRow) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.title)
-                    .foregroundStyle(palette.foreground)
-                Text("\(row.kind) · \(AidenApprovalSettingsCopy.scope(row))")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                if row.handOff?.on == true {
-                    Text("Hands the step to you")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-            Spacer(minLength: 8)
-            Menu {
-                ForEach(row.decisions, id: \.self) { decision in
-                    Button {
-                        Task { await model.change(row, to: decision) }
-                    } label: {
-                        if AidenApprovalSettingsModel.group(for: decision) == row.group {
-                            Label(AidenApprovalSettingsCopy.decisionTitle(decision), systemImage: "checkmark")
-                        } else {
-                            Text(AidenApprovalSettingsCopy.decisionTitle(decision))
-                        }
+        Menu {
+            if !row.decisions.isEmpty {
+                Picker("What happens", selection: decision(of: row)) {
+                    ForEach(row.decisions, id: \.self) { decision in
+                        Text(AidenApprovalSettingsCopy.decisionTitle(decision)).tag(Optional(decision))
                     }
                 }
-                if !row.decisions.isEmpty { Divider() }
-                Button("Remove", role: .destructive) { Task { await model.remove(row) } }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.title3)
-                    .foregroundStyle(palette.secondary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .accessibilityLabel("Change \(row.title)")
-            .disabled(model.busyRefs.contains(row.ref))
+            Button("Remove", systemImage: "trash", role: .destructive) {
+                Task { await settle { await model.remove(row) } failed: { model.ruleFailure } }
+            }
+        } label: {
+            AidenSettingsRow(
+                title: "\(row.title)",
+                subtitle: "\(AidenApprovalSettingsCopy.line(row))",
+                accessory: .menu
+            )
         }
-        .swipeActions {
-            Button("Remove", role: .destructive) { Task { await model.remove(row) } }
-        }
+        .buttonStyle(AidenSettingsRowButtonStyle())
+        .disabled(model.busyRefs.contains(row.ref))
+        .accessibilityLabel(row.title)
+        .accessibilityValue(AidenApprovalSettingsCopy.line(row))
+        .accessibilityHint("Changes or removes this rule.")
+        .aidenSeparatorInset(hasIcon: false)
+    }
+
+    private func decision(of row: AidenApprovalRuleRow) -> Binding<AidenApprovalRuleDecision?> {
+        Binding(
+            get: { row.decisions.first { AidenApprovalSettingsModel.group(for: $0) == row.group } },
+            set: { next in
+                guard let next, AidenApprovalSettingsModel.group(for: next) != row.group else { return }
+                haptics?.play(.selection)
+                Task { await settle { await model.change(row, to: next) } failed: { model.ruleFailure } }
+            }
+        )
+    }
+
+    /// The tap was felt already, so only a refusal is felt again.
+    private func settle(_ change: () async -> Bool, failed: () -> String?) async {
+        if await !change(), failed() != nil { haptics?.play(.error) }
     }
 }
 
-/// Add rule: pick a tool or a connected app from the Mac's list, then Allow,
-/// Ask or Block.
+/// Add a rule: pick a tool or a connected app from the computer's list, then
+/// what happens when Aiden reaches for it.
 struct AidenApprovalRulePickerView: View {
     let model: AidenApprovalSettingsModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var query = ""
     @State private var chosen: AidenApprovalRulePickerOption?
     @State private var decision: AidenApprovalRuleDecision = .ask
@@ -198,68 +177,122 @@ struct AidenApprovalRulePickerView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if model.picker == nil {
-                    Section {
-                        ForEach(0..<4, id: \.self) { _ in
-                            AidenBotSkeletonBlock(width: 160, height: 14, radius: 7, reduceMotion: false)
-                                .accessibilityHidden(true)
+            Group {
+                if pinsOutcome {
+                    list.aidenBottomActionBar { if let chosen { outcome(of: chosen) } }
+                } else {
+                    ScrollViewReader { scroller in
+                        list.onChange(of: chosen) {
+                            withAidenMotion(.change, reduceMotion: reduceMotion) { scroller.scrollTo(Self.outcomeID) }
                         }
-                    }
-                }
-                ForEach(groups, id: \.self) { group in
-                    Section(group) {
-                        ForEach(options.filter { $0.group == group }) { option in
-                            Button {
-                                chosen = option
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(option.label).foregroundStyle(palette.foreground)
-                                        if let description = option.description {
-                                            Text(description).font(.footnote).foregroundStyle(palette.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    if chosen == option {
-                                        Image(systemName: "checkmark").foregroundStyle(palette.accent)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                if chosen != nil {
-                    Section("Decision") {
-                        Picker("Decision", selection: $decision) {
-                            ForEach(AidenApprovalRuleDecision.allCases, id: \.self) { decision in
-                                Text(AidenApprovalSettingsCopy.decisionTitle(decision)).tag(decision)
-                            }
-                        }
-                        .pickerStyle(.segmented)
                     }
                 }
             }
-            .searchable(text: $query, prompt: "Search tools and apps")
-            .navigationTitle("Add Rule")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search tools and apps")
+            .autocorrectionDisabled()
+            .navigationTitle("Add a rule")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        guard let chosen else { return }
-                        Task {
-                            if await model.add(chosen, decision: decision) { dismiss() }
-                        }
-                    }
-                    .disabled(chosen == nil || model.isAdding)
+                    Button("Add", action: add)
+                        .disabled(chosen == nil || model.isAdding)
                 }
             }
             .task { if model.picker == nil { await model.loadPicker() } }
+        }
+        .presentationDragIndicator(.visible)
+    }
+
+    private static let outcomeID = "outcome"
+
+    private var list: some View {
+        List {
+            if model.picker == nil { waiting }
+            ForEach(groups, id: \.self) { group in
+                Section {
+                    ForEach(options.filter { $0.group == group }) { option in
+                        AidenRadioListRow(
+                            title: "\(option.label)",
+                            subtitle: option.description.map { "\($0)" },
+                            isSelected: chosen == option
+                        ) {
+                            withAidenMotion(.change, reduceMotion: reduceMotion) { chosen = option }
+                        }
+                        .aidenCardListRow()
+                    }
+                } header: {
+                    Text(verbatim: group)
+                        .aidenType(.sectionCaption)
+                        .foregroundStyle(palette.secondary)
+                        .textCase(nil)
+                }
+                if !pinsOutcome, let chosen, chosen.group == group, options.contains(chosen) {
+                    outcome(of: chosen).aidenBareListRow().id(Self.outcomeID)
+                }
+            }
+            if model.picker != nil, options.isEmpty {
+                AidenPlainNotice("No matches", message: query.isEmpty ? nil : String(localized: "Try another name."))
+                    .aidenBareListRow()
+            }
+        }
+        .aidenCardList()
+    }
+
+    @ViewBuilder private var waiting: some View {
+        if let failure = model.pickerFailure, !model.isLoadingPicker {
+            AidenLoadFailureLine("Couldn't load the list.", reason: failure) { await model.loadPicker() }
+                .aidenBareListRow()
+        } else {
+            Section {
+                ForEach(0..<4, id: \.self) { index in
+                    AidenSkeletonRow(showsIcon: false, titleWidth: [0.35, 0.5, 0.3, 0.45][index], showsSubtitle: false)
+                        .accessibilityHidden(index > 0)
+                        .aidenCardListRow()
+                }
+            }
+        }
+    }
+
+    /// Pinned, it stays in reach however long the list is. The largest text
+    /// would leave no room for the list, so there it goes under the choice.
+    private var pinsOutcome: Bool { !dynamicTypeSize.isAccessibilitySize }
+
+    /// What happens, in words, before Add makes it so.
+    private func outcome(of option: AidenApprovalRulePickerOption) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenPillSegmentedControl(
+                selection: $decision,
+                options: AidenApprovalRuleDecision.allCases,
+                accessibilityLabel: "What happens"
+            ) { "\(AidenApprovalSettingsCopy.decisionTitle($0))" }
+            Text(AidenApprovalSettingsCopy.outcome(decision, for: option))
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                .aidenValueTransition()
+            if let failure = model.addFailure {
+                AidenRefusalText(failure)
+            }
+        }
+        .aidenAnimation(.change, value: decision)
+        .aidenAnimation(.change, value: model.addFailure)
+        .transition(.aidenArrive(reduceMotion: reduceMotion))
+    }
+
+    private func add() {
+        guard let chosen else { return }
+        Task {
+            if await model.add(chosen, decision: decision) {
+                haptics?.play(.success)
+                dismiss()
+            } else if model.addFailure != nil {
+                haptics?.play(.error)
+            }
         }
     }
 }

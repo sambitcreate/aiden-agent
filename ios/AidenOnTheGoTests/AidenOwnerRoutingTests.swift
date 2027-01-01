@@ -336,7 +336,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
         await model.load()
 
         XCTAssertTrue(model.chats.isEmpty)
-        XCTAssertNotNil(model.presentedError)
+        XCTAssertEqual(model.listing, .failed)
         XCTAssertFalse(model.isLoading)
     }
 
@@ -375,9 +375,30 @@ final class AidenOwnerRoutingTests: XCTestCase {
         await model.load()
 
         XCTAssertTrue(model.chats.isEmpty)
-        XCTAssertNotNil(model.presentedError)
         XCTAssertFalse(model.isLoading)
         XCTAssertFalse(model.hasLoaded)
+    }
+
+    /// Loading rows promise a list. Once the read has failed, none is coming.
+    func testAFirstReadThatFailedSaysSoInPlaceOfTheLoadingRows() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+        XCTAssertEqual(model.listing, .loading)
+
+        await model.load()
+
+        XCTAssertEqual(model.listing, .failed)
+        XCTAssertNotNil(model.loadFailure)
+        XCTAssertNil(model.presentedError, "The page says it, so an alert would say it twice")
+
+        serveDefaultWorkspaces()
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        let again = Task { await model.load() }
+        try await waitUntil("the second read to start") { model.listing == .loading }
+        release()
+        await again.value
+        XCTAssertEqual(model.listing, .chats)
     }
 
     func testAReadAfterAFailedOneGetsTheList() async throws {
@@ -385,7 +406,6 @@ final class AidenOwnerRoutingTests: XCTestCase {
         responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
         let model = try laptopChats()
         await model.load()
-        model.presentedError = nil
         serveDefaultWorkspaces()
 
         await model.load()

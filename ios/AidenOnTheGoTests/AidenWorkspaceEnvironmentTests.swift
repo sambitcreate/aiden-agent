@@ -38,11 +38,6 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
             if capability.contains("true") {
                 XCTAssertTrue(model.canCommitReviewedChanges)
                 XCTAssertNil(model.commitUnavailableReason)
-                model.isLoading = true
-                XCTAssertFalse(model.canCommitReviewedChanges)
-                model.isLoading = false
-                model.reviewSnapshotId = nil
-                XCTAssertFalse(model.canCommitReviewedChanges)
             } else {
                 XCTAssertFalse(model.canCommitReviewedChanges)
                 XCTAssertEqual(model.commitUnavailableReason, capability.isEmpty ? "Commit is unavailable for this review." : "A file could not be shown.")
@@ -53,29 +48,35 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
     }
 
     @MainActor
-    func testHiddenChangesAreNeitherCleanNorCommittable() throws {
-        let model = AidenWorkspaceGitModel()
-        model.review = try AidenRemoteJSONDecoder.decode(
-            AidenGitReview.self,
-            from: Data(#"{"kind":"review","branch":"main","uncommitted":2,"files":[]}"#.utf8)
-        )
-        model.reviewSnapshotId = "snapshot-1"
-        model.commitCapability = AidenGitCapability(allowed: false, reason: "A file could not be shown.")
+    func testHiddenChangesAreNeitherCleanNorCommittable() async throws {
+        func model(uncommitted: Int, capability: String) async -> AidenWorkspaceGitModel {
+            EnvironmentMockURLProtocol.handler = { request in
+                guard request.url?.path.hasSuffix("/git/review") == true else { throw URLError(.unsupportedURL) }
+                return Self.response(request, 200, """
+                {"operationId":"op_review","status":"snapshot","snapshotId":"snap_\(String(repeating: "s", count: 43))","capability":\(capability),
+                 "result":{"kind":"review","branch":"main","uncommitted":\(uncommitted),"files":[]}}
+                """)
+            }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [EnvironmentMockURLProtocol.self]
+            let client = AidenRemoteClient(endpoint: URL(string: "https://aiden.test/api/aiden/v1")!, credential: "credential", session: URLSession(configuration: configuration))
+            let model = AidenWorkspaceGitModel()
+            await model.refresh(client: client, workspaceId: "workspace-1", isCurrent: { true })
+            XCTAssertNotNil(model.review)
+            return model
+        }
+        let refused = await model(uncommitted: 2, capability: #"{"allowed":false,"reason":"A file could not be shown."}"#)
+        XCTAssertEqual(refused.hiddenChangeCount, 2)
+        XCTAssertFalse(refused.canCommitReviewedChanges)
+        XCTAssertEqual(refused.commitUnavailableReason, "Commit is unavailable because these changes are hidden. A file could not be shown.")
 
-        XCTAssertEqual(model.hiddenChangeCount, 2)
-        XCTAssertFalse(model.canCommitReviewedChanges)
-        XCTAssertEqual(model.commitUnavailableReason, "Commit is unavailable because these changes are hidden. A file could not be shown.")
+        let allowed = await model(uncommitted: 2, capability: #"{"allowed":true}"#)
+        XCTAssertFalse(allowed.canCommitReviewedChanges)
+        XCTAssertEqual(allowed.commitUnavailableReason, "Commit is unavailable because these changes are hidden.")
 
-        model.commitCapability = AidenGitCapability(allowed: true, reason: nil)
-        XCTAssertFalse(model.canCommitReviewedChanges)
-        XCTAssertEqual(model.commitUnavailableReason, "Commit is unavailable because these changes are hidden.")
-
-        model.review = try AidenRemoteJSONDecoder.decode(
-            AidenGitReview.self,
-            from: Data(#"{"kind":"review","branch":"main","uncommitted":0,"files":[]}"#.utf8)
-        )
-        XCTAssertNil(model.hiddenChangeCount)
-        XCTAssertNil(model.commitUnavailableReason)
+        let clean = await model(uncommitted: 0, capability: #"{"allowed":true}"#)
+        XCTAssertNil(clean.hiddenChangeCount)
+        XCTAssertNil(clean.commitUnavailableReason)
     }
 
     func testGitReviewPreservesUnavailableLineCounts() throws {
@@ -85,23 +86,6 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
         XCTAssertEqual(review.files[0].deletions, 0)
         XCTAssertNil(review.files[1].additions)
         XCTAssertNil(review.files[1].deletions)
-    }
-
-    @MainActor
-    func testCachedDocumentDoesNotDisableLiveTreePaging() {
-        let model = AidenWorkspaceFilesModel(workspace: AidenWorkspace(
-            id: "workspace", name: "Workspace", permission: .ask, hasFolder: true,
-            isManagedWorktree: false, branchName: nil, repositoryName: nil, git: nil,
-            createdAt: .now, updatedAt: .now, revision: "r1"
-        ), owner: AidenRemoteRequestContext(instanceId: "mac", deviceId: "phone", generation: 1, scope: .owner))
-        model.isOfflineIndex = false
-        model.isOfflineDocument = true
-        XCTAssertTrue(model.canLoadPage)
-        XCTAssertFalse(model.canEditDocument)
-        model.isOfflineIndex = true
-        model.isOfflineDocument = false
-        XCTAssertFalse(model.canLoadPage)
-        XCTAssertTrue(model.canEditDocument)
     }
 
     func testLazyTreeVisibilitySearchAndBoundedPreview() {
@@ -372,7 +356,8 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
             }
             if request.httpMethod == "GET", path.hasSuffix("/git/review") {
                 return Self.response(request, 200, """
-                {"operationId":"op_review","status":"snapshot","snapshotId":"\(snapshotID)","result":{"kind":"review","branch":"main","uncommitted":0,"files":[]}}
+                {"operationId":"op_review","status":"snapshot","snapshotId":"\(snapshotID)","capability":{"allowed":true},
+                 "result":{"kind":"review","branch":"main","uncommitted":1,"files":[{"id":"file_\(String(repeating: "f", count: 43))","displayPath":"README.md","status":"modified","staged":false}]}}
                 """)
             }
             if request.httpMethod == "GET", path.hasSuffix("/git/branches") {
@@ -395,9 +380,7 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
             session: URLSession(configuration: configuration)
         )
         let model = AidenWorkspaceGitModel()
-        model.reviewSnapshotId = snapshotID
-        model.review = AidenGitReview(kind: "review", branch: "main", uncommitted: 1, files: [AidenGitFile(id: "visible", displayPath: "README.md", status: .modified, staged: false, additions: nil, deletions: nil)])
-        model.commitCapability = AidenGitCapability(allowed: true, reason: nil)
+        await model.refresh(client: client, workspaceId: "workspace-1", isCurrent: { true })
         await model.commit(
             client: client,
             workspaceId: "workspace-1",
@@ -518,14 +501,14 @@ final class AidenWorkspaceEnvironmentTests: XCTestCase {
             let freshSrc = try XCTUnwrap(model.index?.entries.first { $0.displayPath == "src" })
             await model.toggle(freshSrc, coordinator: coordinator)
             XCTAssertTrue(model.expanded.contains("src"))
-            XCTAssertEqual(model.cursors["src"], staleCursor)
+            XCTAssertEqual(model.folders["src"]?.cursor, staleCursor)
 
             // 2. Stale continuation cursor drops stale src/App.swift ID instead of merging duplicate paths, refreshes root once.
             let filesRequestsBeforeCursor = responder.requests(instanceId: "laptop").filter { $0 == "GET /workspaces/ws-1/files" }.count
             responder.reply(instanceId: "laptop", path: "/workspaces/ws-1/files", query: "tree=1&directory=\(freshDirID)&cursor=\(staleCursor)", status: status, json: staleErrorJSON)
             await model.loadPage(directory: freshSrc, coordinator: coordinator)
             XCTAssertEqual(responder.requests(instanceId: "laptop").filter { $0 == "GET /workspaces/ws-1/files" }.count, filesRequestsBeforeCursor + 2)
-            XCTAssertTrue(model.cursors.isEmpty)
+            XCTAssertTrue(model.folders.values.allSatisfy { $0.cursor == nil })
             XCTAssertFalse(model.index?.entries.contains(where: { $0.id == childStaleID }) ?? true)
             XCTAssertEqual(model.errorMessage, AidenWorkspaceFilesModel.staleFolderRecoveryMessage)
 

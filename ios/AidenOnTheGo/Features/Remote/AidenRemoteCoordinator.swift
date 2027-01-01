@@ -325,7 +325,7 @@ final class AidenRemoteCoordinator {
             updateIntentCatalog(for: nil)
             return
         }
-        await connectActiveInstallation()
+        await connectActiveInstallation(errorReporting: .excludingOutOfReach)
     }
 
     func pair(qrPayload: String) async -> AidenPairingAttemptResult {
@@ -468,7 +468,14 @@ final class AidenRemoteCoordinator {
         "Aiden created a pending device credential, but this iPhone could not finish saving it. Revoke the pending device in Aiden Agent, then create a new pairing code."
     )
 
-    func connectActiveInstallation() async {
+    /// The app's own reconnect when it comes back in front. The banner over the
+    /// shell says it failed; an alert would also close whatever sheet is open,
+    /// with what the person typed in it.
+    func reconnectActiveInstallation() async {
+        await connectActiveInstallation(errorReporting: .none)
+    }
+
+    func connectActiveInstallation(errorReporting: AidenHostConnection.ErrorReporting = .all) async {
         guard let connection = syncSelectedConnection() else {
             advanceConnectionGeneration()
             askForPairing()
@@ -485,7 +492,7 @@ final class AidenRemoteCoordinator {
             await revokeSelectedConnectionAndConnectNext(connection)
             return
         }
-        await connection.connect()
+        await connection.connect(errorReporting: errorReporting)
     }
 
     func switchInstallation(to installationId: String) async {
