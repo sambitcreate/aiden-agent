@@ -1611,5 +1611,69 @@ extension AidenInboxTests {
             }
         }
     }
+
+    func testLoadMoreMovesEachStateOneWay() {
+        typealias Machine = AidenChatPagesMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let atEnd = machine(), ready = machine(after: .listed(next: "a"))
+        let reading = machine(after: .listed(next: "a"), .asked(1))
+        let failed = machine(after: .listed(next: "a"), .asked(1), .failed(1, "Down"))
+        XCTAssertEqual([atEnd, ready, reading, failed].map(\.next), [nil, "a", "a", "a"])
+        XCTAssertEqual([atEnd, ready, reading, failed].map(\.reading), [nil, nil, 1, nil])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (atEnd, .restarted(next: "b"), .settled(next: "b"), []),
+            (ready, .restarted(next: nil), .settled(next: nil), []),
+            (reading, .restarted(next: "b"), .settled(next: "b"), []),
+            (failed, .restarted(next: "b"), .settled(next: "b"), []),
+            (atEnd, .listed(next: "b"), .settled(next: "b"), []),
+            (failed, .listed(next: "a"), .settled(next: "a"), []),
+            (reading, .listed(next: "b"), .reading(next: "b", 1, attempt: 1), []),
+            (ready, .asked(2), .reading(next: "a", 2, attempt: 1), [.read(after: "a", 2)]),
+            (failed, .asked(2), .reading(next: "a", 2, attempt: 1), [.read(after: "a", 2)]),
+            (reading, .overtaken(1), .reading(next: "a", 1, attempt: 2), [.read(after: "a", 1)]),
+            (reading, .admitted(1, next: "b"), .settled(next: "b"), []),
+            (reading, .admitted(1, next: nil), .settled(next: nil), []),
+            (reading, .failed(1, "Gone"), .failed(next: "a", "Gone"), []),
+            (reading, .stopped(1), .settled(next: "a"), []),
+            (machine(after: .listed(next: "a"), .asked(1), .listed(next: nil)), .overtaken(1), .settled(next: nil), []),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        var overtaken = reading
+        for attempt in 2...Machine.limit {
+            _ = overtaken.handle(.listed(next: "page-\(attempt)"))
+            XCTAssertEqual(overtaken.handle(.overtaken(1)), [.read(after: "page-\(attempt)", 1)], "It reads on from where the list is now")
+        }
+        XCTAssertEqual(overtaken.handle(.overtaken(1)), [])
+        guard case .failed(next: "page-\(Machine.limit)", _) = overtaken.state else {
+            return XCTFail("A list that never holds still ends in words, not \(overtaken.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [atEnd, ready, reading, failed] {
+            for event in [Machine.Event.overtaken(9), .admitted(9, next: "z"), .failed(9, "Late"), .stopped(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A late \(event) changed \(from.state)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        for from in [atEnd, reading] {
+            var machine = from
+            XCTAssertEqual(machine.handle(.asked(9)), [])
+            XCTAssertEqual(machine, from)
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "asked in \(from.state)")
+        }
+    }
 }
 #endif
