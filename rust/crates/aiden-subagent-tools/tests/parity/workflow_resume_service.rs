@@ -1179,6 +1179,7 @@ async fn execute_workflow_lanes_skips_cached_steps_emits_on_stage_reused_and_han
     let s2p = Arc::clone(&stage2_prompt);
 
     let res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf_lanes_reuse_1".to_owned()),
         chat_id: "chat_reuse_1".to_owned(),
         workspace_root: PathBuf::from("/tmp/repo"),

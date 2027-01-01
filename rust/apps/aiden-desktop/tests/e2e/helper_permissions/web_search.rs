@@ -109,10 +109,10 @@ fn start(
 /// Starts a helper (or a workflow stage) that searches, and stops at its card.
 fn ask(app: &mut AppHarness, stage: bool) -> aiden_fake_provider::ToolScenarioHandle {
     let [child, _] = start(app, stage, Vec::new());
-    app.wait_until("the search's card or the turn's end", |a| {
+    super::evidence::wait_for_helpers(app, "the search's card or the turn's end", |a| {
         a.button("Allow once").is_some() || a.has_text_containing("It is looked up.")
     });
-    assert!(app.button("Allow once").is_some(), "no card; the helper: {:?}", child.state());
+    assert!(app.button("Allow once").is_some(), "no card: {}", super::evidence::what_happened(app));
     child
 }
 

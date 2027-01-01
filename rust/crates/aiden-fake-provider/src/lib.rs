@@ -339,6 +339,12 @@ impl FakeProvider {
         Ok(ToolScenarioHandle { shared: Arc::clone(&self.shared), index })
     }
 
+    /// Every queued scenario's prompt and how far it has come.
+    pub fn tool_scenario_states(&self) -> Vec<(String, ToolScenarioState)> {
+        let inner = self.shared.lock();
+        inner.scenarios.iter().map(|slot| (slot.script.prompt.clone(), slot.state.clone())).collect()
+    }
+
     /// `enqueueStreamedReply`.
     pub fn enqueue_streamed_reply(&self, prompt: &str) -> Result<StreamedReplyController, FakeProviderError> {
         let mut inner = self.shared.lock();

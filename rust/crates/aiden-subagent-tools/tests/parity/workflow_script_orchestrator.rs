@@ -1062,3 +1062,76 @@ fn validate_workflow_rejects_indirect_computed_aliased_runs_host_with_zero_spawn
         assert_eq!(res.error_code, Some(ERR_HOST_FORBIDDEN_IN_ADHOC_SCRIPT));
     }
 }
+
+/// rust-only: a script names its host calls as it likes, and a name such as "type check" cannot be part of an id.
+/// Main gives the call random ids (`allocateSafeHostId`, subagent-foreground-persistence-v2.ts:1733).
+#[tokio::test]
+async fn a_host_call_asks_and_runs_whatever_its_script_calls_it() {
+    let dir = TempDir::new().unwrap();
+    let ws = fs::canonicalize(dir.path()).unwrap();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let shell_calls = Arc::new(AtomicUsize::new(0));
+    let pr = Arc::clone(&prompts);
+    let sc = Arc::clone(&shell_calls);
+    let ws_ask = WorkspaceRecord {
+        id: "ws-wf-1".to_owned(),
+        name: "Workflow Test Workspace".to_owned(),
+        folder_path: Some(ws.to_string_lossy().into_owned()),
+        permission: WorkspacePermission::Ask,
+        managed_worktree: None,
+        updated_at: 1_000,
+    };
+    let ws_ask_cur = ws_ask.clone();
+    let ask_ctx = Arc::new(WorkflowHostShellBrokerContext {
+        workspace: ws_ask,
+        parent_permission: WorkspacePermission::Ask,
+        shell_enabled: true,
+        chat_id: "chat-host-key".to_owned(),
+        generation_id: "gen-host-key".to_owned(),
+        owner_document_id: "doc-1".to_owned(),
+        current_workspace: Arc::new(move |_| {
+            let w = ws_ask_cur.clone();
+            Box::pin(async move { Some(w) })
+        }),
+        validate_workspace: Arc::new(|_| Box::pin(async { Ok(()) })),
+        request_approval: Arc::new(move |_, _, _| {
+            let pr = Arc::clone(&pr);
+            Box::pin(async move {
+                pr.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            })
+        }),
+        journal: Arc::new(InMemorySubagentMcpMutationJournalV2::new()),
+        registry: Arc::new(WorkspaceOperationRegistry::new()),
+        run_shell: Some(Arc::new(move |_| {
+            let sc = Arc::clone(&sc);
+            Box::pin(async move {
+                sc.fetch_add(1, Ordering::SeqCst);
+                Ok(SubagentShellResult {
+                    outcome: SubagentShellOutcome::Exited,
+                    exit_code: Some(0),
+                    signal: None,
+                    cleanup_confirmed: true,
+                    stdout: "ok".to_owned(),
+                    stderr: String::new(),
+                })
+            })
+        })),
+        now: None,
+    });
+    for (n, key) in ["typecheck", "type check", "src/app"].into_iter().enumerate() {
+        let signal = tokio_util::sync::CancellationToken::new();
+        let done = run_workflow_host_command_through_shell_broker(
+            &ask_ctx,
+            "wf-host-key",
+            "verify",
+            key,
+            "npm test",
+            60_000,
+            signal,
+        )
+        .await;
+        assert_eq!(done.map(|done| done.exit_code), Ok(0), "{key}");
+        assert_eq!((prompts.load(Ordering::SeqCst), shell_calls.load(Ordering::SeqCst)), (n + 1, n + 1), "{key}");
+    }
+}

@@ -23,7 +23,7 @@ use crate::workflow::lanes_core::{
     WorkflowStageResult, assert_capabilities_narrow_root, effective_workflow_stage_capabilities,
     parse_workflow_requested_capabilities, sanitize_workflow_handoff_text,
 };
-use crate::workflow::lanes_executor::MAX_SUBAGENT_TOOL_RESULT_CHARS;
+use crate::workflow::lanes_executor::{MAX_SUBAGENT_TOOL_RESULT_CHARS, new_workflow_id};
 use crate::workflow::resources::{
     DENY_HOST_POLICY, ResolvedWorkflowResource, WorkflowHostPolicy, WorkflowResourceTrustStore,
     is_valid_workflow_resource_name, resolve_workflow_resource,
@@ -693,7 +693,7 @@ async fn ensure_process_terminated_and_verified(proc: &dyn WorkflowScriptProcess
 pub async fn execute_workflow_script(
     input: ExecuteWorkflowScriptInput,
 ) -> Result<WorkflowScriptExecutionResult, WorkflowScriptValidationError> {
-    let workflow_id = input.workflow_id.unwrap_or_else(|| format!("wf-{}", Uuid::new_v4().simple()));
+    let workflow_id = input.workflow_id.unwrap_or_else(|| new_workflow_id("wf", &|| Uuid::new_v4().to_string()));
     let request = input.request;
 
     let (source_kind, resource_name, script_source, host_policy) = if request.kind == WorkflowScriptRequestKind::Adhoc {
@@ -1158,11 +1158,14 @@ pub async fn run_workflow_host_command_through_shell_broker(
     let now_ms =
         ctx.now.as_ref().map_or_else(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()), |clock| clock());
     let rev = subagent_workspace_revision_v2(&ctx.workspace);
-    let run_id = format!("wfhost-{workflow_id}-{call_key}");
+    // `allocateSafeHostId`: the script picks the call's key and a workflow's id is random, so an id
+    // made of them could be one that no grant may have.
+    let new_id = |kind: &str| new_workflow_id(kind, &|| Uuid::new_v4().to_string());
+    let run_id = new_id("wfhost");
     let authority = SubagentAuthorityV2 {
         version: 2,
-        grant_id: format!("grant-{run_id}"),
-        tree_root_id: format!("tree-{workflow_id}"),
+        grant_id: new_id("grant"),
+        tree_root_id: new_id("tree"),
         run_id: run_id.clone(),
         parent_run_id: None,
         depth: 1,
@@ -1174,7 +1177,7 @@ pub async fn run_workflow_host_command_through_shell_broker(
         owner_document_id: ctx.owner_document_id.clone(),
         provider_fingerprint: "0".repeat(64),
         model_fingerprint: "0".repeat(64),
-        context_revision: "0".repeat(64),
+        context_revision: crate::file_mutation::core::sha256_hex(&format!("workflow-host:{workflow_id}:{call_key}")),
         execution: SubagentExecutionModeV2::Foreground,
         context: SubagentContextModeV2::Fresh,
         thinking_level: "medium".to_owned(),
@@ -1225,7 +1228,7 @@ pub async fn run_workflow_host_command_through_shell_broker(
     };
     let broker = SubagentShellBrokerV2::new(SubagentShellBrokerV2Input {
         authority,
-        child_id: run_id.clone(),
+        child_id: new_id("child"),
         child_label,
         workspace: ctx.workspace.clone(),
         parent_permission: Some(ctx.parent_permission),
@@ -1248,7 +1251,7 @@ pub async fn run_workflow_host_command_through_shell_broker(
         platform: None,
     })?;
 
-    let tool_call_id = format!("wfhost-call-{call_key}");
+    let tool_call_id = new_id("wfhost-call");
     let args = aiden_json::json!({ "command": command });
     if let Some(blocked) = broker
         .before_tool_call(

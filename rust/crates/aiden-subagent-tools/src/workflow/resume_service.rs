@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use aiden_subagents::feature_flag::subagent_workflow_resume_enabled;
+use aiden_subagents::new_ids::draw_safe_id;
 use aiden_subagents::run_store_v2::{
     ClaimWorkflowResumeInput, ClaimWorkflowResumeOutcome, SubagentRunStoreV2,
     WorkflowRunRecordV2 as StoreWorkflowRunRecordV2,
@@ -603,7 +604,8 @@ pub async fn prepare_workflow_resume_v2(
     }
 
     // Gate 2: Exclusive atomic store claim.
-    let claim_id = format!("wfclaim_{}", Uuid::new_v4().simple());
+    // `allocateSafeWorkflowId("wfclaim")`: the store refuses a claim whose id reads as hidden text.
+    let claim_id = draw_safe_id(|| format!("wfclaim_{}", Uuid::new_v4().simple()));
     let claimed_wf = match input
         .store
         .claim_workflow_resume(

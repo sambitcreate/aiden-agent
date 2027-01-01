@@ -590,12 +590,17 @@ async fn retry_mints_fresh_identities_links_source_clears_runtime_state_and_star
             &scope,
             7,
             "run-one",
-            &move || format!("00000000-0000-4000-8000-{:012}", uc.fetch_add(1, Ordering::AcqRel) + 1),
+            // The first id reads as hidden text, so no record may have it.
+            &move || match uc.fetch_add(1, Ordering::AcqRel) {
+                0 => "c5d02fbc-9895-4b00-8411-000000000000".to_owned(),
+                n => format!("00000000-0000-4000-8000-{n:012}"),
+            },
             &handler,
         )
         .await
         .unwrap();
     assert_eq!(retry_snap.run_id, *requested_run_id.lock().unwrap());
+    assert_eq!(retry_snap.run_id, "run-00000000-0000-4000-8000-000000000001");
     assert_ne!(retry_snap.run_id, source_snap.run_id);
     assert_ne!(retry_snap.child_id, source_snap.child_id);
     assert_eq!(retry_snap.retry_of_run_id.as_deref(), Some("run-one"));

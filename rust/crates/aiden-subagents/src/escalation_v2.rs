@@ -139,6 +139,11 @@ pub enum OpenBlockingRefusal {
     ForegroundParentBusy,
 }
 
+/// `allocateEscalationId`: an answer to an id that reads as hidden text is refused.
+fn new_escalation_id() -> String {
+    crate::new_ids::draw_safe_id(|| format!("esc-{}", Uuid::new_v4()))
+}
+
 /// JavaScript's `String.length`, which main bounds a reply by.
 fn utf16_len(value: &str) -> usize {
     value.encode_utf16().count()
@@ -417,7 +422,7 @@ impl SubagentEscalationRegistryV2 {
             let label = if safe_label.is_empty() { input.role.as_str().to_owned() } else { safe_label };
             let activity = format!("Waiting for answer: {}", input.summary);
             let view = SubagentPendingEscalationView {
-                escalation_id: format!("esc-{}", Uuid::new_v4()),
+                escalation_id: new_escalation_id(),
                 run_id: input.run_id,
                 chat_id: input.chat_id,
                 workspace_id: input.workspace_id,
@@ -450,7 +455,7 @@ impl SubagentEscalationRegistryV2 {
             .filter(|&t| t > 0)
             .map(|t| t.min(SUBAGENT_ESCALATION_WAIT_TIMEOUT_MS))
             .unwrap_or(self.default_timeout_ms);
-        let escalation_id = format!("esc-{}", Uuid::new_v4());
+        let escalation_id = new_escalation_id();
         let safe_label = collapse_subagent_text_to_single_line(&sanitize_subagent_snapshot_text(&input.label));
         let label = if safe_label.is_empty() { input.role.as_str().to_owned() } else { safe_label };
         let activity = format!("Waiting for answer: {}", input.summary);

@@ -48,6 +48,7 @@ use crate::workflow::lanes_executor::{
     OnLaneWorktreeFinalizedFn, OnStageReusedFn, OnStageSettledFn, OnStageSkippedFn, PrepareStageContext,
     PreparedWorkflowStageExecution, WorkflowLaneWorktreeManager, WorkflowLanesExecutorInput, WorkflowStageExecOutput,
     WorkflowStageExecutionStatus, WorkflowStageUsage, execute_workflow_lanes, format_workflow_pipeline_tool_result,
+    new_workflow_id,
 };
 use crate::workflow::resources::{WorkflowResourceTrustStore, resolve_workflow_resource};
 use crate::workflow::resume_service::{
@@ -334,6 +335,8 @@ pub struct WorkflowSupervisorInput {
     pub launch_counter: Arc<dyn WorkflowLaunchCounter>,
     /// TS `now` (epoch milliseconds).
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// TS `randomUUID`.
+    pub random_uuid: Arc<dyn Fn() -> String + Send + Sync>,
 }
 
 impl WorkflowSupervisorInput {
@@ -371,6 +374,7 @@ impl WorkflowSupervisorInput {
             inspect_worktree: None,
             launch_counter: Arc::new(LocalWorkflowLaunchCounter::default()),
             now: Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())),
+            random_uuid: Arc::new(|| uuid::Uuid::new_v4().to_string()),
         }
     }
 }
@@ -394,7 +398,6 @@ pub struct WorkflowSupervisor {
     clock_started_at: Mutex<Option<i64>>,
     usage: Mutex<TreeUsage>,
     tree_budget_exhausted: AtomicBool,
-    id_counter: AtomicU64,
     /// Resolved custom agents of prepared stages, handed to `run_child` by run id.
     custom_agents_by_run: Mutex<HashMap<String, WorkflowCustomAgentBinding>>,
 }
@@ -815,7 +818,6 @@ impl WorkflowSupervisor {
             clock_started_at: Mutex::new(None),
             usage: Mutex::new(TreeUsage::default()),
             tree_budget_exhausted: AtomicBool::new(false),
-            id_counter: AtomicU64::new(0),
             custom_agents_by_run: Mutex::new(HashMap::new()),
         })
     }
@@ -842,9 +844,7 @@ impl WorkflowSupervisor {
 
     /// TS `allocateSafePrefixedId`.
     fn allocate_id(&self, prefix: &str) -> String {
-        let n = self.id_counter.fetch_add(1, Ordering::AcqRel);
-        let rand = uuid::Uuid::new_v4().simple().to_string();
-        format!("{prefix}_{}_{n}", &rand[..16])
+        new_workflow_id(prefix, self.input.random_uuid.as_ref())
     }
 
     fn allocate_identity(&self, group_id: &str) -> SubagentRunIdentity {
@@ -1774,6 +1774,7 @@ impl WorkflowSupervisor {
             on_stage_reused: Some(on_stage_reused),
             on_lane_worktree_finalized: Some(on_lane_worktree_finalized),
             reused_steps,
+            random_uuid: Some(Arc::clone(&self.input.random_uuid)),
             signal: signal.clone(),
         })
         .await;

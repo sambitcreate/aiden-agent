@@ -20,6 +20,7 @@ use aiden_subagents::authority_v2::{
     create_subagent_authority_v2,
 };
 use aiden_subagents::nesting_core::{SubagentTreeBudgetLedgerV2, SubagentTreeBudgetLimitsV2};
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentExecutionModeV2, SubagentWorkflowLaneStatus, SubagentWorktreeDisposition,
@@ -141,6 +142,7 @@ async fn execute_workflow_lanes_fans_out_concurrently_debits_shared_ledger_and_i
     let prm = Arc::clone(&prompts);
 
     let res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-dual-1".to_owned()),
         chat_id: "chat-wf-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -344,6 +346,7 @@ async fn lane_worktree_shares_one_worktree_keeps_reviewer_readonly_and_preserves
     let mgr_c = Arc::clone(&mgr);
 
     let res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-wt-1".to_owned()),
         chat_id: "chat-wf-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -464,6 +467,7 @@ async fn fail_fast_cancels_sibling_lanes_and_defense_in_depth_rejects_widened_re
     let ss = Arc::clone(&slow_started);
 
     let res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-ff-1".to_owned()),
         chat_id: "chat-wf-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -553,6 +557,7 @@ async fn fail_fast_cancels_sibling_lanes_and_defense_in_depth_rejects_widened_re
     let rolled_back = Arc::new(AtomicBool::new(false));
     let rb = Arc::clone(&rolled_back);
     let bad_res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-bad-1".to_owned()),
         chat_id: "chat-wf-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -636,6 +641,7 @@ async fn rejects_non_implementer_write_passes_budget_exhausted_to_settled_and_fo
     let sm = Arc::clone(&settled_ms);
 
     let tight_res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-budget".to_owned()),
         chat_id: "chat-wf-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -737,6 +743,7 @@ async fn run_pipeline_narrows_reviewer_in_lane_worktree_and_finalizes_stage0_wor
 
     let root_caps = pipeline.capabilities.clone();
     let res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-sup-1".to_owned()),
         chat_id: "chat-sup-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -817,6 +824,7 @@ async fn run_pipeline_supports_forked_context_and_shared_generation_launch_budge
     // Shared generation launch budget cap = 1: first pipeline succeeds, second exhausts budget.
     let shared_ledger = make_ledger("tree-fork-1", 100_000, 1);
     let first = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-fork-1".to_owned()),
         chat_id: "chat-fork-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -864,6 +872,7 @@ async fn run_pipeline_supports_forked_context_and_shared_generation_launch_budge
     assert_eq!(first.status, "completed");
 
     let second = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: None,
         workflow_id: Some("wf-fork-2".to_owned()),
         chat_id: "chat-fork-1".to_owned(),
         workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
@@ -892,4 +901,74 @@ async fn run_pipeline_supports_forked_context_and_shared_generation_launch_budge
     })
     .await;
     assert_eq!(second.status, "failed");
+}
+
+/// rust-only: a stage whose run id reads as hidden text is refused its grant and never begins. Main draws such an id
+/// again (`allocateSafeWorkflowIdentifier`, workflow-lanes-executor.ts:275).
+#[tokio::test]
+async fn no_stage_gets_an_id_that_its_grant_would_refuse() {
+    let unsafe_id = "c5d02fbc-9895-4b00-8411-000000000000";
+    for kind in ["wf", "run"] {
+        assert!(!is_safe_subagent_identifier(&format!("{kind}-{unsafe_id}")), "{kind}");
+    }
+    let pipeline = parse_subagent_pipeline_request(
+        &aj(json!({ "lanes": [{ "laneId": "lane-a", "stages": [
+            { "key": "s0", "role": "scout", "task": "First" },
+            { "key": "s1", "role": "scout", "task": "Second" }
+        ] }] })),
+        &ParseSubagentPipelineOptions::default(),
+    )
+    .unwrap();
+    let draws = AtomicUsize::new(0);
+    let res = execute_workflow_lanes(WorkflowLanesExecutorInput {
+        random_uuid: Some(Arc::new(move || match draws.fetch_add(1, Ordering::SeqCst) {
+            n if n % 3 < 2 => unsafe_id.to_owned(),
+            n => format!("00000000-0000-4000-8411-{n:012x}"),
+        })),
+        workflow_id: None,
+        chat_id: "chat-wf-1".to_owned(),
+        workspace_root: PathBuf::from("/tmp/aiden-wf-repo"),
+        pipeline,
+        ledger: make_ledger("tree-ids-1", 100_000, 32),
+        max_hosted_concurrency: None,
+        worktree_manager: None,
+        worktree_enabled: false,
+        on_stage_skipped: None,
+        on_stage_settled: None,
+        on_stage_reused: None,
+        on_lane_worktree_finalized: None,
+        reused_steps: HashMap::new(),
+        signal: None,
+        prepare_stage: Arc::new(|ctx| {
+            Box::pin(async move {
+                Ok(PreparedWorkflowStageExecution {
+                    authority: make_stage_authority(&ctx.run_id, "tree-ids-1", false, false),
+                    run_id: ctx.run_id,
+                    tool_names: vec!["read_file".to_owned()],
+                    rollback_pre_launch: None,
+                    execute: Box::new(|_| {
+                        Box::pin(async {
+                            Ok(WorkflowStageExecOutput {
+                                result: WorkflowStageResult {
+                                    role: "scout".to_owned(),
+                                    label: "Stage".to_owned(),
+                                    status: "completed".to_owned(),
+                                    summary: "Done".to_owned(),
+                                    warning: None,
+                                    structured_output_status: None,
+                                    structured_output: None,
+                                    acceptance_status: None,
+                                    acceptance_blockers: Vec::new(),
+                                },
+                                usage: None,
+                            })
+                        })
+                    }),
+                })
+            })
+        }),
+    })
+    .await;
+    assert_eq!(res.status, "completed", "{:?}", res.lanes);
+    assert!(is_safe_subagent_identifier(&res.workflow_id), "{}", res.workflow_id);
 }

@@ -76,7 +76,7 @@ fn send_twice(app: &mut AppHarness, tool: &str) -> (Vec<(String, String)>, Strin
     );
     app.send_with_button(prompt);
     let cards = allow_until(app, "The mail helper is back.");
-    (cards, format!("{:?}", child.state().results))
+    (cards.to_vec(), format!("{:?}", child.state().results))
 }
 
 #[test]

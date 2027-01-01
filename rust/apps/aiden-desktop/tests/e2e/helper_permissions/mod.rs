@@ -15,15 +15,18 @@ mod background_cards;
 mod card_ends;
 mod card_moves;
 mod connector_cards;
+mod evidence;
 mod phone_cards;
 mod started_chat;
 mod waits_for_you;
 pub(crate) mod web_search;
-mod workflow_stages;
+pub(crate) mod workflow_stages;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_fake_provider::ToolScenarioHandle;
 use aiden_json::{Object, Value};
+
+pub(crate) use evidence::Cards;
 
 pub(crate) fn object(val: Value) -> Object {
     val.as_object().expect("json object").clone()
@@ -41,10 +44,15 @@ pub(crate) const MODES: [Mode; 3] = [Mode::Ask, Mode::Auto, Mode::Full];
 
 /// An app past onboarding whose workspace runs in `mode`.
 pub(crate) fn launch(mode: Mode) -> AppHarness {
+    launch_with(mode, Options::default())
+}
+
+/// [`launch`] with other `options`.
+pub(crate) fn launch_with(mode: Mode, options: Options) -> AppHarness {
     let permission = if mode == Mode::Full { "full" } else { "ask" };
-    let mut app = AppHarness::launch(
-        Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission(permission),
-    );
+    let mut app =
+        AppHarness::launch(options.with_workspace("Aiden E2E workspace").with_workspace_permission(permission));
+    evidence::follow_cards(&app);
     app.finish_lm_studio_onboarding();
     let global = match mode {
         Mode::Ask => "ask",
@@ -94,11 +102,15 @@ fn screen(app: &AppHarness) -> String {
 }
 
 /// Allows every card until `done` is on screen. Returns each card as `(allow label, screen text)`.
-pub(crate) fn allow_until(app: &mut AppHarness, done: &str) -> Vec<(String, String)> {
+pub(crate) fn allow_until(app: &mut AppHarness, done: &str) -> Cards {
     let mut cards = Vec::new();
     loop {
-        app.wait_until("a card or the end of the turn", |a| allow_button(a).is_some() || a.has_text_containing(done));
-        let Some(label) = allow_button(app) else { return cards };
+        evidence::wait_for_helpers(app, "a card or the end of the turn", |a| {
+            allow_button(a).is_some() || a.has_text_containing(done)
+        });
+        let Some(label) = allow_button(app) else {
+            return Cards { allowed: cards, story: evidence::what_happened(app) };
+        };
         cards.push((label.to_owned(), screen(app)));
         assert!(cards.len() < 12, "cards never end: {cards:?}");
         app.click_button(label);
@@ -112,7 +124,7 @@ fn run_helper(
     role: &str,
     capabilities: Value,
     calls: Vec<ScriptedCall>,
-) -> (Vec<(String, String)>, ToolScenarioHandle) {
+) -> (Cards, ToolScenarioHandle) {
     let marker = format!("E2E helper permission child ({role})");
     let child = scenario(app, &marker, calls, "The child is finished.");
     let prompt = format!("Helper permissions: hand this to a {role}.");
@@ -132,7 +144,7 @@ fn run_helper(
     app.send_with_button(&prompt);
     let cards = allow_until(app, "The lead has its answer.");
     let state = child.state();
-    assert!(state.error.is_none() && state.completed, "{state:?}");
+    assert!(state.error.is_none() && state.completed, "{state:?}: {cards:?}");
     (cards, child)
 }
 
@@ -209,7 +221,7 @@ fn an_implementers_commands_share_one_grant_for_the_run() {
 /// The two cards of an implementer whose work a command checks. Its shell ends before the check and
 /// takes the grant for the run with it (`subagent-child-runner.ts:1803-1813`,
 /// `subagent-shell.ts:661`), so the check shows its own command, and runs once it was allowed.
-fn assert_check_was_asked_and_ran(app: &AppHarness, cards: &[(String, String)]) {
+fn assert_check_was_asked_and_ran(app: &AppHarness, cards: &Cards) {
     let labels: Vec<&str> = cards.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["Allow for run", "Allow once"], "{cards:?}");
     assert!(cards[1].1.contains("cp made.txt checked.txt"), "the card shows the check: {cards:?}");

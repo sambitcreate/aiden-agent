@@ -2075,8 +2075,16 @@ async fn cli_bundle_executes_electron_free_slice_d1_declarative_pipelines_lane_w
     let skipped_cb = Arc::clone(&skipped);
     let seen_roots = Arc::new(Mutex::new(HashMap::<String, std::path::PathBuf>::new()));
     let seen_roots_cb = Arc::clone(&seen_roots);
+    // Every other id reads as hidden text, as about 1 random UUID in 400 does; no stage may get it.
+    let draws = std::sync::atomic::AtomicU64::new(0);
+    let random_uuid = move || {
+        let n = draws.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let head = if n.is_multiple_of(2) { "c5d02fbc-9895-4b00" } else { "00000000-0000-4000" };
+        format!("{head}-8411-{n:012x}")
+    };
     let res = bg
         .run_workflow_pipeline(WorkflowLanesExecutorInput {
+            random_uuid: Some(Arc::new(random_uuid)),
             workflow_id: Some("wf-cli-d1".to_owned()),
             chat_id: "chat-cli-d1".to_owned(),
             workspace_root: repo_dir.clone(),

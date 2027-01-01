@@ -11,6 +11,9 @@ use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::json;
 use aiden_subagents::safe_text::is_safe_subagent_identifier;
 
+use crate::helper_permissions::workflow_stages::run_stage;
+use crate::helper_permissions::{Mode, call, launch_with, scenario};
+
 /// Five ids that read as hidden text for each safe one.
 #[derive(Default)]
 struct MostlyUnsafe(AtomicU64);
@@ -49,6 +52,28 @@ fn a_background_helper_runs_and_reports_whatever_ids_the_computer_draws() {
     let chat_id = app.state().open_chat_id().expect("open chat").to_owned();
     assert!(is_safe_subagent_identifier(&chat_id), "{chat_id}");
     assert!(!app.has_text_containing("Invalid private background lifecycle record."));
+}
+
+/// A stage of a workflow is refused before it begins when its run has such an id: its person sees no
+/// card, and its work is not done. Main draws these ids again too (`allocateSafePrefixedId`,
+/// subagent-supervisor-core.ts:1262).
+#[test]
+fn a_workflow_stage_asks_and_works_whatever_ids_the_computer_draws() {
+    for kind in ["wf", "group", "tree", "run", "child"] {
+        assert!(!is_safe_subagent_identifier(&format!("{kind}-{}", MostlyUnsafe::default().uuid())), "{kind}");
+    }
+    let options = Options { ids: Some(|| Arc::new(MostlyUnsafe::default())), ..Options::default() };
+    let mut app = launch_with(Mode::Ask, options);
+    let task = "Safe id stage task";
+    let command = json!({ "command": "echo done > stage-ran.txt" });
+    scenario(&app, task, vec![call("run_command", command)], "The stage is done.");
+    let cards = run_stage(
+        &mut app,
+        json!({ "key": "run", "role": "implementer", "label": "Run it", "task": task, "acceptance": "none" }),
+        json!({ "workspaceRead": true, "workspaceWrite": true, "shell": true }),
+    );
+    assert_eq!(cards.len(), 1, "the stage asks once: {cards:?}");
+    assert!(app.workspace_dir().join("stage-ran.txt").exists(), "and then works: {cards:?}");
 }
 
 /// rust-only: a turn after a relaunch was refused ("Pi runtime operation identity was reused.") when the counted

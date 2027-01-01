@@ -717,10 +717,15 @@ impl SubagentControlRegistryV2 {
             entry.hooks.invoke_revoke_approvals()?;
             entry.snapshot.clone()
         };
-        let id = id_fn();
-        let new_run_id = format!("run-{id}");
-        let new_child_id = format!("child-{id}");
-        let new_group_id = format!("group-{id}");
+        // `allocateRetryIdentities`.
+        let identities = || {
+            let id = id_fn();
+            [format!("run-{id}"), format!("child-{id}"), format!("group-{id}")]
+        };
+        let [new_run_id, new_child_id, new_group_id] = (0..128)
+            .map(|_| identities())
+            .find(|ids| ids.iter().all(|id| crate::safe_text::is_safe_subagent_identifier(id)))
+            .ok_or("Could not allocate a safe subagent retry identity.")?;
         let prepared = handler(RetryPreparationRequest {
             run_id: new_run_id.clone(),
             child_id: new_child_id.clone(),

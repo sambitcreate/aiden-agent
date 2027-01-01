@@ -14,6 +14,7 @@ use aiden_subagents::nesting_core::{
     SubagentTreeFixedCeilingV2, SubagentTreeNodeV2, SubagentTreeRuntimeCeilingV2, SubagentTreeSchedulerV2,
     SubagentTreeWorkspaceCeilingV2, create_subagent_tree_descendant_v2, create_subagent_tree_root_v2,
 };
+use aiden_subagents::new_ids::draw_safe_id;
 use aiden_subagents::wire::{
     SubagentWorkflowIsolation, SubagentWorkflowLaneStatus, SubagentWorkflowMetaV1, SubagentWorktreeSummary,
 };
@@ -214,6 +215,8 @@ pub struct WorkflowLanesExecutorInput {
     pub on_stage_reused: Option<OnStageReusedFn>,
     pub on_lane_worktree_finalized: Option<OnLaneWorktreeFinalizedFn>,
     pub reused_steps: HashMap<String, WorkflowStepJournalEntryV2>,
+    /// Where the ids of the runs come from (TS `allocateRunId`); random when `None`.
+    pub random_uuid: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     pub signal: Option<CancellationToken>,
 }
 
@@ -309,12 +312,16 @@ pub(crate) fn workflow_stage_tree_node(
     create_subagent_tree_descendant_v2(&root, run_id.to_owned(), authority.capabilities.clone(), tool_names.to_vec())
 }
 
-fn alloc_id(prefix: &str) -> String {
-    format!("{prefix}-{}", Uuid::new_v4().simple())
+/// `allocateSafePrefixedId` / `allocateSafeWorkflowIdentifier`. A stage whose run, group, child or
+/// tree has an id that reads as hidden text gets no grant, so it would end before it began.
+pub(crate) fn new_workflow_id(prefix: &str, random_uuid: &(dyn Fn() -> String + Send + Sync)) -> String {
+    draw_safe_id(|| format!("{prefix}-{}", random_uuid()))
 }
 
 /// Execute a validated declarative multi-stage lane pipeline (`executeWorkflowLanes`).
 pub async fn execute_workflow_lanes(input: WorkflowLanesExecutorInput) -> WorkflowPipelineExecutionResult {
+    let random_uuid = input.random_uuid.unwrap_or_else(|| Arc::new(|| Uuid::new_v4().to_string()));
+    let alloc_id = move |prefix: &str| new_workflow_id(prefix, random_uuid.as_ref());
     let workflow_id = input.workflow_id.unwrap_or_else(|| alloc_id("wf"));
     let pipeline = Arc::new(input.pipeline);
     let ledger = input.ledger;
@@ -375,6 +382,7 @@ pub async fn execute_workflow_lanes(input: WorkflowLanesExecutorInput) -> Workfl
         let on_wt_final = input.on_lane_worktree_finalized.clone();
         let reused_steps = Arc::clone(&reused_steps);
 
+        let alloc_id = alloc_id.clone();
         handles.push(tokio::spawn(async move {
             let mut stage_records = Vec::new();
             let mut warnings = Vec::new();

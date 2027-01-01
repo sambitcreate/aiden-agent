@@ -6,12 +6,12 @@ use std::os::unix::fs::PermissionsExt;
 use aiden_e2e::AppHarness;
 use aiden_json::Value;
 
-use super::{MODES, allow_until, call, launch, scenario};
+use super::{Cards, MODES, allow_until, call, launch, scenario};
 
 const DONE: &str = "The pipeline has settled.";
 
 /// Runs a pipeline of one stage and allows its cards.
-pub(super) fn run_stage(app: &mut AppHarness, stage: Value, capabilities: Value) -> Vec<(String, String)> {
+pub(crate) fn run_stage(app: &mut AppHarness, stage: Value, capabilities: Value) -> Cards {
     let prompt = "Helper permissions: run the one-stage pipeline.";
     scenario(
         app,
@@ -104,7 +104,7 @@ fn a_stage_without_a_gate_never_starts_the_projects_language_server() {
             vec![call("write_file", aiden_json::json!({ "path": "value.ts", "content": "export const value = 1;\n" }))],
             "Wrote it.",
         );
-        run_stage(
+        let cards = run_stage(
             &mut app,
             aiden_json::json!({
                 "key": "write", "role": "implementer", "label": "Write it", "task": marker,
@@ -112,7 +112,7 @@ fn a_stage_without_a_gate_never_starts_the_projects_language_server() {
             }),
             aiden_json::json!({ "workspaceRead": true, "workspaceWrite": true, "shell": true }),
         );
-        assert!(app.workspace_dir().join("value.ts").exists(), "{mode:?}: the stage wrote its file");
+        assert!(app.workspace_dir().join("value.ts").exists(), "{mode:?}: the stage wrote its file: {cards:?}");
         assert!(!started.exists(), "{mode:?}: the project's own program ran");
     }
 }

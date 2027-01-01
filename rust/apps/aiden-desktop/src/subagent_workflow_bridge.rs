@@ -268,6 +268,8 @@ fn workflow_supervisor(
     input.worktree_manager = tools.worktree_manager().map(|m| m.for_workspace(&hooks.scope.workspace_id));
     let clock_tools = Arc::clone(tools);
     input.now = Arc::new(move || clock_tools.now_ms());
+    let ids = Arc::clone(&runtime.ids);
+    input.random_uuid = Arc::new(move || ids.uuid());
     WorkflowSupervisor::new(input, Arc::new(hooks)).map(Arc::new)
 }
 
