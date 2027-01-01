@@ -393,4 +393,38 @@ final class AidenApprovalMachineTests: XCTestCase {
         XCTAssertEqual(broken.handle(.change(.add)), [], "The computer can't read its rules")
         XCTAssertEqual(AidenMachineTrace.take(from: AidenApprovalRulesMachine.self).map(\.event), Array(repeating: "change", count: 5))
     }
+
+    // MARK: What a rule can be about
+
+    func testAWorkingChoicesReadClearsItsOwnFailure() async throws {
+        let (model, computer) = await loaded(page())
+        let first = Task { await model.loadPicker() }
+        await computer.pickerReads.arrived(1)
+        computer.pickerReads.refuse(0)
+        await first.value
+        XCTAssertNil(model.picker)
+        XCTAssertNotNil(model.pickerFailure, "The sheet can say so, and offer another try")
+        let again = Task { await model.loadPicker() }
+        await computer.pickerReads.arrived(2)
+        computer.pickerReads.answer(1, try picker())
+        await again.value
+        XCTAssertEqual(model.picker, try picker())
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.pickerFailure)
+    }
+
+    func testARefusedNewRuleIsSaidInItsSheetUntilItOpensAgain() async throws {
+        let (model, computer) = await loaded(page())
+        let add = Task { await model.add(try self.picker().options[0], decision: .ask) }
+        await computer.writes.arrived(1)
+        computer.writes.refuse(0)
+        await computer.ruleReads.arrived(2)
+        computer.ruleReads.answer(1, page())
+        let added = try await add.value
+        XCTAssertFalse(added)
+        XCTAssertNotNil(model.addFailure)
+        XCTAssertNil(model.errorMessage)
+        model.beginAdding()
+        XCTAssertNil(model.addFailure)
+    }
 }

@@ -91,6 +91,10 @@ final class AidenApprovalSettingsModel {
     private(set) var loadFailure: String?
     private(set) var modeFailure: String?
     private(set) var ruleFailure: String?
+    /// These two show in the Add rule sheet, which covers the page.
+    private(set) var pickerFailure: String?
+    private(set) var addFailure: String?
+    private(set) var isLoadingPicker = false
 
     /// The one line the page shows when something didn't work.
     var errorMessage: String? { modeFailure ?? ruleFailure ?? loadFailure }
@@ -98,6 +102,7 @@ final class AidenApprovalSettingsModel {
     @ObservationIgnored private let transport: any AidenApprovalSettingsTransport
     @ObservationIgnored private var modeMachine = AidenApprovalModeMachine()
     @ObservationIgnored private var rulesMachine = AidenApprovalRulesMachine()
+    @ObservationIgnored private var choices = AidenReadPhase<AidenApprovalRulePicker>()
     @ObservationIgnored private var loads = 0
 
     init(transport: any AidenApprovalSettingsTransport) {
@@ -219,13 +224,26 @@ final class AidenApprovalSettingsModel {
         return rules.rows.contains { $0.ref == row.ref }
     }
 
+    /// Reads what a rule can be about. What it last said stays through a failure.
     func loadPicker() async {
+        let token = choices.begin()
+        publishPicker()
         do {
-            picker = try await transport.approvalRulePicker()
+            choices.finish(token, try await transport.approvalRulePicker())
         } catch {
-            if !(error is CancellationError) { ruleFailure = "Couldn’t load what a rule can be about." }
+            if aidenIsCancellation(error) { choices.cancel(token) } else { choices.fail(token, "Couldn’t load what a rule can be about.") }
         }
+        publishPicker()
     }
+
+    private func publishPicker() {
+        if picker != choices.value { picker = choices.value }
+        if pickerFailure != choices.failure { pickerFailure = choices.failure }
+        if isLoadingPicker != choices.isLoading { isLoadingPicker = choices.isLoading }
+    }
+
+    /// The Add rule sheet starts again without the last try's failure.
+    func beginAdding() { addFailure = nil }
 
     /// Adds a rule for a picker option. The new row appears once the Mac
     /// returns the page.
@@ -247,7 +265,7 @@ final class AidenApprovalSettingsModel {
         if let ref = edit.ref { busyRefs.insert(ref) }
         defer { if let ref = edit.ref { busyRefs.remove(ref) } }
         for case .send(let id, _) in send(rules: .change(edit)) {
-            ruleFailure = nil
+            say(nil, about: edit)
             do {
                 await run(send(rules: .answered(id, try await request())))
                 return true
@@ -257,11 +275,15 @@ final class AidenApprovalSettingsModel {
                 if case .remove = edit { return true }
             } catch {
                 let isOver = aidenIsCancellation(error)
-                if !isOver { ruleFailure = message(for: error, fallback: failure) }
+                if !isOver { say(message(for: error, fallback: failure), about: edit) }
                 await run(send(rules: isOver ? .cancelled(id) : .refused(id)))
             }
         }
         return false
+    }
+
+    private func say(_ failure: String?, about edit: AidenApprovalRulesMachine.Edit) {
+        if case .add = edit { addFailure = failure } else { ruleFailure = failure }
     }
 
     private func message(for error: Error, fallback: String) -> String {
