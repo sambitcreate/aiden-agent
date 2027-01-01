@@ -117,7 +117,7 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [x] `remote-pairing-attempt`, `remote-qr-scanner-session` in AidenPairingView.swift
 - [ ] `models-new-chat-link`, `models-scene-foreground-refresh` in ContentView.swift
 - [x] `shell-run-on-choice` in AidenRunOnSheet.swift
-- [ ] `chat-screen-lifetime`, `chat-detail-presentations` in AidenChatDetailView.swift
+- [x] `chat-screen-lifetime`, `chat-detail-presentations` in AidenChatDetailView.swift
 - [ ] `chat-browser-recording-card`, `chat-visual-viewer-presentation` in AidenChronologicalTranscript.swift
 - [ ] `chat-app-control-panel`, `chat-app-proposal-card` in AidenChatCards.swift
 - [ ] `remote-background-jobs`, `remote-spending-notice`, `models-agent-roster-navigation` in AidenBackgroundJobs.swift, AidenSpendingNotice.swift, AidenChatProgress.swift

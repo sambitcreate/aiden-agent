@@ -132,16 +132,14 @@ final class AidenChatScreenParts: AidenTranscriptPlace {
 @MainActor
 final class AidenChatScreen {
     private(set) var parts: AidenChatScreenParts?
-    private var appearances = 0
-    /// Set from the shell's swap until a view of this screen comes back.
-    private(set) var isRebuilding = false
+    private var lifetime = AidenChatScreenLifetimeMachine()
     /// What a hidden screen lets go of once its chat has left every tab,
     /// from the view that hid it.
     private var letGo: (@MainActor () -> Void)?
     /// What a view that left during a swap would have done had it not been
     /// a swap, for the backstop.
     private var heldHide: (@MainActor () -> Void)?
-    private var backstop: Task<Void, Never>?
+    private var backstopSlot = AidenTaskSlot<AidenChatScreenLifetimeMachine.Token>()
     /// Home's Send, for the chat's model once a view makes it.
     private var launchSend: AidenLaunchSend?
     /// One-shot ask to focus the chat's composer once its initial draft loads
@@ -166,7 +164,8 @@ final class AidenChatScreen {
         self.pause = pause
     }
 
-    var isShowing: Bool { appearances > 0 }
+    var isShowing: Bool { lifetime.isShowing }
+    var isRebuilding: Bool { lifetime.isRebuilding }
 
     /// The parts the first view made, or `make`'s.
     func parts(_ make: () -> AidenChatScreenParts) -> AidenChatScreenParts {
@@ -208,16 +207,11 @@ final class AidenChatScreen {
     /// The shell is about to swap its containers. A screen on screen now gets
     /// a new view, so the old one leaving isn't the reader leaving.
     func rebuilding() {
-        guard isShowing else { return }
-        isRebuilding = true
+        _ = apply(.rebuilding)
     }
 
     func appeared() {
-        appearances += 1
-        isRebuilding = false
-        heldHide = nil
-        backstop?.cancel()
-        backstop = nil
+        _ = apply(.appeared)
     }
 
     /// A view of this screen left. With no view left it's hidden at once,
@@ -229,40 +223,49 @@ final class AidenChatScreen {
         hidden: @escaping @MainActor () -> Void,
         left: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
-        appearances = max(0, appearances - 1)
         letGo = left
-        guard appearances == 0 else { return nil }
-        guard isRebuilding else {
-            hidden()
-            leaveIfClosed()
-            return nil
-        }
-        heldHide = hidden
-        let backstop = Task { @MainActor [pause] in
-            await pause(Self.rebuildBackstop)
-            guard !Task.isCancelled else { return }
-            self.endRebuild()
-        }
-        self.backstop = backstop
-        return backstop
-    }
-
-    /// The swap never brought a view back: what it held runs now.
-    private func endRebuild() {
-        guard isRebuilding, appearances == 0 else { return }
-        isRebuilding = false
-        heldHide?()
-        heldHide = nil
-        leaveIfClosed()
+        return apply(.disappeared(isKept: isKept), hidden: hidden)
     }
 
     /// The paths changed. A hidden screen whose chat is on no tab lets go
     /// and the shell forgets it.
     func leaveIfClosed() {
-        guard !isShowing, !isRebuilding, !isOpen() else { return }
-        letGo?()
-        letGo = nil
-        onLeft()
+        _ = apply(.pathsChecked(isKept: isKept))
+    }
+
+    private var isKept: Bool { isOpen() || hasLaunchSend }
+
+    @discardableResult
+    private func apply(
+        _ event: AidenChatScreenLifetimeMachine.Event,
+        hidden: (@MainActor () -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        var startedBackstop: Task<Void, Never>?
+        for effect in lifetime.handle(event) {
+            switch effect {
+            case .cancelBackstop:
+                heldHide = nil
+                backstopSlot.cancel()
+            case .startBackstop(let token):
+                heldHide = hidden
+                startedBackstop = backstopSlot.start(token) { [weak self, pause] in
+                    await pause(Self.rebuildBackstop)
+                    guard !Task.isCancelled, let self else { return }
+                    _ = self.backstopSlot.finish(token)
+                    _ = self.apply(.backstopFired(token: token, isKept: self.isKept))
+                }
+            case .runHidden:
+                hidden?()
+            case .runHeldHide:
+                heldHide?()
+                heldHide = nil
+            case .runLeft:
+                letGo?()
+                letGo = nil
+                onLeft()
+            }
+        }
+        return startedBackstop
     }
 }
 
@@ -287,8 +290,7 @@ struct AidenChatDetailView: View {
     @State private var isConfirmingBotDelete = false
     @Environment(\.dismiss) private var dismissChat
     @Environment(\.aidenConversationMachine) private var conversationMachine
-    @State private var workspaceFileReference: String?
-    @State private var showsWorkspaceFile = false
+    @State private var workspaceFilePresentation = AidenWorkspaceFilePresentationMachine()
     /// The latest run's Review or Commit, opened over the chat.
     @State private var runGitSheet: AidenRunGitSheet?
     @State private var progressSheet: AidenProgressSheet?
@@ -310,11 +312,8 @@ struct AidenChatDetailView: View {
     @State private var backgroundJobs = AidenBackgroundJobsModel()
     @State private var showsBackgroundJobs = false
     @State private var isChoosingContinueWorkspace = false
-    @State private var showsSessionSheet = false
-    /// Runs once the sheet has closed, so what it opens has the screen to itself.
-    @State private var pendingSessionAction: AidenSessionAction?
-    @State private var isRenaming = false
-    @State private var renameTitle = ""
+    @State private var sessionSheetHandoff = AidenSheetHandoff<Bool, AidenSessionAction>()
+    @State private var renamePrompt = AidenRenamePromptMachine()
     let autoStartVoice: Bool
     let autoStartCamera: Bool
     let allowsMutations: Bool
@@ -538,8 +537,7 @@ struct AidenChatDetailView: View {
         .environment(\.openURL, OpenURLAction { url in
             let raw = url.relativeString
             if AidenWorkspaceFileLink.path(raw) != nil, opensWorkspaceFileLinks {
-                workspaceFileReference = raw
-                showsWorkspaceFile = true
+                workspaceFilePresentation.handle(.open(reference: raw))
                 return .handled
             }
             if url.isFileURL || raw.hasPrefix("/") || raw.hasPrefix("./") || raw.hasPrefix("../") || raw.hasPrefix("~/") { return .discarded }
@@ -549,9 +547,19 @@ struct AidenChatDetailView: View {
 
     private var chatPresentedStack: some View {
         chatConfiguredStack
-        .sheet(isPresented: $showsWorkspaceFile) {
+        .sheet(isPresented: Binding(
+            get: { workspaceFilePresentation.isPresented },
+            set: { if !$0 { workspaceFilePresentation.handle(.dismiss) } }
+        )) {
             if let coordinator, let workspace {
-                NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
+                NavigationStack {
+                    AidenWorkspaceFilesView(
+                        coordinator: coordinator,
+                        workspace: workspace,
+                        owner: model.owner,
+                        initialReference: workspaceFilePresentation.reference
+                    )
+                }
             }
         }
         .sheet(item: $runGitSheet) { sheet in
@@ -582,16 +590,32 @@ struct AidenChatDetailView: View {
                 performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
             }
         }
-        .sheet(isPresented: $showsSessionSheet, onDismiss: runPendingSessionAction) {
+        .sheet(isPresented: Binding(
+            get: { sessionSheetHandoff.shown != nil },
+            set: { if !$0 { _ = sessionSheetHandoff.handle(.closed(then: nil)) } }
+        ), onDismiss: runPendingSessionAction) {
             AidenSessionSheet(
                 config: sessionSheetConfig,
-                actions: AidenSessionActions { pendingSessionAction = $0 }
+                actions: AidenSessionActions { action in
+                    _ = sessionSheetHandoff.handle(.closed(then: action))
+                }
             )
         }
-        .alert("Rename chat", isPresented: $isRenaming) {
-            TextField("Chat title", text: $renameTitle)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { Task { await model.rename(to: renameTitle) } }
+        .alert("Rename chat", isPresented: Binding(
+            get: { renamePrompt.isPresented },
+            set: { if !$0 { renamePrompt.handle(.dismiss) } }
+        )) {
+            TextField("Chat title", text: Binding(
+                get: { renamePrompt.title },
+                set: { renamePrompt.handle(.edit($0)) }
+            ))
+            Button("Cancel", role: .cancel) { renamePrompt.handle(.dismiss) }
+            Button("Save") {
+                if let title = renamePrompt.trimmedTitle {
+                    Task { await model.rename(to: title) }
+                }
+                renamePrompt.handle(.dismiss)
+            }
         }
     }
 
@@ -1290,7 +1314,7 @@ struct AidenChatDetailView: View {
                     status: workspaceTitleStatus,
                     accessibilityHint: "Shows this chat’s actions"
                 ) {
-                    showsSessionSheet = true
+                    _ = sessionSheetHandoff.handle(.opened(true))
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { workspaceAvatarButton }
@@ -1318,7 +1342,7 @@ struct AidenChatDetailView: View {
     private var workspaceAvatarButton: some View {
         if let workspace, !workspace.noWorkspace {
             Button {
-                showsSessionSheet = true
+                _ = sessionSheetHandoff.handle(.opened(true))
             } label: {
                 AidenWorkspaceInitialsAvatar(name: workspace.name, size: 34)
                     .contentShape(Circle())
@@ -1332,7 +1356,7 @@ struct AidenChatDetailView: View {
 
     private var sessionSheetButton: some View {
         Button {
-            showsSessionSheet = true
+            _ = sessionSheetHandoff.handle(.opened(true))
         } label: {
             // A title as well as the symbol, for the side rail's overflow.
             Label("More", systemImage: AidenChromeSymbols.overflowMenu)
@@ -1366,12 +1390,18 @@ struct AidenChatDetailView: View {
     }
 
     private func runPendingSessionAction() {
-        guard let action = pendingSessionAction else { return }
-        pendingSessionAction = nil
+        for effect in sessionSheetHandoff.handle(.left) {
+            switch effect {
+            case .open(let action):
+                runSessionAction(action)
+            }
+        }
+    }
+
+    private func runSessionAction(_ action: AidenSessionAction) {
         switch action {
         case .rename:
-            renameTitle = model.chat.displayTitle
-            isRenaming = true
+            renamePrompt.handle(.begin(title: model.chat.displayTitle))
         case .fork:
             if let messageID = model.latestForkableMessageID {
                 performFork(messageID: messageID, action: .forkHere)
@@ -1384,8 +1414,7 @@ struct AidenChatDetailView: View {
             if let coordinator, let botToolsModel {
                 openBotFiles(coordinator: coordinator, model: botToolsModel)
             } else {
-                workspaceFileReference = nil
-                showsWorkspaceFile = true
+                workspaceFilePresentation.handle(.open(reference: nil))
             }
         case .profile:
             if let coordinator, let botToolsModel {
