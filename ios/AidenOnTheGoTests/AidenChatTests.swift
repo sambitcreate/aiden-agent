@@ -6949,6 +6949,46 @@ final class AidenChatTests: XCTestCase {
         AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
     }
 
+    /// Between the last word and the settled transcript nothing ticks, and the
+    /// reply still counts as finished.
+    @MainActor
+    func testADrainedReplyStaysFinishedUntilTheSettledOneReplacesIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let ticks = AidenManualRevealTicks()
+        defer { ticks.releaseAll() }
+        let (model, _) = try await makeRevealModel(ticks: ticks)
+        AidenChatProgressLifecycleURLProtocol.pushEvent(AidenRevealStreamFixture.frame(1, "text_delta", #"{"text":"Hello world"}"#))
+        try await waitUntil { ticks.pending == 1 }
+        let held = expectation(description: "done transcript read held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/chats/" + model.chat.id) { held.fulfill() }
+        AidenChatProgressLifecycleURLProtocol.pushEvent(
+            AidenRevealStreamFixture.frame(2, "done", #"{"messageId":"reply"}"#, terminal: true)
+        )
+        await fulfillment(of: [held], timeout: 5)
+        try await releaseRevealTicks(ticks) { model.liveText == "Hello world" }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ticks.pending, 0, "Nothing is left to reveal")
+        XCTAssertTrue(model.showsLiveResponse)
+
+        let more = (0..<60).map { " word\($0)" }.joined()
+        model.receiveCumulativeLiveText("Hello world" + more)
+        try await waitUntil { ticks.pending == 1 }
+        ticks.releaseAll()
+        try await waitUntil { model.liveText != "Hello world" }
+        XCTAssertGreaterThan(model.liveText.count, more.count / 4, "Late words come at the finishing pace")
+
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        try await waitUntil { model.liveText == "" }
+        ticks.releaseAll()
+        model.receiveCumulativeLiveText(more)
+        try await waitUntil { ticks.pending == 1 }
+        XCTAssertEqual(model.liveText, "")
+        ticks.releaseAll()
+        try await waitUntil { model.liveText != "" }
+        XCTAssertLessThan(model.liveText.count, more.count / 4, "The next reply has its own pace")
+        model.replaceLiveText("")
+    }
+
     @MainActor
     func testErrorRevealsEverythingBufferedBeforeTheTranscriptIsRead() async throws {
         try await assertTerminalRevealsBufferedText(type: "error", payload: #"{"code":"internal_error","message":"Model failed"}"#, state: .error)
