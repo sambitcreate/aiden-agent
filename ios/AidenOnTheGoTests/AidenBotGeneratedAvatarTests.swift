@@ -1257,6 +1257,13 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         await model.sessionDidChangeAndRefresh()
         XCTAssertFalse(model.isBusy, "The photo menu is off and the page can't be swiped away"); XCTAssertEqual(model.phase, .failed); XCTAssertNotNil(model.errorMessage)
     }
+    @MainActor
+    func testALoadThatWorksTakesTheLastLoadsFailureAway() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        mac.readFails = true; await model.sessionDidChangeAndRefresh(); XCTAssertNotNil(model.errorMessage)
+        mac.readFails = false; await model.sessionDidChangeAndRefresh()
+        XCTAssertEqual(mac.shown, PhotoMac.revision("a")); XCTAssertNil(model.errorMessage, "The photo loaded and the page still says it couldn't")
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
@@ -1539,6 +1546,12 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
             var machine = machineWithCandidate(after: .loadBegan); XCTAssertEqual(machine.phase, .loading)
             machine.handle(end); XCTAssertNotNil(machine.candidate); XCTAssertFalse(machine.isBusy)
         }
+    }
+
+    func testALoadClearsOnlyAnEarlierLoadsFailure() {
+        var failed = machine(after: .loadBegan, .loadFailed(1, "m"), .loadBegan); XCTAssertNil(failed.notice)
+        failed.handle(.loadFailed(2, "n")); XCTAssertEqual(failed.notice, "n")
+        XCTAssertEqual(machine(after: .picked, .prepareFailed(1, "m"), .loadBegan).notice, "m")
     }
 
     func testARetryOfAnUnansweredUploadEndsTheWayTheMacSays() {

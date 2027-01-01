@@ -327,6 +327,7 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
 
         case .loadBegan:
             guard change == .none else { return refuse(event) }
+            if load == .failed { notice = nil }
             load = .reading(next(), .shown)
             if pick == .unusable { pick = .none }
         case .connectionLost:
