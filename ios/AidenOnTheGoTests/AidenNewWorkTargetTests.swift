@@ -1068,6 +1068,83 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(created.map(\.instanceId), ["laptop"])
     }
 
+    func testAStartSaysEachStepItIsOn() async throws {
+        await coordinator.hosts.connection(for: "studio")?.connect()
+        responder.reply(instanceId: "laptop", method: "POST", path: "/workspaces", status: 201, json: Data("""
+        {"id":"workspace_made","name":"Made here","permission":"ask","memoryEnabled":true,"hasFolder":false,
+        "isManagedWorktree":false,"createdAt":"2026-08-19T19:00:00.000Z",
+        "updatedAt":"2026-08-19T19:00:00.000Z","revision":"workspace_revision_1"}
+        """.utf8))
+        replyToNewChat(on: "laptop", workspaceId: "workspace_made")
+        var created: [AidenHostObjectID] = []
+        let flow = flow { created.append($1) }
+        flow.picker.pick("laptop")
+
+        let work = Task { await flow.create(inNewWorkspaceNamed: "Made here") }
+        await assertSettles { flow.status == "Waiting for your computer…" }
+        XCTAssertTrue(flow.isCreating)
+        let releaseChat = responder.hold(instanceId: "laptop", path: "/chats")
+        await coordinator.hosts.connection(for: "laptop")?.connect()
+        let releaseWorkspace = responder.hold(instanceId: "laptop", path: "/workspaces")
+        await assertSettles { self.posts("/workspaces", on: "laptop") == 1 }
+        XCTAssertEqual(flow.status, "Creating workspace…")
+        releaseWorkspace()
+        await assertSettles { self.posts("/chats", on: "laptop") == 1 }
+        XCTAssertEqual(flow.status, "Opening chat…")
+        releaseChat()
+        await work.value
+
+        XCTAssertEqual(created.count, 1)
+        XCTAssertEqual(flow.status, "")
+        XCTAssertFalse(flow.isCreating)
+    }
+
+    func testASecondStartWhileOneRunsDoesNothing() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        var created: [AidenHostObjectID] = []
+        let flow = flow { created.append($1) }
+        flow.picker.pick("laptop")
+        let workspace = try XCTUnwrap(flow.existingWorkspaces.first)
+        let first = Task { await flow.create(in: workspace) }
+        await assertSettles { self.posts("/chats", on: "laptop") == 1 }
+
+        await flow.create(in: workspace)
+        await flow.create(inNewWorkspaceNamed: "Another")
+        XCTAssertTrue(flow.isCreating, "The refused start ended the one that runs")
+        XCTAssertEqual(flow.status, "Opening chat…")
+        release()
+        await first.value
+
+        XCTAssertEqual(created.count, 1)
+        XCTAssertEqual(posts("/chats", on: "laptop"), 1)
+        XCTAssertEqual(posts("/workspaces", on: "laptop"), 0)
+        XCTAssertFalse(flow.isCreating)
+    }
+
+    func testAStoppedStartFreesTheButtonAndOpensNothing() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        var created: [AidenHostObjectID] = []
+        let flow = flow { created.append($1) }
+        flow.picker.pick("laptop")
+        let workspace = try XCTUnwrap(flow.existingWorkspaces.first)
+        let stopped = Task { await flow.create(in: workspace) }
+        await assertSettles { self.posts("/chats", on: "laptop") == 1 }
+
+        stopped.cancel()
+        await stopped.value
+        release()
+
+        XCTAssertFalse(flow.isCreating)
+        XCTAssertEqual(flow.status, "")
+        XCTAssertNil(coordinator.presentedError)
+        await flow.create(in: workspace)
+        XCTAssertEqual(created.count, 1, "Only the start that ran to its end opens a chat")
+    }
+
     func testAMachineThatNeverConnectsEndsTheWaitWithAReason() async throws {
         XCTAssertEqual(try connection("laptop").connectionState, .connecting)
         let flow = flow(readinessWait: .milliseconds(300))
