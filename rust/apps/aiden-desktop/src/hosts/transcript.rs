@@ -20,7 +20,7 @@ use crate::app::App;
 use crate::composer::chips;
 use crate::turns::rollback::TurnPlace;
 
-mod open;
+pub(crate) mod open;
 pub(crate) use open::OpenedTranscripts;
 pub(crate) use open::transcript_messages;
 mod pressure;

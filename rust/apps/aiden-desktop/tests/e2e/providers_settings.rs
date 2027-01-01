@@ -345,3 +345,43 @@ fn agent_runtime_focus_follows_its_actions_when_install_finishes_or_fails_in_the
     assert!(app.role("dialog", dialog_title).is_some(), "the dialog stays open");
     assert_eq!(app.h.focused().as_deref(), Some(HARNESS_REMOVE_KEY));
 }
+
+/// rust-only (`portable-config-watch-core.ts`): somebody edits `~/.aiden/config.json` in an editor.
+/// Coming back to Aiden shows the new name, and a connector's typed value moves into the key store.
+#[test]
+fn an_edit_of_config_json_made_outside_shows_when_the_window_is_in_front_again() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    open_providers(&mut app);
+    let file = app.paths().config_dir.join("config.json");
+    let written = std::fs::read_to_string(&file).expect("config.json");
+    app.h.rt.window_focus(false);
+
+    let mut edited: serde_json::Value = serde_json::from_str(&written).expect("json");
+    let provider = edited["providers"]
+        .as_array_mut()
+        .and_then(|list| list.iter_mut().find(|provider| provider["id"] == "custom:lmstudio"))
+        .expect("the provider");
+    provider["label"] = "Edited by hand".into();
+    edited["mcpServers"] = serde_json::json!([{
+        "id": "notes", "name": "Notes", "transport": "http", "enabled": false,
+        "url": "http://127.0.0.1:9/mcp", "headers": { "Authorization": "typed-by-hand" }
+    }]);
+    std::fs::write(&file, serde_json::to_string_pretty(&edited).expect("text")).expect("edited");
+    app.pump();
+    assert!(!app.has_text("Edited by hand"), "not before the window is in front");
+
+    app.h.rt.window_focus(true);
+    app.wait_until("the edited name", |a| a.has_text("Edited by hand"));
+    let now = std::fs::read_to_string(&file).expect("config.json");
+    assert!(now.contains("Edited by hand") && !now.contains("typed-by-hand"), "{now}");
+
+    // A file that can't be read changes nothing on screen, and is left as it is.
+    app.h.rt.window_focus(false);
+    std::fs::write(&file, "{ \"providers\": [").expect("half written");
+    app.h.rt.window_focus(true);
+    app.advance_clock(1_000);
+    app.pump();
+    assert!(app.has_text("Edited by hand"));
+    assert_eq!(std::fs::read_to_string(&file).expect("config.json"), "{ \"providers\": [");
+}

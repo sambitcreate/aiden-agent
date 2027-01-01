@@ -477,6 +477,46 @@ fn e2e_retired_and_studio_routes_redirect_home() {
     }
 }
 
+/// The open chat can't be read for a moment: its messages stay on screen, and what was saved
+/// meanwhile shows once it can be read. When it can't for longer, Aiden says so.
+#[test]
+fn e2e_a_moment_in_which_the_open_chat_cannot_be_read_keeps_its_messages() {
+    let mut app = launched();
+    app.send("Keep this conversation");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_id = app.state().open_chat_id().map(str::to_owned).expect("the chat opened");
+    let file = app.paths().user_data.join("chats").join(format!("{chat_id}.json"));
+    let block = || {
+        std::fs::remove_file(&file).expect("removed");
+        std::fs::create_dir(&file).expect("blocked");
+    };
+    let reload = |app: &mut AppHarness| {
+        app.h.update(|s, _| {
+            s.reload_transcript();
+            s.sync();
+        });
+        app.pump();
+    };
+    let message = aiden_json::json!({ "role": "assistant", "content": "Saved meanwhile" });
+    let chats = app.state().services.chats.clone();
+    chats.append_message(&chat_id, &message, Default::default()).expect("saved");
+    let saved = std::fs::read(&file).expect("saved chat");
+
+    block();
+    reload(&mut app);
+    assert!(app.has_text(E2E_ASSISTANT_RESPONSE) && !app.has_text("This chat couldn’t be loaded"));
+    std::fs::remove_dir(&file).expect("unblocked");
+    std::fs::write(&file, &saved).expect("restored");
+    app.wait_until("what was saved meanwhile", |a| a.has_text("Saved meanwhile"));
+
+    block();
+    reload(&mut app);
+    app.wait_until("the notice", |a| {
+        a.state().live_toasts().iter().any(|toast| toast.contains("This chat couldn’t be loaded"))
+    });
+    assert!(app.has_text("Saved meanwhile"), "its messages are still there");
+}
+
 /// rust-only (TS chat-pane.tsx `chat.isError`): a chat whose file cannot be read shows "This
 /// chat couldn’t be loaded" as an alert, not an empty transcript; Try again reads it again.
 #[test]

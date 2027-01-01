@@ -106,10 +106,10 @@ pub fn view(s: &App) -> Option<El> {
         .on_edit(|app: &mut App| &mut app.command_palette.get_or_insert_with(PaletteState::default).query)
         .on_input_change(|app: &mut App, _tx: &mut Tx| {
             // cmdk moves the selection to the top match when the search changes.
-            // A new query starts from one chat page again (`useListLimit`'s reset key).
+            // A new query starts from one page again (`useListLimit`'s reset key).
             if let Some(pal) = &mut app.command_palette {
                 pal.selected_id = None;
-                pal.chats_page_limit = CHAT_PAGE_SIZE;
+                pal.page_limit = RESULTS_PAGE_SIZE;
             }
         })
         .on_focus_change(|app: &mut App, on: bool, _tx: &mut Tx| {

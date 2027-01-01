@@ -446,6 +446,7 @@ fn state_1_starter_defaults_to_temporary_omits_share_screen_and_morphs_to_state_
     assert!(h.click(STATUS_PILL_KEY));
     assert!(h.click(SAVE_BTN_KEY));
     assert!(h.state().calls.iter().any(|c| matches!(c, Call::PromoteEphemeral(_))));
+    assert_eq!(h.state().toasts, ["Saved to Chats."]);
 }
 
 /// ts: a burst of streamed tokens reaches the screen once per frame, in full and in order
@@ -1102,4 +1103,27 @@ fn the_target_menu_explains_each_destination_above_its_chip() {
     let chip = behind_popover(&h, TARGET_CHIP_KEY).rect;
     assert!(menu[1] + menu[3] <= chip[1], "menu {menu:?} above chip {chip:?}");
     assert!((menu[0] - chip[0]).abs() < 1.0, "and at its start edge");
+}
+
+/// rust-only: a refused model goes back to the chat's own, and the window says why
+/// (`toast.error(error.message)` in `floating-chat-app.tsx`).
+#[test]
+fn a_refused_model_goes_back_to_the_chats_own_and_the_window_says_why() {
+    let mut host = FakeQuickChatHost::new();
+    host.state.chat = Some(QuickChatChat {
+        id: "chat-1".to_owned(),
+        workspace_id: "nows-ephemeral-1".to_owned(),
+        ephemeral: true,
+        title: "Trains".to_owned(),
+        provider_id: "lmstudio".to_owned(),
+        model: "local-model".to_owned(),
+        thinking_level: None,
+        messages: Vec::new(),
+        created_at: 10,
+        updated_at: 11,
+    });
+    host.state.selected_model.model = "another".to_owned();
+    aiden_desktop::quick_chat::state::finish_model_save(&mut host, Err("This chat is replying.".to_owned()));
+    assert_eq!(host.state.selected_model.model, "local-model");
+    assert_eq!(host.toasts, ["This chat is replying."]);
 }

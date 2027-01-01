@@ -13,6 +13,7 @@ use aiden_ui::pal::{Pal, Tone, css_mix, to_shadow};
 use aiden_ui::{FocusExt, Motion, ShapeExt, Type};
 use rune::{Align, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text};
 
+use crate::card::decide;
 use crate::{ApprovalsHost, CARD_KEY, Decision, PendingApproval};
 
 /// Hint shown under the "Always allow" menu item on the Computer Use access card.
@@ -90,15 +91,6 @@ fn permission_state_label(granted: Option<bool>) -> &'static str {
 
 fn sr_only(e: El) -> El {
     e.absolute(0.0, 0.0).w(1.0).h(1.0).clip_rounded(0.0)
-}
-
-fn decide<H: ApprovalsHost>(h: &mut H, decision: Decision, scope: Option<ToolApprovalScope>) {
-    let Some(id) = h.approvals().pending.as_ref().map(|p| p.approval_id.clone()) else { return };
-    let reply = h.approvals_mut().reply.decide(&id, decision, scope);
-    h.approvals_mut().ui.menu_open = false;
-    if let Some(reply) = reply {
-        h.send_decision(&reply);
-    }
 }
 
 /// Shared macOS permission checklist for both `ComputerUseAccessApproval` and
@@ -341,7 +333,10 @@ pub fn computer_use_access_card<H: ApprovalsHost + 'static>(
         .variant(Variant::Filled)
         .size(Size::Large)
         .disabled(disabled)
-        .on_press(|h: &mut H, _| decide(h, Decision::Deny, None))
+        .on_press({
+            let shown = pending.approval_id.clone();
+            move |h: &mut H, _: &mut Tx| decide(h, &shown, Decision::Deny, None)
+        })
         .build(p, t)
         .grow(1.0)
         .label("Deny");
@@ -355,7 +350,10 @@ pub fn computer_use_access_card<H: ApprovalsHost + 'static>(
             .variant(Variant::Accent)
             .size(Size::Large)
             .disabled(allow_disabled)
-            .on_press(|h: &mut H, _| decide(h, Decision::Allow, Some(ToolApprovalScope::Chat)))
+            .on_press({
+                let shown = pending.approval_id.clone();
+                move |h: &mut H, _: &mut Tx| decide(h, &shown, Decision::Allow, Some(ToolApprovalScope::Chat))
+            })
             .flat()
             .build(p, t)
             .grow(1.0)
@@ -395,12 +393,18 @@ pub fn computer_use_access_card<H: ApprovalsHost + 'static>(
 
     let mut out = col().key("approval-dock").w_full().child(card);
     if can_allow && state.ui.menu_open && !allow_disabled {
-        out = out.child(always_allow_menu::<H>(state.ui.menu_highlight, &m, p, t));
+        out = out.child(always_allow_menu::<H>(&pending.approval_id, state.ui.menu_highlight, &m, p, t));
     }
     out
 }
 
-fn always_allow_menu<H: ApprovalsHost + 'static>(highlight: Option<usize>, m: &Motion, p: &Pal, t: &Type) -> El {
+fn always_allow_menu<H: ApprovalsHost + 'static>(
+    shown: &str,
+    highlight: Option<usize>,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let lit = highlight == Some(0);
     let (fill, ink, sub) = if lit {
         (p.fill_accent.rest, p.fill_accent.foreground, p.fill_accent.foreground)
@@ -439,7 +443,10 @@ fn always_allow_menu<H: ApprovalsHost + 'static>(highlight: Option<usize>, m: &M
                 .fill(fill)
                 .child(text("Always allow").font(t.regular).color(ink))
                 .child(text(COMPUTER_USE_ALWAYS_ALLOW_HINT).font(t.small).color(sub).wrap())
-                .on_press(|h: &mut H, _: &mut Tx| decide(h, Decision::Allow, Some(ToolApprovalScope::Always)))
+                .on_press({
+                    let shown = shown.to_owned();
+                    move |h: &mut H, _: &mut Tx| decide(h, &shown, Decision::Allow, Some(ToolApprovalScope::Always))
+                })
                 .on_hover_change(|h: &mut H, inside: bool, _tx: &mut Tx| {
                     h.approvals_mut().ui.menu_highlight = if inside { Some(0) } else { None };
                 }),

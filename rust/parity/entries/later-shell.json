@@ -665,11 +665,6 @@
         ]
       },
       {
-        "title": "a long model list paginates at 50 rows and reveals the rest via Show more",
-        "reason": "New in v0.75.0. No Rust test holds this case, and the sync with v0.75.0 did not compare the behaviour.",
-        "milestone": "later"
-      },
-      {
         "title": "command palette gates chat and model-info fetches until the matching mode opens and keeps handlers registered while closed",
         "reason": "Observes React components, hooks, DOM focus or DOM scrolling, which the Rust windows don't have.",
         "milestone": "n/a",

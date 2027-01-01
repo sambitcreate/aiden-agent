@@ -114,6 +114,8 @@ pub enum AppEvent {
     CommandOutput { subscription: u64, frame: aiden_shared::command_output::CommandOutputFrame },
     /// A chat's prompt-cache countdown, last refresh or last miss changed.
     PromptCacheChanged,
+    /// Somebody edited `~/.aiden/config.json` outside Aiden (`app:config-externally-changed`).
+    ConfigChangedOutside,
     /// A stored chat's title changed (`chats:metadata-updated` reveal trigger).
     ChatTitleChanged { chat_id: String },
     /// `chats:renameWithFoundationModels`: manual "Rename with Apple" finished on its worker thread.
@@ -470,6 +472,10 @@ pub struct Services {
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
     /// Portable credential snapshot listener & serialized mutation lane (`portable-credential-snapshot.ts`).
     pub credential_snapshot: Arc<aiden_config::credential_snapshot::PortableCredentialSnapshot>,
+    /// Reads `config.json` again after an outside edit (`crate::credential_snapshot`).
+    pub config_watcher: std::sync::OnceLock<
+        Arc<aiden_config::PortableConfigWatcher<aiden_config::credential_snapshot::CredentialSnapshotError>>,
+    >,
     /// Per-turn desktop extensions (`ask_user_question`, `rpiv-todo`, `advisor`, `display_image`, `AGENTS.md`).
     pub extensions: Arc<crate::turns::extensions::DesktopExtensions>,
     /// Ephemeral `/btw` side-question service.
@@ -1273,6 +1279,7 @@ impl Services {
             skills,
             mcp,
             credential_snapshot,
+            config_watcher: std::sync::OnceLock::new(),
             extensions,
             btw,
             git: shared_git,
@@ -3780,6 +3787,7 @@ impl App {
                 AppEvent::WorkspaceLineCounts { folder, additions, deletions } => {
                     self.apply_workspace_line_counts(&folder, additions, deletions);
                 }
+                AppEvent::ConfigChangedOutside => self.config_changed_outside(),
                 AppEvent::ExternalEditorOpenFailed { label, message } => {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
                 }
@@ -4241,6 +4249,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     }
     changed |= crate::turns::queue::tick_steer(s, tx);
     changed |= crate::prompt_cache::poll(s);
+    changed |= crate::hosts::transcript::open::poll(s, tx);
     changed |= aiden_feature_settings::reveal::poll(s, tx);
     if s.shell_cores.take_decoded() {
         s.bump_transcript_find_rev();

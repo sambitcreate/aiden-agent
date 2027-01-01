@@ -33,8 +33,21 @@ struct ActiveOpened {
     len: usize,
 }
 
+/// How long after a failed read the chat on screen is read again, and how often.
+const READ_AGAIN_MS: i64 = 1_000;
+const READ_AGAIN_TRIES: u8 = 5;
+
+/// The chat on screen could not be read: its messages stay, and it is read again soon.
+struct ReadAgain {
+    at: i64,
+    tries: u8,
+}
+
 #[derive(Default)]
 struct OpenedCache {
+    /// The chat whose messages `App::transcript` holds.
+    shown: String,
+    read_again: Option<ReadAgain>,
     active: Option<ActiveOpened>,
     inactive: VecDeque<Opened>,
 }
@@ -55,19 +68,58 @@ pub(crate) fn transcript_messages(saved: &Object) -> Vec<ChatMessage> {
     chat.get("messages").and_then(Value::as_array).into_iter().flatten().filter_map(stored_message).collect()
 }
 
+/// Reads the chat on screen again when it could not be read a moment ago, and says so when it still
+/// can't be.
+pub(crate) fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
+    let now = app.now();
+    let Some(cache) = app.kernel.slots.get_mut(&OPENED) else { return false };
+    let Some(again) = &mut cache.read_again else { return false };
+    if app.transcript.chat_id != cache.shown {
+        cache.read_again = None;
+        return false;
+    }
+    if now < again.at {
+        tx.wake_after(std::time::Duration::from_millis(u64::try_from(again.at - now).unwrap_or(1)));
+        return false;
+    }
+    again.at = now + READ_AGAIN_MS;
+    again.tries += 1;
+    let last = again.tries >= READ_AGAIN_TRIES;
+    app.reload_transcript();
+    let cache = app.kernel.slots.get_mut(&OPENED);
+    if let Some(cache) = cache.filter(|cache| cache.read_again.is_some()) {
+        if !last {
+            tx.wake_after(std::time::Duration::from_millis(READ_AGAIN_MS as u64));
+            return false;
+        }
+        cache.read_again = None;
+        app.toast_now(
+            aiden_ui::toast::ToastKind::Error,
+            crate::view::CHAT_LOAD_ERROR_TITLE,
+            Some("The newest messages may be missing here. They are still saved: open the chat again to see them."),
+        );
+    }
+    app.sync();
+    true
+}
+
 fn weak_matches(weak: &Weak<Object>, saved: &Arc<Object>) -> bool {
     weak.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, saved))
 }
 
 impl App {
     /// Re-reads the open chat into the transcript. A chat that is not stored yet (a draft) is
-    /// empty; a chat that cannot be read sets [`App::chat_load_failed`].
+    /// empty; a chat that cannot be read sets [`App::chat_load_failed`], unless its messages are on
+    /// screen: they stay (`chat.isError` with no messages), and it is read again soon ([`poll`]).
     pub fn reload_transcript(&mut self) {
         let chat_id = self.transcript.chat_id.clone();
         let loaded = match self.services.chats.get_shared(&chat_id) {
             Err(ChatStoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             loaded => loaded,
         };
+        if loaded.is_err() && self.keep_shown_messages(&chat_id) {
+            return;
+        }
         self.chat_load_failed = loaded.is_err();
         let saved = loaded.ok().flatten();
         self.open_chat_fork_summary = saved
@@ -97,6 +149,17 @@ impl App {
         self.bump_transcript_find_rev();
     }
 
+    /// Whether `chat_id`'s messages are on screen and stay there, to be read again soon.
+    fn keep_shown_messages(&mut self, chat_id: &str) -> bool {
+        let at = self.now() + READ_AGAIN_MS;
+        let messages = !self.transcript.messages.is_empty();
+        let Some(cache) = self.kernel.slots.get_mut(&OPENED).filter(|cache| messages && cache.shown == chat_id) else {
+            return false;
+        };
+        cache.read_again.get_or_insert(ReadAgain { at, tries: 0 });
+        true
+    }
+
     /// Loads `saved`'s transcript messages into `self.transcript.messages`, parking the previous
     /// chat's vector so warm switches between chats move instead of cloning every message.
     fn swap_opened_messages(&mut self, chat_id: &str, saved: Option<&Arc<Object>>) {
@@ -104,6 +167,8 @@ impl App {
             self.transcript.messages = saved.map(|s| transcript_messages(s)).unwrap_or_default();
             return;
         };
+        chat_id.clone_into(&mut cache.shown);
+        cache.read_again = None;
         // Fast path: same chat and same saved Arc still loaded cleanly in place.
         if let (Some(active), Some(saved)) = (cache.active.as_ref(), saved)
             && active.chat_id == chat_id

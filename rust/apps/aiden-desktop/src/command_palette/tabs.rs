@@ -8,7 +8,7 @@ use aiden_keymap::CommandId;
 use aiden_ui::{FocusExt, Pal, Type};
 use rune::{El, Key, Tx, el, row, text};
 
-use super::{CHAT_PAGE_SIZE, PALETTE_INPUT_KEY, PaletteMode, mode_row_id};
+use super::{PALETTE_INPUT_KEY, PaletteMode, RESULTS_PAGE_SIZE, mode_row_id};
 use crate::app::App;
 
 /// The strip's key.
@@ -54,7 +54,7 @@ fn switch(s: &mut App, mode: PaletteMode) {
     }
     p.mode = mode;
     p.selected_id = None;
-    p.chats_page_limit = CHAT_PAGE_SIZE;
+    p.page_limit = RESULTS_PAGE_SIZE;
     if mode != PaletteMode::Root {
         // Escape steps back to the command that opens this mode.
         p.recent_root_command = Some(mode_row_id(mode).to_owned());

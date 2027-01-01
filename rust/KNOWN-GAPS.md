@@ -28,14 +28,13 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A formula with letters that the math fonts lack (Cyrillic, Chinese, €, µ, ²) shows its source. `crates/aiden-markdown/src/math.rs`
 - A very tall display formula (some 16 lines of fractions) shows its source; an inline formula wider than the reply neither wraps nor scrolls. `crates/aiden-markdown/src/math.rs`
 - The to-do list and helper chips take room above the message box; Electron floats them over the chat. `features/composer/src/views/shell.rs`
-- An outside edit of `~/.aiden/config.json` shows only after a restart (no edit is lost). `crates/aiden-config/src/watch.rs`
 - Profile offers Save where Electron opens the Mac's share sheet. `D/profile_page.rs`
 - The Bot's message box shows no preview of the words while you dictate, and has no Live button. `features/bots-pages/src/composer_extras.rs`
 - "What I've learned" and Open work open inside the Bot panel instead of in place of the chat. `D/bots/side_panel/views.rs`
 - A Bot has to sign in to its websites again: its browser sign-ins from Electron are not taken over (your own can be imported). `crates/aiden-browser/src/import/electron.rs`
 - On loudspeakers Live can hear itself when a microphone or speaker other than the system's is chosen. `D/live/audio_devices.rs`
 - macOS may lower music and videos while Live's echo-cancelled microphone runs. `D/live/voice_unit.rs`
-- The command palette has tabs (All, Chats, Bots, Models) that Electron does not have, and lists all models instead of 50. `D/command_palette/tabs.rs`, `D/command_palette.rs`
+- The command palette has tabs (All, Chats, Bots, Models) that Electron does not have; they stay. `D/command_palette/tabs.rs`
 - The feature gallery hides a tile's description until the pointer or the focus is on it. `features/onboarding/src/gallery.rs`
 - Settings, Providers has no "Connect Tailscale server" button; "Add custom endpoint" does the same with a typed address. `features/providers/src/page.rs`
 
@@ -46,7 +45,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Chat 1 to Chat 9 stay enabled when there is no such chat, and do nothing. `D/commands.rs`
 - Text selected inside a fork's summary card can be quoted as if it were a reply. `features/transcript/src/fork_summary.rs`
 - The card of a grabbed element does not close on a click beside it. `features/composer`
-- A message with design comments, sent just before another chat is opened, also stays as a draft in its own chat. `features/composer/src/views/shell.rs`
+- A message with design comments, sent just before another chat is opened, is not sent: Aiden says so, and it stays as the draft of its own chat. `D/hosts/composer.rs`
 - Words typed for a Bot that another device deletes stay in the drafts file until the next start. `D/composer/drafts.rs`
 - Drafts of new chats that Electron never sent are not taken over. `D/launch/electron_data.rs`
 - A Temporary draft can be moved to a project, and is then refused when sent (as in Electron). `D/workspaces.rs`
@@ -54,9 +53,7 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A message whose only attachments are of a kind Aiden doesn't know gives no sign that something is hidden. `crates/aiden-chats/src/message_fields.rs`
 - A field of a newer format inside a known attachment is dropped at the first save (as in Electron). `crates/aiden-chats/src/message_fields.rs`
 - A reply with attachments of unknown kinds can be saved with more than 20 in all; Electron then hides the whole list. `crates/aiden-chats/src/store.rs`
-- When a chat can't be read for a moment after a turn, the open chat goes blank with "Try again", and Quick Chat drops the finished reply without a word. `D/hosts/transcript.rs`, `D/quick_chat`
 - A message that can't be saved shows the store's own words with the path of `config.json`. `features/composer/src/views/shell.rs`
-- Quick Chat says nothing when "Save to Chats" worked or failed, or when a model is refused. `D/quick_chat/state.rs`
 - The projects in Quick Chat's target menu scroll together with the rest of the menu. `D/quick_chat/view.rs`
 - A long code line of 1,000 to 20,000 characters is coloured here and plain in Electron; a block over 128 KiB loses its colours at the end. `features/transcript`
 - An image and a PDF of one message: a PDF opened while the image still loads gets a gallery without it. `features/transcript/src/attachments.rs`
@@ -67,7 +64,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - With more than 8 MB of formula pictures in a chat, a row can show its source for a moment and jump. `crates/aiden-markdown/src/math.rs`
 - A formula that the engine refuses in one unlucky moment stays as source until a restart. `crates/aiden-markdown/src/math.rs`
 - `<Math>`, `<Kbd>`, `<Badge>` and `<Icon>` inside a visual's text or table cell show as plain characters. `features/transcript/src/visuals.rs`
-- An approval shortcut answers the card that is current when the key is handled, not the one that was drawn. `features/approvals/src/card.rs`
 - A phone's approval card for a file edit shows only the path (as in Electron). `crates/aiden-remote-host/src/approval_card.rs`
 - An edit whose path is over 1,024 characters shows no preview on its card (as in Electron). `crates/aiden-shared/src/tool_approval_preview.rs`
 

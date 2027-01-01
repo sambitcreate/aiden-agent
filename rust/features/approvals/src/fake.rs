@@ -205,5 +205,5 @@ pub fn view(host: &FakeApprovalsHost, cx: &mut Cx<FakeApprovalsHost>) -> El {
             )
             .child(rune::el().key(TERMINAL_KEY).label("Terminal").focusable(true).h(20.0).w_full());
     }
-    crate::approval_keys::<FakeApprovalsHost>(root)
+    crate::approval_keys(host, root)
 }

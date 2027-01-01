@@ -42,9 +42,12 @@ pub const PALETTE_LIVE_KEY: &str = "command-palette-live";
 const PALETTE_LIST_KEY: &str = "command-palette-list";
 /// Setting rows the top level lists under its commands.
 const ROOT_SETTINGS: usize = 3;
-/// `CHAT_RESULTS_PAGE`: chat rows the palette renders before a Show more row.
-pub const CHAT_PAGE_SIZE: usize = 50;
-/// The Show more row's stable id.
+/// `CHAT_RESULTS_PAGE`, `MODEL_RESULTS_PAGE`: chat or model rows the palette renders before a
+/// Show more row.
+pub const RESULTS_PAGE_SIZE: usize = 50;
+/// The Show more row's stable id, in the model list.
+pub const SHOW_MORE_MODELS_ID: &str = "models:show-more";
+/// The Show more row's stable id, in the chat list.
 pub const SHOW_MORE_CHATS_ID: &str = "chats:show-more";
 /// `useDebouncedAnnouncement(…, 500)`: the result count settles this long after it last changed.
 const ANNOUNCE_DEBOUNCE_MS: i64 = 500;
@@ -101,8 +104,8 @@ pub struct PaletteState {
     /// Recent commands in MRU order (`command-palette-recent.ts`), read from
     /// `aiden.command-palette.recent.v1` when the palette opens; root commands sort by it.
     pub recent_commands: Vec<CommandId>,
-    /// `useListLimit`: chat rows shown before the "Show N more" row; grows a page per press.
-    pub chats_page_limit: usize,
+    /// `useListLimit`: chat or model rows shown before the "Show N more" row; grows a page per press.
+    pub page_limit: usize,
     /// The polite live region's text (`useDebouncedAnnouncement`).
     pub announcement: String,
     /// The count message the region will settle on, and when.
@@ -158,7 +161,7 @@ impl Default for PaletteState {
             selected_id: None,
             recent_root_command: None,
             recent_commands: Vec::new(),
-            chats_page_limit: CHAT_PAGE_SIZE,
+            page_limit: RESULTS_PAGE_SIZE,
             announcement: String::new(),
             announce_target: String::new(),
             announce_due_ms: None,
@@ -236,7 +239,7 @@ pub enum PaletteAction {
     RetryChats,
     RetryModels,
     RetryProviders,
-    ShowMoreChats {
+    ShowMore {
         first_revealed_id: String,
     },
     SetAppearance(AppearanceMode),
@@ -577,7 +580,7 @@ fn items_for_inner(
     let query = state.query.text.as_str();
     // `busy`: a provider refresh or an appearance change is settling.
     let busy = s.palette_faults.refreshing_providers || aiden_feature_settings::appearance::mode_change_running(s);
-    let mut hidden_chats = 0;
+    let mut hidden = 0;
     let (items, status_message) = match state.mode {
         PaletteMode::Root => {
             // `paletteCommands(capabilities, canExecute)` in command order, recent ones first.
@@ -743,21 +746,12 @@ fn items_for_inner(
                     })
                     .collect();
                 // `useListLimit(CHAT_RESULTS_PAGE)` + `limitRows`: one page, then Show more.
-                let limit = state.chats_page_limit.max(1);
-                hidden_chats = matched.len().saturating_sub(limit);
+                let limit = state.page_limit.max(1);
+                hidden = matched.len().saturating_sub(limit);
                 let next = matched.get(limit).map(|item| item.id.clone());
                 items.extend(matched.into_iter().take(limit));
                 if let Some(next) = next {
-                    let (title, detail, label) = show_more_label(hidden_chats, CHAT_PAGE_SIZE);
-                    let mut row = PaletteItem::new(
-                        SHOW_MORE_CHATS_ID,
-                        title,
-                        PaletteAction::ShowMoreChats { first_revealed_id: next },
-                    );
-                    row.secondary = Some(detail);
-                    row.glyph = Some(&lucide::ELLIPSIS);
-                    aria_labels.insert(SHOW_MORE_CHATS_ID.to_owned(), label);
-                    items.push(row);
+                    items.push(show_more_row(SHOW_MORE_CHATS_ID, hidden, next, aria_labels));
                 }
                 items.extend(messages);
             }
@@ -775,7 +769,7 @@ fn items_for_inner(
                 // row shows (and none can be picked) until settings resolve.
                 (Vec::new(), None)
             } else {
-                let hidden = s
+                let hidden_models = s
                     .settings
                     .as_ref()
                     .and_then(|st| st.extra.get("hiddenModelsByProvider"))
@@ -802,7 +796,7 @@ fn items_for_inner(
                         continue;
                     }
                     let hidden_for_provider =
-                        hidden.and_then(|map| map.get(&provider.id)).and_then(aiden_json::Value::as_array);
+                        hidden_models.and_then(|map| map.get(&provider.id)).and_then(aiden_json::Value::as_array);
                     for model_id in &provider.models {
                         if hidden_for_provider
                             .is_some_and(|list| list.iter().any(|h| h.as_str() == Some(model_id.as_str())))
@@ -823,7 +817,24 @@ fn items_for_inner(
                     }
                 }
                 models.extend(unavailable);
-                (rank(models, query, ranges), None)
+                // `limitRows` with `keep`: the model in use stays in the list, and can still be picked.
+                let limit = state.page_limit.max(1);
+                let mut next = None;
+                let mut index = 0;
+                let mut items = rank(models, query, ranges);
+                items.retain(|item| {
+                    index += 1;
+                    if index <= limit || item.current {
+                        return true;
+                    }
+                    hidden += 1;
+                    next.get_or_insert_with(|| item.id.clone());
+                    false
+                });
+                if let Some(next) = next {
+                    items.push(show_more_row(SHOW_MORE_MODELS_ID, hidden, next, aria_labels));
+                }
+                (items, None)
             }
         }
         PaletteMode::Providers => {
@@ -989,9 +1000,19 @@ fn items_for_inner(
         }
     };
     // The count a screen reader hears: every ordinary row, and the Show more row stands for the
-    // chats it leaves out.
-    let count = items.iter().filter(|item| !item.force_mount).count() + hidden_chats.saturating_sub(1);
+    // rows it leaves out.
+    let count = items.iter().filter(|item| !item.force_mount).count() + hidden.saturating_sub(1);
     (items, status_message, count)
+}
+
+/// The row that stands for the `hidden` ones left out; `next` is the first of them.
+fn show_more_row(id: &str, hidden: usize, next: String, aria_labels: &mut HashMap<String, String>) -> PaletteItem {
+    let (title, detail, label) = show_more_label(hidden, RESULTS_PAGE_SIZE);
+    let mut row = PaletteItem::new(id, title, PaletteAction::ShowMore { first_revealed_id: next });
+    row.secondary = Some(detail);
+    row.glyph = Some(&lucide::ELLIPSIS);
+    aria_labels.insert(id.to_owned(), label);
+    row
 }
 
 fn retry_row(id: &str, label: &str, action: PaletteAction) -> PaletteItem {
@@ -1144,7 +1165,7 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
                 p.query = rune::TextEdit::default();
                 p.selected_id = None;
                 p.query_focused = true;
-                p.chats_page_limit = CHAT_PAGE_SIZE;
+                p.page_limit = RESULTS_PAGE_SIZE;
             }
             tx.focus(PALETTE_INPUT_KEY, true);
         }
@@ -1285,11 +1306,11 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             s.reload_providers();
             s.sync();
         }
-        PaletteAction::ShowMoreChats { first_revealed_id } => {
+        PaletteAction::ShowMore { first_revealed_id } => {
             let first = first_revealed_id.clone();
-            // Keep the keyboard where it was: the first chat revealed takes this row's place.
+            // Keep the keyboard where it was: the first row revealed takes this row's place.
             if let Some(p) = &mut s.command_palette {
-                p.chats_page_limit = p.chats_page_limit.saturating_add(CHAT_PAGE_SIZE);
+                p.page_limit = p.page_limit.saturating_add(RESULTS_PAGE_SIZE);
                 p.selected_id = Some(first);
                 p.query_focused = true;
             }

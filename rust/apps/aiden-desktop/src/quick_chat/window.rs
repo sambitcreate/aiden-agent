@@ -608,6 +608,9 @@ pub struct QuickChatWindow {
     last_generation: u64,
     turn_seen_live: bool,
     pending_turn_start: bool,
+    /// Since when the chat of a reply that ended can't be read. The reply stays as it streamed, and
+    /// every poll tries again.
+    unread_since: Option<i64>,
 }
 
 impl QuickChatWindow {
@@ -626,6 +629,7 @@ impl QuickChatWindow {
             last_generation: 0,
             turn_seen_live: false,
             pending_turn_start: false,
+            unread_since: None,
         }
     }
 
@@ -915,32 +919,6 @@ impl QuickChatWindow {
         self.bridge.send_to_main(QuickChatMainCommand::ReloadSettings, false);
         Ok(())
     }
-
-    fn finish_turn_from_store(&mut self, chat_id: &str, turn_error: Option<&String>) {
-        self.turn_seen_live = false;
-        self.pending_turn_start = false;
-        self.state.clear_stream();
-
-        let stored = self.bridge.runtime().and_then(|rt| rt.chats.get(chat_id).ok().flatten());
-        if let Some(obj) = &stored {
-            self.state.chat = Some(chat_from_store_object(obj));
-        }
-        if let Some(error) = turn_error {
-            let last = stored
-                .as_ref()
-                .and_then(|obj| obj.get("messages"))
-                .and_then(Value::as_array)
-                .and_then(|messages| messages.last())
-                .and_then(Value::as_object);
-            let persisted_failure = last.is_some_and(|m| {
-                m.get("role").and_then(Value::as_str) == Some("assistant") && m.get("providerFailure").is_some()
-            });
-            if !persisted_failure {
-                self.state.error = Some(error.clone());
-            }
-        }
-        drain_queued_follow_up(self);
-    }
 }
 
 fn placeholder_qc_init() -> QuickChatWindow {
@@ -1050,6 +1028,9 @@ pub fn poll(qc: &mut QuickChatWindow, _dt: f64, tx: &mut Tx) -> bool {
     }
     if qc.sync_from_bridge() {
         dirty = true;
+    }
+    if qc.unread_since.is_some() {
+        tx.wake_after(std::time::Duration::from_millis(250));
     }
     dirty |= super::question::refresh(qc, tx);
     dirty |= super::conversation::refresh(qc, tx);
@@ -1334,6 +1315,7 @@ fn mirrored_models(s: &App) -> Arc<QuickChatModels> {
     })
 }
 
+mod ended_turn;
 mod host;
 #[cfg(test)]
 mod tests;

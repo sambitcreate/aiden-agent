@@ -4,7 +4,8 @@
 //! Installs a [`LastSafeSnapshotReload`] listener on [`PortableCredentialSnapshot`] so every
 //! app-authored portable config mutation (`skills:save`, `skills:remove`, `mcp:save`, `mcp:remove`)
 //! runs through [`PortableCredentialSnapshot::mutate_and_sync`] and reconciles external provider
-//! and MCP credential transitions against the authoritative portable config.
+//! and MCP credential transitions against the authoritative portable config. An edit made outside
+//! Aiden is read when the window comes to the front ([`read_outside_edits`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chat_orchestration::mcp::controls::MAX_FIELD_SECRET_RECORD_CHARS;
 use aiden_config::credential_snapshot::{CredentialSnapshotError, PortableCredentialSnapshot};
-use aiden_config::{LastSafeSnapshotReload, PortableConfigStores};
+use aiden_config::{LastSafeSnapshotReload, PortableConfigStores, PortableConfigWatcher};
 use aiden_json::Value;
 use aiden_mcp::secrets::{
     mcp_field_secret_id, mcp_field_secret_references_changed, parse_mcp_field_secret_record,
@@ -23,6 +24,8 @@ use aiden_secrets::provider_key_policy::{provider_transition_needs_credential_ac
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
 use aiden_settings_service::ConfigStore;
 use serde::Serialize;
+
+use crate::app::{App, AppEvent, UiEvent};
 
 /// String error wrapper that implements `From<CredentialSnapshotError>` for `mutate_and_sync`.
 #[derive(Debug)]
@@ -216,10 +219,46 @@ pub fn install(
             }
         },
     ));
+    let from_disk = Arc::clone(&reload);
+    snapshot.set_reload(move || from_disk.run().map_err(|error| CredentialSnapshotError(error.to_string())));
     snapshot.set_listener(move || reload.sync_current().map_err(|error| CredentialSnapshotError(error.to_string())));
     // Seed the initial safe baseline if the portable config is already readable.
     drop(snapshot.sync());
     snapshot
+}
+
+/// `createPortableConfigWatcher`, for the window's focus: reads `~/.aiden/config.json` again on a
+/// thread of its own. When somebody edited it, plain-text connector values go into the key store,
+/// and the window shows what the file says now ([`App::config_changed_outside`]).
+pub(crate) fn read_outside_edits(app: &App) {
+    let services = &app.services;
+    let watcher = services.config_watcher.get_or_init(|| {
+        let snapshot = Arc::clone(&services.credential_snapshot);
+        let controls = crate::hosts::mcp_controls::mcp_controls(app);
+        let ui = services.ui.clone();
+        Arc::new(PortableConfigWatcher::new(
+            move || snapshot.reload(),
+            move || {
+                aiden_skills::invalidate_skill_discovery_cache();
+                controls.seal_plaintext_fields();
+                ui.send(UiEvent::App(AppEvent::ConfigChangedOutside));
+            },
+            |error| eprintln!("aiden: an outside edit of config.json could not be taken over: {error}"),
+        ))
+    });
+    let watcher = Arc::clone(watcher);
+    std::thread::spawn(move || watcher.refresh());
+}
+
+impl App {
+    /// `app:config-externally-changed`: shows what `config.json` says now. Workspaces and the other
+    /// settings are not in that file.
+    pub(crate) fn config_changed_outside(&mut self) {
+        self.app_controls_changed();
+        self.reload_agent_slider();
+        self.reload_providers();
+        self.sync();
+    }
 }
 
 #[cfg(test)]

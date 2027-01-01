@@ -139,8 +139,10 @@ pub fn approval_status_text_with_live(
     format!("{who} for {subject}{position}{live_suffix}")
 }
 
-fn decide<H: ApprovalsHost>(h: &mut H, decision: Decision, scope: Option<ToolApprovalScope>) {
-    let Some(pending) = h.approvals().pending.as_ref() else { return };
+/// Answers the approval `shown`, the one the person looked at. When the next one has taken its place
+/// since the card was drawn, nothing is answered.
+pub(crate) fn decide<H: ApprovalsHost>(h: &mut H, shown: &str, decision: Decision, scope: Option<ToolApprovalScope>) {
+    let Some(pending) = h.approvals().pending.as_ref().filter(|pending| pending.approval_id == shown) else { return };
     let id = pending.approval_id.clone();
     let is_form_fill = matches!(
         crate::form_fill::inspect_form_fill_approval(pending),
@@ -179,11 +181,14 @@ pub fn reveal<H: ApprovalsHost>(h: &mut H, tx: &mut Tx) {
 /// Wraps the chat footer (card and message box) so ⌘↩ allows once and ⌘⌫ denies, only while
 /// the card takes the keys, nothing is being decided, and the focused element is free
 /// (`approvalShortcutTargetIsFree`).
-pub fn approval_keys<H: ApprovalsHost + 'static>(content: El) -> El {
-    content.on_key_preview(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(h, ev, tx))
+pub fn approval_keys<H: ApprovalsHost + 'static>(host: &H, content: El) -> El {
+    let Some(shown) = host.approvals().pending.as_ref().map(|pending| pending.approval_id.clone()) else {
+        return content;
+    };
+    content.on_key_preview(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(h, &shown, ev, tx))
 }
 
-fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn handle_key<H: ApprovalsHost>(h: &mut H, shown: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(ev.key, Key::Enter | Key::Backspace) {
         return false;
     }
@@ -203,9 +208,9 @@ fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match shortcut {
-        ApprovalShortcut::Allow if can_allow => decide(h, Decision::Allow, None),
+        ApprovalShortcut::Allow if can_allow => decide(h, shown, Decision::Allow, None),
         ApprovalShortcut::Allow => return false,
-        ApprovalShortcut::Deny => decide(h, Decision::Deny, None),
+        ApprovalShortcut::Deny => decide(h, shown, Decision::Deny, None),
     }
     true
 }
@@ -738,6 +743,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     let custom_deny_label = if is_form_fill { Some("Cancel") } else { None };
     card = card.child(actions(
         host,
+        &pending.approval_id,
         can_allow,
         &scopes,
         deciding,
@@ -954,6 +960,7 @@ fn shortcut_hint(shortcut: ApprovalShortcut, platform: aiden_core::Platform, ink
 #[allow(clippy::too_many_arguments, reason = "card action bar inputs")]
 fn actions<H: ApprovalsHost + 'static>(
     host: &H,
+    shown: &str,
     can_allow: bool,
     scopes: &[ToolApprovalScope],
     deciding: bool,
@@ -973,7 +980,10 @@ fn actions<H: ApprovalsHost + 'static>(
         .variant(Variant::Filled)
         .size(Size::Large)
         .disabled(disabled)
-        .on_press(|h: &mut H, _| decide(h, Decision::Deny, None))
+        .on_press({
+            let shown = shown.to_owned();
+            move |h: &mut H, _| decide(h, &shown, Decision::Deny, None)
+        })
         .build(p, t)
         .grow(1.0)
         .label(deny_label);
@@ -1010,7 +1020,10 @@ fn actions<H: ApprovalsHost + 'static>(
             .variant(Variant::Accent)
             .size(Size::Large)
             .disabled(disabled)
-            .on_press(|h: &mut H, _| decide(h, Decision::Allow, None));
+            .on_press({
+                let shown = shown.to_owned();
+                move |h: &mut H, _| decide(h, &shown, Decision::Allow, None)
+            });
         let mut allow = if joined { button.flat() } else { button }.build(p, t).grow(1.0).min_w(0.0).label(allow_label);
         if keys {
             allow = allow.shortcut_hint(approval_aria_key_shortcut(ApprovalShortcut::Allow, platform));
@@ -1106,7 +1119,10 @@ fn remember_menu<H: ApprovalsHost + 'static>(
                 .fill(fill)
                 .child(text(label).font(t.regular).color(ink))
                 .child(text(hint).font(t.small).color(sub).wrap())
-                .on_press(move |h: &mut H, _: &mut Tx| decide(h, Decision::Allow, Some(scope)))
+                .on_press({
+                    let shown = pending.approval_id.clone();
+                    move |h: &mut H, _: &mut Tx| decide(h, &shown, Decision::Allow, Some(scope))
+                })
                 .on_hover_change(move |h: &mut H, inside: bool, _tx: &mut Tx| {
                     h.approvals_mut().ui.menu_highlight = if inside { Some(i) } else { None };
                 }),

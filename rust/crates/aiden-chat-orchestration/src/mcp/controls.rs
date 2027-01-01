@@ -882,6 +882,14 @@ impl McpSettingsControls {
         Self { manager, store, publish, controls: McpControls::new(deps, host.clone()), host }
     }
 
+    /// Values typed into `config.json` by hand move into the secrets store. Those that can't yet are
+    /// tried again when the connectors are next listed.
+    pub fn seal_plaintext_fields(&self) {
+        if let Err(error) = self.manager.seal_plaintext_fields(self.store.as_ref(), None, &self.publish, false) {
+            eprintln!("aiden: could not move connector values into the key store: {error}");
+        }
+    }
+
     /// `mcp:testDraft`: never runs a saved command that is not approved on this device.
     pub fn test_draft(&self, draft: &McpServer, api_key: Option<&str>) -> Result<McpStatusView, String> {
         let value = draft.to_value();

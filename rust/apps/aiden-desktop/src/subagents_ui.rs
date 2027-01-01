@@ -2465,7 +2465,7 @@ pub fn expanded_helper_chat(s: &App) -> Option<El> {
         .own_approvals
         .first()
         .filter(|first| s.approvals.pending.as_ref().is_some_and(|pending| pending.approval_id == first.approval_id))
-        .map(|_| aiden_feature_approvals::approval_keys::<App>(aiden_feature_approvals::view_with(s, &p, &t)));
+        .map(|_| aiden_feature_approvals::approval_keys(s, aiden_feature_approvals::view_with(s, &p, &t)));
     let approval = model.own_approvals.first().and_then(|_| helper_approval_props(s, &model.run, card));
     let context_usage = s.subagents_ui.context_usage.for_chat(Some(f.chat_id));
     let context_usage = active_subagent_context_usage(&[(f.run_id, f.state)], &context_usage).get(f.run_id).copied();

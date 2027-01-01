@@ -19,10 +19,14 @@ pub struct CredentialSnapshotError(pub String);
 /// `SnapshotListener`.
 pub type SnapshotListener = Arc<dyn Fn() -> Result<(), CredentialSnapshotError> + Send + Sync>;
 
+/// Reads `config.json` from disk again; whether it changed.
+pub type SnapshotReload = Arc<dyn Fn() -> Result<bool, CredentialSnapshotError> + Send + Sync>;
+
 /// The installed listener plus the mutation lane (`listener` / `mutationTail`).
 #[derive(Default)]
 pub struct PortableCredentialSnapshot {
     listener: RwLock<Option<SnapshotListener>>,
+    reload: RwLock<Option<SnapshotReload>>,
     mutations: SerialQueue,
 }
 
@@ -41,6 +45,18 @@ impl PortableCredentialSnapshot {
     /// `setPortableCredentialSnapshotListener`.
     pub fn set_listener(&self, next: impl Fn() -> Result<(), CredentialSnapshotError> + Send + Sync + 'static) {
         *self.listener.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(next));
+    }
+
+    /// What [`Self::reload`] runs (`reloadAndReconcilePortableConfig`).
+    pub fn set_reload(&self, next: impl Fn() -> Result<bool, CredentialSnapshotError> + Send + Sync + 'static) {
+        *self.reload.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(next));
+    }
+
+    /// Reads `config.json` again after an edit made outside Aiden, and settles the keys of what
+    /// changed before anybody is told. Whether it changed; `false` while it can't be read safely.
+    pub fn reload(&self) -> Result<bool, CredentialSnapshotError> {
+        let reload = self.reload.read().unwrap_or_else(PoisonError::into_inner).clone();
+        reload.map_or(Ok(false), |reload| reload())
     }
 
     /// `syncPortableCredentialSnapshot`: run the installed listener to completion.

@@ -177,3 +177,32 @@ fn a_long_chat_list_shows_a_page_of_chats_and_a_show_more_row_that_reveals_the_r
     app.advance_clock(550);
     assert_eq!(live_text(&app), "71 results");
 }
+
+/// ts: a long model list paginates at 50 rows and reveals the rest via Show more
+///
+/// The model in use is in the list wherever it stands (`limitRows` with `keep`).
+#[test]
+fn a_long_model_list_shows_fifty_models_the_one_in_use_and_a_show_more_row() {
+    let mut app = open_chat_search(vec![("c0", "Chat", NOVEMBER_2026_MS)]);
+    app.h.update(|s, _| {
+        let provider = s.providers.list.iter_mut().find(|p| p.id == s.providers.selection.provider_id).expect("one");
+        provider.models = (0..70).map(|index| format!("model-{index:02}")).collect();
+        s.providers.list.retain(|p| p.id == s.providers.selection.provider_id);
+        s.providers.selection.model = "model-60".to_owned();
+        let palette = s.command_palette.as_mut().expect("open");
+        palette.mode = PaletteMode::Models;
+        palette.selected_id = None;
+    });
+    app.h.settle();
+    let names = option_names(&app);
+    assert_eq!(names.len(), 52, "{names:?}");
+    assert_eq!(names[51], "Show 19 more, 19 not shown");
+    assert!(names[50].contains("60") && !names.iter().any(|name| name.contains("50")), "{names:?}");
+
+    app.press("End");
+    app.press("Enter");
+    app.h.settle();
+    let names = option_names(&app);
+    assert_eq!(names.len(), 70);
+    assert!(names[50].contains("50"), "{names:?}");
+}

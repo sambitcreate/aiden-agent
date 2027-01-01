@@ -178,7 +178,8 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     }
     // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
     // message box is empty (the card and the message box share this footer).
-    column = column.child(aiden_feature_approvals::approval_keys::<crate::app::App>(
+    column = column.child(aiden_feature_approvals::approval_keys(
+        s,
         // NOTE Fix-H1-live: the composer's Send slot swaps to Aiden Live when the draft is empty.
         crate::live::composer_with_primary(s, aiden_feature_composer::composer(s, &m, &p, &t), &p, &t),
     ));
@@ -1232,6 +1233,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                     .pr_follows
                     .nudge_all(aiden_github::follow_through::pull_request_follows::FollowNudgeKind::Ambient);
                 crate::foundation_models::check_status(s);
+                crate::credential_snapshot::read_outside_edits(s);
                 crate::providers::codex_sign_in::window_activated(s);
             }
         })

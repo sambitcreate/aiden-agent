@@ -1024,7 +1024,6 @@ fn with_only_chips_and_no_text_send_is_offered_return_sends_the_singular_sentenc
 
     let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
     store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
-
     let mut host = design_host(std::rc::Rc::clone(&store), true, true, None);
     host.history_entries = vec![HistoryEntry {
         id: "h1".to_owned(),

@@ -1283,3 +1283,33 @@ fn a_card_that_cannot_be_answered_here_says_why_and_takes_no_answer() {
     assert!(h.state().decisions().is_empty());
     assert!(h.all_by_role("menuitem").is_empty());
 }
+
+/// rust-only: a key or click meant for the drawn card does not answer the next one that took its place
+#[test]
+fn an_answer_goes_only_to_the_approval_that_was_drawn() {
+    /// The next approval arrives just before the key or the click is handled.
+    fn overtaken(host: &FakeApprovalsHost, cx: &mut rune::Cx<FakeApprovalsHost>) -> rune::El {
+        fn overtake(h: &mut FakeApprovalsHost) {
+            if h.state.pending.as_ref().is_some_and(|pending| pending.approval_id != "next") {
+                let next = PendingApproval { approval_id: "next".to_owned(), ..pending("bash", "rm -r build") };
+                h.state.present(next, 1);
+            }
+        }
+        rune::col().w_full().h_full().child(view(host, cx)).on_key_preview(|h: &mut FakeApprovalsHost, _, _| {
+            overtake(h);
+            false
+        })
+    }
+    let mut state = ApprovalsState::default();
+    state.present(pending("bash", "npm test"), 1);
+    state.keyboard_shortcuts = true;
+    let host = FakeApprovalsHost { with_composer: true, ..FakeApprovalsHost::new(state) };
+    let mut h = Harness::mount(host, overtaken, (900.0, 720.0), false);
+    h.settle();
+    h.focus(MESSAGE_BOX_KEY);
+    h.press("mod+Enter");
+    assert_eq!(h.state().decisions(), []);
+    h.settle();
+    h.press("mod+Enter");
+    assert_eq!(h.state().decisions(), [("allow", None)], "the one now on screen can be answered");
+}

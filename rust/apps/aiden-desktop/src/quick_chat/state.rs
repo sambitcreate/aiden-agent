@@ -1044,7 +1044,12 @@ pub fn finish_model_save<H: QuickChatHost>(host: &mut H, result: Result<QuickCha
             };
             host.qc_state_mut().chat = Some(updated_chat);
         }
-        Err(_) => {
+        Err(message) => {
+            host.qc_toast_error(if message.trim().is_empty() {
+                "Couldn’t change this chat’s model."
+            } else {
+                &message
+            });
             // Refused: revert slider back to the chat's own selection.
             if let Some(chat) = host.qc_state().chat.clone() {
                 host.qc_state_mut().selected_model = QuickChatSelection {
@@ -1302,8 +1307,15 @@ pub fn handle_promote_ephemeral<H: QuickChatHost>(host: &mut H) {
     }
     host.qc_state_mut().promoting = true;
     host.qc_state_mut().status_menu_open = false;
-    if let Ok(Some(promoted)) = host.qc_promote_ephemeral(&chat.id) {
-        host.qc_state_mut().chat = Some(promoted);
+    match host.qc_promote_ephemeral(&chat.id) {
+        Ok(Some(promoted)) => {
+            host.qc_state_mut().chat = Some(promoted);
+            host.qc_toast_success("Saved to Chats.");
+        }
+        Ok(None) => {}
+        Err(message) => {
+            host.qc_toast_error(if message.trim().is_empty() { "Could not save temporary chat." } else { &message });
+        }
     }
     host.qc_state_mut().promoting = false;
 }
