@@ -404,23 +404,22 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(state.toolCallCount, 0)
 
-        state = AgentRunActivityStateReducer.toolStarted(name: "read_file", state: state, now: start + 1)
-        state = AgentRunActivityStateReducer.toolCompleted(state: state, now: start + 2)
-        state = AgentRunActivityStateReducer.appendingToken("partial", to: state, now: start + 3)
-        state = AgentRunActivityStateReducer.reasoning("", state: state, now: start + 4)
-        state = AgentRunActivityStateReducer.toolStarted(name: "bash", state: state, now: start + 5)
-        state = AgentRunActivityStateReducer.waitingForApproval(state: state, now: start + 6)
-        state = AgentRunActivityStateReducer.settingInterimAssistant("interim", on: state, now: start + 7)
-        state = AgentRunActivityStateReducer.clearingResponseExcerpt(state: state)
-        state = AgentRunActivityStateReducer.updatingSessionTitle("Renamed", state: state)
+        state = AgentRunActivityStateReducer.reduce(.toolStarted(name: "read_file"), state: state, now: start + 1)
+        state = AgentRunActivityStateReducer.reduce(.toolCompleted, state: state, now: start + 2)
+        state = AgentRunActivityStateReducer.reduce(.token("partial"), state: state, now: start + 3)
+        state = AgentRunActivityStateReducer.reduce(.reasoning, state: state, now: start + 4)
+        state = AgentRunActivityStateReducer.reduce(.toolStarted(name: "bash"), state: state, now: start + 5)
+        state = AgentRunActivityStateReducer.reduce(.approvalRequired(nil), state: state, now: start + 6)
+        state = AgentRunActivityStateReducer.reduce(.interimReply("interim"), state: state, now: start + 7)
+        state = AgentRunActivityStateReducer.reduce(.excerptCleared, state: state)
+        state = AgentRunActivityStateReducer.reduce(.renamed("Renamed"), state: state)
         XCTAssertEqual(state.toolCallCount, 2)
         XCTAssertEqual(state.updatedAt, start + 7)
 
         // Status events and reconciliation update labels without extending the
         // progress-based freshness window or resetting it to the run start.
-        let reconciledRunning = AgentRunActivityStateReducer.refreshedStatus(
-            .responding,
-            activity: "Writing response",
+        let reconciledRunning = AgentRunActivityStateReducer.reduce(
+            .statusRefreshed(.responding, activity: "Writing response"),
             state: state
         )
         XCTAssertEqual(reconciledRunning.updatedAt, start + 7)
@@ -428,23 +427,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
             AgentRunFreshness.staleDate(for: reconciledRunning),
             start.addingTimeInterval(307)
         )
-        let reconciledQueued = AgentRunActivityStateReducer.refreshedStatus(
-            .starting,
-            activity: "Starting response",
+        let reconciledQueued = AgentRunActivityStateReducer.reduce(
+            .statusRefreshed(.starting, activity: "Starting response"),
             state: state
         )
         XCTAssertEqual(reconciledQueued.updatedAt, start + 7)
         XCTAssertEqual(reconciledQueued.toolCallCount, 2)
-        let reconciledApproval = AgentRunActivityStateReducer.refreshedStatus(
-            .waitingForApproval,
-            activity: "Waiting for approval",
+        let reconciledApproval = AgentRunActivityStateReducer.reduce(
+            .statusRefreshed(.waitingForApproval, activity: "Waiting for approval"),
             state: state
         )
         XCTAssertEqual(reconciledApproval.updatedAt, start + 7)
         XCTAssertEqual(reconciledApproval.status, .waitingForApproval)
 
         // Going stale is not agent progress: the "updated … ago" chip keeps aging.
-        let stale = AgentRunActivityStateReducer.stale(state: state)
+        let stale = AgentRunActivityStateReducer.reduce(.wentStale, state: state)
         XCTAssertTrue(stale.isStale)
         XCTAssertEqual(stale.updatedAt, start + 7)
         XCTAssertEqual(stale.toolCallCount, 2)
@@ -454,9 +451,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
         // but a finished run is never presented as stale.
         XCTAssertFalse(AgentRunFreshness.isStale(state, systemMarkedStale: false))
         XCTAssertTrue(AgentRunFreshness.isStale(state, systemMarkedStale: true))
-        let done = AgentRunActivityStateReducer.final(
-            status: .complete,
-            activity: "Response complete",
+        let done = AgentRunActivityStateReducer.reduce(
+            .finished(.complete, activity: "Response complete"),
             state: stale,
             now: start + 700
         )
@@ -499,7 +495,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(decoded.status, .usingTool)
         XCTAssertEqual(decoded.updatedAt, Date(timeIntervalSinceReferenceDate: 12))
 
-        let counted = AgentRunActivityStateReducer.toolStarted(name: "bash", state: decoded)
+        let counted = AgentRunActivityStateReducer.reduce(.toolStarted(name: "bash"), state: decoded)
         let roundTripped = try JSONDecoder().decode(
             AgentRunActivityAttributes.ContentState.self,
             from: JSONEncoder().encode(counted)
@@ -524,7 +520,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
             // A fresh run, whichever way it is checked, has no stale override.
             XCTAssertNil(AgentRunStalePresentation.copy(for: fresh, systemMarkedStale: false), "\(status)")
 
-            let reducerStale = AgentRunActivityStateReducer.stale(state: fresh)
+            let reducerStale = AgentRunActivityStateReducer.reduce(.wentStale, state: fresh)
             for (label, state, systemMarkedStale) in [
                 ("reducer", reducerStale, false),
                 ("system", fresh, true),
@@ -545,14 +541,14 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testFinishedLiveActivityIsNeverPresentedAsStaleWaiting() {
         let start = Date(timeIntervalSince1970: 1_000)
-        let waiting = AgentRunActivityStateReducer.waitingForApproval(
+        let waiting = AgentRunActivityStateReducer.reduce(
+            .approvalRequired(nil),
             state: AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
             now: start + 1
         )
-        let done = AgentRunActivityStateReducer.final(
-            status: .cancelled,
-            activity: "Cancelled",
-            state: AgentRunActivityStateReducer.stale(state: waiting),
+        let done = AgentRunActivityStateReducer.reduce(
+            .finished(.cancelled, activity: "Cancelled"),
+            state: AgentRunActivityStateReducer.reduce(.wentStale, state: waiting),
             now: start + 2
         )
         XCTAssertNil(AgentRunStalePresentation.copy(for: done, systemMarkedStale: true))
@@ -571,10 +567,16 @@ final class AidenNativeIntegrationTests: XCTestCase {
             AgentRunStalePresentation.Copy(lead: "Waiting for approval", action: "Open to answer")
         )
 
-        XCTAssertEqual(AgentRunActivityStateReducer.stale(state: decoded).currentActivity, "Waiting for approval")
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(
+            .wentStale,
+            state: decoded
+        ).currentActivity, "Waiting for approval")
         var thinking = decoded
         thinking.status = .thinking
-        XCTAssertEqual(AgentRunActivityStateReducer.stale(state: thinking).currentActivity, "Latest status shown")
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(
+            .wentStale,
+            state: thinking
+        ).currentActivity, "Latest status shown")
     }
 
     func testTextPresentationNamesBlockingWaitsInPlainWords() {
@@ -648,18 +650,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testApprovalTargetIsSetWhileWaitingAndClearedByAnyLaterTransition() {
         let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: nil)
-        let waiting = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: target)
+        let waiting = AgentRunActivityStateReducer.reduce(.approvalRequired(target), state: approvalBase())
         XCTAssertEqual(waiting.approval, target)
         // Relabeling and going stale keep the ask the person can still answer.
-        XCTAssertEqual(AgentRunActivityStateReducer.stale(state: waiting).approval, target)
-        XCTAssertEqual(AgentRunActivityStateReducer.refreshedWaiting(state: waiting).approval, target)
-        XCTAssertEqual(AgentRunActivityStateReducer.updatingSessionTitle("Renamed", state: waiting).approval, target)
-        XCTAssertNil(AgentRunActivityStateReducer.toolStarted(name: "bash", state: waiting).approval)
-        XCTAssertNil(AgentRunActivityStateReducer.reasoning("", state: waiting).approval)
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(.wentStale, state: waiting).approval, target)
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(.waitingRefreshed, state: waiting).approval, target)
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(.renamed("Renamed"), state: waiting).approval, target)
+        XCTAssertNil(AgentRunActivityStateReducer.reduce(.toolStarted(name: "bash"), state: waiting).approval)
+        XCTAssertNil(AgentRunActivityStateReducer.reduce(.reasoning, state: waiting).approval)
         XCTAssertNil(
-            AgentRunActivityStateReducer.final(status: .complete, activity: "Done", state: waiting, errorSummary: nil).approval
+            AgentRunActivityStateReducer.reduce(
+                .finished(.complete, activity: "Done", errorSummary: nil),
+                state: waiting
+            ).approval
         )
-        let denied = AgentRunActivityStateReducer.answered(decision: .deny, state: waiting)
+        let denied = AgentRunActivityStateReducer.reduce(.approvalAnswered(.deny), state: waiting)
         XCTAssertNil(denied.approval)
         XCTAssertEqual(denied.status, .thinking)
         XCTAssertEqual(denied.currentActivity, "Denied")
@@ -667,15 +672,15 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testCardOffersReviewAndDenyOnlyForAFreshAnswerableApproval() {
         let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: nil)
-        let fresh = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: target)
+        let fresh = AgentRunActivityStateReducer.reduce(.approvalRequired(target), state: approvalBase())
         XCTAssertEqual(AgentRunTextPresentation.make(state: fresh, systemMarkedStale: false).actions, [.review, .deny])
         XCTAssertEqual(AgentRunTextPresentation.make(state: fresh, systemMarkedStale: true).actions, [.review])
-        let unanswerable = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: nil)
+        let unanswerable = AgentRunActivityStateReducer.reduce(.approvalRequired(nil), state: approvalBase())
         XCTAssertEqual(AgentRunTextPresentation.make(state: unanswerable, systemMarkedStale: false).actions, [.review])
-        let question = AgentRunActivityStateReducer.waitingForAnswer(state: approvalBase())
+        let question = AgentRunActivityStateReducer.reduce(.questionRequired, state: approvalBase())
         XCTAssertEqual(AgentRunTextPresentation.make(state: question, systemMarkedStale: false).actions, [.review])
         XCTAssertEqual(AgentRunTextPresentation.make(state: approvalBase(), systemMarkedStale: false).actions, [])
-        let done = AgentRunActivityStateReducer.final(status: .complete, activity: "Done", state: fresh)
+        let done = AgentRunActivityStateReducer.reduce(.finished(.complete, activity: "Done"), state: fresh)
         XCTAssertEqual(AgentRunTextPresentation.make(state: done, systemMarkedStale: false).actions, [])
     }
 
@@ -691,7 +696,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(AgentRunTextPresentation.make(state: state, systemMarkedStale: false).actions, [.review])
 
         let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: "run-1")
-        let waiting = AgentRunActivityStateReducer.waitingForApproval(state: state, target: target)
+        let waiting = AgentRunActivityStateReducer.reduce(.approvalRequired(target), state: state)
         let roundTripped = try JSONDecoder().decode(
             AgentRunActivityAttributes.ContentState.self,
             from: JSONEncoder().encode(waiting)
@@ -755,8 +760,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testAnswerFromElsewhereWithoutAKnownDecisionReadsNeutrally() {
         let target = AgentRunApprovalTarget(approvalID: "ap-1", runID: nil)
-        let waiting = AgentRunActivityStateReducer.waitingForApproval(state: approvalBase(), target: target)
-        let closed = AgentRunActivityStateReducer.answered(decision: nil, state: waiting)
+        let waiting = AgentRunActivityStateReducer.reduce(.approvalRequired(target), state: approvalBase())
+        let closed = AgentRunActivityStateReducer.reduce(.approvalAnswered(nil), state: waiting)
         XCTAssertNil(closed.approval)
         XCTAssertEqual(closed.currentActivity, "No longer waiting")
     }
@@ -1426,6 +1431,204 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertTrue(ended)
     }
 
+    /// An approval answered from a notification reaches the run's summary row.
+    @MainActor
+    func testAnApprovalAnsweredElsewhereStopsTheSummaryRowWaiting() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-approval-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.approvalRequired(
+            instanceID: mac,
+            streamID: "s1",
+            target: AgentRunApprovalTarget(approvalID: "a-\(mac)", runID: nil)
+        )
+        let waiting = await eventually("s1 to need approval") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .waitingForApproval
+        }
+        XCTAssertTrue(waiting)
+
+        await manager.approvalAnswered(approvalID: "a-\(mac)", decision: .allow)
+        let answered = await eventually("s1 to go back to work") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.status == .thinking
+        }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(summary.content.state.rows.first { $0.streamID == "s2" }?.status, .starting)
+    }
+
+    /// The run ends while the Mac is being asked how it is: the older answer
+    /// must not put its row back to work, or the summary never ends.
+    @MainActor
+    func testAStatusAskedForBeforeARunEndedDoesNotRestartItsRow() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let responder = AidenDemoResponder()
+        let coordinator = try await connectedDemoMachines(responder)
+        let client = try coordinator.remoteClient(for: coordinator.ownerContext(for: "laptop"))
+        let suffix = UUID().uuidString
+        let mac = "summary-late-status-\(suffix)"
+        let streams = ["s1-\(suffix)", "s2-\(suffix)"]
+        for stream in streams {
+            responder.reply(instanceId: "laptop", path: "/streams/\(stream)", status: 200, json: Data("""
+            {"streamId":"\(stream)","chatId":"chat_laptop_1","turnId":"turn-1",
+            "state":"running","lastSequence":3,"updatedAt":"2026-08-19T19:00:00.000Z"}
+            """.utf8))
+        }
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        for stream in streams {
+            await manager.start(instanceID: mac, chatID: stream, title: stream, streamID: stream, machineName: "Mac")
+        }
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+
+        let releases = streams.map { responder.hold(instanceId: "laptop", path: "/streams/\($0)") }
+        let reconciling = Task { await manager.reconcile(instanceID: mac, client: client, isCurrent: { true }) }
+        var asked: String?
+        await waitUntil {
+            asked = streams.first { responder.requests(instanceId: "laptop").contains("GET /streams/\($0)") }
+            return asked != nil
+        }
+        let ended = try XCTUnwrap(asked)
+        await manager.finish(instanceID: mac, streamID: ended, status: .complete, message: "Response complete")
+        releases.forEach { $0() }
+        await reconciling.value
+
+        await manager.finish(
+            instanceID: mac,
+            streamID: try XCTUnwrap(streams.first { $0 != ended }),
+            status: .complete,
+            message: "Response complete"
+        )
+        let over = await eventually("the summary to end with its last run") {
+            summary.activityState != .active && summary.activityState != .stale
+        }
+        XCTAssertTrue(over)
+    }
+
+    /// The system lists a summary as up, with its older rows, for a moment after
+    /// it was ended. What happens then must not carry its runs into the Mac's
+    /// next summary, where nothing would ever finish them.
+    @MainActor
+    func testTheNextSummaryLeavesOutRunsFromOneThatJustEnded() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        for late in ["left the app", "older status", "reply"] {
+            let mac = "summary-next-\(UUID().uuidString)"
+            let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+            for stream in ["s1", "s2"] {
+                await manager.start(instanceID: mac, chatID: stream, title: stream, streamID: stream, machineName: "Mac")
+            }
+            let first = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
+            for stream in ["s1", "s2"] {
+                await manager.finish(instanceID: mac, streamID: stream, status: .complete, message: "Response complete")
+            }
+            switch late {
+            case "left the app": await manager.markAllStale()
+            case "older status": await manager.updateStatus(instanceID: mac, streamID: "s2", state: .running)
+            default: await manager.questionAnswered(instanceID: mac, chatID: "s2", landed: true)
+            }
+            let over = await eventually("the first summary to end") {
+                first.activityState != .active && first.activityState != .stale
+            }
+            XCTAssertTrue(over, late)
+
+            for stream in ["s3", "s4"] {
+                await manager.start(instanceID: mac, chatID: stream, title: stream, streamID: stream, machineName: "Mac")
+            }
+            let next = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac && $0.id != first.id
+            })
+            XCTAssertEqual(next.content.state.rows.map(\.streamID).sorted(), ["s3", "s4"], late)
+            await manager.endAll(forInstanceID: mac)
+        }
+    }
+
+    /// Turning off Reply text on Lock Screen takes it off with the card's next
+    /// update, whatever that is.
+    @MainActor
+    func testReplyTextLeavesTheCardOnceItIsTurnedOff() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        for update in ["stale", "answered", "replied"] {
+            let mac = "reply-text-\(UUID().uuidString)"
+            var preferences = AidenNotificationPreferences()
+            preferences.showMessageText = true
+            preferences.replyTextOnLockScreen = true
+            let manager = AidenRemoteLiveActivityManager(preferences: { preferences })
+            await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+            let card = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
+            await manager.appendResponse("private reply", instanceID: mac, streamID: "s1")
+            switch update {
+            case "answered":
+                await manager.approvalRequired(instanceID: mac, streamID: "s1", target: .init(approvalID: mac, runID: nil))
+            case "replied":
+                await manager.questionRequired(instanceID: mac, streamID: "s1")
+            default:
+                await manager.updateStatus(instanceID: mac, streamID: "s1", state: .running)
+            }
+            let shown = await deliveredContent(of: card, expecting: "the reply", where: { !$0.responseExcerpt.isEmpty })
+            XCTAssertEqual(shown?.responseExcerpt, "private reply", update)
+
+            preferences.replyTextOnLockScreen = false
+            switch update {
+            case "answered": await manager.approvalAnswered(approvalID: mac, decision: .allow)
+            case "replied": await manager.questionAnswered(instanceID: mac, chatID: "c1", landed: true)
+            default: await manager.markAllStale()
+            }
+            let next = await deliveredContent(of: card, expecting: "the \(update) update", where: {
+                update == "stale" ? $0.isStale : $0.status == .thinking
+            })
+            XCTAssertEqual(next?.responseExcerpt, "", update)
+            await manager.endAll(forInstanceID: mac)
+        }
+    }
+
+    /// A run the phone took for finished can still be going on the Mac. When
+    /// the chat attaches to it again its row works again.
+    @MainActor
+    func testAFinishedRowWorksAgainOnceItsRunIsAttachedAgain() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let mac = "summary-again-\(UUID().uuidString)"
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.start(instanceID: mac, chatID: "c2", title: "Two", streamID: "s2", machineName: "Mac")
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+        await manager.finish(instanceID: mac, streamID: "s1", status: .failed, message: "Response failed")
+        let finished = await eventually("s1 to read as finished") {
+            summary.content.state.rows.first { $0.streamID == "s1" }?.isFinal == true
+        }
+        XCTAssertTrue(finished)
+
+        await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+        await manager.updateStatus(instanceID: mac, streamID: "s1", state: .running)
+        let working = await eventually("s1 to work again") {
+            summary.content.state.rows.first { $0.streamID == "s1" }.map { !$0.isFinal && $0.status == .responding } == true
+        }
+        XCTAssertTrue(working)
+        XCTAssertEqual(summary.content.state.rows.count, 2)
+    }
+
     // MARK: Background grace
 
     @MainActor
@@ -1624,6 +1827,103 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
     }
 
+    /// iOS keeps a card's state across app updates, so the keys written today
+    /// are the ones the next build has to read.
+    func testLiveActivityStateKeepsItsSavedKeys() throws {
+        var state = AgentRunActivityStateReducer.reduce(
+            .approvalRequired(AgentRunApprovalTarget(approvalID: "a1", runID: "r1")),
+            state: approvalBase(),
+            now: Date(timeIntervalSince1970: 1_001)
+        )
+        state.errorSummary = "No room"
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any])
+        XCTAssertEqual(Set(encoded.keys), [
+            "sessionID", "sessionTitle", "status", "currentActivity", "responseExcerpt", "startedAt", "updatedAt",
+            "isStale", "isFinal", "errorSummary", "toolCallCount", "approval",
+        ])
+        XCTAssertEqual(encoded["status"] as? String, "waitingForApproval")
+        XCTAssertEqual(encoded["approval"] as? [String: String], ["approvalID": "a1", "runID": "r1"])
+        XCTAssertEqual(try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: JSONEncoder().encode(state)), state)
+    }
+
+    func testAFinishedCardStillTakesATitleAndLosesItsExcerpt() {
+        let end = Date(timeIntervalSince1970: 1_010)
+        let finished = AgentRunActivityStateReducer.reduce(
+            .finished(.failed, activity: "Response failed", errorSummary: "No room"),
+            state: AgentRunActivityStateReducer.reduce(.token("private"), state: approvalBase(), now: end),
+            now: end
+        )
+        XCTAssertEqual(finished.responseExcerpt, "private")
+        var expected = finished
+        expected.sessionTitle = "Renamed"
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(.renamed("Renamed"), state: finished), expected)
+        expected.responseExcerpt = ""
+        XCTAssertEqual(
+            AgentRunActivityStateReducer.reduce(
+                .excerptCleared,
+                state: AgentRunActivityStateReducer.reduce(.renamed("Renamed"), state: finished)
+            ),
+            expected
+        )
+    }
+
+    /// Which phase each event leads to. Nil stays where it was.
+    private static let liveActivityEvents: [(event: AgentRunActivityStateReducer.Event, leads: AgentRunActivityStateReducer.Phase?)] = [
+        (.token("text"), .working),
+        (.interimReply("text"), .working),
+        (.reasoning, .working),
+        (.toolStarted(name: "grep"), .working),
+        (.toolCompleted, .working),
+        (.approvalRequired(AgentRunApprovalTarget(approvalID: "a2", runID: nil)), .waitingForApproval),
+        (.questionRequired, .waitingForAnswer),
+        (.approvalAnswered(.allow), .working),
+        (.questionAnswered, .working),
+        (.statusRefreshed(.responding, activity: "Writing response"), .working),
+        (.waitingRefreshed, .waitingForApproval),
+        (.wentStale, nil),
+        (.renamed("Renamed"), nil),
+        (.excerptCleared, nil),
+        (.finished(.complete, activity: "Response complete"), .finished),
+    ]
+
+    private func liveActivityStates() -> [(phase: AgentRunActivityStateReducer.Phase, state: AgentRunActivityAttributes.ContentState)] {
+        let at = Date(timeIntervalSince1970: 1_001)
+        let working = AgentRunActivityStateReducer.reduce(.token("private"), state: approvalBase(), now: at)
+        return [
+            (.working, working),
+            (.waitingForApproval, AgentRunActivityStateReducer.reduce(.approvalRequired(nil), state: working, now: at)),
+            (.waitingForAnswer, AgentRunActivityStateReducer.reduce(.questionRequired, state: working, now: at)),
+            (.finished, AgentRunActivityStateReducer.reduce(.finished(.complete, activity: "Done"), state: working, now: at)),
+        ]
+    }
+
+    func testEachLiveActivityEventLeadsToItsPhase() {
+        let states = liveActivityStates()
+        XCTAssertEqual(states.map(\.phase), AgentRunActivityStateReducer.Phase.allCases)
+        for (phase, state) in states {
+            XCTAssertEqual(AgentRunActivityStateReducer.phase(of: state), phase)
+            for (event, leads) in Self.liveActivityEvents {
+                let next = AgentRunActivityStateReducer.reduce(event, state: state)
+                // A snapshot only says the run waits, so a question the phone
+                // knows about stays one.
+                let expected = phase == .finished ? .finished
+                    : event == .waitingRefreshed && phase == .waitingForAnswer ? .waitingForAnswer : leads ?? phase
+                XCTAssertEqual(AgentRunActivityStateReducer.phase(of: next), expected, "\(phase) + \(event)")
+            }
+        }
+    }
+
+    /// The Mac's answers and the run's own events don't arrive in order.
+    func testProgressAfterTheEndLeavesAFinishedCardAsItWas() {
+        let finished = AgentRunActivityStateReducer.reduce(
+            .finished(.failed, activity: "Response failed", errorSummary: "No room"),
+            state: approvalBase()
+        )
+        for (event, leads) in Self.liveActivityEvents where leads != nil && leads != .finished {
+            XCTAssertEqual(AgentRunActivityStateReducer.reduce(event, state: finished), finished, "\(event)")
+        }
+    }
+
     private func approvalBase() -> AgentRunActivityAttributes.ContentState {
         AgentRunActivityStateReducer.initialState(
             sessionID: "chat-1",
@@ -1678,7 +1978,7 @@ final class AidenNativeIntegrationTests: XCTestCase {
             sessionID: "chat-1",
             sessionTitle: longTitle
         )
-        let updated = AgentRunActivityStateReducer.appendingToken(longText, to: initial)
+        let updated = AgentRunActivityStateReducer.reduce(.token(longText), state: initial)
         XCTAssertLessThanOrEqual(updated.sessionTitle.count, AgentRunActivitySanitizer.maximumSessionTitleCharacters)
         XCTAssertLessThanOrEqual(updated.responseExcerpt.count, AgentRunActivitySanitizer.maximumExcerptCharacters)
 
@@ -2193,13 +2493,13 @@ final class AidenNativeIntegrationTests: XCTestCase {
         )
 
         let start = Date(timeIntervalSince1970: 1_000)
-        let running = AgentRunActivityStateReducer.toolStarted(
-            name: "bash",
+        let running = AgentRunActivityStateReducer.reduce(
+            .toolStarted(name: "bash"),
             state: AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
             now: start + 1
         )
-        let answer = AgentRunActivityStateReducer.waitingForAnswer(state: running, now: start + 2)
-        let approval = AgentRunActivityStateReducer.waitingForApproval(state: running, now: start + 2)
+        let answer = AgentRunActivityStateReducer.reduce(.questionRequired, state: running, now: start + 2)
+        let approval = AgentRunActivityStateReducer.reduce(.approvalRequired(nil), state: running, now: start + 2)
         XCTAssertEqual(answer.status, .waitingForAnswer)
         XCTAssertEqual(answer.currentActivity, "Needs your answer")
         XCTAssertEqual(approval.status, .waitingForApproval)
@@ -2214,21 +2514,21 @@ final class AidenNativeIntegrationTests: XCTestCase {
     func testServerWaitingSnapshotAndStaleMarkingKeepAQuestionWait() {
         let start = Date(timeIntervalSince1970: 1_000)
         let initial = AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start)
-        let answer = AgentRunActivityStateReducer.waitingForAnswer(state: initial, now: start + 3)
+        let answer = AgentRunActivityStateReducer.reduce(.questionRequired, state: initial, now: start + 3)
 
         // A reconcile reports only `waiting_for_approval`; it must not flip a
         // known question back to approval or claim new progress.
-        let refreshed = AgentRunActivityStateReducer.refreshedWaiting(state: answer)
+        let refreshed = AgentRunActivityStateReducer.reduce(.waitingRefreshed, state: answer)
         XCTAssertEqual(refreshed.status, .waitingForAnswer)
         XCTAssertEqual(refreshed.currentActivity, "Needs your answer")
         XCTAssertEqual(refreshed.updatedAt, start + 3)
 
         // Without a known question, the snapshot reads as an approval wait.
-        let refreshedRunning = AgentRunActivityStateReducer.refreshedWaiting(state: initial)
+        let refreshedRunning = AgentRunActivityStateReducer.reduce(.waitingRefreshed, state: initial)
         XCTAssertEqual(refreshedRunning.status, .waitingForApproval)
         XCTAssertEqual(refreshedRunning.currentActivity, "Needs your approval")
 
-        let stale = AgentRunActivityStateReducer.stale(state: answer)
+        let stale = AgentRunActivityStateReducer.reduce(.wentStale, state: answer)
         XCTAssertTrue(stale.isStale)
         XCTAssertEqual(stale.status, .waitingForAnswer)
         XCTAssertEqual(stale.currentActivity, "Needs your answer")
@@ -2237,7 +2537,8 @@ final class AidenNativeIntegrationTests: XCTestCase {
 
     func testQuestionWaitRoundTripsAndOlderApprovalStateStillDecodes() throws {
         let start = Date(timeIntervalSince1970: 1_000)
-        let answer = AgentRunActivityStateReducer.waitingForAnswer(
+        let answer = AgentRunActivityStateReducer.reduce(
+            .questionRequired,
             state: AgentRunActivityStateReducer.initialState(sessionID: "chat-1", sessionTitle: "Chat", startedAt: start),
             now: start + 1
         )
@@ -2255,7 +2556,10 @@ final class AidenNativeIntegrationTests: XCTestCase {
         """.utf8)
         let decoded = try JSONDecoder().decode(AgentRunActivityAttributes.ContentState.self, from: legacy)
         XCTAssertEqual(decoded.status, .waitingForApproval)
-        XCTAssertEqual(AgentRunActivityStateReducer.refreshedWaiting(state: decoded).status, .waitingForApproval)
+        XCTAssertEqual(AgentRunActivityStateReducer.reduce(
+            .waitingRefreshed,
+            state: decoded
+        ).status, .waitingForApproval)
     }
 
 #if DEBUG
@@ -2658,6 +2962,70 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(intents.actions, [])
         XCTAssertEqual(intents.routes, [])
         XCTAssertFalse(responder.requests(instanceId: "laptop").contains("POST /chats"))
+    }
+
+    /// The shell can take routes from two places in the same turn.
+    @MainActor
+    func testTwoForegroundPassesTakeOneRouteOnce() async throws {
+        let coordinator = try await connectedDemoMachines(AidenDemoResponder())
+        let intents = AidenForegroundIntentRouter()
+        intents.submit(route: .machine(instanceId: "laptop"), startsVoice: true)
+
+        XCTAssertEqual(intents.takeRoutes(openableOn: coordinator, isForeground: { true }).map(\.startsVoice), [true])
+        XCTAssertEqual(intents.takeRoutes(openableOn: coordinator, isForeground: { true }), [])
+    }
+
+    @MainActor
+    func testATabAskedForDropsWaitingChatsAndAChatAskedForDropsTheTab() {
+        let intents = AidenForegroundIntentRouter()
+        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+        intents.submit(tab: .bots)
+        XCTAssertEqual(intents.actions, [])
+        XCTAssertEqual(intents.pendingTab, .bots)
+
+        intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false)
+        intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: false)
+        XCTAssertNil(intents.pendingTab)
+        XCTAssertEqual(intents.actions.map(\.instanceID), ["studio", "laptop"])
+
+        intents.submit(tab: .workspaces)
+        XCTAssertEqual(intents.takePendingTab(), .workspaces)
+        XCTAssertNil(intents.takePendingTab())
+        intents.submit(tab: .workspaces)
+        intents.discardActions()
+        XCTAssertNil(intents.pendingTab)
+    }
+
+    /// Another chat asked for while the first is being created takes nothing
+    /// from it. A tab or a link does, and the tab waits for the shell.
+    @MainActor
+    func testOnlyATabOrALinkTakesTheMicrophoneFromAChatBeingCreated() async throws {
+        for interruption in ["chat", "tab", "link"] {
+            let responder = AidenDemoResponder()
+            let coordinator = try await connectedDemoMachines(responder)
+            replyToNewChats(responder, on: ["studio", "laptop"])
+            let release = responder.hold(instanceId: "laptop", path: "/chats")
+            let intents = AidenForegroundIntentRouter()
+            intents.submit(instanceID: "laptop", workspaceID: nil, startsVoice: true)
+            let creating = Task { await intents.openWaitingChats(coordinator: coordinator, isForeground: { true }) }
+            await waitUntil { responder.requests(instanceId: "laptop").contains("POST /chats") }
+            XCTAssertEqual(intents.actions, [], interruption)
+
+            switch interruption {
+            case "chat": intents.submit(instanceID: "studio", workspaceID: nil, startsVoice: false)
+            case "tab": intents.submit(tab: .bots)
+            default: intents.discardActions()
+            }
+            release()
+            await creating.value
+
+            XCTAssertEqual(
+                intents.takeRoutes(openableOn: coordinator, isForeground: { true }).map(\.startsVoice),
+                interruption == "chat" ? [true, false] : [false],
+                interruption
+            )
+            XCTAssertEqual(intents.pendingTab, interruption == "tab" ? .bots : nil, interruption)
+        }
     }
 
     @MainActor
@@ -3333,5 +3701,182 @@ private final class FakeBackgroundTaskHost: AidenBackgroundTaskHost {
     /// iOS calls the handler when the time runs out; the app must end the task.
     func expire() {
         expirationHandler?()
+    }
+}
+
+final class AidenRunCardMachineTests: XCTestCase {
+    private typealias Machine = AidenRunCardMachine
+
+    private let now = Date(timeIntervalSince1970: 1_000)
+    private let run = Machine.Run(instanceID: "mac", streamID: "s1")
+    private let other = Machine.Run(instanceID: "mac", streamID: "s2")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func content(_ title: String) -> Machine.Content {
+        AgentRunActivityStateReducer.initialState(sessionID: title, sessionTitle: title, startedAt: now)
+    }
+
+    private func row(_ title: String) -> Machine.Row { Machine.Row(chatID: title, content: content(title)) }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func change(_ event: Machine.Reducer.Event, dropsExcerpt: Bool = false) -> Machine.Change {
+        Machine.Change(event: event, at: now.addingTimeInterval(1), dropsExcerpt: dropsExcerpt)
+    }
+
+    private var finished: Machine.Reducer.Event { .finished(.complete, activity: "Response complete") }
+
+    private var merge: Machine.Event {
+        .mergeBegan(instanceID: "mac", [.init(id: "card", streamID: "s1", chatID: "One")], adding: "s2", row("Two"))
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("empty", Machine()),
+            ("showing", machine(after: .runStarted(run), .cardFound("card", content("One")))),
+            ("merging", machine(after: .cardFound("card", content("One")), merge)),
+            ("merged", machine(after: .cardFound("card", content("One")), merge, .mergeEnded(["card"]))),
+        ]
+    }
+
+    func testACardOrRowThatIsGoneTakesNoChange() {
+        let gone = Machine.Run(instanceID: "mac", streamID: "gone")
+        for (name, start) in states() {
+            for event in [
+                Machine.Event.cardChanged("gone", change(.reasoning)),
+                .cardRevoked("gone", at: now),
+                .cardGone("gone"),
+                .mergeEnded(["gone"]),
+                .rowChanged(gone, change(.reasoning)),
+                .runEnded(gone),
+            ] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testACardAlreadyKnownIsNotFoundAgain() {
+        for (name, start) in states() where name == "showing" || name == "merging" {
+            var machine = start
+            XCTAssertEqual(machine.handle(.cardFound("card", content("Older"))), [], name)
+            XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(
+                AidenMachineTrace.take(from: Machine.self),
+                [.init(machine: "AidenRunCardMachine", state: name, event: "cardFound")]
+            )
+        }
+    }
+
+    func testRunsChangeOnlyWhenTheFirstStartsAndTheLastEnds() {
+        var machine = Machine()
+        XCTAssertEqual(machine.handle(.runStarted(run)), [.liveRunsChanged(true)])
+        XCTAssertEqual(machine.handle(.runStarted(run)), [])
+        XCTAssertEqual(machine.handle(.runStarted(other)), [])
+        XCTAssertEqual(machine.handle(.runEnded(run)), [])
+        XCTAssertEqual(machine.handle(.macForgotten(instanceID: "another mac")), [])
+        XCTAssertEqual(machine.handle(.macForgotten(instanceID: "mac")), [.liveRunsChanged(false)])
+        XCTAssertEqual(machine.handle(.runEnded(other)), [])
+    }
+
+    func testAFinishedCardEndsAfterAWhileAndARevokedOneAtOnce() throws {
+        for (status, seconds) in [(AgentRunActivityStatus.complete, 300.0), (.failed, 30), (.cancelled, 30)] {
+            var machine = machine(after: .cardFound("card", content("One")))
+            let effects = machine.handle(.cardChanged("card", change(.finished(status, activity: "Over"))))
+            let end = try XCTUnwrap(machine.cards["card"]?.content)
+            XCTAssertTrue(end.isFinal)
+            XCTAssertEqual(effects, [.endCard("card", end, .after(seconds))])
+            _ = machine.handle(.cardGone("card"))
+            XCTAssertEqual(machine.cards, [:])
+        }
+        var machine = machine(after: .cardFound("card", content("One")))
+        let effects = machine.handle(.cardRevoked("card", at: now))
+        XCTAssertEqual(effects, [.endCard("card", try XCTUnwrap(machine.cards["card"]?.content), .now)])
+    }
+
+    func testReplyTextIsDroppedOnlyWhenItMayNotShow() {
+        for drops in [false, true] {
+            var machine = machine(after: .cardFound("card", content("One")))
+            _ = machine.handle(.cardChanged("card", change(.token("private"), dropsExcerpt: drops)))
+            XCTAssertEqual(machine.cards["card"]?.content.responseExcerpt, drops ? "" : "private")
+        }
+    }
+
+    func testAMergeMovesTheCardsRunToARowAndKeepsWhatItShowed() throws {
+        var machine = machine(after: .cardFound("card", content("One")), .cardChanged("card", change(.reasoning)))
+        guard case .updateSummary("mac", let summary)? = machine.handle(merge).first else { return XCTFail("No summary") }
+        XCTAssertEqual(Set(summary.rows.map(\.streamID)), ["s1", "s2"])
+        XCTAssertEqual(summary.rows.first { $0.streamID == "s1" }?.status, .thinking)
+        XCTAssertTrue(machine.isMerging("card"))
+
+        // The card still shows what it did; the run has moved on.
+        _ = machine.handle(.rowChanged(run, change(.toolCompleted)))
+        XCTAssertEqual(machine.cards["card"]?.content.status, .thinking)
+        XCTAssertEqual(machine.rows["mac"]?["s1"]?.content.status, .responding)
+
+        var refused = machine
+        XCTAssertEqual(refused.handle(.mergeFailed(instanceID: "mac", ["card"])), [])
+        XCTAssertFalse(refused.isMerging("card"))
+        XCTAssertNotNil(refused.cards["card"])
+        XCTAssertNil(refused.rows["mac"])
+
+        XCTAssertEqual(machine.handle(.mergeEnded(["card"])), [])
+        XCTAssertEqual(machine.cards, [:])
+        XCTAssertEqual(machine.rows["mac"]?.count, 2)
+    }
+
+    func testARunAlreadyOnTheSummaryKeepsItsRow() {
+        var machine = machine(after: .cardFound("card", content("One")), merge, .mergeEnded(["card"]))
+        _ = machine.handle(.rowChanged(other, change(.reasoning)))
+        _ = machine.handle(.mergeBegan(instanceID: "mac", [], adding: "s2", row("Two")))
+        XCTAssertEqual(machine.rows["mac"]?["s2"]?.content.status, .thinking)
+
+        _ = machine.handle(.rowChanged(other, change(finished)))
+        _ = machine.handle(.rowChanged(other, change(.reasoning)))
+        XCTAssertEqual(machine.rows["mac"]?["s2"]?.content.isFinal, true)
+        _ = machine.handle(.mergeBegan(instanceID: "mac", [], adding: "s2", row("Two")))
+        XCTAssertEqual(machine.rows["mac"]?["s2"], row("Two"), "A finished run that is started again starts over")
+    }
+
+    func testTheSummaryEndsWithItsLastRun() {
+        var machine = machine(after: .cardFound("card", content("One")), merge, .mergeEnded(["card"]))
+        guard case .updateSummary? = machine.handle(.rowChanged(run, change(finished))).first else {
+            return XCTFail("One run is still going")
+        }
+        guard case .endSummary("mac", let summary)? = machine.handle(.rowChanged(other, change(finished))).first else {
+            return XCTFail("The summary outlived its runs")
+        }
+        XCTAssertEqual(summary.rows.map(\.isFinal), [true, true])
+        XCTAssertNil(machine.rows["mac"])
+    }
+
+    func testAStaleSummaryLeavesItsRowsAsTheyWere() {
+        var empty = Machine()
+        XCTAssertEqual(empty.handle(.summaryWentStale(instanceID: "mac")), [])
+        let start = machine(after: .rowsFound(instanceID: "mac", ["s1": row("One")]))
+        var machine = start
+        guard case .updateSummary("mac", let summary)? = machine.handle(.summaryWentStale(instanceID: "mac")).first else {
+            return XCTFail("The summary still reads as current")
+        }
+        XCTAssertTrue(summary.isStale)
+        XCTAssertEqual(machine, start)
+    }
+
+    func testRowsFoundAfterARelaunchDoNotReplaceTheOnesInMemory() {
+        var machine = machine(after: .rowsFound(instanceID: "mac", ["s1": row("One")]))
+        _ = machine.handle(.rowsFound(instanceID: "mac", ["s1": row("Older")]))
+        XCTAssertEqual(machine.rows["mac"]?["s1"]?.chatID, "One")
+        _ = machine.handle(.summaryGone(instanceID: "mac"))
+        XCTAssertNil(machine.rows["mac"])
     }
 }

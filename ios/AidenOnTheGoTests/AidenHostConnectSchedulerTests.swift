@@ -1,5 +1,6 @@
 #if DEBUG
 import CryptoKit
+import Network
 import XCTest
 @testable import AidenOnTheGo
 
@@ -33,6 +34,71 @@ private final class AidenUnreliableKeychain: KeychainStoring {
 
     func delete(_ key: KeychainStore.Key, scope: String) throws {
         values[KeychainStore.scopedKey(key, scope: scope)] = nil
+    }
+}
+
+/// A machine that takes the connection and doesn't answer until `refuse()`,
+/// which ends the handshake.
+@MainActor
+private final class AidenSilentMachine {
+    private let listener: NWListener
+    private var callers: [NWConnection] = []
+    private var isRefusing = false
+    private(set) var endpoint = URL(fileURLWithPath: "/")
+
+    var isBeingAsked: Bool { !callers.isEmpty }
+
+    private init(listener: NWListener) { self.listener = listener }
+
+    static func start() async throws -> AidenSilentMachine {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let machine = AidenSilentMachine(listener: try NWListener(using: parameters))
+        machine.listener.newConnectionHandler = { [weak machine] caller in
+            MainActor.assumeIsolated {
+                caller.start(queue: .main)
+                guard let machine else { return }
+                machine.callers.append(caller)
+                if machine.isRefusing { machine.refuse() }
+            }
+        }
+        let port = await withCheckedContinuation { continuation in
+            machine.listener.stateUpdateHandler = { [listener = machine.listener] state in
+                switch state {
+                case .ready: continuation.resume(returning: listener.port)
+                case .failed, .cancelled: continuation.resume(returning: nil)
+                default: return
+                }
+                listener.stateUpdateHandler = nil
+            }
+            machine.listener.start(queue: .main)
+        }
+        let number = try XCTUnwrap(port?.rawValue)
+        machine.endpoint = try XCTUnwrap(URL(string: "https://127.0.0.1:\(number)\(AidenRemoteProtocol.basePath)"))
+        return machine
+    }
+
+    /// Takes calls without a word, until `refuse()`.
+    func goSilent() {
+        isRefusing = false
+        callers = []
+    }
+
+    /// Turns down whoever is asking, and a client that tries again.
+    func refuse() {
+        isRefusing = true
+        for caller in callers {
+            // A TLS alert. Anything else, and the client waits out its timeout.
+            caller.send(content: Data([0x15, 3, 3, 0, 2, 2, 40]), isComplete: true, completion: .contentProcessed { _ in
+                caller.cancel()
+            })
+        }
+        callers = []
+    }
+
+    func stop() {
+        refuse()
+        listener.cancel()
     }
 }
 
@@ -385,65 +451,69 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
     }
 
     func testNetworkRouteSignatureTracksPrimaryAndGatewayChangesWhileIgnoringSecondaryChurn() {
-        let availability = AidenNetworkAvailability(isNetworkAvailable: true)
+        var machine = AidenNetworkRouteMachine()
+        func switches(to route: AidenNetworkRouteSignature?) -> Bool {
+            machine.handle(.satisfied(route)).contains { if case .startDebounce = $0 { true } else { false } }
+        }
         let wifi = AidenNetworkRouteSignature.InterfaceDescriptor(name: "en0", type: "wifi")
         let cellular = AidenNetworkRouteSignature.InterfaceDescriptor(name: "pdp_ip0", type: "cellular")
         let vpn = AidenNetworkRouteSignature.InterfaceDescriptor(name: "utun4", type: "other")
 
         // First active route initializes without firing a switch.
         let initial = AidenNetworkRouteSignature(availableInterfaces: [wifi], gateways: ["192.168.1.1"])
-        XCTAssertFalse(availability.setRouteSignature(initial))
-        XCTAssertEqual(availability.routeSignature, initial)
+        XCTAssertFalse(switches(to: initial))
+        XCTAssertEqual(initial.map { .settled($0) }, machine.state)
 
         // Secondary cellular / VPN blips while Wi-Fi remains primary and gateway is unchanged do NOT fire.
         let withSecondaryCellular = AidenNetworkRouteSignature(
             availableInterfaces: [wifi, cellular],
             gateways: ["192.168.1.1"]
         )
-        XCTAssertFalse(availability.setRouteSignature(withSecondaryCellular))
+        XCTAssertFalse(switches(to: withSecondaryCellular))
 
         let withSecondaryVPN = AidenNetworkRouteSignature(
             availableInterfaces: [wifi, cellular, vpn],
             gateways: ["192.168.1.1"]
         )
-        XCTAssertFalse(availability.setRouteSignature(withSecondaryVPN))
+        XCTAssertFalse(switches(to: withSecondaryVPN))
 
         // Gateway ordering jitter alone does not fire.
         let multiGateway = AidenNetworkRouteSignature(
             availableInterfaces: [wifi],
             gateways: ["fe80::1", "192.168.1.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(multiGateway))
+        XCTAssertTrue(switches(to: multiGateway))
         let reorderedGateways = AidenNetworkRouteSignature(
             availableInterfaces: [wifi, vpn],
             gateways: ["192.168.1.1", "fe80::1"]
         )
-        XCTAssertFalse(availability.setRouteSignature(reorderedGateways))
+        XCTAssertFalse(switches(to: reorderedGateways))
 
         // Switching to a different Wi-Fi network (different gateway on en0) fires.
         let officeWifi = AidenNetworkRouteSignature(
             availableInterfaces: [wifi],
             gateways: ["10.10.0.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(officeWifi))
+        XCTAssertTrue(switches(to: officeWifi))
 
         // Primary interface handover from Wi-Fi to cellular fires.
         let primaryCellular = AidenNetworkRouteSignature(
             availableInterfaces: [cellular, wifi],
             gateways: ["10.0.0.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(primaryCellular))
+        XCTAssertTrue(switches(to: primaryCellular))
 
         // VPN taking over as primary interface fires.
         let primaryVPN = AidenNetworkRouteSignature(
             availableInterfaces: [vpn, cellular],
             gateways: ["100.64.0.1"]
         )
-        XCTAssertTrue(availability.setRouteSignature(primaryVPN))
+        XCTAssertTrue(switches(to: primaryVPN))
 
         // Empty / unsatisfied path does not report a switch or clear last known signature.
-        XCTAssertFalse(availability.setRouteSignature(nil))
-        XCTAssertEqual(availability.routeSignature, primaryVPN)
+        XCTAssertFalse(switches(to: nil))
+        guard case .switching(to: let latest, _) = machine.state else { return XCTFail("\(machine.state)") }
+        XCTAssertEqual(latest, primaryVPN)
     }
 
     func testInterfaceSwitchDebouncerCoalescesRapidFlapsIntoSingleYield() async throws {
@@ -1210,6 +1280,135 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         XCTAssertNoThrow(try coordinator.remoteClient(for: coordinator.ownerContext(for: "laptop")))
     }
 
+    // MARK: Pairing another machine
+
+    private let refusedManualCode = "AAAAA-AAAAA-AAAAA-AAAAA"
+
+    func testAPairingThatFailsLeavesTheSelectedMachineAsItStood() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        let newcomer = try await AidenSilentMachine.start()
+        defer { newcomer.stop() }
+
+        for pair in pairings(with: newcomer, in: coordinator) {
+            newcomer.goSilent()
+            let pairing = Task { await pair() }
+            try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
+            newcomer.refuse()
+
+            let result = await pairing.value
+            XCTAssertEqual(result, .failed)
+            XCTAssertEqual(coordinator.connectionState, .connected)
+            XCTAssertNotNil(coordinator.presentedError)
+        }
+
+        let issue = AidenConnectionIssue.classify(URLError(.cannotConnectToHost))
+        let studio = try connection("studio", in: coordinator)
+        studio.adopt(connectionState: .offline(message: "Away"))
+        studio.adopt(connectionIssue: issue)
+        let result = await coordinator.pair(qrPayload: "not a code")
+
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(coordinator.connectionState, .offline(message: "Away"))
+        XCTAssertEqual(coordinator.connectionIssue, issue)
+    }
+
+    func testAPairingThatIsStoppedLeavesTheSelectedMachineAsItStood() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        let newcomer = try await AidenSilentMachine.start()
+        defer { newcomer.stop() }
+
+        for pair in pairings(with: newcomer, in: coordinator) {
+            newcomer.goSilent()
+            let pairing = Task { await pair() }
+            try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
+            pairing.cancel()
+
+            let result = await pairing.value
+            XCTAssertEqual(result, .cancelled)
+            XCTAssertEqual(coordinator.connectionState, .connected)
+            XCTAssertNil(coordinator.presentedError)
+            newcomer.refuse()
+        }
+    }
+
+    func testAFirstPairingThatFailsStillAsksForPairing() async throws {
+        let coordinator = AidenDemoHosts.coordinator(installations: [], responder: responder)
+
+        let result = await coordinator.pair(qrPayload: "not a code")
+
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(coordinator.connectionState, .needsPairing)
+        XCTAssertNil(coordinator.selectedConnection)
+    }
+
+    func testAWorkspaceReadThatAnswersBringsAnOfflineMachineBack() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        let studio = try connection("studio", in: coordinator)
+        studio.adopt(connectionState: .offline(message: "Away"))
+        studio.adopt(connectionIssue: AidenConnectionIssue.classify(URLError(.cannotConnectToHost)))
+
+        await coordinator.refreshWorkspaces()
+
+        XCTAssertEqual(coordinator.connectionState, .connected)
+        XCTAssertNil(coordinator.connectionIssue)
+        XCTAssertFalse(studio.isConnectInFlight)
+    }
+
+    /// The selected machine's own connect goes on while another is paired, so
+    /// what it did meanwhile stands when the pairing ends.
+    func testAPairingThatEndsKeepsWhatTheSelectedMachineDidMeanwhile() async throws {
+        let coordinator = fourOnlineMachines()
+        let studio = try connection("studio", in: coordinator)
+        let newcomer = try await AidenSilentMachine.start()
+        defer { newcomer.stop() }
+
+        for (index, pair) in pairings(with: newcomer, in: coordinator).enumerated() {
+            studio.adopt(connectionState: .connecting)
+            newcomer.goSilent()
+            let pairing = Task { await pair() }
+            try await waitUntil("the newcomer to be asked") { newcomer.isBeingAsked }
+            await studio.connect()
+            XCTAssertEqual(coordinator.connectionState, .connected)
+            if index == 1 { pairing.cancel() }
+            newcomer.refuse()
+
+            let result = await pairing.value
+            XCTAssertEqual(result, index == 1 ? .cancelled : .failed)
+            XCTAssertEqual(coordinator.connectionState, .connected, "Nothing is connecting it any more")
+
+            newcomer.goSilent()
+            let another = Task { await pair() }
+            try await waitUntil("the newcomer to be asked again") { newcomer.isBeingAsked }
+            studio.adopt(connectionState: .offline(message: "Away"))
+            newcomer.refuse()
+
+            _ = await another.value
+            XCTAssertEqual(coordinator.connectionState, .offline(message: "Away"))
+        }
+    }
+
+    /// Both ways to pair, with a machine that takes the connection and says nothing.
+    private func pairings(
+        with newcomer: AidenSilentMachine,
+        in coordinator: AidenRemoteCoordinator
+    ) -> [@MainActor () async -> AidenPairingAttemptResult] {
+        let endpoint = newcomer.endpoint
+        let expiresAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(240))
+        let payload = """
+        {"kind":"aiden-pairing-v1","bootstrap":{"protocolVersion":1,"instanceId":"newcomer",
+        "endpoint":"\(endpoint.absoluteString)","serverSpkiSha256":"sha256/\(String(repeating: "A", count: 43))=",
+        "secret":"\(String(repeating: "A", count: 43))","expiresAt":"\(expiresAt)"},"trust":{"mode":"system"}}
+        """
+        let code = refusedManualCode
+        return [
+            { await coordinator.pair(qrPayload: payload) },
+            { await coordinator.pair(manualCode: code, endpoint: endpoint) },
+        ]
+    }
+
     // MARK: Arriving at a machine
 
     func testSwitchingToAConnectedMachineKeepsItsData() async throws {
@@ -1308,6 +1507,28 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
             XCTAssertNil(coordinator.server)
             return forgetting
         }
+    }
+
+    func testARevokedSelectionKeepsAConnectedArrivalConnected() async throws {
+        let coordinator = fourOnlineMachines()
+        await coordinator.start()
+        await scheduler(for: coordinator).foregrounded()
+        let studio = try connection("studio", in: coordinator)
+        let next = try XCTUnwrap(coordinator.installationStore.installations.first { $0.id != "studio" })
+        guard try connection(next.id, in: coordinator).connectionState == .connected else {
+            return XCTFail("\(next.id) isn't connected")
+        }
+        let asked = serverRequests(next.id)
+        let release = responder.hold(instanceId: next.id, path: "/server")
+
+        let revoking = Task { await coordinator.hostConnectionWasRevoked(studio, over: .interactive) }
+        try await waitUntil("the arriving machine's check") { self.serverRequests(next.id) == asked + 1 }
+
+        XCTAssertEqual(coordinator.defaultInstanceId, next.id)
+        XCTAssertEqual(coordinator.connectionState, .connected, "It never stopped being connected")
+        release()
+        await revoking.value
+        XCTAssertEqual(coordinator.connectionState, .connected)
     }
 
     func testARevokedSelectionNeverShowsAStaleArrival() async throws {

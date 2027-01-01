@@ -231,6 +231,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Models/AidenHomeDigest.swift",
   "AidenOnTheGo/Models/AidenCatchUpQueue.swift",
   "AidenOnTheGo/Models/AidenSearchModel.swift",
+  "AidenOnTheGo/Models/AidenStateMachineSupport.swift",
   "AidenOnTheGo/Models/AidenChatsList.swift",
   "AidenOnTheGo/Models/AidenDrawerModel.swift",
   "AidenOnTheGo/Models/AidenScheduledTask.swift",
@@ -415,6 +416,7 @@ const testSources = [
   "AidenAppShellTests.swift",
   "AidenShellIATests.swift",
   "AidenSearchModelTests.swift",
+  "AidenStateMachineSupportTests.swift",
   "AidenHostConnectSchedulerTests.swift",
   "AidenHostRegistryTests.swift",
   "AidenOwnerScopeTests.swift",
@@ -918,15 +920,16 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(shell, /var chatListLoadState: ChatListLoadState = \.unresolved/u);
   assert.match(
     shell,
-    /case \.failure\(let error\):[\s\S]{0,180}chatListLoadState = \.failed\(error\.localizedDescription\)/u,
+    /case \.failure\(let error\):[\s\S]{0,180}tellListLoad\(\.failed\(attempt, error\.localizedDescription\)\)/u,
   );
-  assert.match(shell, /private struct LoadAttempt:[\s\S]{0,120}let id = UUID\(\)/u);
-  assert.match(shell, /loadingAttempt = attempt/u);
+  // Every read has its own token, and one that another took over from changes nothing.
+  assert.match(shell, /let attempt = nextReadToken\(\)/u);
+  assert.match(shell, /tellListLoad\(\.loadBegan\(attempt, readsChats: plan\.loadsChats\)\)/u);
   assert.match(
     shell,
-    /guard loadingAttempt == attempt, host\.holdsHomeContext\(context\) else \{ return \}/u,
+    /guard listLoad\.isCurrent\(attempt\), host\.holdsHomeContext\(context\) else \{ return \}/u,
   );
-  assert.match(shell, /if loadingAttempt == attempt \{[\s\S]{0,100}isLoading = false/u);
+  assert.match(shell, /defer \{ tellListLoad\(\.ended\(attempt\)\) \}/u);
   assert.match(
     shell,
     /catch let error where aidenIsCancellation\(error\) \{\s*throw CancellationError\(\)/u,
@@ -1025,9 +1028,9 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(attachmentCamera, /photo\.fileDataRepresentation\(\)/u);
   assert.match(
     attachmentCamera,
-    /captureFence\.invalidate\(\)[\s\S]*?captureGenerationsBySettingsID\.removeAll\(\)/u,
+    /case \(\.stop, _\):[\s\S]{0,80}shot = nil[\s\S]*?capturesBySettingsID\.removeAll\(\)/u,
   );
-  assert.match(attachmentCamera, /captureFence\.consume\(generation\)/u);
+  assert.match(attachmentCamera, /guard id == shot else \{ return \[\] \}\s*shot = nil/u);
   assert.doesNotMatch(attachmentCamera, /UIImagePickerController/u);
   assert.match(chat, /\.fileImporter\(/u);
   assert.match(

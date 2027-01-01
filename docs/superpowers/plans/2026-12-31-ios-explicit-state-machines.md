@@ -28,6 +28,7 @@ DO NOT MERGE SEPARATE FACTS
 Mute and system pause, load and mutation, observation and recovery, approval and question can all coexist. Give each its own machine or value.
 
 SHARED TYPES
+- All in `ios/AidenOnTheGo/Models/AidenStateMachineSupport.swift`. `AidenTaskSlot` holds a machine's task under its token, and `AidenMachineTrace.refused` is the DEBUG-only trace.
 - Plain loads: `AidenReadPhase<Value>` (idle, loading, loaded, failed; keeps the last value).
 - Keyed requests: `AidenKeyedRequest` and `AidenKeyedReadCache`.
 - Optimistic edits: `AidenPendingEdits` (confirmed value plus ordered pending edits; shown value = replay).
@@ -45,40 +46,40 @@ COMMIT ORDER PER CONVERSION
 
 First, before every other wave. One owner. Start only after the foundation agent has committed its current edits to project.pbxproj and check-ios-shipping-target.test.mjs, because both files are modified and uncommitted now.
 
-- [ ] `chat-background-refresh-slots` in project.pbxproj, check-ios-shipping-target.test.mjs
+- [x] `chat-background-refresh-slots` in project.pbxproj, check-ios-shipping-target.test.mjs
 
 ### Wave 1: model-only lanes
 
 After wave 0, in parallel with the foundation kit work and with wave 2, and before the UI slice named in each lane. No two lanes share a file. One owner per lane; ids inside a lane run in the order listed.
 
-- [ ] `io-live-call`, `io-live-audio-engine` in AidenLiveVoiceCallModel.swift, AidenLiveVoiceAudioEngine.swift
-- [ ] `io-hold-to-talk` in AidenComposerSession.swift
-- [ ] `io-network-route-switch` in AidenNetworkPath.swift
-- [ ] `io-simulator-frame-stream`, `io-simulator-input-socket`, `remote-simulator-viewer-session` in AidenSimulatorStream.swift, AidenSimulatorViewerModel.swift
-- [ ] `remote-connection-state-adoption`, `remote-workspace-save-lane` in AidenRemoteCoordinator.swift, AidenHostConnectionLifecycle.swift
-- [ ] `shell-inbox-poller`, `shell-inbox-hint-stream`, `shell-inbox-workspace-lookup` in AidenUnifiedInboxStore.swift
-- [ ] `shell-pending-prompt-row` in AidenPendingPromptLoader.swift
-- [ ] `remote-home-chat-list-load`, `remote-home-pagination`, `remote-home-row-edits` in AidenHomeModel.swift
-- [ ] `shell-keep-awake` in AidenKeepAwakeModel.swift
-- [ ] `remote-usage-bot-spend-request`, `remote-usage-overview-request` in AidenUsageByBot.swift, AidenUsageOverview.swift
-- [ ] `remote-routine-feed-fetch` in AidenScheduledRunNotifier.swift
-- [ ] `shell-new-work-creation` in AidenNewWorkChatFlow.swift
-- [ ] `chat-read-aloud` in AidenReadAloud.swift
-- [ ] `chat-camera-session` in AidenAttachmentCamera.swift
-- [ ] `chat-workspace-chat-list-load` in AidenWorkspaceChatsModel.swift
-- [ ] `chat-jump-button` in AidenChatScrollPolicy.swift
-- [ ] `chat-gallery-save`, `chat-full-size-image-load` in AidenChatImages.swift
-- [ ] `bots-peers-visit-and-load`, `bots-peers-draft-review`, `bots-peer-exchange-stop`, `bots-peer-evidence` in AidenBotPeersModel.swift
-- [ ] `bots-open-work-load`, `bots-open-work-evidence`, `bots-open-work-draft-review` in AidenBotOpenWorkModel.swift
-- [ ] `bots-watch-auxiliary`, `bots-watch-draft-review` in AidenBotWatchModel.swift
-- [ ] `bots-routine-models-draft-review` in AidenBotRoutineModelsModel.swift
-- [ ] `bots-resume-consent` in AidenBotResumeModel.swift
-- [ ] `bots-generated-avatar` in AidenBotGeneratedAvatarLifecycle.swift
-- [ ] `models-live-activity-content-phase`, `models-live-activity-run-card` in AgentRunActivityAttributes.swift, AidenRemoteLiveActivityManager.swift
-- [ ] `models-foreground-intent-claim` in AidenAppIntents.swift
-- [ ] `models-bot-search-run` in AidenSearchModel.swift
-- [ ] `io-chat-rename-receipt` in AidenChatCache.swift
-- [ ] `models-app-control-read`, `models-app-proposal-read` in AidenChat.swift
+- [x] `io-live-call`, `io-live-audio-engine` in AidenLiveVoiceCallModel.swift, AidenLiveVoiceAudioEngine.swift
+- [x] `io-hold-to-talk` in AidenComposerSession.swift
+- [x] `io-network-route-switch` in AidenNetworkPath.swift
+- [x] `io-simulator-frame-stream`, `io-simulator-input-socket`, `remote-simulator-viewer-session` in AidenSimulatorStream.swift, AidenSimulatorViewerModel.swift
+- [x] `remote-connection-state-adoption`, `remote-workspace-save-lane` in AidenRemoteCoordinator.swift, AidenHostConnectionLifecycle.swift
+- [x] `shell-inbox-poller`, `shell-inbox-hint-stream`, `shell-inbox-workspace-lookup` in AidenUnifiedInboxStore.swift
+- [x] `shell-pending-prompt-row` in AidenPendingPromptLoader.swift
+- [x] `remote-home-chat-list-load`, `remote-home-pagination`, `remote-home-row-edits` in AidenHomeModel.swift
+- [x] `shell-keep-awake` in AidenKeepAwakeModel.swift
+- [x] `remote-usage-bot-spend-request`, `remote-usage-overview-request` in AidenUsageByBot.swift, AidenUsageOverview.swift
+- [ ] `remote-routine-feed-fetch` in AidenScheduledRunNotifier.swift. Left as it is: each computer's fetch is already one value (none out, or out with its waiters), and how fresh the saved items are is a separate fact.
+- [x] `shell-new-work-creation` in AidenNewWorkChatFlow.swift
+- [x] `chat-read-aloud` in AidenReadAloud.swift
+- [x] `chat-camera-session` in AidenAttachmentCamera.swift
+- [x] `chat-workspace-chat-list-load` in AidenWorkspaceChatsModel.swift
+- [x] `chat-jump-button` in AidenChatScrollPolicy.swift
+- [x] `chat-gallery-save`, `chat-full-size-image-load` in AidenChatImages.swift
+- [x] `bots-peers-visit-and-load`, `bots-peers-draft-review`, `bots-peer-exchange-stop`, `bots-peer-evidence` in AidenBotPeersModel.swift. `bots-peer-exchange-stop` was left as it is: the request is already a durable mutation, and the two facts beside it can both hold.
+- [x] `bots-open-work-load`, `bots-open-work-evidence`, `bots-open-work-draft-review` in AidenBotOpenWorkModel.swift
+- [x] `bots-watch-auxiliary`, `bots-watch-draft-review` in AidenBotWatchModel.swift. The one side job stays a single flag: nothing asks which job runs.
+- [x] `bots-routine-models-draft-review` in AidenBotRoutineModelsModel.swift
+- [x] `bots-resume-consent` in AidenBotResumeModel.swift
+- [x] `bots-generated-avatar` in AidenBotGeneratedAvatarLifecycle.swift
+- [x] `models-live-activity-content-phase`, `models-live-activity-run-card` in AgentRunActivityAttributes.swift, AidenRemoteLiveActivityManager.swift
+- [x] `models-foreground-intent-claim` in AidenAppIntents.swift
+- [x] `models-bot-search-run` in AidenSearchModel.swift
+- [x] `io-chat-rename-receipt` in AidenChatCache.swift
+- [x] `models-app-control-read`, `models-app-proposal-read` in AidenChat.swift
 
 ### Wave 2A: AidenChatViewModel
 
@@ -173,7 +174,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 
 ## Likely bugs
 
-- STATUS: every entry was found by reading code; none was reproduced. Each needs a failing test first and its own commit, separate from the conversion. READ AGAIN marks those whose code I rechecked at HEAD 2670f18c7c; the rest rest on the earlier checker's verdict.
+- STATUS: every entry was found by reading code; none was reproduced. Each needs a failing test first and its own commit, separate from the conversion. Wave 1 is the exception: the bugs listed for its machines were proven and fixed, except `io-live-call` (the camera sheet belongs to AidenLiveVoiceCallView, so it waits for that view) and `io-live-audio-engine` (it couldn't be made to fail). READ AGAIN marks those whose code I rechecked at HEAD 2670f18c7c; the rest rest on the earlier checker's verdict.
 - FIX FIRST: shell-home-machine-aim: Home's computer chip can leave the computer the person picked, so the message goes to the wrong Mac.
 - FIX FIRST: bots-advanced-load (READ AGAIN): `.task(id: sessionIdentity.pairing)` in AidenBotAdvancedView calls `reset(for:)` on every appearance, so returning from a pushed page loses unsaved edits. AidenBotProfileView has the missing `startedPairing` guard.
 - FIX FIRST: remote-workspace-file-document (READ AGAIN): `AidenWorkspaceFilesModel.save` sets `document` and `draft` from the answer without checking that the same file is open or that the person kept typing.
@@ -228,7 +229,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 - SAVED DATA: outbox records, pending sends, pending Bot creates, drafts, rename titles and Live Activity content keep their current stored shapes. Add decode tests from today's bytes.
 - DURABLE SENDS: a conversion that changes when an idempotency key is made or cleared can send something twice or lose it. Keep AidenDurablePendingMutation where it is used.
 - TEST SEAMS: some tests write state directly, for example `chatListLoadState` and `adopt(connectionState:)`. Keep a DEBUG-only seam rather than rewriting the tests in the same commit.
-- THIN COVERAGE: AidenSimulatorViewerModel, startPairing, the QR scanner, the approval picker, Mac transcription settings, the folder browser, providers, Bot profile pause and route, and AidenAppProposalCache have no direct tests today.
+- THIN COVERAGE: startPairing, the QR scanner, the approval picker, Mac transcription settings, the folder browser, providers, and Bot profile pause and route have no direct tests today.
 - PHONE CHECKS: camera, audio interruption, the drawer and dock gestures, full-screen covers and Live Activities cannot be proven in unit tests. ActivityKit tests skip when Live Activities are off.
 - EVIDENCE: nothing was built or run for this plan. Bugs were found by reading, file locations were checked at HEAD 2670f18c7c except AidenVisualViewer.swift, and line numbers will move, so find code by symbol.
 - MIXED COMMITS: putting a fix, a conversion and a restyle together hides regressions and makes a revert costly.

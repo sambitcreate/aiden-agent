@@ -170,29 +170,25 @@ final class AidenRemoteCoordinator {
     private let clientFactory: ClientFactory
     /// One connection per paired machine, the selected one included.
     let hosts: AidenHostRegistry
+    private var selection: Selection
     /// The registry's entry for the selected machine, nil only when none is
     /// selected.
-    private(set) var selectedConnection: AidenHostConnection?
-    /// What the app shows while `selectedConnection` is nil.
-    private var unselected: NoSelection
-    private(set) var connectionIssue: AidenConnectionIssue? {
-        get { if let selectedConnection { selectedConnection.connectionIssue } else { unselected.connectionIssue } }
-        set {
-            if let selectedConnection {
-                selectedConnection.adopt(connectionIssue: newValue)
-            } else {
-                unselected.connectionIssue = newValue
-            }
+    var selectedConnection: AidenHostConnection? {
+        switch selection {
+        case .none: nil
+        case .machine(let connection): connection
         }
     }
-    private(set) var connectionState: AidenRemoteConnectionState {
-        get { if let selectedConnection { selectedConnection.connectionState } else { unselected.connectionState } }
-        set {
-            if let selectedConnection {
-                selectedConnection.adopt(connectionState: newValue)
-            } else {
-                unselected.connectionState = newValue
-            }
+    var connectionIssue: AidenConnectionIssue? {
+        switch selection {
+        case .none(let shown): shown.connectionIssue
+        case .machine(let connection): connection.connectionIssue
+        }
+    }
+    var connectionState: AidenRemoteConnectionState {
+        switch selection {
+        case .none(let shown): shown.connectionState
+        case .machine(let connection): connection.connectionState
         }
     }
     private(set) var server: AidenServer? {
@@ -248,6 +244,12 @@ final class AidenRemoteCoordinator {
         selectedConnection?.generation
     }
 
+    private enum Selection {
+        /// No machine, with what the app shows meanwhile.
+        case none(NoSelection)
+        case machine(AidenHostConnection)
+    }
+
     private struct NoSelection {
         var connectionState: AidenRemoteConnectionState
         var connectionIssue: AidenConnectionIssue?
@@ -271,7 +273,7 @@ final class AidenRemoteCoordinator {
             clientFactory: clientFactory,
             probeClientFactory: Self.probeClientFactory
         )
-        unselected = .init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting)
+        selection = .none(.init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting))
         hosts.delegate = self
         syncSelectedConnection()
     }
@@ -306,7 +308,7 @@ final class AidenRemoteCoordinator {
             clientFactory: clientFactory,
             probeClientFactory: probeClientFactory ?? clientFactory
         )
-        unselected = .init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting)
+        selection = .none(.init(connectionState: installationStore.activeInstallation == nil ? .needsPairing : .connecting))
         hosts.delegate = self
         syncSelectedConnection()
     }
@@ -316,7 +318,7 @@ final class AidenRemoteCoordinator {
         guard installationStore.activeInstallation != nil else {
             syncSelectedConnection()
             advanceConnectionGeneration()
-            connectionState = .needsPairing
+            askForPairing()
             updateIntentCatalog(for: nil)
             return
         }
@@ -324,14 +326,7 @@ final class AidenRemoteCoordinator {
     }
 
     func pair(qrPayload: String) async -> AidenPairingAttemptResult {
-        guard !isMutating else { return .failed }
-        isMutating = true
-        presentedError = nil
-        defer { isMutating = false }
-
-        let previousConnectionState = connectionState
-        var credentialIssued = false
-        do {
+        await pair {
             guard let data = qrPayload.data(using: .utf8) else {
                 throw AidenRemoteClientError.invalidResponse
             }
@@ -342,33 +337,12 @@ final class AidenRemoteCoordinator {
                 deviceType: Self.deviceType,
                 clientVersion: Self.clientVersion
             )
-            credentialIssued = true
-            try await activatePairing(payload: payload, exchange: exchange)
-            return .succeeded
-        } catch let error where aidenIsCancellation(error) {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            if credentialIssued {
-                presentedError = Self.pendingCredentialRecoveryMessage
-            }
-            return .cancelled
-        } catch {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            presentedError = credentialIssued
-                ? Self.pendingCredentialRecoveryMessage
-                : error.localizedDescription
-            return .failed
+            return (payload, exchange)
         }
     }
 
     func pair(manualCode: String, endpoint: URL) async -> AidenPairingAttemptResult {
-        guard !isMutating else { return .failed }
-        isMutating = true
-        presentedError = nil
-        defer { isMutating = false }
-
-        let previousConnectionState = connectionState
-        var credentialIssued = false
-        do {
+        await pair {
             let result = try await AidenRemoteClient.pair(
                 manualCode: manualCode,
                 endpoint: endpoint,
@@ -376,21 +350,44 @@ final class AidenRemoteCoordinator {
                 deviceType: Self.deviceType,
                 clientVersion: Self.clientVersion
             )
+            return (result.payload, result.exchange)
+        }
+    }
+
+    private func pair(
+        exchanging exchange: () async throws -> (AidenRemotePairing.PairingPayload, AidenRemotePairing.PairingExchange)
+    ) async -> AidenPairingAttemptResult {
+        guard !isMutating else { return .failed }
+        isMutating = true
+        presentedError = nil
+        defer { isMutating = false }
+
+        var credentialIssued = false
+        do {
+            let (payload, exchange) = try await exchange()
             credentialIssued = true
-            try await activatePairing(payload: result.payload, exchange: result.exchange)
+            try await activatePairing(payload: payload, exchange: exchange)
             return .succeeded
-        } catch let error where aidenIsCancellation(error) {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
+        } catch {
+            if installationStore.activeInstallation == nil { askForPairing() }
+            let wasCancelled = aidenIsCancellation(error)
             if credentialIssued {
                 presentedError = Self.pendingCredentialRecoveryMessage
+            } else if !wasCancelled {
+                presentedError = error.localizedDescription
             }
-            return .cancelled
-        } catch {
-            connectionState = installationStore.activeInstallation == nil ? .needsPairing : previousConnectionState
-            presentedError = credentialIssued
-                ? Self.pendingCredentialRecoveryMessage
-                : error.localizedDescription
-            return .failed
+            return wasCancelled ? .cancelled : .failed
+        }
+    }
+
+    /// The selected machine has no credential to use, or no machine is selected.
+    private func askForPairing() {
+        switch selection {
+        case .none(let shown):
+            guard shown.connectionState != .needsPairing else { return }
+            selection = .none(.init(connectionState: .needsPairing, connectionIssue: shown.connectionIssue))
+        case .machine(let connection):
+            connection.apply(.credentialMissing)
         }
     }
 
@@ -440,8 +437,7 @@ final class AidenRemoteCoordinator {
         }
         self.server = validatedServer
         applyWorkspaceSnapshot(validatedWorkspaces, instanceId: installation.id)
-        connectionIssue = nil
-        connectionState = .connected
+        connection?.apply(.answered)
         if let connection,
            await connection.negotiateProgressCapabilitiesIfNeeded(
                server: validatedServer,
@@ -466,7 +462,7 @@ final class AidenRemoteCoordinator {
     func connectActiveInstallation() async {
         guard let connection = syncSelectedConnection() else {
             advanceConnectionGeneration()
-            connectionState = .needsPairing
+            askForPairing()
             server = nil
             workspaces = []
             updateIntentCatalog(for: nil)
@@ -555,14 +551,14 @@ final class AidenRemoteCoordinator {
 
     func refreshWorkspaces() async {
         guard let installationId = defaultInstanceId else {
-            connectionState = .needsPairing
+            askForPairing()
             return
         }
         let client: AidenRemoteClient
         do {
             client = try activeClient()
         } catch AidenRemoteClientError.missingCredential {
-            connectionState = .needsPairing
+            askForPairing()
             return
         } catch {
             // A failed read, such as the Keychain's, says nothing about the pairing.
@@ -574,8 +570,7 @@ final class AidenRemoteCoordinator {
             let refreshed = try await client.workspaces()
             guard isCurrentContext(installationId: installationId, generation: generation) else { return }
             applyWorkspaceSnapshot(refreshed, instanceId: installationId)
-            connectionIssue = nil
-        connectionState = .connected
+            selectedConnection?.apply(.answered)
         } catch let error where aidenIsCancellation(error) {
             // A cancelled read (a view that went away) says nothing about the connection.
             return
@@ -814,7 +809,7 @@ final class AidenRemoteCoordinator {
               let connection = hosts.connection(for: context.instanceId),
               connection.confirmedWorkspaces.contains(where: { $0.id == workspace.id }) else { return nil }
         let lane = workspaceSaveLane(context, workspaceId: workspace.id)
-        guard !lane.removed else { return nil }
+        guard lane.removalStage.acceptsSaves else { return nil }
         let version = connection.addWorkspaceEdit(
             workspaceId: workspace.id,
             name: name,
@@ -901,7 +896,7 @@ final class AidenRemoteCoordinator {
             settle()
             return holds(context) ? .cancelled : .stale
         }
-        guard holds(context), !lane.removed, let client = try? remoteClient(for: context) else {
+        guard holds(context), lane.removalStage.acceptsSaves, let client = try? remoteClient(for: context) else {
             settle()
             return .stale
         }
@@ -972,7 +967,7 @@ final class AidenRemoteCoordinator {
     private func cancelWorkspaceSaves(instanceId: String) {
         let prefix = "\(instanceId.utf8.count):\(instanceId):"
         for (key, lane) in workspaceSaveLanes where key.hasPrefix(prefix) {
-            lane.cancelled = true
+            _ = lane.removalStage.handle(.pairingEnded)
             lane.tasks.forEach { $0.cancel() }
             lane.removal?.cancel()
             workspaceSaveLanes[key] = nil
@@ -1015,8 +1010,11 @@ final class AidenRemoteCoordinator {
         guard context.scope == .owner, holds(context),
               let connection = hosts.connection(for: context.instanceId) else { return nil }
         let lane = workspaceSaveLane(context, workspaceId: workspace.id)
-        if let removal = lane.removal { return removal }
-        guard !lane.removed else { return nil }
+        switch lane.removalStage.handle(.remove).first {
+        case .queueRemoval: break
+        case .joinRemoval: return lane.removal
+        case .showWorkspace, .forgetLane, nil: return nil
+        }
         let previous = lane.tail
         lane.waiting = nil
         let pending = AidenHostObjectID(instanceId: context.instanceId, deviceId: context.deviceId, objectId: workspace.id)
@@ -1032,18 +1030,22 @@ final class AidenRemoteCoordinator {
             guard let self else { return .stale }
             let outcome = await self.sendWorkspaceRemoval(workspace, context: context, lane: lane)
             lane.removal = nil
-            // A pairing that changed meanwhile has dropped this lane, and its
-            // markers belong to the new pairing.
-            guard !lane.cancelled else { return outcome }
-            self.workspacesBeingRemoved.remove(pending)
-            // The machine's own list decides whether a workspace with this id
-            // is back, and a refusal brings this one back.
-            connection.showWorkspace(workspace.id)
-            // Saves queued behind the removal still see it and are never sent,
-            // while a workspace the machine lists again under this id (it
-            // seeds a new "default" when its last one goes) gets a new lane.
-            let key = Self.workspaceSaveLaneKey(context, workspaceId: workspace.id)
-            if lane.removed, self.workspaceSaveLanes[key] === lane { self.workspaceSaveLanes[key] = nil }
+            for effect in lane.removalStage.handle(.ended) {
+                switch effect {
+                case .showWorkspace:
+                    self.workspacesBeingRemoved.remove(pending)
+                    // The machine's own list decides whether a workspace with this id
+                    // is back, and a refusal brings this one back.
+                    connection.showWorkspace(workspace.id)
+                case .forgetLane:
+                    // Saves queued behind the removal still see it and are never sent,
+                    // while a workspace the machine lists again under this id (it
+                    // seeds a new "default" when its last one goes) gets a new lane.
+                    let key = Self.workspaceSaveLaneKey(context, workspaceId: workspace.id)
+                    if self.workspaceSaveLanes[key] === lane { self.workspaceSaveLanes[key] = nil }
+                case .queueRemoval, .joinRemoval: break
+                }
+            }
             return outcome
         }
         lane.removal = removal
@@ -1078,7 +1080,7 @@ final class AidenRemoteCoordinator {
             } else {
                 try await client.removeWorkspace(id: workspace.id, revision: revision)
             }
-            lane.removed = true
+            _ = lane.removalStage.handle(.machineRemovedIt)
             guard holds(context) else { return .stale }
             // The machine may seed a replacement for its last workspace, so its own
             // list is read back. Without it only the copy this removal named goes
@@ -1099,7 +1101,7 @@ final class AidenRemoteCoordinator {
                 connection.applyWorkspaceSnapshot(canonical)
                 if !canonical.contains(where: { $0.id == workspace.id }) {
                     pendingManagedWorktreeDeletionKeys[scope] = nil
-                    lane.removed = true
+                    _ = lane.removalStage.handle(.machineRemovedIt)
                     return .success(())
                 }
             }
@@ -1402,19 +1404,18 @@ final class AidenRemoteCoordinator {
     @discardableResult
     private func syncSelectedConnection(stoppingOutgoingConnect: Bool = true) -> AidenHostConnection? {
         if installationStore.activeInstallation == nil, let outgoing = selectedConnection {
-            unselected = NoSelection(
+            selection = .none(.init(
                 connectionState: outgoing.connectionState,
                 connectionIssue: outgoing.connectionIssue
-            )
-            selectedConnection = nil
+            ))
         }
         hosts.sync(with: installationStore.installations)
         let connection = installationStore.activeInstallationId.flatMap { hosts.connection(for: $0) }
-        if selectedConnection !== connection {
+        if let connection, selectedConnection !== connection {
             // An attempt the person was waiting on stops with the selection, so
             // its late answer can't land on a machine they have left.
             if stoppingOutgoingConnect { selectedConnection?.cancelConnect() }
-            selectedConnection = connection
+            selection = .machine(connection)
         }
         return connection
     }
@@ -1462,8 +1463,7 @@ final class AidenRemoteCoordinator {
             server = nil
             workspaces = []
         }
-        connectionIssue = nil
-        connectionState = .connecting
+        selectedConnection.apply(.arrivedAfterRemoval)
     }
 
     private func mutateOutcome(
@@ -1753,7 +1753,8 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
             cancelWorkspaceSaves(instanceId: installationId)
         }
         syncSelectedConnection()
-        if previousInstallationId != defaultInstanceId {
+        let selectionMoved = previousInstallationId != defaultInstanceId
+        if selectionMoved {
             advanceActivationGeneration()
             settleArrivingMachine()
         } else {
@@ -1763,8 +1764,14 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
         }
         await purgeInstallationData(installationId, knownWorkspaceIds: knownWorkspaceIds)
         updateIntentCatalog(for: installationId)
-        connectionState = installationStore.activeInstallation == nil ? .needsPairing : .connecting
-        return installationStore.activeInstallation == nil ? .needsPairing : .connectNext
+        guard installationStore.activeInstallation != nil else {
+            askForPairing()
+            return .needsPairing
+        }
+        // The next machine may have been connected all along. Its connect only
+        // checks it again then, as it does for a machine picked by hand.
+        selectedConnection?.apply(selectionMoved ? .arrivedAfterRemoval : .connectFollows)
+        return .connectNext
     }
 
     /// For a caller that isn't inside the revoked machine's attempt, like
@@ -1818,6 +1825,82 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
 
 extension AidenRemoteMutationOutcome: Sendable where Value: Sendable {}
 
+/// Where the removal of one save lane's workspace stands. A lane has one
+/// removal at a time, so its events need no token.
+struct AidenWorkspaceRemovalMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case open
+        /// Queued or on its way. A save made now waits behind it, and is sent
+        /// if the machine refuses it.
+        case removing
+        /// The machine removed the workspace, so a later save has nothing to
+        /// change. `settling` until the removal has read the list back.
+        case removed(settling: Bool)
+        /// The pairing changed or ended and the lane was dropped. What is shown
+        /// belongs to the new pairing.
+        case cancelled
+    }
+
+    enum Event: Equatable, Sendable {
+        case remove
+        case machineRemovedIt
+        /// Whatever came of it.
+        case ended
+        case pairingEnded
+    }
+
+    enum Effect: Equatable, Sendable {
+        case queueRemoval
+        case joinRemoval
+        case showWorkspace
+        case forgetLane
+    }
+
+    private(set) var state: State = .open
+
+    var acceptsSaves: Bool {
+        switch state {
+        case .open, .removing: true
+        case .removed, .cancelled: false
+        }
+    }
+
+    var isRunning: Bool {
+        switch state {
+        case .removing, .removed(settling: true): true
+        case .open, .removed(settling: false), .cancelled: false
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.open, .remove):
+            state = .removing
+            return [.queueRemoval]
+        case (.removing, .remove), (.removed(settling: true), .remove):
+            return [.joinRemoval]
+        case (.removing, .machineRemovedIt):
+            state = .removed(settling: true)
+            return []
+        case (.removing, .ended):
+            state = .open
+            return [.showWorkspace]
+        case (.removed(settling: true), .ended):
+            state = .removed(settling: false)
+            return [.showWorkspace, .forgetLane]
+        case (.open, .pairingEnded), (.removing, .pairingEnded), (.removed, .pairingEnded):
+            state = .cancelled
+            return []
+        case (.open, .machineRemovedIt), (.open, .ended),
+             (.removed(settling: false), .remove), (.removed(settling: false), .ended),
+             (.removed, .machineRemovedIt),
+             (.cancelled, .remove), (.cancelled, .machineRemovedIt), (.cancelled, .ended), (.cancelled, .pairingEnded):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// One workspace's Workspace Settings saves from this phone, sent one at a
 /// time in the order they were made. It lasts as long as the pairing, so the
 /// revisions its saves earned stay known.
@@ -1832,18 +1915,15 @@ private final class AidenWorkspaceSaveLane {
     var tail: Task<Void, Never>?
     /// Every save still queued or on its way.
     var tasks: [Task<AidenRemoteMutationOutcome<AidenWorkspace>, Never>] = []
+    var removalStage = AidenWorkspaceRemovalMachine()
     /// The removal queued or on its way, which a second Remove joins.
     var removal: Task<AidenRemoteMutationOutcome<Void>, Never>?
-    /// The machine removed the workspace, so a later save has nothing to change.
-    var removed = false
     /// The revisions the machine gave this phone's saves, so a later save
     /// chains on them rather than on the copy it was drafted from.
     var ownRevisions: [String] = []
-    /// The pairing changed or ended and the lane was dropped.
-    var cancelled = false
 
     /// Nothing is queued or on its way.
-    var isIdle: Bool { tasks.isEmpty && removal == nil }
+    var isIdle: Bool { tasks.isEmpty && !removalStage.isRunning }
 }
 
 /// A queued save: the fields it changes, the revision it was drafted on, and

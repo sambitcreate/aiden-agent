@@ -636,3 +636,85 @@ final class AidenReadSnapshotCacheTests: XCTestCase {
         XCTAssertEqual(keepMemory?.payload, memoryPayload)
     }
 }
+
+final class AidenRenameReceiptTests: XCTestCase {
+    private typealias Machine = AidenRenameReceipt
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private let renamed = Machine.Title(title: "Renamed", origin: 4, cutoff: 5)
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("unread", Machine()),
+            ("pending", machine(after: .accepted(renamed))),
+            ("retired", machine(after: .accepted(renamed), .fetched(token: 6, saved: true))),
+        ]
+    }
+
+    func testAReadFromBeforeTheRenameLeavesItsTitle() {
+        for token in [0, 4, 5] as [UInt64] {
+            for event in [Machine.Event.listed("Older", token: token), .fetched(token: token, saved: true)] {
+                var machine = machine(after: .accepted(renamed))
+                XCTAssertEqual(machine.handle(event), [], "\(event)")
+                XCTAssertEqual(machine.pending, renamed, "\(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAnEventTheStateDoesNotAllowIsRecordedAndChangesNothing() {
+        let events: [(name: String, event: Machine.Event, allowed: Set<String>)] = [
+            ("foundOnDisk", .foundOnDisk("Disk"), ["unread"]),
+            ("listed", .listed("Listed", token: 9), ["pending"]),
+            ("fetched", .fetched(token: 9, saved: true), ["pending"]),
+        ]
+        for (state, start) in states() {
+            for (name, event, allowed) in events where !allowed.contains(state) {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(state) + \(name)")
+                XCTAssertEqual(machine, start, "\(state) + \(name)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    [.init(machine: "AidenRenameReceipt", state: state, event: name)]
+                )
+            }
+        }
+    }
+
+    func testANewerReadTakesTheTitleOver() {
+        var listed = machine(after: .accepted(renamed))
+        XCTAssertEqual(listed.handle(.listed("Listed", token: 6)), [.saveTitle("Listed")])
+        XCTAssertEqual(listed.pending, .init(title: "Listed", origin: 4, cutoff: 6))
+        XCTAssertEqual(listed.handle(.fetched(token: 6, saved: true)), [], "A chat read no later than the list has the older title")
+
+        var fetched = machine(after: .accepted(renamed))
+        XCTAssertEqual(fetched.handle(.fetched(token: 6, saved: true)), [.saveRetirement])
+        XCTAssertEqual(fetched.state, .retired)
+
+        var unsaved = machine(after: .foundOnDisk("Disk"))
+        XCTAssertEqual(unsaved.handle(.fetched(token: 1, saved: false)), [.saveFetchedTitle])
+        XCTAssertEqual(unsaved.state, .retired)
+    }
+
+    func testARenameAndARemovalCountInAnyState() {
+        for (name, start) in states() {
+            let next = Machine.Title(title: "Again", origin: 7, cutoff: 8)
+            var accepted = start
+            XCTAssertEqual(accepted.handle(.accepted(next)), [.saveTitle("Again")], name)
+            XCTAssertEqual(accepted.pending, next, name)
+            var removed = start
+            XCTAssertEqual(removed.handle(.chatRemoved), [.deleteRecord], name)
+            XCTAssertEqual(removed.state, .retired, name)
+        }
+    }
+}

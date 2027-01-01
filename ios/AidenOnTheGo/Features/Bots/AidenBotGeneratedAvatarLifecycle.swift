@@ -155,7 +155,7 @@ enum AidenBotGeneratedAvatarNormalizer {
     }
 }
 
-private struct AidenBotGeneratedAvatarUploadAttempt: Equatable {
+struct AidenBotGeneratedAvatarUploadAttempt: Equatable, Sendable {
     let context: AidenRemoteRequestContext
     let botID: String
     let expectedRevision: String
@@ -163,16 +163,305 @@ private struct AidenBotGeneratedAvatarUploadAttempt: Equatable {
     let idempotencyKey: UUID
 }
 
-private struct AidenBotGeneratedAvatarDeleteAttempt: Equatable {
+struct AidenBotGeneratedAvatarDeleteAttempt: Equatable, Sendable {
     let context: AidenRemoteRequestContext
     let botID: String
     let expectedRevision: String
 }
 
-private struct AidenBotGeneratedAvatarLoadAttempt: Equatable {
-    let context: AidenRemoteRequestContext
-    let operationGeneration: UInt
-    let token: UUID
+/// A Bot's photo on its page: reading the saved one, a picked candidate, and
+/// the one change that may be out. They are three values because they overlap:
+/// a candidate stays through a reload, and through a change that failed. A sent
+/// change the Mac never answered is kept beside them, so it can be checked and
+/// sent again as itself.
+struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
+    typealias Token = Int
+
+    struct Candidate: Equatable, Sendable {
+        let id: Token
+        let bytes: Data
+        let image: UIImage
+
+        /// Never by its bytes, which can be megabytes.
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    }
+
+    enum Load: Equatable, Sendable {
+        enum Standing: Equatable, Sendable {
+            case shown
+            /// Its answer still counts, but the page no longer waits for it.
+            case behind
+        }
+
+        case idle
+        case reading(Token, Standing)
+        case failed
+    }
+
+    enum Pick: Equatable, Sendable {
+        case none
+        case preparing(Token)
+        case ready(Candidate)
+        case unusable
+    }
+
+    enum Change: Equatable, Sendable {
+        case none
+        /// Cancelled before it is sent, an upload isn't. After that the Mac may
+        /// have the photo, so its outcome is still taken, and only the
+        /// candidate that went meanwhile is left out of it.
+        case uploading(Token, isCancelled: Bool)
+        /// A removal isn't the candidate's, so cancelling that leaves it alone.
+        case removing(Token, isCancelled: Bool)
+    }
+
+    enum Event: Equatable, Sendable {
+        /// The page closed, or the Mac or what this phone may do there changed.
+        case reset
+
+        case loadBegan
+        case connectionLost
+        case loadFailed(Token, String)
+        case loadEnded(Token)
+
+        case picked
+        case prepared(Token, Data, UIImage)
+        case prepareFailed(Token, String)
+        case prepareCancelled(Token)
+        case cancelled
+
+        /// Asked for while it can't be done.
+        case unavailable(String)
+        case uploadBegan
+        case removalBegan
+        /// Stopped before anything was sent.
+        case notSent(Token, String)
+        case changeEnded(Token)
+
+        /// The saved photo changed since the candidate was picked.
+        case candidateOutdated(Token, String)
+        case uploadSent(Token, AidenBotGeneratedAvatarUploadAttempt)
+        case uploadLanded(AidenBotGeneratedAvatarUploadAttempt)
+        case uploadUnconfirmed(AidenBotGeneratedAvatarUploadAttempt, String)
+        case uploadSuperseded(AidenBotGeneratedAvatarUploadAttempt, String)
+        case uploadRefused(AidenBotGeneratedAvatarUploadAttempt)
+
+        case removalSent(Token, AidenBotGeneratedAvatarDeleteAttempt)
+        case removed(Token, AidenBotGeneratedAvatarDeleteAttempt)
+        case removalUnconfirmed(Token, AidenBotGeneratedAvatarDeleteAttempt, String)
+        case removalSuperseded(Token, AidenBotGeneratedAvatarDeleteAttempt, String)
+        case removalRefused(AidenBotGeneratedAvatarDeleteAttempt)
+    }
+
+    private(set) var load: Load = .idle
+    private(set) var pick: Pick = .none
+    private(set) var change: Change = .none
+    private(set) var unansweredUpload: AidenBotGeneratedAvatarUploadAttempt?
+    private(set) var unansweredRemoval: AidenBotGeneratedAvatarDeleteAttempt?
+    private(set) var notice: String?
+    private var lastToken: Token = 0
+
+    var candidate: Candidate? {
+        if case .ready(let candidate) = pick { return candidate }
+        return nil
+    }
+
+    /// What the page waits for, or last learned.
+    var phase: AidenBotGeneratedAvatarPhase {
+        switch (change, load, pick) {
+        case (.uploading, _, _): .uploading
+        case (.removing, _, _): .reverting
+        case (.none, .reading(_, .shown), _): .loading
+        case (.none, _, .preparing): .normalizing
+        case (.none, .failed, _), (.none, _, .unusable): .failed
+        case (.none, _, .ready): .ready
+        case (.none, _, .none): .idle
+        }
+    }
+
+    var isBusy: Bool {
+        switch phase {
+        case .loading, .normalizing, .uploading, .reverting: true
+        case .idle, .ready, .failed: false
+        }
+    }
+
+    var readToken: Token? {
+        if case .reading(let token, _) = load { return token }
+        return nil
+    }
+
+    var preparingToken: Token? {
+        if case .preparing(let token) = pick { return token }
+        return nil
+    }
+
+    var changeToken: Token? {
+        switch change {
+        case .none: nil
+        case .uploading(let token, _), .removing(let token, _): token
+        }
+    }
+
+    /// Whether a change may still be sent.
+    func takesChange(_ token: Token) -> Bool {
+        switch change {
+        case .uploading(token, isCancelled: false), .removing(token, _): true
+        case .none, .uploading, .removing: false
+        }
+    }
+
+    private var isCancelled: Bool {
+        switch change {
+        case .none: false
+        case .uploading(_, let isCancelled), .removing(_, let isCancelled): isCancelled
+        }
+    }
+
+    mutating func handle(_ event: Event) {
+        switch event {
+        case .reset:
+            let token = lastToken
+            self = Self()
+            lastToken = token
+
+        case .loadBegan:
+            guard change == .none else { return refuse(event) }
+            if load == .failed { notice = nil }
+            load = .reading(next(), .shown)
+            if pick == .unusable { pick = .none }
+        case .connectionLost:
+            stopWaitingForRead()
+        case .loadFailed(let token, let message):
+            guard readToken == token else { return }
+            load = .failed
+            notice = message
+        case .loadEnded(let token):
+            if readToken == token { load = .idle }
+
+        case .picked:
+            drop()
+            pick = .preparing(next())
+        case .prepared(let token, let bytes, let image):
+            settle(token, as: .ready(Candidate(id: token, bytes: bytes, image: image)))
+        case .prepareFailed(let token, let message):
+            if settle(token, as: .unusable) { notice = message }
+        case .prepareCancelled(let token):
+            settle(token, as: .none)
+        case .cancelled:
+            drop()
+            pick = .none
+
+        case .unavailable(let message):
+            notice = message
+        case .uploadBegan:
+            guard change == .none, candidate != nil else { return refuse(event) }
+            dropRead()
+            change = .uploading(next(), isCancelled: false)
+        case .removalBegan:
+            guard change == .none else { return refuse(event) }
+            dropRead()
+            change = .removing(next(), isCancelled: false)
+        case .notSent(let token, let message):
+            if takesChange(token) { notice = message }
+        case .changeEnded(let token):
+            guard changeToken == token else { return }
+            if case .uploading(_, isCancelled: true) = change { unansweredUpload = nil }
+            change = .none
+
+        case .candidateOutdated(let token, let message):
+            guard takesChange(token) else { return }
+            pick = .none
+            notice = message
+        case .uploadSent(let token, let attempt):
+            guard takesChange(token) else { return }
+            guard case .uploading = change else { return refuse(event) }
+            unansweredUpload = attempt
+            notice = nil
+        case .uploadLanded(let attempt):
+            guard unansweredUpload == attempt else { return }
+            unansweredUpload = nil
+            unansweredRemoval = nil
+            dropPick(saying: nil)
+        case .uploadUnconfirmed(let attempt, let message):
+            if unansweredUpload == attempt, !isCancelled { notice = message }
+        case .uploadSuperseded(let attempt, let message):
+            guard unansweredUpload == attempt else { return }
+            unansweredUpload = nil
+            dropPick(saying: message)
+        case .uploadRefused(let attempt):
+            if unansweredUpload == attempt { unansweredUpload = nil }
+
+        case .removalSent(let token, let attempt):
+            guard takesChange(token) else { return }
+            guard case .removing = change else { return refuse(event) }
+            unansweredRemoval = attempt
+            notice = nil
+        case .removed(let token, let attempt):
+            guard takesChange(token), unansweredRemoval == attempt else { return }
+            unansweredRemoval = nil
+            unansweredUpload = nil
+            dropPick(saying: nil)
+        case .removalUnconfirmed(let token, let attempt, let message):
+            if takesChange(token), unansweredRemoval == attempt { notice = message }
+        case .removalSuperseded(let token, let attempt, let message):
+            guard takesChange(token), unansweredRemoval == attempt else { return }
+            unansweredRemoval = nil
+            notice = message
+        case .removalRefused(let attempt):
+            if unansweredRemoval == attempt { unansweredRemoval = nil }
+        }
+    }
+
+    /// A change reads the Bot itself, and an older read's answer could undo it.
+    private mutating func dropRead() {
+        if case .reading = load { load = .idle }
+    }
+
+    /// Another pick, or none, takes over from the last one and its upload. The
+    /// saved photo is still read.
+    private mutating func drop() {
+        stopWaitingForRead()
+        if load == .failed { load = .idle }
+        switch change {
+        case .uploading(let token, _):
+            change = .uploading(token, isCancelled: true)
+        case .removing(let token, _):
+            change = .removing(token, isCancelled: true)
+            unansweredUpload = nil
+        case .none:
+            unansweredUpload = nil
+        }
+        notice = nil
+    }
+
+    /// Ends the candidate a change was for, unless the person already has.
+    private mutating func dropPick(saying message: String?) {
+        guard !isCancelled else { return }
+        pick = .none
+        notice = message
+    }
+
+    @discardableResult
+    private mutating func settle(_ token: Token, as settled: Pick) -> Bool {
+        guard pick == .preparing(token) else { return false }
+        pick = settled
+        stopWaitingForRead()
+        return true
+    }
+
+    private mutating func stopWaitingForRead() {
+        if case .reading(let token, .shown) = load { load = .reading(token, .behind) }
+    }
+
+    private mutating func next() -> Token {
+        lastToken += 1
+        return lastToken
+    }
+
+    private func refuse(_ event: Event) {
+        AidenMachineTrace.refused(event, in: phase, by: Self.self)
+    }
 }
 
 @MainActor
@@ -186,20 +475,16 @@ final class AidenBotGeneratedAvatarModel {
     private let onChanged: (AidenBotDetail) -> Void
 
     private(set) var phase: AidenBotGeneratedAvatarPhase = .idle
+    private(set) var isBusy = false
     private(set) var authoritativeBot: AidenBotDetail?
     private(set) var currentImage: UIImage?
     private(set) var candidateImage: UIImage?
     private(set) var errorMessage: String?
 
     private var currentBytes: Data?
-    private var candidateBytes: Data?
     private var capturedContext: AidenRemoteRequestContext?
-    private var uploadAttempt: AidenBotGeneratedAvatarUploadAttempt?
-    private var deleteAttempt: AidenBotGeneratedAvatarDeleteAttempt?
-    private var operationGeneration: UInt = 0
     private var lastSessionIdentity: AidenBotGeneratedAvatarSessionIdentity?
-    private var activeLoadAttempt: AidenBotGeneratedAvatarLoadAttempt?
-    private var activeMutationToken: UUID?
+    @ObservationIgnored private var photo = AidenBotGeneratedAvatarMachine()
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -219,15 +504,11 @@ final class AidenBotGeneratedAvatarModel {
         AidenBotGeneratedAvatarSessionIdentity(coordinator: coordinator, machine: machine)
     }
 
-    var hasCandidate: Bool { candidateBytes != nil }
+    var hasCandidate: Bool { candidateImage != nil }
     var hasGeneratedAvatar: Bool { authoritativeBot?.avatar.asset != nil }
-    var isBusy: Bool {
-        activeMutationToken != nil
-            || [.loading, .normalizing, .uploading, .reverting].contains(phase)
-    }
 
     var canUseCandidate: Bool {
-        candidateBytes != nil && canMutate && !isBusy
+        hasCandidate && canMutate && !isBusy
     }
 
     var canRevert: Bool {
@@ -240,6 +521,14 @@ final class AidenBotGeneratedAvatarModel {
               let context = capturedContext, coordinator.holds(context),
               authoritativeBot?.health == .ready else { return false }
         return true
+    }
+
+    private func send(_ event: AidenBotGeneratedAvatarMachine.Event) {
+        photo.handle(event)
+        if phase != photo.phase { phase = photo.phase }
+        if isBusy != photo.isBusy { isBusy = photo.isBusy }
+        if candidateImage !== photo.candidate?.image { candidateImage = photo.candidate?.image }
+        if errorMessage != photo.notice { errorMessage = photo.notice }
     }
 
     /// Clears every in-memory raster before changing installation/pairing
@@ -255,66 +544,47 @@ final class AidenBotGeneratedAvatarModel {
         if authorityChanged {
             clearAllRasterState()
         }
-        guard activeMutationToken == nil, phase != .uploading, phase != .reverting else { return }
+        guard photo.changeToken == nil else { return }
         guard nextIdentity.connection == "connected" else {
-            if phase == .loading { phase = candidateBytes == nil ? .idle : .ready }
+            send(.connectionLost)
             return
         }
-        if let attempt = uploadAttempt, let candidateBytes {
-            await reconcileUpload(
-                attempt: attempt,
-                candidate: candidateBytes,
-                generation: operationGeneration
-            )
+        if let attempt = photo.unansweredUpload, let candidate = photo.candidate {
+            await reconcileUpload(attempt: attempt, candidate: candidate.bytes)
             return
         }
-        phase = .loading
-        let generation = operationGeneration
-        var requestContext: AidenRemoteRequestContext?
-        var loadAttempt: AidenBotGeneratedAvatarLoadAttempt?
+        send(.loadBegan)
+        guard let read = photo.readToken else { return }
+        let loadFailure = "Aiden couldn’t load this Bot photo. Reconnect and try again."
+        guard let context = try? coordinator.botContext(on: machine), coordinator.holds(context) else {
+            send(.loadFailed(read, loadFailure))
+            return
+        }
+        capturedContext = context
+        defer { send(.loadEnded(read)) }
+        let isWanted = { @MainActor in self.photo.readToken == read && self.isCurrent(context) }
         do {
-            let context = try coordinator.botContext(on: machine)
-            requestContext = context
-            guard operationGeneration == generation, coordinator.holds(context) else { return }
-            let attempt = AidenBotGeneratedAvatarLoadAttempt(
-                context: context,
-                operationGeneration: generation,
-                token: UUID()
-            )
-            loadAttempt = attempt
-            activeLoadAttempt = attempt
-            capturedContext = context
             let client = try coordinator.remoteClient(for: context)
             let detail = try await client.bot(id: botID)
-            guard isCurrent(attempt) else { return }
+            guard isWanted() else { return }
             authoritativeBot = detail
             try await loadCanonicalPhoto(
                 detail: detail,
                 client: client,
                 context: context,
-                generation: generation,
-                loadAttempt: attempt
+                isWanted: isWanted
             )
-            guard isCurrent(attempt) else { return }
-            activeLoadAttempt = nil
-            phase = .idle
         } catch is CancellationError {
-            if let loadAttempt, activeLoadAttempt == loadAttempt {
-                activeLoadAttempt = nil
-                phase = candidateBytes == nil ? .idle : .ready
-            }
             return
         } catch {
-            if let context = requestContext, coordinator.holds(context),
+            if coordinator.holds(context),
                await coordinator.handleCredentialRevocation(error, context: context) {
                 clearAllRasterState()
                 return
             }
-            guard let loadAttempt, activeLoadAttempt == loadAttempt else { return }
-            activeLoadAttempt = nil
+            guard photo.readToken == read else { return }
             capturedContext = nil
-            phase = .failed
-            errorMessage = "Aiden couldn’t load this Bot photo. Reconnect and try again."
+            send(.loadFailed(read, loadFailure))
         }
     }
 
@@ -324,8 +594,9 @@ final class AidenBotGeneratedAvatarModel {
         at url: URL,
         candidateStore: AidenBotImagePlaygroundCandidateStore = .init()
     ) async {
-        let generation = beginCandidateOperation()
         defer { candidateStore.removeOwnedCandidate(at: url) }
+        send(.picked)
+        guard let pick = photo.preparingToken else { return }
         do {
             let resourceKeys: Set<URLResourceKey> = [
                 .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey,
@@ -346,76 +617,59 @@ final class AidenBotGeneratedAvatarModel {
                   data.count == size else {
                 throw AidenBotGeneratedAvatarError.invalidImage
             }
-            try await finishCandidateIngestion(data, generation: generation)
+            try await prepare(data, for: pick)
         } catch is CancellationError {
-            if operationGeneration == generation { phase = .idle }
-            return
+            send(.prepareCancelled(pick))
         } catch let error as AidenBotGeneratedAvatarError {
-            failCandidateIngestion(error, generation: generation)
+            send(.prepareFailed(pick, error.localizedDescription))
         } catch {
-            failCandidateIngestion(.invalidImage, generation: generation)
+            send(.prepareFailed(pick, AidenBotGeneratedAvatarError.invalidImage.localizedDescription))
         }
     }
 
     func ingestCopiedCandidate(data: Data) async {
-        let generation = beginCandidateOperation()
+        send(.picked)
+        guard let pick = photo.preparingToken else { return }
         do {
-            try await finishCandidateIngestion(data, generation: generation)
+            try await prepare(data, for: pick)
         } catch is CancellationError {
-            if operationGeneration == generation { phase = .idle }
-            return
+            send(.prepareCancelled(pick))
         } catch let error as AidenBotGeneratedAvatarError {
-            failCandidateIngestion(error, generation: generation)
+            send(.prepareFailed(pick, error.localizedDescription))
         } catch {
-            failCandidateIngestion(.invalidImage, generation: generation)
+            send(.prepareFailed(pick, AidenBotGeneratedAvatarError.invalidImage.localizedDescription))
         }
     }
 
     func cancelCandidate() {
-        operationGeneration &+= 1
-        candidateBytes = nil
-        candidateImage = nil
-        uploadAttempt = nil
-        errorMessage = nil
-        phase = .idle
+        send(.cancelled)
     }
 
     func useCandidate() async {
         guard canUseCandidate, let context = capturedContext,
-              let candidateBytes else {
-            errorMessage = AidenBotGeneratedAvatarError.unavailable.localizedDescription
+              let candidate = photo.candidate?.bytes else {
+            send(.unavailable(AidenBotGeneratedAvatarError.unavailable.localizedDescription))
             return
         }
         let observedAssetRevision = authoritativeBot?.avatar.asset?.assetRevision
-        let mutationToken = UUID()
-        activeMutationToken = mutationToken
-        phase = .uploading
-        defer {
-            if activeMutationToken == mutationToken {
-                activeMutationToken = nil
-                if phase == .uploading { phase = self.candidateBytes == nil ? .idle : .ready }
-            }
-        }
-        let generation = operationGeneration
-        let digest = SHA256.hash(data: candidateBytes)
+        send(.uploadBegan)
+        guard let upload = photo.changeToken else { return }
+        defer { send(.changeEnded(upload)) }
+        let isWanted = { @MainActor in self.photo.takesChange(upload) && self.isCurrent(context) }
+        let digest = SHA256.hash(data: candidate)
         var sentAttempt: AidenBotGeneratedAvatarUploadAttempt?
         do {
             let client = try coordinator.remoteClient(for: context)
             let attempt: AidenBotGeneratedAvatarUploadAttempt
-            if let retained = uploadAttempt,
+            if let retained = photo.unansweredUpload,
                retained.context == context,
                retained.botID == botID,
                retained.candidateDigest == digest {
                 // Reconcile before replaying an ambiguous request. If no
                 // authoritative change is visible, the same exact key and
                 // revision are safe to retry; a fresh key is never substituted.
-                await reconcileUpload(
-                    attempt: retained,
-                    candidate: candidateBytes,
-                    generation: generation
-                )
-                guard uploadAttempt == retained,
-                      isCurrent(context, generation: generation),
+                await reconcileUpload(attempt: retained, candidate: candidate)
+                guard isUnanswered(retained), isWanted(),
                       authoritativeBot.map(aidenBotAvatarExpectedRevision)
                         == retained.expectedRevision else { return }
                 attempt = retained
@@ -423,18 +677,13 @@ final class AidenBotGeneratedAvatarModel {
                 let fresh = try await refreshAuthoritativeBeforeMutation(
                     client: client,
                     context: context,
-                    generation: generation
+                    isWanted: isWanted
                 )
-                guard activeMutationToken == mutationToken,
-                      fresh.health == .ready,
-                      isCurrent(context, generation: generation) else {
+                guard fresh.health == .ready, isWanted() else {
                     throw AidenBotGeneratedAvatarError.unavailable
                 }
                 guard fresh.avatar.asset?.assetRevision == observedAssetRevision else {
-                    self.candidateBytes = nil
-                    candidateImage = nil
-                    phase = .idle
-                    errorMessage = "The Bot photo changed on your paired computer. Review it before choosing a new image."
+                    send(.candidateOutdated(upload, "The Bot photo changed on your paired computer. Review it before choosing a new image."))
                     return
                 }
                 attempt = .init(
@@ -445,84 +694,61 @@ final class AidenBotGeneratedAvatarModel {
                     idempotencyKey: UUID()
                 )
             }
-            uploadAttempt = attempt
+            send(.uploadSent(upload, attempt))
             sentAttempt = attempt
-            phase = .uploading
-            errorMessage = nil
-            let upload = try AidenBotAvatarUpload(
+            let body = try AidenBotAvatarUpload(
                 mimeType: .png,
-                data: candidateBytes.base64EncodedString()
+                data: candidate.base64EncodedString()
             )
             let asset = try await client.putBotAvatar(
                 botId: botID,
                 revision: attempt.expectedRevision,
-                upload: upload,
+                upload: body,
                 idempotencyKey: attempt.idempotencyKey
             )
             try await finishUpload(
                 attempt: attempt,
                 expectedAsset: asset,
-                candidate: candidateBytes,
-                client: client,
-                generation: generation
+                candidate: candidate,
+                client: client
             )
         } catch is CancellationError {
             if let sentAttempt {
-                await reconcileUpload(
-                    attempt: sentAttempt,
-                    candidate: candidateBytes,
-                    generation: generation
-                )
-            } else if isCurrent(context, generation: generation) {
-                phase = .ready
+                await reconcileUpload(attempt: sentAttempt, candidate: candidate)
             }
-            return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) {
                 clearAllRasterState()
                 return
             }
             if let sentAttempt {
-                await reconcileUpload(
-                    attempt: sentAttempt,
-                    candidate: candidateBytes,
-                    generation: generation
-                )
-                if !aidenBotAvatarMutationFailureIsAmbiguous(error),
-                   uploadAttempt == sentAttempt {
-                    uploadAttempt = nil
+                await reconcileUpload(attempt: sentAttempt, candidate: candidate)
+                if !aidenBotAvatarMutationFailureIsAmbiguous(error) {
+                    send(.uploadRefused(sentAttempt))
                 }
-            } else if isCurrent(context, generation: generation) {
-                phase = .ready
-                errorMessage = "Aiden refreshed this Bot before saving. Review the current photo, then try again."
+            } else if isCurrent(context) {
+                send(.notSent(upload, "Aiden refreshed this Bot before saving. Review the current photo, then try again."))
             }
         }
     }
 
     func revertToSemanticAvatar() async {
         guard canRevert, let context = capturedContext else {
-            errorMessage = AidenBotGeneratedAvatarError.unavailable.localizedDescription
+            send(.unavailable(AidenBotGeneratedAvatarError.unavailable.localizedDescription))
             return
         }
         let observedAssetRevision = authoritativeBot?.avatar.asset?.assetRevision
-        let mutationToken = UUID()
-        activeMutationToken = mutationToken
-        phase = .reverting
-        defer {
-            if activeMutationToken == mutationToken {
-                activeMutationToken = nil
-                if phase == .reverting { phase = .idle }
-            }
-        }
-        let generation = operationGeneration
+        send(.removalBegan)
+        guard let removal = photo.changeToken else { return }
+        defer { send(.changeEnded(removal)) }
+        let isWanted = { @MainActor in self.photo.takesChange(removal) && self.isCurrent(context) }
         var sentAttempt: AidenBotGeneratedAvatarDeleteAttempt?
         do {
             let client = try coordinator.remoteClient(for: context)
             let attempt: AidenBotGeneratedAvatarDeleteAttempt
-            if let retained = deleteAttempt, retained.context == context {
-                await reconcileRevert(attempt: retained, generation: generation)
-                guard deleteAttempt == retained,
-                      isCurrent(context, generation: generation),
+            if let retained = photo.unansweredRemoval, retained.context == context {
+                await reconcileRevert(attempt: retained, removal: removal)
+                guard photo.unansweredRemoval == retained, isWanted(),
                       authoritativeBot.map(aidenBotAvatarExpectedRevision)
                         == retained.expectedRevision else { return }
                 attempt = retained
@@ -530,16 +756,13 @@ final class AidenBotGeneratedAvatarModel {
                 let fresh = try await refreshAuthoritativeBeforeMutation(
                     client: client,
                     context: context,
-                    generation: generation
+                    isWanted: isWanted
                 )
-                guard activeMutationToken == mutationToken,
-                      fresh.health == .ready, fresh.avatar.asset != nil,
-                      isCurrent(context, generation: generation) else {
+                guard fresh.health == .ready, fresh.avatar.asset != nil, isWanted() else {
                     throw AidenBotGeneratedAvatarError.unavailable
                 }
                 guard fresh.avatar.asset?.assetRevision == observedAssetRevision else {
-                    phase = .idle
-                    errorMessage = "The Bot photo changed on your paired computer. Review it before removing it."
+                    send(.notSent(removal, "The Bot photo changed on your paired computer. Review it before removing it."))
                     return
                 }
                 attempt = .init(
@@ -548,10 +771,8 @@ final class AidenBotGeneratedAvatarModel {
                     expectedRevision: aidenBotAvatarExpectedRevision(fresh)
                 )
             }
-            deleteAttempt = attempt
+            send(.removalSent(removal, attempt))
             sentAttempt = attempt
-            phase = .reverting
-            errorMessage = nil
             let canonical = try await client.deleteBotAvatar(
                 botId: botID,
                 revision: attempt.expectedRevision
@@ -559,28 +780,23 @@ final class AidenBotGeneratedAvatarModel {
             guard canonical.avatar.asset == nil else {
                 throw AidenRemoteClientError.invalidResponse
             }
-            try await finishRevert(canonical, attempt: attempt, generation: generation)
+            await finishRevert(canonical, attempt: attempt, removal: removal)
         } catch is CancellationError {
             if let sentAttempt {
-                await reconcileRevert(attempt: sentAttempt, generation: generation)
-            } else if isCurrent(context, generation: generation) {
-                phase = .idle
+                await reconcileRevert(attempt: sentAttempt, removal: removal)
             }
-            return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) {
                 clearAllRasterState()
                 return
             }
             if let sentAttempt {
-                await reconcileRevert(attempt: sentAttempt, generation: generation)
-                if !aidenBotAvatarMutationFailureIsAmbiguous(error),
-                   deleteAttempt == sentAttempt {
-                    deleteAttempt = nil
+                await reconcileRevert(attempt: sentAttempt, removal: removal)
+                if !aidenBotAvatarMutationFailureIsAmbiguous(error) {
+                    send(.removalRefused(sentAttempt))
                 }
-            } else if isCurrent(context, generation: generation) {
-                phase = .idle
-                errorMessage = "Aiden refreshed this Bot before changing its photo. Review it, then try again."
+            } else if isCurrent(context) {
+                send(.notSent(removal, "Aiden refreshed this Bot before changing its photo. Review it, then try again."))
             }
         }
     }
@@ -589,48 +805,20 @@ final class AidenBotGeneratedAvatarModel {
         clearAllRasterState()
     }
 
-    private func beginCandidateOperation() -> UInt {
-        operationGeneration &+= 1
-        let generation = operationGeneration
-        candidateBytes = nil
-        candidateImage = nil
-        uploadAttempt = nil
-        phase = .normalizing
-        errorMessage = nil
-        return generation
-    }
-
-    private func finishCandidateIngestion(_ data: Data, generation: UInt) async throws {
+    private func prepare(_ data: Data, for pick: AidenBotGeneratedAvatarMachine.Token) async throws {
         let normalized = try await Task.detached(priority: .userInitiated) {
             try AidenBotGeneratedAvatarNormalizer.normalize(data)
         }.value
         try Task.checkCancellation()
-        guard operationGeneration == generation,
-              let image = UIImage(data: normalized) else { return }
-        candidateBytes = normalized
-        candidateImage = image
-        uploadAttempt = nil
-        phase = .ready
-    }
-
-    private func failCandidateIngestion(
-        _ error: AidenBotGeneratedAvatarError,
-        generation: UInt
-    ) {
-        guard operationGeneration == generation else { return }
-        candidateBytes = nil
-        candidateImage = nil
-        uploadAttempt = nil
-        phase = .failed
-        errorMessage = error.localizedDescription
+        guard let image = UIImage(data: normalized) else { throw AidenBotGeneratedAvatarError.invalidImage }
+        send(.prepared(pick, normalized, image))
     }
 
     private func finishUpload(
         attempt: AidenBotGeneratedAvatarUploadAttempt,
         expectedAsset: AidenBotAvatarAsset,
         candidate: Data,
-        client: AidenRemoteClient,
-        generation: UInt
+        client: AidenRemoteClient
     ) async throws {
         let detail = try await client.bot(id: botID)
         guard detail.avatar.asset == expectedAsset else {
@@ -642,45 +830,34 @@ final class AidenBotGeneratedAvatarModel {
         )
         guard expectedAsset.byteSize == content.data.count,
               AidenBotGeneratedAvatarNormalizer.representsSameImage(candidate, content.data),
-              isCurrent(attempt.context, generation: generation),
-              uploadAttempt == attempt else {
+              isUnanswered(attempt) else {
             throw AidenRemoteClientError.invalidResponse
         }
         await publishCanonical(detail: detail, content: content, context: attempt.context)
-        guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
-        candidateBytes = nil
-        candidateImage = nil
-        uploadAttempt = nil
-        deleteAttempt = nil
-        phase = .idle
-        errorMessage = nil
+        guard isUnanswered(attempt) else { return }
+        send(.uploadLanded(attempt))
         onChanged(detail)
     }
 
     private func reconcileUpload(
         attempt: AidenBotGeneratedAvatarUploadAttempt,
-        candidate: Data,
-        generation: UInt
+        candidate: Data
     ) async {
-        guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
+        guard isUnanswered(attempt) else { return }
         do {
             let client = try coordinator.remoteClient(for: attempt.context)
             let detail = try await client.bot(id: botID)
-            guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
+            guard isUnanswered(attempt) else { return }
             if let asset = detail.avatar.asset {
                 let content = try await client.botAvatar(
                     botId: botID,
                     assetRevision: asset.assetRevision
                 )
-                guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
+                guard isUnanswered(attempt) else { return }
                 if AidenBotGeneratedAvatarNormalizer.representsSameImage(candidate, content.data) {
                     await publishCanonical(detail: detail, content: content, context: attempt.context)
-                    guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
-                    candidateBytes = nil
-                    candidateImage = nil
-                    uploadAttempt = nil
-                    phase = .idle
-                    errorMessage = nil
+                    guard isUnanswered(attempt) else { return }
+                    send(.uploadLanded(attempt))
                     onChanged(detail)
                     return
                 }
@@ -693,65 +870,50 @@ final class AidenBotGeneratedAvatarModel {
             if aidenBotAvatarExpectedRevision(detail) == attempt.expectedRevision {
                 // No authoritative change is visible. Keep the exact request
                 // identity so a deliberate retry reuses the same key.
-                phase = .ready
-                errorMessage = "Aiden couldn’t confirm whether the photo was saved. Try again to safely check the same upload."
+                send(.uploadUnconfirmed(attempt, "Aiden couldn’t confirm whether the photo was saved. Try again to safely check the same upload."))
             } else {
-                uploadAttempt = nil
-                candidateBytes = nil
-                candidateImage = nil
-                phase = .idle
-                errorMessage = "The Bot photo changed on your paired computer. Review the current photo before replacing it."
+                send(.uploadSuperseded(attempt, "The Bot photo changed on your paired computer. Review the current photo before replacing it."))
             }
         } catch is CancellationError {
-            if isCurrent(attempt.context, generation: generation), uploadAttempt == attempt {
-                phase = .ready
-                errorMessage = "Aiden couldn’t finish checking the Bot photo. Try again safely."
+            if isUnanswered(attempt) {
+                send(.uploadUnconfirmed(attempt, "Aiden couldn’t finish checking the Bot photo. Try again safely."))
             }
-            return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: attempt.context) {
                 clearAllRasterState()
                 return
             }
-            guard isCurrent(attempt.context, generation: generation), uploadAttempt == attempt else { return }
-            phase = .ready
-            errorMessage = "Aiden couldn’t verify which photo reached your paired computer. Reconnect, then retry this same upload."
+            guard isUnanswered(attempt) else { return }
+            send(.uploadUnconfirmed(attempt, "Aiden couldn’t verify which photo reached your paired computer. Reconnect, then retry this same upload."))
         }
     }
 
     private func finishRevert(
         _ detail: AidenBotDetail,
         attempt: AidenBotGeneratedAvatarDeleteAttempt,
-        generation: UInt
-    ) async throws {
-        guard isCurrent(attempt.context, generation: generation), deleteAttempt == attempt else {
-            return
-        }
+        removal: AidenBotGeneratedAvatarMachine.Token
+    ) async {
+        guard isUnanswered(attempt, by: removal) else { return }
         await removeCachedPhoto(context: attempt.context)
-        guard isCurrent(attempt.context, generation: generation), deleteAttempt == attempt else { return }
+        guard isUnanswered(attempt, by: removal) else { return }
         authoritativeBot = detail
         currentBytes = nil
         currentImage = nil
-        candidateBytes = nil
-        candidateImage = nil
-        uploadAttempt = nil
-        deleteAttempt = nil
-        phase = .idle
-        errorMessage = nil
+        send(.removed(removal, attempt))
         onChanged(detail)
     }
 
     private func reconcileRevert(
         attempt: AidenBotGeneratedAvatarDeleteAttempt,
-        generation: UInt
+        removal: AidenBotGeneratedAvatarMachine.Token
     ) async {
-        guard isCurrent(attempt.context, generation: generation), deleteAttempt == attempt else { return }
+        guard isUnanswered(attempt, by: removal) else { return }
         do {
             let client = try coordinator.remoteClient(for: attempt.context)
             let detail = try await client.bot(id: botID)
-            guard isCurrent(attempt.context, generation: generation), deleteAttempt == attempt else { return }
+            guard isUnanswered(attempt, by: removal) else { return }
             if detail.avatar.asset == nil {
-                try await finishRevert(detail, attempt: attempt, generation: generation)
+                await finishRevert(detail, attempt: attempt, removal: removal)
                 return
             }
             authoritativeBot = detail
@@ -760,31 +922,25 @@ final class AidenBotGeneratedAvatarModel {
                     botId: botID,
                     assetRevision: asset.assetRevision
                 )
-                guard isCurrent(attempt.context, generation: generation), deleteAttempt == attempt else { return }
+                guard isUnanswered(attempt, by: removal) else { return }
                 await publishCanonical(detail: detail, content: content, context: attempt.context)
             }
             if aidenBotAvatarExpectedRevision(detail) == attempt.expectedRevision {
-                phase = .idle
-                errorMessage = "Aiden couldn’t confirm the change. Try again to safely return to the semantic avatar."
+                send(.removalUnconfirmed(removal, attempt, "Aiden couldn’t confirm the change. Try again to safely return to the semantic avatar."))
             } else {
-                deleteAttempt = nil
-                phase = .idle
-                errorMessage = "The Bot photo changed on your paired computer. Review it before trying again."
+                send(.removalSuperseded(removal, attempt, "The Bot photo changed on your paired computer. Review it before trying again."))
             }
         } catch is CancellationError {
-            if isCurrent(attempt.context, generation: generation), deleteAttempt == attempt {
-                phase = .idle
-                errorMessage = "Aiden couldn’t finish checking the Bot photo. Try again safely."
+            if isUnanswered(attempt, by: removal) {
+                send(.removalUnconfirmed(removal, attempt, "Aiden couldn’t finish checking the Bot photo. Try again safely."))
             }
-            return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: attempt.context) {
                 clearAllRasterState()
                 return
             }
-            guard isCurrent(attempt.context, generation: generation), deleteAttempt == attempt else { return }
-            phase = .idle
-            errorMessage = "Aiden couldn’t verify the Bot photo. Reconnect before trying again."
+            guard isUnanswered(attempt, by: removal) else { return }
+            send(.removalUnconfirmed(removal, attempt, "Aiden couldn’t verify the Bot photo. Reconnect before trying again."))
         }
     }
 
@@ -792,8 +948,7 @@ final class AidenBotGeneratedAvatarModel {
         detail: AidenBotDetail,
         client: AidenRemoteClient,
         context: AidenRemoteRequestContext,
-        generation: UInt,
-        loadAttempt: AidenBotGeneratedAvatarLoadAttempt? = nil
+        isWanted: @escaping @MainActor () -> Bool
     ) async throws {
         guard let asset = detail.avatar.asset else {
             currentBytes = nil
@@ -805,8 +960,7 @@ final class AidenBotGeneratedAvatarModel {
             deviceId: context.deviceId,
             botId: botID,
             assetRevision: asset.assetRevision
-        ), isCurrent(context, generation: generation),
-           loadAttempt.map(isCurrent) ?? true,
+        ), isWanted(),
            let image = UIImage(data: cached) {
             currentBytes = cached
             currentImage = image
@@ -814,25 +968,24 @@ final class AidenBotGeneratedAvatarModel {
         }
         let content = try await client.botAvatar(botId: botID, assetRevision: asset.assetRevision)
         guard content.assetRevision == asset.assetRevision,
-              isCurrent(context, generation: generation),
-              loadAttempt.map(isCurrent) ?? true else {
+              isWanted() else {
             throw AidenRemoteClientError.invalidResponse
         }
         await publishCanonical(
             detail: detail,
             content: content,
             context: context,
-            loadAttempt: loadAttempt
+            isWanted: isWanted
         )
     }
 
     private func refreshAuthoritativeBeforeMutation(
         client: AidenRemoteClient,
         context: AidenRemoteRequestContext,
-        generation: UInt
+        isWanted: @escaping @MainActor () -> Bool
     ) async throws -> AidenBotDetail {
         let detail = try await client.bot(id: botID)
-        guard isCurrent(context, generation: generation) else {
+        guard isWanted() else {
             throw AidenRemoteClientError.installationChanged
         }
         let previousAssetRevision = authoritativeBot?.avatar.asset?.assetRevision
@@ -840,7 +993,7 @@ final class AidenBotGeneratedAvatarModel {
         if detail.avatar.asset?.assetRevision != previousAssetRevision {
             if detail.avatar.asset == nil {
                 await removeCachedPhoto(context: context)
-                guard isCurrent(context, generation: generation) else {
+                guard isWanted() else {
                     throw AidenRemoteClientError.installationChanged
                 }
                 currentBytes = nil
@@ -850,11 +1003,11 @@ final class AidenBotGeneratedAvatarModel {
                     detail: detail,
                     client: client,
                     context: context,
-                    generation: generation
+                    isWanted: isWanted
                 )
             }
         }
-        guard isCurrent(context, generation: generation) else {
+        guard isWanted() else {
             throw AidenRemoteClientError.installationChanged
         }
         return detail
@@ -864,12 +1017,12 @@ final class AidenBotGeneratedAvatarModel {
         detail: AidenBotDetail,
         content: AidenBotAvatarContent,
         context: AidenRemoteRequestContext,
-        loadAttempt: AidenBotGeneratedAvatarLoadAttempt? = nil
+        isWanted: @MainActor () -> Bool = { true }
     ) async {
         guard coordinator.holds(context), detail.id == botID,
               detail.avatar.asset?.assetRevision == content.assetRevision,
               detail.avatar.asset?.byteSize == content.data.count,
-              loadAttempt.map(isCurrent) ?? true,
+              isWanted(),
               let image = UIImage(data: content.data) else { return }
         authoritativeBot = detail
         currentBytes = content.data
@@ -882,7 +1035,6 @@ final class AidenBotGeneratedAvatarModel {
                 deviceId: context.deviceId
             )
         }
-        guard loadAttempt.map(isCurrent) ?? true else { return }
     }
 
     private func removeCachedPhoto(context: AidenRemoteRequestContext) async {
@@ -895,31 +1047,27 @@ final class AidenBotGeneratedAvatarModel {
         }
     }
 
-    private func isCurrent(_ context: AidenRemoteRequestContext, generation: UInt) -> Bool {
-        operationGeneration == generation
-            && capturedContext == context
-            && coordinator.holds(context)
+    private func isCurrent(_ context: AidenRemoteRequestContext) -> Bool {
+        capturedContext == context && coordinator.holds(context)
     }
 
-    private func isCurrent(_ attempt: AidenBotGeneratedAvatarLoadAttempt) -> Bool {
-        activeLoadAttempt == attempt
-            && isCurrent(attempt.context, generation: attempt.operationGeneration)
+    private func isUnanswered(_ attempt: AidenBotGeneratedAvatarUploadAttempt) -> Bool {
+        photo.unansweredUpload == attempt && isCurrent(attempt.context)
+    }
+
+    private func isUnanswered(
+        _ attempt: AidenBotGeneratedAvatarDeleteAttempt,
+        by removal: AidenBotGeneratedAvatarMachine.Token
+    ) -> Bool {
+        photo.takesChange(removal) && photo.unansweredRemoval == attempt && isCurrent(attempt.context)
     }
 
     private func clearAllRasterState() {
-        operationGeneration &+= 1
         authoritativeBot = nil
         currentBytes = nil
         currentImage = nil
-        candidateBytes = nil
-        candidateImage = nil
         capturedContext = nil
-        uploadAttempt = nil
-        deleteAttempt = nil
-        activeLoadAttempt = nil
-        activeMutationToken = nil
-        errorMessage = nil
-        phase = .idle
+        send(.reset)
     }
 }
 

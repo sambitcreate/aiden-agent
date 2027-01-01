@@ -541,6 +541,99 @@ final class AidenSearchModelTests: XCTestCase {
         XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
     }
 
+    /// A machine that answered once and then fails keeps its hits on screen,
+    /// and is named as one that couldn't be searched.
+    func testAMachineThatFailsWhenAskedAgainKeepsItsHitsAndIsNamed() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        await runToEnd(model)
+
+        desk.fail("studio", "scout")
+        elapsed = AidenSearchModel.answerLifetime + 1
+        await runToEnd(model)
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+        XCTAssertEqual(model.unsearchedMachines, ["Studio Mac"])
+        XCTAssertFalse(model.isSearchingBots)
+    }
+
+    /// Stopped while it asks again, a search every machine had answered still
+    /// has something to show for each, so it doesn't go back to the skeleton.
+    func testASettledSearchStoppedWhileAskingAgainStaysSettled() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        await runToEnd(model)
+
+        elapsed = AidenSearchModel.answerLifetime + 1
+        let again = await startRun(model)
+        again.cancel()
+        await again.value
+        XCTAssertFalse(model.isSearchingBots)
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+
+        // It was never answered, so the next run asks without waiting for expiry.
+        await runToEnd(model)
+        XCTAssertEqual(desk.asks, ["studio: scout", "studio: scout"])
+    }
+
+    /// The last machine going away during the debounce leaves nothing to wait
+    /// for, and one that connects after that is asked at once.
+    func testEveryMachineLeavingDuringTheDebounceSettlesTheSearch() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        let run = await startRun(model)
+        machineList = [machine("studio", "Studio Mac", isConnected: false)]
+        pastDebounce()
+        await run.value
+        XCTAssertEqual(desk.asks, [])
+        XCTAssertEqual(model.unsearchedMachines, ["Studio Mac"])
+
+        machineList = [machine("studio", "Studio Mac")]
+        XCTAssertFalse(model.isSearchingBots)
+        await runToEnd(model)
+        XCTAssertEqual(desk.asks, ["studio: scout"])
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+        XCTAssertEqual(model.unsearchedMachines, [])
+    }
+
+    /// An answer that lands though its run was cancelled still shows; the
+    /// search stays unsettled, because another machine's may have been lost.
+    func testAnAnswerThatOutlivesACancelledRunStillShows() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.hold("studio", "scout", ignoringCancellation: true)
+        let model = makeModel()
+        model.query = "scout"
+        let run = await startRun(model)
+        pastDebounce()
+        await settle("asked") { desk.asks.count == 1 }
+        run.cancel()
+        desk.release("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        await run.value
+        XCTAssertEqual(model.bots.map(\.title), ["Scout digest"])
+        XCTAssertTrue(model.isSearchingBots)
+    }
+
+    /// Bookkeeping and an unchanged answer redraw nothing.
+    func testAnAnswerThatStandsRedrawsNothing() async {
+        machineList = [machine("studio", "Studio Mac")]
+        desk.reply("studio", "scout", [conversation("chat_1", title: "Scout digest")])
+        let model = makeModel()
+        model.query = "scout"
+        await runToEnd(model)
+
+        let redraws = RedrawCount()
+        withObservationTracking {
+            _ = (model.bots, model.unsearchedMachines, model.isSearchingBots)
+        } onChange: { redraws.value += 1 }
+        await model.run()
+        XCTAssertEqual(redraws.value, 0)
+    }
+
     func testTheDebounceWaitsForTheLastKeystroke() async {
         machineList = [machine("studio", "Studio Mac")]
         let model = makeModel()
@@ -820,6 +913,27 @@ final class AidenSearchModelTests: XCTestCase {
         XCTAssertEqual(coordinator.connectionState, .connected)
     }
 
+    /// A machine whose certificate no longer matches its pin is refused as a
+    /// cancelled request. The person stopped nothing, so it wasn't searched.
+    func testAMachineWhoseCertificateIsRefusedIsNamedAndAskedAgain() async throws {
+        let (coordinator, responder) = try await demoMachines()
+        responder.fail(instanceId: "laptop", path: "/bot-conversations", code: .cancelled)
+        let model = realModel(coordinator)
+
+        model.query = "scout"
+        await runToEnd(model)
+        XCTAssertEqual(Set(model.bots.map(\.title)), ["Scout on studio", "Scout on mini"])
+        XCTAssertEqual(model.unsearchedMachines, ["Laptop"])
+        XCTAssertFalse(model.isSearchingBots)
+
+        // Nothing stands for a search that missed a machine.
+        let again = Task { await model.run() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(clock.sleeperCount, 1, "The same query wasn't asked again")
+        again.cancel()
+        await again.value
+    }
+
     // MARK: Hidden and revoked machines
 
     func testHitsFromAMachineThatLeavesTheListAreDropped() async {
@@ -1039,12 +1153,193 @@ final class AidenSearchModelTests: XCTestCase {
     }
 }
 
+final class AidenBotSearchMachineTests: XCTestCase {
+    private typealias Machine = AidenBotSearchMachine
+
+    private let start = Date(timeIntervalSince1970: 1_787_100_000)
+    private let both = Machine.Reach(askable: ["studio", "laptop"], skipped: ["mini"])
+    private let hit = AidenSearchBotHit(
+        id: AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: "chat_1"),
+        botID: AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: "bot_scout"),
+        machineName: "Studio Mac", title: "Scout digest", preview: nil,
+        updatedAt: Date(timeIntervalSince1970: 1_787_099_000)
+    )
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    /// Sends the events in order and returns the last one's effects.
+    @discardableResult
+    private func send(_ events: Machine.Event..., to machine: inout Machine) -> [Machine.Effect] {
+        events.reduce([]) { _, event in machine.handle(event) }
+    }
+
+    private func search(_ query: String = "scout", _ reach: Machine.Reach? = nil, after seconds: TimeInterval = 0) -> Machine.Event {
+        .search(query: query, reach: reach ?? both, at: start.addingTimeInterval(seconds))
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    /// Each state that holds a run, with the run's id 1.
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("debouncing", machine(after: search())),
+            ("asking", machine(after: search(), .debounceElapsed(1, both))),
+            ("stopped", machine(after: search(), .debounceElapsed(1, both), .cancelled(1))),
+            ("settled", machine(after: search(), .debounceElapsed(1, both), .everyMachineSettled(1, at: start))),
+        ]
+    }
+
+    private func results(of id: Machine.RunID) -> [(name: String, event: Machine.Event)] {
+        [
+            ("debounceElapsed", .debounceElapsed(id, both)),
+            ("answered", .answered(id, machine: "studio", [hit])),
+            ("failed", .failed(id, machine: "studio")),
+            ("everyMachineSettled", .everyMachineSettled(id, at: start)),
+            ("cancelled", .cancelled(id)),
+        ]
+    }
+
+    func testAnotherRunsResultChangesNothingInAnyState() {
+        for (name, start) in states + [("idle", Machine())] {
+            for (event, result) in results(of: 99) {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAResultTheStateDoesNotAllowIsRecordedAndChangesNothing() {
+        let allowed: [String: Set<String>] = [
+            "debouncing": ["debounceElapsed", "cancelled"],
+            "asking": ["answered", "failed", "everyMachineSettled", "cancelled"],
+            "settled": [],
+        ]
+        for (name, start) in states where name != "stopped" {
+            for (event, result) in results(of: 1) where allowed[name]?.contains(event) == false {
+                var machine = start
+                XCTAssertEqual(machine.handle(result), [], "\(name) + \(event)")
+                XCTAssertEqual(machine, start, "\(name) + \(event)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self),
+                    [.init(machine: "AidenBotSearchMachine", state: name, event: event)]
+                )
+            }
+        }
+    }
+
+    func testAStoppedRunsLateResultsAreDroppedQuietly() throws {
+        let stopped = try XCTUnwrap(states.first { $0.name == "stopped" }).machine
+        for (event, result) in results(of: 1) {
+            var machine = stopped
+            XCTAssertEqual(machine.handle(result), [], event)
+            XCTAssertEqual(machine, stopped, event)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testASearchReplacesWhateverWasGoingOn() {
+        var idle = Machine()
+        XCTAssertEqual(idle.handle(search()), [.startWork(1)])
+        for (name, start) in states {
+            let isWorking = name == "debouncing" || name == "asking"
+            var other = start
+            XCTAssertEqual(other.handle(search("deploy")), (isWorking ? [.cancelWork] : []) + [.startWork(2)], name)
+            guard case .debouncing(let run) = other.state else { return XCTFail(name) }
+            XCTAssertEqual(run.replies, [:], name)
+
+            var blank = start
+            XCTAssertEqual(blank.handle(search("")), isWorking ? [.cancelWork] : [], name)
+            XCTAssertEqual(blank.state, .idle, name)
+
+            var nobody = start
+            XCTAssertEqual(nobody.handle(search("deploy", .init())), isWorking ? [.cancelWork] : [], name)
+            XCTAssertTrue(nobody.isSettled, name)
+        }
+    }
+
+    func testLeavingBotsStopsOnlyARunThatIsWorking() {
+        for (name, start) in states + [("idle", Machine())] {
+            var machine = start
+            let effects = machine.handle(.leftBots)
+            if name == "debouncing" || name == "asking" {
+                XCTAssertEqual(effects, [.cancelWork], name)
+                XCTAssertEqual(machine.run, start.run, name)
+                guard case .stopped = machine.state else { return XCTFail(name) }
+            } else {
+                XCTAssertEqual(effects, [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAnAnswerStandsOnlyForTheSameQueryMachinesAndTime() throws {
+        let settled = try XCTUnwrap(states.first { $0.name == "settled" }).machine
+        var same = settled
+        XCTAssertEqual(same.handle(search(after: Machine.answerLifetime - 1)), [])
+        XCTAssertEqual(same, settled)
+
+        for event in [
+            search(after: Machine.answerLifetime),
+            search("scouts"),
+            search("scout", .init(askable: ["studio"])),
+        ] {
+            var machine = settled
+            XCTAssertEqual(machine.handle(event), [.startWork(2)])
+        }
+    }
+
+    func testAFailedMachineLeavesNoStandingAnswerAndKeepsItsHits() {
+        var machine = machine(after: search(), .debounceElapsed(1, both))
+        send(.answered(1, machine: "studio", [hit]), .answered(1, machine: "laptop", []), .everyMachineSettled(1, at: start), to: &machine)
+        send(search(after: Machine.answerLifetime), .debounceElapsed(2, both), to: &machine)
+        XCTAssertTrue(machine.isSettled, "A run with something to show for each machine went back to waiting")
+        send(.failed(2, machine: "studio"), .everyMachineSettled(2, at: start), to: &machine)
+        XCTAssertEqual(machine.run?.replies["studio"], .init(hits: [hit], failed: true))
+        guard case .settled(_, answer: nil) = machine.state else { return XCTFail("A failed machine's search stood") }
+        XCTAssertEqual(machine.handle(search(after: Machine.answerLifetime)), [.startWork(3)])
+    }
+
+    func testARunWaitsUntilEveryMachineItStartedWithIsHeardFrom() {
+        var machine = machine(after: search())
+        XCTAssertFalse(machine.isSettled)
+        send(.debounceElapsed(1, both), .answered(1, machine: "studio", [hit]), to: &machine)
+        XCTAssertFalse(machine.isSettled)
+        send(.cancelled(1), search(), to: &machine)
+        XCTAssertFalse(machine.isSettled, "The machine that never answered isn't waited for")
+        XCTAssertEqual(machine.run?.replies["studio"]?.hits, [hit])
+
+        // Only the machine that answered can be asked now.
+        send(search("scout", .init(askable: ["studio"])), to: &machine)
+        XCTAssertTrue(machine.isSettled)
+    }
+
+    func testNobodyLeftToAskAfterTheDebounceSettlesWithoutAnAnswer() {
+        let machine = machine(after: search(), .debounceElapsed(1, .init(skipped: ["studio"])))
+        XCTAssertEqual(machine.run?.skipped, ["studio"])
+        guard case .settled(_, answer: nil) = machine.state else { return XCTFail("\(machine.state)") }
+    }
+}
+
 private extension ISO8601DateFormatter {
     static let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }()
+}
+
+private final class RedrawCount: @unchecked Sendable {
+    var value = 0
 }
 
 /// The query items of the last request a reply closure saw.

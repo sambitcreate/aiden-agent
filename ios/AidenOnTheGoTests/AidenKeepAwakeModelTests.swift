@@ -13,6 +13,8 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
     private var dropsAnswers = false
     private var holdsWrites = false
     private var holdsReads = false
+    /// A held read answers with what the computer held when it was asked.
+    private var readsAhead = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
     init(supported: Bool = true, enabled: Bool, revision: String = "r1") {
@@ -24,13 +26,15 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
         readFailure: Error? = nil,
         dropsAnswers: Bool = false,
         holds: Bool = false,
-        holdsReads: Bool = false
+        holdsReads: Bool = false,
+        readsAhead: Bool = false
     ) {
         self.writeFailure = writeFailure
         self.readFailure = readFailure
         self.dropsAnswers = dropsAnswers
         holdsWrites = holds
         self.holdsReads = holdsReads
+        self.readsAhead = readsAhead
     }
 
     /// Someone changed it on the computer itself.
@@ -48,13 +52,16 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
         waiting.forEach { $0.resume() }
     }
 
+    func releaseFirst() { held.removeFirst().resume() }
+
     func keepAwake() async throws -> AidenKeepAwakeStatus {
         reads += 1
+        let asked = stored
         if holdsReads {
             await withCheckedContinuation { held.append($0) }
         }
         if let readFailure { throw readFailure }
-        return stored
+        return readsAhead ? asked : stored
     }
 
     func updateKeepAwake(revision: String, enabled: Bool) async throws -> AidenKeepAwakeStatus {
@@ -78,8 +85,8 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         return model
     }
 
-    private func waitForHeldCall(on computer: FakeKeepAwakeComputer) async {
-        for _ in 0..<200 where await computer.heldCount == 0 {
+    private func waitForHeldCall(on computer: FakeKeepAwakeComputer, count: Int = 1) async {
+        for _ in 0..<200 where await computer.heldCount < count {
             await Task.yield()
         }
     }
@@ -315,6 +322,186 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected)
     }
 
+    func testAFirstReadThatIsStoppedLeavesTheRowOutUntilTheNext() async {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        await computer.configure(readFailure: CancellationError())
+        let model = await loaded(computer)
+
+        XCTAssertFalse(model.showsRow)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.isUnavailable, "It was never told the computer has none")
+
+        await computer.configure()
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertEqual(model.isOn, true)
+        XCTAssertTrue(model.showsRow)
+    }
+
+    func testARetryAfterAFailedFirstReadStaysHiddenUntilItAnswers() async {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        await computer.configure(readFailure: URLError(.timedOut))
+        let model = await loaded(computer)
+        XCTAssertFalse(model.showsRow)
+
+        await computer.configure(holdsReads: true)
+        let retry = Task { await model.load(computerId: "mac-a", transport: computer) }
+        await waitForHeldCall(on: computer)
+        XCTAssertFalse(model.showsRow)
+
+        await computer.release()
+        await retry.value
+        XCTAssertTrue(model.showsRow)
+        XCTAssertEqual(model.isOn, true)
+    }
+
+    func testAReadFromBeforeASaveIsDropped() async {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(holdsReads: true)
+        let read = Task { await model.load(computerId: "mac-a", transport: computer) }
+        await waitForHeldCall(on: computer)
+
+        await model.setEnabled(true, transport: computer)?.value
+        await computer.changeOnComputer(enabled: false)
+        await computer.release()
+        await read.value
+
+        XCTAssertEqual(model.status?.revision, "r2")
+        XCTAssertEqual(model.isOn, true)
+    }
+
+    func testAComputerThatDropsKeepsTheSwitchItLastShowed() async {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        let model = await loaded(computer)
+
+        await model.load(computerId: "mac-a", transport: nil)
+        XCTAssertTrue(model.showsRow)
+        XCTAssertEqual(model.isOn, true)
+
+        await computer.configure(readFailure: URLError(.timedOut))
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertTrue(model.showsRow)
+        XCTAssertEqual(model.isOn, true)
+    }
+
+    /// The save goes on over its own computer while the page shows another.
+    func testASaveLeftBehindOnTheLastComputerSaysNothingOfThisOne() async {
+        let first = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(first)
+        await first.configure(holds: true)
+        let save = model.setEnabled(true, transport: first)
+        await waitForHeldCall(on: first)
+
+        let other = FakeKeepAwakeComputer(enabled: false, revision: "b1")
+        await model.load(computerId: "mac-b", transport: other)
+        XCTAssertFalse(model.isSaving)
+        await model.setEnabled(true, transport: other)?.value
+        await first.release()
+        await save?.value
+
+        XCTAssertEqual(model.isOn, true)
+        XCTAssertNil(model.errorMessage)
+        let stored = await first.stored
+        XCTAssertTrue(stored.enabled, "Another computer's page never stops the save")
+    }
+
+    /// The note goes with the setting it was about: once the computer is back
+    /// and read, it no longer asks the person to connect to it.
+    func testAGoodReadEndsTheNoteFromBefore() async {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        XCTAssertNil(model.setEnabled(true, transport: nil))
+        XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected)
+
+        await computer.configure(readFailure: URLError(.timedOut))
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected, "A read that failed says nothing new")
+
+        await computer.configure()
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    /// A read that overlaps a save is older than the save's answer, whichever
+    /// way the read ends.
+    func testAMissingRouteReadDuringASaveNeverHidesWhatItSaved() async throws {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(readFailure: try Self.serverError(404, code: "not_found"), holds: true)
+        let save = model.setEnabled(true, transport: computer)
+        await waitForHeldCall(on: computer)
+
+        await model.load(computerId: "mac-a", transport: computer)
+        XCTAssertTrue(model.showsRow)
+        await computer.release()
+        await save?.value
+
+        XCTAssertEqual(model.isOn, true)
+        XCTAssertTrue(model.showsRow)
+    }
+
+    /// A read asked for while a save is out may have been answered before it.
+    func testAReadBegunDuringASaveNeverPutsTheOldSettingBack() async {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(holds: true, holdsReads: true, readsAhead: true)
+        let save = model.setEnabled(true, transport: computer)
+        await waitForHeldCall(on: computer)
+        let read = Task { await model.load(computerId: "mac-a", transport: computer) }
+        await waitForHeldCall(on: computer, count: 2)
+
+        await computer.releaseFirst()
+        await save?.value
+        XCTAssertEqual(model.isOn, true)
+        await computer.release()
+        await read.value
+
+        XCTAssertEqual(model.isOn, true, "The switch went back to what it was before the save")
+        XCTAssertEqual(model.status?.revision, "r2")
+    }
+
+    /// A load can be reading its saved copy back when the page moves on.
+    func testALoadLeftBehindWhileReadingItsSavedCopySaysNothingOfThisComputer() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-left-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AidenKeepAwakeModel(snapshotCache: AidenReadSnapshotCache(root: root))
+        let first = FakeKeepAwakeComputer(enabled: true, revision: "a1")
+        let other = FakeKeepAwakeComputer(enabled: false, revision: "b1")
+        await other.configure(holdsReads: true)
+
+        let left = Task { await model.load(computerId: "mac-a", deviceId: "phone-a", transport: first) }
+        let shown = Task { await model.load(computerId: "mac-b", deviceId: "phone-b", transport: other) }
+        await left.value
+        await waitForHeldCall(on: other)
+
+        XCTAssertNil(model.status, "One computer's setting showed on another's page")
+        XCTAssertTrue(model.isLoading)
+        await other.release()
+        await shown.value
+        XCTAssertEqual(model.status?.revision, "b1")
+    }
+
+    func testALoadLeftBehindWithNoConnectionLeavesThisComputersRow() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-left-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AidenKeepAwakeModel(snapshotCache: AidenReadSnapshotCache(root: root))
+        let other = FakeKeepAwakeComputer(enabled: false, revision: "b1")
+        await other.configure(holdsReads: true)
+
+        let left = Task { await model.load(computerId: "mac-a", deviceId: "phone-a", transport: nil) }
+        let shown = Task { await model.load(computerId: "mac-b", deviceId: "phone-b", transport: other) }
+        await left.value
+        await waitForHeldCall(on: other)
+
+        XCTAssertFalse(model.isUnavailable)
+        XCTAssertTrue(model.showsRow)
+        await other.release()
+        await shown.value
+        XCTAssertEqual(model.isOn, false)
+    }
+
     func testColdOpenHydratesCachedKeepAwakeBeforeLiveReadCompletes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "aiden-keep-awake-swr-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -451,5 +638,102 @@ final class AidenKeepAwakeModelTests: XCTestCase {
             deviceId: "phone-1"
         )
         XCTAssertNil(resurrected, "A response landing after purge must not recreate deleted instance snapshots")
+    }
+
+    func testKeepAwakeMovesEachStateOneWay() {
+        typealias Machine = AidenKeepAwakeMachine
+        func status(_ enabled: Bool, supported: Bool = true) -> AidenKeepAwakeStatus {
+            AidenKeepAwakeStatus(revision: "r-\(enabled)", supported: supported, enabled: enabled, active: false)
+        }
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let off = status(false), on = status(true), unsupported = status(false, supported: false)
+        // Token 1 is the computer's, 2 its first read, 3 the save.
+        let unread = machine(after: .computerChanged(1))
+        let loading = machine(after: .computerChanged(1), .readBegan(2))
+        let unavailable = machine(after: .computerChanged(1), .outOfReach)
+        let ready = machine(after: .computerChanged(1), .read(2, off))
+        let saving = machine(after: .computerChanged(1), .read(2, off), .flipped(true, 3))
+        XCTAssertEqual(unread.state, .unread)
+        XCTAssertEqual(loading.state, .loading(2))
+        XCTAssertEqual(unavailable.state, .unavailable)
+        XCTAssertEqual(ready.state, .ready(off, note: nil))
+        XCTAssertEqual(saving.state, .saving(from: off, to: true, 3))
+        XCTAssertEqual([unread, loading, unavailable, ready, saving].map(\.isLoading), [false, true, false, false, false])
+        XCTAssertEqual([unread, loading, unavailable, ready, saving].map(\.isUnavailable), [false, false, true, false, false])
+        XCTAssertTrue(machine(after: .computerChanged(1), .read(2, unsupported)).isUnavailable)
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (unread, .readBegan(4), .loading(4), []),
+            (loading, .readBegan(4), .loading(4), []),
+            (unavailable, .readBegan(4), .unavailable, []),
+            (ready, .readBegan(4), .ready(off, note: nil), []),
+            (saving, .readBegan(4), .saving(from: off, to: true, 3), []),
+            (unread, .foundSavedCopy(4, on), .ready(on, note: nil), []),
+            (loading, .foundSavedCopy(4, on), .ready(on, note: nil), []),
+            (unavailable, .foundSavedCopy(4, on), .ready(on, note: nil), []),
+            (ready, .foundSavedCopy(4, on), .ready(off, note: nil), []),
+            (saving, .foundSavedCopy(4, on), .saving(from: off, to: true, 3), []),
+            (unread, .read(4, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (loading, .read(2, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (unavailable, .read(4, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (ready, .read(4, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (saving, .read(4, on), .saving(from: off, to: true, 3), []),
+            (loading, .readFailed(2), .unavailable, []),
+            (ready, .readFailed(4), .ready(off, note: nil), []),
+            (loading, .readStopped(2), .unread, []),
+            (loading, .readFoundNoRoute(2), .unavailable, [.dropCopy]),
+            (ready, .readFoundNoRoute(4), .unavailable, [.dropCopy]),
+            (saving, .readFoundNoRoute(4), .saving(from: off, to: true, 3), []),
+            (unread, .outOfReach, .unavailable, []),
+            (loading, .outOfReach, .unavailable, []),
+            (ready, .outOfReach, .ready(off, note: nil), []),
+            (ready, .flipped(true, 4), .saving(from: off, to: true, 4), [.save(true, over: off, 4)]),
+            (ready, .flipped(false, 4), .ready(off, note: nil), []),
+            (ready, .flippedOutOfReach(true), .ready(off, note: AidenKeepAwakeModel.notConnected), []),
+            (ready, .flippedOutOfReach(false), .ready(off, note: nil), []),
+            (saving, .saved(3, on), .ready(on, note: nil), [.keepCopy(on)]),
+            (saving, .saveRefused(3), .ready(off, note: AidenKeepAwakeModel.couldNotSave), []),
+            (saving, .saveReread(3, fresh: on, note: nil), .ready(on, note: nil), [.keepCopy(on)]),
+            (saving, .saveReread(3, fresh: nil, note: "Unread"), .ready(off, note: "Unread"), []),
+            (saving, .saveFoundNoRoute(3), .unavailable, [.dropCopy]),
+        ] + [unread, loading, unavailable, ready, saving].map { ($0, .computerChanged(5), .unread, []) }
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        // Token 1 is from before this computer, and 9 is no save of its.
+        let stale: [Machine.Event] = [
+            .foundSavedCopy(1, on), .read(1, on), .readFailed(1), .readStopped(1), .readFoundNoRoute(1),
+            .saved(9, on), .saveRefused(9), .saveReread(9, fresh: on, note: nil), .saveFoundNoRoute(9),
+        ]
+        for from in [unread, loading, unavailable, ready, saving] {
+            for event in stale {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A late \(event) changed \(from.state)")
+            }
+        }
+        // A read from before the save stays old once the save is through.
+        var saved = saving
+        _ = saved.handle(.saved(3, on))
+        XCTAssertEqual(saved.handle(.read(2, off)), [])
+        XCTAssertEqual(saved.state, .ready(on, note: nil))
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        for from in [unread, loading, unavailable, saving] {
+            for event in [Machine.Event.flipped(true, 9), .flippedOutOfReach(true)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
     }
 }

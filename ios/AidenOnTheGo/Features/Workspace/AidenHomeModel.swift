@@ -1,13 +1,273 @@
 import SwiftUI
 
+/// Whether the chat list has been read, and the newest read of it. A poll is
+/// quiet: only a load shows as loading. A read that ends without an answer
+/// leaves the list as it stood.
+struct AidenChatListLoadMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    enum Settled: Equatable, Sendable {
+        case unresolved
+        case loaded
+        case failed(String)
+    }
+
+    enum State: Equatable, Sendable {
+        case settled(Settled)
+        /// `readsChats` is false for a load that leaves the list out.
+        case loading(Token, over: Settled, readsChats: Bool)
+        case polling(Token, over: Settled)
+    }
+
+    enum Event: Equatable, Sendable {
+        case loadBegan(Token, readsChats: Bool)
+        case pollBegan(Token)
+        /// A page was taken, or turned away by a newer one in the cache.
+        case listed(Token)
+        case failed(Token, String)
+        case ended(Token)
+        /// The model moved to another machine.
+        case movedMachine
+        /// This device can't read the machine's chats, so there are none to load.
+        case hasNoList
+    }
+
+    private(set) var state: State = .settled(.unresolved)
+
+    var settled: Settled {
+        switch state {
+        case .settled(let settled), .loading(_, let settled, _), .polling(_, let settled): settled
+        }
+    }
+
+    var isReading: Bool {
+        switch state {
+        case .settled: false
+        case .loading, .polling: true
+        }
+    }
+
+    var isLoading: Bool {
+        if case .loading = state { return true }
+        return false
+    }
+
+    var showsLoading: Bool {
+        if case .loading(_, _, readsChats: true) = state { return true }
+        return false
+    }
+
+    func isCurrent(_ token: Token) -> Bool {
+        switch state {
+        case .settled: false
+        case .loading(let current, _, _), .polling(let current, _): current == token
+        }
+    }
+
+    mutating func handle(_ event: Event) {
+        switch (state, event) {
+        case (.settled, .loadBegan(let token, let readsChats)), (.loading, .loadBegan(let token, let readsChats)),
+             (.polling, .loadBegan(let token, let readsChats)):
+            state = .loading(token, over: settled, readsChats: readsChats)
+        case (.settled, .pollBegan(let token)), (.loading, .pollBegan(let token)), (.polling, .pollBegan(let token)):
+            state = .polling(token, over: settled)
+        case (.loading(let current, _, _), .listed(let token)), (.polling(let current, _), .listed(let token)):
+            guard token == current else { return }
+            state = .settled(.loaded)
+        case (.loading(let current, _, _), .failed(let token, let message)):
+            guard token == current else { return }
+            state = .settled(.failed(message))
+        case (.polling(let current, let before), .failed(let token, let message)):
+            guard token == current else { return }
+            // The rows on screen stay, and nobody was waiting on the poll.
+            state = .settled(before == .loaded ? .loaded : .failed(message))
+        case (.loading(let current, let before, _), .ended(let token)), (.polling(let current, let before), .ended(let token)):
+            guard token == current else { return }
+            state = .settled(before)
+        case (.settled, .movedMachine), (.loading, .movedMachine), (.polling, .movedMachine):
+            state = .settled(.unresolved)
+        case (.settled, .hasNoList), (.loading, .hasNoList), (.polling, .hasNoList):
+            state = .settled(.loaded)
+        // From a read that already ended, or that another took over from.
+        case (.settled, .listed), (.settled, .failed), (.settled, .ended):
+            return
+        }
+    }
+}
+
+/// A row changed here and not yet on a page. The facts are kept apart because a
+/// page lays each over its own row by its own rule: a view and a swipe can both
+/// be waiting for the same row's page.
+struct AidenHomeRowEdit: Equatable, Sendable {
+    enum Change: Equatable, Sendable {
+        /// The row as a whole: opened, viewed, put back or removed.
+        case whole
+        case activity
+        /// `readThrough` when the swipe also marks the row read.
+        case triage(readThrough: AidenChatInboxSignals?)
+        case read(through: AidenChatInboxSignals)
+        /// The Mac took a read while a page was on its way. Nothing is saved for
+        /// it, so the edit keeps the place the cache gave the one before.
+        case readSettled(through: AidenChatInboxSignals)
+    }
+
+    let generation: UInt64
+    /// Its place among the cache's writes.
+    let token: UInt64
+    /// Nil once the row was removed.
+    let summary: AidenChatSummary?
+    let activityOnly: Bool
+    /// Set for a Mark read: the newest reply it covers. A page row with a newer
+    /// reply is not covered by it, so that page row is shown instead.
+    let readThrough: AidenChatInboxSignals?
+    let triageOnly: Bool
+    /// The newest edit of the row as a whole, which later ones keep.
+    let wholeGeneration: UInt64
+
+    /// The newest reply the row was opened on, for a change of the row as a whole.
+    var viewedThrough: AidenChatInboxSignals? {
+        guard !activityOnly, !triageOnly, let summary, !summary.unread else { return nil }
+        return summary.inbox
+    }
+
+    /// `persisted` is the newest edit the cache has taken: an activity change
+    /// over one it hasn't is still that edit too.
+    init(
+        _ change: Change,
+        summary: AidenChatSummary?,
+        over pending: AidenHomeRowEdit?,
+        generation: UInt64,
+        token: UInt64,
+        persisted: UInt64
+    ) {
+        self.generation = generation
+        self.summary = summary
+        switch change {
+        case .whole:
+            (self.token, activityOnly, readThrough, triageOnly, wholeGeneration) = (token, false, nil, false, generation)
+        case .activity:
+            let overUnsaved = pending.map { $0.generation > persisted && !$0.activityOnly } ?? false
+            self.token = token
+            activityOnly = !overUnsaved
+            readThrough = nil
+            triageOnly = false
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        case .triage(let boundary):
+            self.token = token
+            activityOnly = false
+            readThrough = boundary
+            triageOnly = true
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        case .read(let boundary):
+            self.token = token
+            activityOnly = false
+            readThrough = boundary
+            triageOnly = false
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        case .readSettled(let boundary):
+            self.token = pending?.token ?? 0
+            activityOnly = false
+            readThrough = boundary
+            triageOnly = pending?.triageOnly ?? false
+            wholeGeneration = pending?.wholeGeneration ?? 0
+        }
+    }
+}
+
+/// Load more: where the list ends, and the read of what comes after. A poll
+/// can move the end while the read is out, and then the read starts again from
+/// there, up to `limit` times.
+struct AidenChatPagesMachine: Equatable, Sendable {
+    typealias Token = UInt64
+
+    enum State: Equatable, Sendable {
+        /// `next` is nil when there are no more pages.
+        case settled(next: String?)
+        case reading(next: String?, Token, attempt: Int)
+        case failed(next: String?, String)
+    }
+
+    enum Event: Equatable, Sendable {
+        /// The list was replaced, and a read of its pages with it.
+        case restarted(next: String?)
+        /// A first page landed.
+        case listed(next: String?)
+        case asked(Token)
+        /// The list moved under the read, or its page was turned away.
+        case overtaken(Token)
+        case admitted(Token, next: String?)
+        case failed(Token, String)
+        case stopped(Token)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case read(after: String, Token)
+    }
+
+    static let limit = 3
+
+    private(set) var state: State = .settled(next: nil)
+
+    var next: String? {
+        switch state {
+        case .settled(let next), .reading(let next, _, _), .failed(let next, _): next
+        }
+    }
+
+    var reading: Token? {
+        if case .reading(_, let token, _) = state { return token }
+        return nil
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.settled, .restarted(let next)), (.reading, .restarted(let next)), (.failed, .restarted(let next)),
+             (.settled, .listed(let next)), (.failed, .listed(let next)):
+            state = .settled(next: next)
+            return []
+        case (.reading(_, let token, let attempt), .listed(let next)):
+            state = .reading(next: next, token, attempt: attempt)
+            return []
+        case (.settled(let next?), .asked(let token)), (.failed(let next?, _), .asked(let token)):
+            state = .reading(next: next, token, attempt: 1)
+            return [.read(after: next, token)]
+        case (.settled(next: nil), .asked), (.failed(next: nil, _), .asked), (.reading, .asked):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        case (.reading(let next, let current, let attempt), .overtaken(let token)):
+            guard token == current else { return [] }
+            guard attempt < Self.limit else {
+                state = .failed(next: next, String(localized: "Couldn’t load more chats. Try again."))
+                return []
+            }
+            guard let next else {
+                state = .settled(next: nil)
+                return []
+            }
+            state = .reading(next: next, token, attempt: attempt + 1)
+            return [.read(after: next, token)]
+        case (.reading(_, let current, _), .admitted(let token, let next)):
+            guard token == current else { return [] }
+            state = .settled(next: next)
+            return []
+        case (.reading(let next, let current, _), .failed(let token, let message)):
+            guard token == current else { return [] }
+            state = .failed(next: next, message)
+            return []
+        case (.reading(let next, let current, _), .stopped(let token)):
+            guard token == current else { return [] }
+            state = .settled(next: next)
+            return []
+        case (.settled, .overtaken), (.settled, .admitted), (.settled, .failed), (.settled, .stopped),
+             (.failed, .overtaken), (.failed, .admitted), (.failed, .failed), (.failed, .stopped):
+            return []
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AidenHomeModel {
-    private struct LoadAttempt: Equatable {
-        let id = UUID()
-        let context: AidenRemoteRequestContext
-    }
-
     enum ChatListLoadState: Equatable {
         case unresolved
         case loading
@@ -30,10 +290,12 @@ final class AidenHomeModel {
     var isLoading = false
     var errorMessage: String?
     var chatListLoadState: ChatListLoadState = .unresolved
+    @ObservationIgnored private var listLoad = AidenChatListLoadMachine()
+    @ObservationIgnored private var lastReadToken: UInt64 = 0
     var paginationState: PaginationState = .idle
     private(set) var nextChatCursor: String?
+    @ObservationIgnored private var pages = AidenChatPagesMachine()
     private var contentContext: AidenRemoteRequestContext?
-    private var loadingAttempt: LoadAttempt?
     private let chatCache: AidenChatCache
     private let readSnapshotCache: AidenReadSnapshotCache
     private var summaryCacheGeneration: UInt64 = 0
@@ -41,10 +303,7 @@ final class AidenHomeModel {
     private var persistedLocalGeneration: UInt64 = 0
     private var summariesETag: String?
     private var modelCatalogETag: String?
-    /// Rows changed here and not yet on a page. `readThrough` is set for a
-    /// Mark read: the newest reply it covers. A page row with a newer reply
-    /// is not covered by it, so that page row is shown instead.
-    private var localSummaryEdits: [String: (generation: UInt64, token: UInt64, summary: AidenChatSummary?, activityOnly: Bool, readThrough: AidenChatInboxSignals?, triageOnly: Bool, wholeGeneration: UInt64)] = [:]
+    private var localSummaryEdits: [String: AidenHomeRowEdit] = [:]
     /// Chats with a swipe's write still out. No page knows of that write yet,
     /// however late the page was asked for, so each one goes under these edits.
     private var writesOut: [String: Int] = [:]
@@ -82,7 +341,7 @@ final class AidenHomeModel {
         guard let index = chats.firstIndex(where: { $0.id == chatID }),
               chats[index].activity != activity else { return }
         chats[index].activity = activity
-        persistCurrentSummaries(changedID: chatID, activityOnly: true)
+        persistCurrentSummaries(changedID: chatID, .activity)
     }
 
     /// Clear a row's unread marker as soon as the user opens it.
@@ -123,7 +382,7 @@ final class AidenHomeModel {
         chats[index].unread = false
         chats[index].inbox.invalidateHostPlacement()
         let optimistic = chats[index]
-        persistCurrentSummaries(changedID: chatID, readThrough: optimistic.inbox)
+        persistCurrentSummaries(changedID: chatID, .read(through: optimistic.inbox))
         do {
             try await host.homeClient(for: context).markInboxRead(through: before, supportsMessagesWindow: supportsMessagesWindow)
         } catch {
@@ -155,13 +414,20 @@ final class AidenHomeModel {
             chats[index].inbox.invalidateHostPlacement()
         }
         let boundary = readThrough.inbox
-        if loadingAttempt == nil {
-            persistCurrentSummaries(changedID: chatID, readThrough: boundary)
+        if !listLoad.isReading {
+            persistCurrentSummaries(changedID: chatID, .read(through: boundary))
         } else {
             // A list page is on its way. Saving now would take the cache's
             // authority from that page and lose its other rows, so the read
             // is only recorded here and `load` lays it over the page's row.
-            localSummaryEdits[chatID] = (nextSummaryCacheGeneration(), localSummaryEdits[chatID]?.token ?? 0, chats[index], false, boundary, localSummaryEdits[chatID]?.triageOnly ?? false, localSummaryEdits[chatID]?.wholeGeneration ?? 0)
+            localSummaryEdits[chatID] = AidenHomeRowEdit(
+                .readSettled(through: boundary),
+                summary: chats[index],
+                over: localSummaryEdits[chatID],
+                generation: nextSummaryCacheGeneration(),
+                token: 0,
+                persisted: persistedLocalGeneration
+            )
             summariesETag = nil
         }
     }
@@ -211,7 +477,7 @@ final class AidenHomeModel {
         let optimistic = AidenInbox.applyingOptimisticTriage(change, to: before, now: now, alsoMarkRead: alsoMarkRead)
         beginWrite(chatID)
         chats[index] = optimistic
-        persistCurrentSummaries(changedID: chatID, triageOnly: true, readThrough: alsoMarkRead ? before.inbox : nil)
+        persistCurrentSummaries(changedID: chatID, .triage(readThrough: alsoMarkRead ? before.inbox : nil))
         inboxNotice = nil
         let client: AidenRemoteClient
         let result: AidenChatTriageResult
@@ -256,7 +522,7 @@ final class AidenHomeModel {
         if isShown() {
             if let index = chats.firstIndex(where: { $0.id == chatID }) {
                 chats[index] = settled(chats[index])
-                persistCurrentSummaries(changedID: chatID, triageOnly: true, readThrough: alsoMarkRead ? before.inbox : nil)
+                persistCurrentSummaries(changedID: chatID, .triage(readThrough: alsoMarkRead ? before.inbox : nil))
                 if offersUndo, !retried, let undo = AidenInbox.undo(of: change, before: before, now: now) {
                     inboxNotice = AidenInboxNotice(message: change.confirmation, undo: undo, chatID: chatID, revision: result.revision)
                 }
@@ -339,7 +605,7 @@ final class AidenHomeModel {
             let restored = AidenInbox.rollingBack(chats[index], optimistic: optimistic, before: before, restoresUnread: restoresUnread)
             guard restored != chats[index] else { return }
             chats[index] = restored
-            persistCurrentSummaries(changedID: chatID, triageOnly: triageOnly)
+            persistCurrentSummaries(changedID: chatID, triageOnly ? .triage(readThrough: nil) : .whole)
             return
         }
         await updateSavedRow(chatID: chatID, instanceId: context.instanceId) {
@@ -371,14 +637,19 @@ final class AidenHomeModel {
         persistCurrentSummaries(changedID: chat.id)
     }
 
-    private func persistCurrentSummaries(changedID: String, activityOnly: Bool = false, triageOnly: Bool = false, readThrough: AidenChatInboxSignals? = nil) {
+    private func persistCurrentSummaries(changedID: String, _ change: AidenHomeRowEdit.Change = .whole) {
         guard let context = contentContext else { return }
         let snapshot = AidenChatCache.SummarySnapshot(summaries: chats, nextCursor: nextChatCursor)
         let generation = nextSummaryCacheGeneration()
         let writeToken = chatCache.reserveSummaryWrite(instanceId: context.instanceId)
-        let pending = localSummaryEdits[changedID]
-        let onlyActivity = activityOnly && !(pending.map { $0.generation > persistedLocalGeneration && !$0.activityOnly } ?? false)
-        localSummaryEdits[changedID] = (generation, writeToken, chats.first(where: { $0.id == changedID }), onlyActivity, readThrough, triageOnly, !activityOnly && !triageOnly && readThrough == nil ? generation : pending?.wholeGeneration ?? 0)
+        localSummaryEdits[changedID] = AidenHomeRowEdit(
+            change,
+            summary: chats.first(where: { $0.id == changedID }),
+            over: localSummaryEdits[changedID],
+            generation: generation,
+            token: writeToken,
+            persisted: persistedLocalGeneration
+        )
         summariesETag = nil
         let editTokens = localSummaryEdits.filter { $0.value.generation > persistedLocalGeneration }.mapValues(\.token)
         let changedIDs = Set(editTokens.keys)
@@ -402,9 +673,21 @@ final class AidenHomeModel {
 
     func acceptInitialChatSummaryPage(_ page: AidenChatSummaryPage) {
         chats = page.summaries
-        nextChatCursor = page.nextCursor
-        paginationState = .idle
+        tellPages(.restarted(next: page.nextCursor))
         summariesETag = nil
+    }
+
+    @discardableResult
+    private func tellPages(_ event: AidenChatPagesMachine.Event) -> [AidenChatPagesMachine.Effect] {
+        let effects = pages.handle(event)
+        let shown: PaginationState = switch pages.state {
+        case .settled: .idle
+        case .reading: .loading
+        case .failed(_, let message): .failed(message)
+        }
+        if pages.next != nextChatCursor { nextChatCursor = pages.next }
+        if shown != paginationState { paginationState = shown }
+        return effects
     }
 
     func acceptChatSummaryContinuation(
@@ -415,6 +698,10 @@ final class AidenHomeModel {
         isCurrent: @MainActor () -> Bool = { true }
     ) async throws {
         guard nextChatCursor == requestedCursor, isCurrent() else { throw CancellationError() }
+        let isLoadMore = pages.reading != nil
+        if !isLoadMore { tellPages(.asked(nextReadToken())) }
+        guard let read = pages.reading else { throw CancellationError() }
+        defer { if !isLoadMore { tellPages(.stopped(read)) } }
         let admitted = await chatCache.loadChatSummaries(instanceId: instanceId)
         guard isCurrent(), nextChatCursor == requestedCursor else { throw CancellationError() }
         if let admitted, admitted.nextCursor != requestedCursor { throw CancellationError() }
@@ -426,7 +713,7 @@ final class AidenHomeModel {
                 page: page
             )
         } catch {
-            paginationState = .failed(error.localizedDescription)
+            tellPages(.failed(read, error.localizedDescription))
             throw error
         }
         let snapshot = AidenChatCache.SummarySnapshot(
@@ -434,23 +721,26 @@ final class AidenHomeModel {
             nextCursor: page.nextCursor
         )
         let generation = nextSummaryCacheGeneration()
+        let isSaved: Bool
         do {
-            guard try await chatCache.saveChatSummaries(
+            isSaved = try await chatCache.saveChatSummaries(
                 snapshot,
                 instanceId: instanceId,
                 generation: generation, writeToken: writeToken
-            ) else { throw CancellationError() }
+            )
         } catch {
-            paginationState = .failed(error.localizedDescription)
+            tellPages(.failed(read, error.localizedDescription))
             throw error
         }
+        guard isSaved else { throw CancellationError() }
         let state = await chatCache.summaryState(instanceId: instanceId)
         guard isCurrent() else { throw CancellationError() }
         // Publish the actual admitted page, including partial-deletion filtering
         // and any newer cross-owner detail updates that followed admission.
         chats = state.snapshot?.summaries ?? []
         for (id, edit) in localSummaryEdits where edit.token > max(state.fullToken, state.rowTokens[id] ?? 0) || writesOut[id] != nil {
-            if edit.triageOnly, let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
+            let knowsOnlyTheSwipe = edit.token <= max(state.fullToken, state.rowTokens[id] ?? 0)
+            if edit.triageOnly || knowsOnlyTheSwipe, let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
                 if (row.inbox.triageRevision ?? 0) >= (chats[index].inbox.triageRevision ?? 0) {
                     chats[index].inbox.pinnedAt = row.inbox.pinnedAt
                     chats[index].inbox.doneAt = row.inbox.doneAt
@@ -458,7 +748,9 @@ final class AidenHomeModel {
                     chats[index].inbox.triageRevision = row.inbox.triageRevision
                     chats[index].inbox.invalidateHostPlacement()
                 }
-                if let boundary = edit.readThrough, boundary.coversReply(in: chats[index].inbox) { chats[index].unread = false }
+                if let boundary = edit.readThrough ?? edit.viewedThrough, boundary.coversReply(in: chats[index].inbox) {
+                    chats[index].unread = false
+                }
             } else if edit.activityOnly {
                 if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary { chats[index].activity = row.activity }
             } else {
@@ -467,8 +759,7 @@ final class AidenHomeModel {
             }
         }
         chats.sort(by: AidenChatSummaryPage.areInCanonicalOrder)
-        nextChatCursor = state.snapshot?.nextCursor
-        paginationState = .idle
+        tellPages(.admitted(read, next: state.snapshot?.nextCursor))
     }
 
     func load(coordinator: AidenRemoteCoordinator) async {
@@ -486,24 +777,17 @@ final class AidenHomeModel {
             ? chatCache.reserveSummaryWrite(instanceId: context.instanceId)
             : 0
         if isConnected && plan.loadsChats { latestSummaryRequestToken = writeToken }
-        let attempt = LoadAttempt(context: context)
+        let attempt = nextReadToken()
         await enter(context, loadsChats: plan.loadsChats, host: host)
         if !plan.loadsChats { clearChatList() }
         if !plan.loadsScheduledTasks { scheduledTasks = [] }
         if !plan.loadsUsage { usage = nil; usageLoadFailed = false }
         guard isConnected else { return }
         guard !plan.loadsChats || latestSummaryRequestToken == writeToken else { return }
-        loadingAttempt = attempt
-        isLoading = true
+        tellListLoad(.loadBegan(attempt, readsChats: plan.loadsChats))
         errorMessage = nil
         usageLoadFailed = false
-        if plan.loadsChats { chatListLoadState = .loading }
-        defer {
-            if loadingAttempt == attempt {
-                loadingAttempt = nil
-                isLoading = false
-            }
-        }
+        defer { tellListLoad(.ended(attempt)) }
         do {
             let client = try host.homeClient(for: context)
             let advertisesChatSummaries = host.server?.supportsChatSummaries == true
@@ -528,7 +812,7 @@ final class AidenHomeModel {
                 catalogRequest,
                 usageRequest
             )
-            guard loadingAttempt == attempt, host.holdsHomeContext(context) else { return }
+            guard listLoad.isCurrent(attempt), host.holdsHomeContext(context) else { return }
             var failures: [Error] = []
             switch chatsResult {
             case .success(let loadedPage):
@@ -539,19 +823,19 @@ final class AidenHomeModel {
                             context: context,
                             writeToken: writeToken,
                             requestEditGeneration: requestEditGeneration,
-                            isWanted: { self.loadingAttempt == attempt && host.holdsHomeContext(context) }
+                            isWanted: { self.listLoad.isCurrent(attempt) && host.holdsHomeContext(context) }
                         ) != .stale else { return }
                         summariesETag = nil
-                        chatListLoadState = .loaded
+                        tellListLoad(.listed(attempt))
                         prefetchRecentTranscripts(client: client, context: context, host: host)
                     } catch {
                         failures.append(error)
-                        chatListLoadState = .failed(error.localizedDescription)
+                        tellListLoad(.failed(attempt, error.localizedDescription))
                     }
                 }
             case .failure(let error):
                 failures.append(error)
-                chatListLoadState = .failed(error.localizedDescription)
+                tellListLoad(.failed(attempt, error.localizedDescription))
             }
             switch tasksResult {
             case .success(let loadedTasks):
@@ -593,9 +877,9 @@ final class AidenHomeModel {
         } catch let error where aidenIsCancellation(error) {
             return
         } catch {
-            if loadingAttempt == attempt, host.holdsHomeContext(context) {
+            if listLoad.isCurrent(attempt), host.holdsHomeContext(context) {
                 errorMessage = error.localizedDescription
-                if plan.loadsChats { chatListLoadState = .failed(error.localizedDescription) }
+                if plan.loadsChats { tellListLoad(.failed(attempt, error.localizedDescription)) }
             }
         }
     }
@@ -624,18 +908,13 @@ final class AidenHomeModel {
         let requestEditGeneration = summaryCacheGeneration
         let writeToken = chatCache.reserveSummaryWrite(instanceId: context.instanceId)
         latestSummaryRequestToken = writeToken
-        let attempt = LoadAttempt(context: context)
+        let attempt = nextReadToken()
         await enter(context, loadsChats: true, host: host)
         guard latestSummaryRequestToken == writeToken else { return .abandoned }
-        loadingAttempt = attempt
-        defer {
-            if loadingAttempt == attempt {
-                loadingAttempt = nil
-                isLoading = false
-            }
-        }
+        tellListLoad(.pollBegan(attempt))
+        defer { tellListLoad(.ended(attempt)) }
         func isWanted() -> Bool {
-            !Task.isCancelled && loadingAttempt == attempt && host.holdsHomeContext(context)
+            !Task.isCancelled && listLoad.isCurrent(attempt) && host.holdsHomeContext(context)
         }
         do {
             let client = try host.probeClient()
@@ -676,19 +955,19 @@ final class AidenHomeModel {
                 )
             } catch {
                 // The machine answered. Failing to save that says nothing about it.
-                if chatListLoadState != .loaded { chatListLoadState = .failed(error.localizedDescription) }
+                tellListLoad(.failed(attempt, error.localizedDescription))
                 return walkFailure.map { .failed($0) } ?? .abandoned
             }
             guard admission != .stale else { return .abandoned }
             summariesETag = firstETag
-            chatListLoadState = .loaded
+            tellListLoad(.listed(attempt))
             if let walkFailure { return .failed(walkFailure) }
             return walkingPages && admission == .turnedAway ? .abandoned : .loaded
         } catch let error where aidenIsCancellation(error) {
             return .abandoned
         } catch {
             guard isWanted() else { return .abandoned }
-            if chatListLoadState != .loaded { chatListLoadState = .failed(error.localizedDescription) }
+            tellListLoad(.failed(attempt, error.localizedDescription))
             return .failed(error)
         }
     }
@@ -728,15 +1007,34 @@ final class AidenHomeModel {
         return (walked, nil)
     }
 
+    private func nextReadToken() -> UInt64 {
+        lastReadToken += 1
+        return lastReadToken
+    }
+
+    private func tellListLoad(_ event: AidenChatListLoadMachine.Event) {
+        listLoad.handle(event)
+        let shown: ChatListLoadState = if listLoad.showsLoading {
+            .loading
+        } else {
+            switch listLoad.settled {
+            case .unresolved: .unresolved
+            case .loaded: .loaded
+            case .failed(let message): .failed(message)
+            }
+        }
+        if shown != chatListLoadState { chatListLoadState = shown }
+        if listLoad.isLoading != isLoading { isLoading = listLoad.isLoading }
+    }
+
     /// What a machine this device can't read the chats of shows.
     private func clearChatList() {
         chats = []
-        nextChatCursor = nil
-        paginationState = .idle
+        tellPages(.restarted(next: nil))
         modelCatalog = nil
         summariesETag = nil
         modelCatalogETag = nil
-        chatListLoadState = .loaded
+        tellListLoad(.hasNoList)
     }
 
     /// Moves the model to `context`'s machine and shows what it last saved.
@@ -755,9 +1053,8 @@ final class AidenHomeModel {
         inboxNotice = nil
         persistedLocalGeneration = 0
         chats = []
-        nextChatCursor = nil
-        paginationState = .idle
-        chatListLoadState = .unresolved
+        tellPages(.restarted(next: nil))
+        tellListLoad(.movedMachine)
         errorMessage = nil
         scheduledTasks = []
         usage = nil
@@ -769,7 +1066,7 @@ final class AidenHomeModel {
            host.holdsHomeContext(context), contentContext == context,
            latestSummaryRequestToken == hydrationToken {
             chats = cached.summaries
-            nextChatCursor = cached.nextCursor
+            tellPages(.listed(next: cached.nextCursor))
         }
         if modelCatalog == nil,
            let cachedCatalog = await readSnapshotCache.load(
@@ -810,9 +1107,7 @@ final class AidenHomeModel {
 
         guard isWanted() else { return .stale }
         chats = admitted?.summaries ?? []
-        nextChatCursor = admitted?.nextCursor
-        // Load more is still out, and ends this itself.
-        if paginationState != .loading { paginationState = .idle }
+        tellPages(.listed(next: admitted?.nextCursor))
         // A Mark read made since this page was asked for clears the
         // page row's dot only for the reply it read through: a
         // newer reply on the page keeps its dot and the rest of
@@ -820,7 +1115,10 @@ final class AidenHomeModel {
         var readOverPage: [String] = []
         for (id, edit) in localSummaryEdits where edit.generation > requestEditGeneration || writesOut[id] != nil {
             let editIsNewer = edit.token > max(state.fullToken, state.rowTokens[id] ?? 0)
-            if edit.triageOnly || edit.readThrough != nil {
+            // The page was asked for after the edit, so all it can miss is the
+            // swipe still out.
+            let knowsOnlyTheSwipe = !editIsNewer && writesOut[id] != nil && edit.summary != nil
+            if edit.triageOnly || edit.readThrough != nil || knowsOnlyTheSwipe {
                 guard var pageRow = loadedPage.summaries.first(where: { $0.id == id }),
                       let index = chats.firstIndex(where: { $0.id == id }) else { continue }
                 // Keep a newer detail or a write from another home model.
@@ -843,7 +1141,7 @@ final class AidenHomeModel {
                     pageRow.inbox.triageRevision = local.inbox.triageRevision
                     pageRow.inbox.invalidateHostPlacement()
                 }
-                if let readThrough = edit.readThrough, readThrough.coversReply(in: pageRow.inbox), pageRow.unread {
+                if let readThrough = edit.readThrough ?? edit.viewedThrough, readThrough.coversReply(in: pageRow.inbox), pageRow.unread {
                     pageRow.unread = false
                     pageRow.inbox.invalidateHostPlacement()
                 }
@@ -853,7 +1151,7 @@ final class AidenHomeModel {
                 }
                 continue
             }
-            guard editIsNewer else { continue }
+            guard editIsNewer || writesOut[id] != nil else { continue }
             if edit.activityOnly {
                 if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary { chats[index].activity = row.activity }
             } else {
@@ -863,8 +1161,12 @@ final class AidenHomeModel {
         }
         chats.sort(by: AidenChatSummaryPage.areInCanonicalOrder)
         for id in readOverPage {
-            let readThrough = localSummaryEdits[id]?.readThrough
-            persistCurrentSummaries(changedID: id, triageOnly: localSummaryEdits[id]?.triageOnly ?? false, readThrough: readThrough)
+            guard let edit = localSummaryEdits[id] else { continue }
+            if edit.triageOnly {
+                persistCurrentSummaries(changedID: id, .triage(readThrough: edit.readThrough))
+            } else if let boundary = edit.readThrough {
+                persistCurrentSummaries(changedID: id, .read(through: boundary))
+            }
         }
         return saved ? .saved : .turnedAway
     }
@@ -878,8 +1180,6 @@ final class AidenHomeModel {
     }
 
     static let recentTranscriptPrefetchLimit = 5
-    /// Reads of one Load more, for a list that keeps moving under them.
-    static let loadMoreAttempts = 3
 
     /// A saved transcript for a Recents row, so opening it is immediate.
     func cachedWorkspaceChat(id: String, workspaceId: String, instanceId: String) async -> AidenChat? {
@@ -934,20 +1234,17 @@ final class AidenHomeModel {
 
     func loadMoreChats(host: any AidenHomeHost) async {
         guard case .loaded = chatListLoadState,
-              paginationState != .loading,
+              pages.reading == nil,
               nextChatCursor != nil,
               let context = contentContext,
               host.holdsHomeContext(context) else { return }
         func isCurrent() -> Bool { host.holdsHomeContext(context) && contentContext == context }
-        paginationState = .loading
+        let token = nextReadToken()
+        var effects = tellPages(.asked(token))
         // A page read from under the list can't be saved over it. A poll landing
         // meanwhile leaves that, or moves the cursor, so the read starts again
         // from where the list is now and the page isn't lost.
-        for _ in 0..<Self.loadMoreAttempts {
-            guard let cursor = nextChatCursor else {
-                paginationState = .idle
-                return
-            }
+        while case .read(let cursor, _)? = effects.first {
             let writeToken = chatCache.reserveSummaryWrite(instanceId: context.instanceId)
             latestSummaryRequestToken = writeToken
             do {
@@ -963,17 +1260,12 @@ final class AidenHomeModel {
                 return
             } catch let error where aidenIsCancellation(error) {
                 guard isCurrent() else { return }
-                if Task.isCancelled {
-                    paginationState = .idle
-                    return
-                }
+                effects = tellPages(Task.isCancelled ? .stopped(token) : .overtaken(token))
             } catch {
                 guard isCurrent() else { return }
-                paginationState = .failed(error.localizedDescription)
-                return
+                effects = tellPages(.failed(token, error.localizedDescription))
             }
         }
-        paginationState = .failed(String(localized: "Couldn’t load more chats. Try again."))
     }
 }
 

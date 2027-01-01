@@ -2459,6 +2459,52 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    private func storeListening(_ coordinator: AidenRemoteCoordinator, to hints: HintStreamController) -> AidenUnifiedInboxStore {
+        let fixedNow = now
+        let store = AidenUnifiedInboxStore(
+            hosts: coordinator.hosts,
+            preferences: preferences,
+            cache: cache,
+            clock: clock,
+            jitter: { 0 },
+            now: { fixedNow },
+            hintStream: { connection in hints.open(connection) }
+        )
+        store.connectScheduler = scheduler
+        store.setInboxVisible(true)
+        return store
+    }
+
+    /// The pull's read may have been answered before the change, so the change
+    /// is read for once the pull is done.
+    func testAChangeHintedWhileAPullIsOutIsReadForOnceMore() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let hints = HintStreamController()
+        let store = storeListening(coordinator, to: hints)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("the catch-up poll") { polls("studio") == 2 }
+        await untilAsleep(1)
+
+        let release = responder.hold(instanceId: "studio", path: "/chat-summaries")
+        let pull = Task { await store.refreshAll() }
+        await waitUntil("the pull") { polls("studio") == 3 }
+        hints.send(.hint(domains: [.chats]))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(polls("studio"), 3, "It joins the read that is out")
+        release()
+        await pull.value
+        await untilAsleep(1)
+
+        XCTAssertEqual(polls("studio"), 4, "The change waited for the next poll, up to two minutes away")
+        await advance(by: .seconds(60), asleep: 1)
+        XCTAssertEqual(polls("studio"), 4, "One more read is enough")
+        store.stop()
+    }
+
     func testHostWithoutInboxEventsNeverOpensHintStreamAndKeepsStandardPolling() async throws {
         let coordinator = coordinator("studio")
         await connectAll(coordinator)
@@ -2483,6 +2529,255 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         clock.advance(by: .seconds(15))
         await waitUntil("standard 15s poll on legacy host") { self.polls("studio") == 2 }
         store.stop()
+    }
+
+    func testARefusedHintStreamIsNotOpenedAgainUntilItsMachineConnectsAgain() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let hints = HintStreamController()
+        let store = storeListening(coordinator, to: hints)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("the catch-up poll") { polls("studio") == 2 }
+        await untilAsleep(1)
+
+        let refusal = try AidenRemoteJSONDecoder.decode(AidenRemoteErrorEnvelope.self, from: serverErrorJSON).error
+        hints.drop(with: AidenRemoteClientError.server(statusCode: 403, body: refusal))
+        try await Task.sleep(for: .milliseconds(50))
+        await store.refreshAll()
+        await untilAsleep(1)
+        XCTAssertEqual(polls("studio"), 3)
+        XCTAssertEqual(hints.openCount, 1)
+        clock.advance(by: .seconds(15))
+        await waitUntil("polling at its usual pace") { polls("studio") == 4 }
+        XCTAssertEqual(hints.openCount, 1)
+
+        await (try connection("studio", in: coordinator)).connect()
+        await waitUntil("a new stream on the new connection") { hints.openCount == 2 }
+        store.stop()
+    }
+
+    func testAStreamReplacedByANewConnectionLeavesTheNewOneLive() async throws {
+        let coordinator = coordinatorWithInboxEvents("studio")
+        await connectAll(coordinator)
+        serve([row("initial", age: 2)], on: "studio")
+        let hints = HintStreamController()
+        let store = storeListening(coordinator, to: hints)
+        await startAndSettle(store, machines: 1)
+        await waitUntil("hint stream opened") { hints.openCount == 1 }
+        hints.send(.ready)
+        await waitUntil("the catch-up poll") { polls("studio") == 2 }
+
+        await (try connection("studio", in: coordinator)).connect()
+        await waitUntil("the new stream") { hints.openCount == 2 }
+        hints.send(.ready)
+        hints.continuations[0].yield(.hint(domains: [.chats]))
+        hints.continuations[0].finish(throwing: URLError(.networkConnectionLost))
+        await waitUntil("the old stream's end") { hints.cancelledCount == 1 }
+        await waitUntil("the new stream's catch-up poll") { polls("studio") >= 3 }
+        await untilAsleep(1)
+        let settled = polls("studio")
+
+        await advance(by: .seconds(60), asleep: 1)
+        XCTAssertEqual(polls("studio"), settled, "The old stream's end put the machine back on its short timer")
+        XCTAssertEqual(hints.openCount, 2)
+        store.stop()
+    }
+
+    func testARetryReadsAFailingMachineAtOnceAndEndsItsBackoff() async throws {
+        let coordinator = coordinator("studio")
+        await connectAll(coordinator)
+        responder.reply(instanceId: "studio", path: "/chat-summaries", status: 500, json: serverErrorJSON)
+        let store = makeStore(coordinator)
+        store.setInboxVisible(true)
+        await startAndSettle(store, machines: 1)
+        XCTAssertEqual(polls("studio"), 1)
+        await advance(by: .seconds(15), asleep: 1)
+        XCTAssertEqual(polls("studio"), 1, "It backs off")
+
+        serve([row("back", age: 1)], on: "studio")
+        await store.retry()
+        XCTAssertEqual(polls("studio"), 2)
+        XCTAssertEqual(store.snapshots["studio"]?.chats.map(\.id), ["back"])
+        await untilAsleep(1)
+        clock.advance(by: .seconds(15))
+        await waitUntil("the next poll, at the usual pace") { polls("studio") == 3 }
+        store.stop()
+    }
+
+    func testAPollMovesEachStateOneWay() {
+        typealias Machine = AidenInboxPollMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let paused = machine(), due = machine(after: .resumed(1))
+        let waiting = machine(after: .resumed(1), .turnTaken(1))
+        let reading = machine(after: .resumed(1), .readBegan(2))
+        let askedAgain = machine(after: .resumed(1), .readBegan(2), .asked)
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertEqual(due.state, .due(run: 1))
+        XCTAssertEqual(waiting.state, .waiting(run: 1))
+        XCTAssertEqual(reading.state, .reading(run: 1, read: 2, asksAgain: false))
+        XCTAssertEqual(askedAgain.state, .reading(run: 1, read: 2, asksAgain: true))
+        XCTAssertEqual([paused, due, waiting, reading, askedAgain].map(\.isDue), [false, true, false, false, true])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (paused, .resumed(3), .due(run: 3), [.startLoop(3)]),
+            (paused, .paused, .paused, []),
+            (waiting, .asked, .due(run: 1), [.wake]),
+            (due, .asked, .due(run: 1), [.wake]),
+            (reading, .asked, .reading(run: 1, read: 2, asksAgain: true), [.wake]),
+            (waiting, .turnTaken(1), .waiting(run: 1), []),
+            (due, .turnTaken(1), .waiting(run: 1), []),
+            (askedAgain, .turnTaken(1), .reading(run: 1, read: 2, asksAgain: false), []),
+            (waiting, .readBegan(4), .reading(run: 1, read: 4, asksAgain: false), []),
+            (due, .readBegan(4), .reading(run: 1, read: 4, asksAgain: false), []),
+            (reading, .readEnded(2), .waiting(run: 1), []),
+            (askedAgain, .readEnded(2), .due(run: 1), []),
+            (waiting, .paused, .paused, [.stopLoop]),
+            (due, .paused, .paused, [.stopLoop]),
+            (reading, .paused, .paused, [.stopLoop]),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [paused, due, waiting, reading, askedAgain] {
+            for event in [Machine.Event.turnTaken(9), .readEnded(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A task from an earlier loop changed \(from.state)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "A late task isn't a mistake")
+
+        let refused: [(Machine, [Machine.Event])] = [
+            (paused, [.asked, .readBegan(9)]), (due, [.resumed(9)]), (waiting, [.resumed(9)]),
+            (reading, [.resumed(9), .readBegan(9)]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
+
+    func testAHintStreamMovesEachStateOneWay() {
+        typealias Machine = AidenInboxHintMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let off = machine(), opening = machine(after: .wanted(1))
+        let live = machine(after: .wanted(1), .ready(1))
+        let backingOff = machine(after: .wanted(1), .lost(1))
+        let givenUp = machine(after: .wanted(1), .gaveUp(1))
+        XCTAssertEqual(off.state, .off)
+        XCTAssertEqual(opening.state, .opening(1, failures: 0))
+        XCTAssertEqual(live.state, .live(1))
+        XCTAssertEqual(backingOff.state, .backingOff(1, failures: 1))
+        XCTAssertEqual(givenUp.state, .givenUp)
+        XCTAssertEqual([off, opening, live, backingOff, givenUp].map(\.isLive), [false, false, true, false, false])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (off, .wanted(2), .opening(2, failures: 0), [.open(2)]),
+            (off, .changed(2), .opening(2, failures: 0), [.open(2)]),
+            (off, .unwanted, .off, []),
+            (opening, .wanted(2), .opening(1, failures: 0), []),
+            (opening, .changed(2), .opening(2, failures: 0), [.close, .open(2)]),
+            (opening, .unwanted, .off, [.close]),
+            (opening, .ready(1), .live(1), [.pollNow]),
+            (opening, .lost(1), .backingOff(1, failures: 1), [.backOff(1, failures: 1)]),
+            (opening, .gaveUp(1), .givenUp, []),
+            (live, .wanted(2), .live(1), []),
+            (live, .changed(2), .opening(2, failures: 0), [.close, .wakePoller, .open(2)]),
+            (live, .unwanted, .off, [.close, .wakePoller]),
+            (live, .ready(1), .live(1), [.pollNow]),
+            (live, .lost(1), .backingOff(1, failures: 1), [.wakePoller, .backOff(1, failures: 1)]),
+            (live, .gaveUp(1), .givenUp, [.wakePoller]),
+            (backingOff, .wanted(2), .backingOff(1, failures: 1), []),
+            (backingOff, .changed(2), .opening(2, failures: 0), [.close, .open(2)]),
+            (backingOff, .unwanted, .off, [.close]),
+            (backingOff, .retried(1), .opening(1, failures: 1), [.open(1)]),
+            (backingOff, .gaveUp(1), .givenUp, []),
+            (givenUp, .wanted(2), .givenUp, []),
+            (givenUp, .changed(2), .opening(2, failures: 0), [.open(2)]),
+            (givenUp, .unwanted, .off, [.close]),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [off, opening, live, backingOff, givenUp] {
+            for event in [Machine.Event.ready(9), .lost(9), .retried(9), .gaveUp(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A stream that was replaced changed \(from.state)")
+            }
+            XCTAssertFalse(from.isCurrent(9))
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        for (from, events) in [(opening, [Machine.Event.retried(1)]), (live, [.retried(1)]), (backingOff, [.ready(1), .lost(1)])] {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
+
+    func testAHintStreamWaitsLongerEachTimeItFailsToOpen() {
+        var hints = AidenInboxHintMachine()
+        _ = hints.handle(.wanted(1))
+        var waits: [Duration] = []
+        for failures in 1...7 {
+            XCTAssertEqual(hints.handle(.lost(1)), [.backOff(1, failures: failures)])
+            waits.append(AidenInboxHintMachine.backoff(failures: failures))
+            _ = hints.handle(.retried(1))
+        }
+        XCTAssertEqual(waits, [1, 2, 4, 8, 16, 30, 30].map { .seconds($0) })
+
+        _ = hints.handle(.ready(1))
+        XCTAssertEqual(hints.handle(.lost(1)), [.wakePoller, .backOff(1, failures: 1)], "A stream that was ready starts over")
+    }
+
+    func testAWorkspaceIsLookedUpUntilItsMachineSaysOrHasFailedTooOften() {
+        var lookups = AidenInboxWorkspaceLookups()
+        XCTAssertEqual(lookups.unanswered(["a", "b"]), ["a", "b"])
+
+        lookups.record(.answered, for: ["a"])
+        XCTAssertEqual(lookups.unanswered(["a", "b"]), ["b"])
+        lookups.record(.unavailable, for: ["a"])
+        XCTAssertEqual(lookups.lookups["a"], .settled, "An answer isn't undone by a later failure")
+
+        for times in 1..<AidenInboxPollPolicy.workspaceReadLimit {
+            lookups.record(.unavailable, for: ["b"])
+            XCTAssertEqual(lookups.lookups["b"], .failing(times))
+            XCTAssertEqual(lookups.unanswered(["b"]), ["b"])
+        }
+        var answered = lookups
+        answered.record(.answered, for: ["b"])
+        XCTAssertEqual(answered.unanswered(["b"]), [])
+
+        lookups.record(.unavailable, for: ["b"])
+        XCTAssertEqual(lookups.lookups["b"], .settled)
+        XCTAssertEqual(lookups.unanswered(["b", "c"]), ["c"])
     }
 }
 #endif

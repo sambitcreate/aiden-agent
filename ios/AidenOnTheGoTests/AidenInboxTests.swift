@@ -1437,5 +1437,430 @@ extension AidenInboxTests {
         await fixture.waitUntil("the count") { store.needsYouCount == 2 }
         XCTAssertTrue(heard.changed)
     }
+
+    // MARK: Reading the chat list
+
+    /// The states `chatListLoadState` passes through while `body` runs.
+    @MainActor
+    private func listStates(of model: AidenHomeModel, during body: () async throws -> Void) async rethrows -> [AidenHomeModel.ChatListLoadState] {
+        var states = [model.chatListLoadState]
+        func watch() {
+            withObservationTracking { _ = model.chatListLoadState } onChange: {
+                Task { @MainActor in
+                    if states.last != model.chatListLoadState { states.append(model.chatListLoadState) }
+                    watch()
+                }
+            }
+        }
+        watch()
+        try await body()
+        await Task.yield()
+        if states.last != model.chatListLoadState { states.append(model.chatListLoadState) }
+        return states
+    }
+
+    @MainActor
+    func testAPollNeverShowsTheListLoading() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.responder.reply(instanceId: "studio", path: "/chat-summaries", status: 500, json: Data("{}".utf8))
+
+        let failing = try await listStates(of: model) {
+            let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries")
+            let poll = Task { await model.pollChats(host: studio, walkingPages: false, now: fixture.now) }
+            await fixture.waitUntil("the poll to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 1 }
+            XCTAssertEqual(model.chatListLoadState, .unresolved)
+            release()
+            guard case .failed = await poll.value else { return XCTFail("The poll got through") }
+        }
+        XCTAssertEqual(failing.count, 2)
+        guard case .failed = failing.last else { return XCTFail("The first poll failed without a word") }
+
+        fixture.serve([fixture.row("row", age: 1)], on: "studio")
+        let landing = try await listStates(of: model) {
+            _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        }
+        XCTAssertEqual(landing, [try XCTUnwrap(failing.last), .loaded])
+        XCTAssertFalse(model.isLoading)
+    }
+
+    @MainActor
+    func testAPollThatFailsOverAListLeavesItLoaded() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 1)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        XCTAssertEqual(model.chatListLoadState, .loaded)
+        fixture.responder.reply(instanceId: "studio", path: "/chat-summaries", status: 500, json: Data("{}".utf8))
+
+        let states = await listStates(of: model) {
+            _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        }
+
+        XCTAssertEqual(states, [.loaded])
+        XCTAssertEqual(model.chats.map(\.id), ["row"])
+    }
+
+    @MainActor
+    func testALoadThatANewerOneTookOverFromChangesNothing() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 1)], on: "studio")
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries")
+        let first = Task { await model.load(host: studio) }
+        await fixture.waitUntil("the first load to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 1 }
+        XCTAssertEqual(model.chatListLoadState, .loading)
+        let second = Task { await model.load(host: studio) }
+        await fixture.waitUntil("the second load to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 2 }
+
+        first.cancel()
+        await first.value
+        XCTAssertEqual(model.chatListLoadState, .loading, "The first load ended the second's spinner")
+        XCTAssertTrue(model.isLoading)
+        release()
+        await second.value
+
+        XCTAssertEqual(model.chatListLoadState, .loaded)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(model.chats.map(\.id), ["row"])
+    }
+
+    /// A load that was cancelled says nothing of the list, so a list already
+    /// read can still load its next page.
+    @MainActor
+    func testACancelledLoadLeavesTheListAsItStood() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        let cursor = "cur_next.\(String(repeating: "a", count: 43))"
+        fixture.serve([fixture.row("first", age: 1)], next: cursor, on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        XCTAssertEqual(model.chatListLoadState, .loaded)
+
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries")
+        let load = Task { await model.load(host: studio) }
+        await fixture.waitUntil("the load to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 2 }
+        load.cancel()
+        await load.value
+        release()
+
+        XCTAssertEqual(model.chatListLoadState, .loaded, "The list says it is loading and nothing is reading it")
+        fixture.responder.reply(
+            instanceId: "studio", path: "/chat-summaries", query: "limit=100&cursor=\(cursor)",
+            status: 200, json: fixture.page([fixture.row("second", age: 5)])
+        )
+        await model.loadMoreChats(host: studio)
+        XCTAssertEqual(model.chats.map(\.id), ["first", "second"])
+    }
+
+    func testAChatListReadMovesEachStateOneWay() {
+        typealias Machine = AidenChatListLoadMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { machine.handle(event) }
+            return machine
+        }
+        let unread = machine(), loaded = machine(after: .hasNoList)
+        let failed = machine(after: .loadBegan(1, readsChats: true), .failed(1, "Down"))
+        let loading = machine(after: .loadBegan(1, readsChats: true))
+        let loadingElse = machine(after: .hasNoList, .loadBegan(1, readsChats: false))
+        let polling = machine(after: .pollBegan(1)), pollingOverRows = machine(after: .hasNoList, .pollBegan(1))
+        let every = [unread, loaded, failed, loading, loadingElse, polling, pollingOverRows]
+        XCTAssertEqual(every.map(\.showsLoading), [false, false, false, true, false, false, false])
+        XCTAssertEqual(every.map(\.isLoading), [false, false, false, true, true, false, false])
+        XCTAssertEqual(every.map(\.isReading), [false, false, false, true, true, true, true])
+        XCTAssertEqual(every.map { $0.isCurrent(1) }, every.map(\.isReading))
+
+        var moves: [(Machine, Machine.Event, Machine.State)] = [
+            (loading, .listed(1), .settled(.loaded)),
+            (loading, .failed(1, "Gone"), .settled(.failed("Gone"))),
+            (loading, .ended(1), .settled(.unresolved)),
+            (loadingElse, .ended(1), .settled(.loaded)),
+            (polling, .listed(1), .settled(.loaded)),
+            (polling, .failed(1, "Gone"), .settled(.failed("Gone"))),
+            (polling, .ended(1), .settled(.unresolved)),
+            (pollingOverRows, .failed(1, "Gone"), .settled(.loaded)),
+            (pollingOverRows, .ended(1), .settled(.loaded)),
+        ]
+        for from in every {
+            moves += [
+                (from, .loadBegan(2, readsChats: true), .loading(2, over: from.settled, readsChats: true)),
+                (from, .pollBegan(2), .polling(2, over: from.settled)),
+                (from, .movedMachine, .settled(.unresolved)),
+                (from, .hasNoList, .settled(.loaded)),
+            ]
+        }
+        for (from, event, state) in moves {
+            var machine = from
+            machine.handle(event)
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        for from in every {
+            for event in [Machine.Event.listed(9), .failed(9, "Late"), .ended(9)] {
+                var machine = from
+                machine.handle(event)
+                XCTAssertEqual(machine, from, "A late \(event) changed \(from.state)")
+            }
+        }
+    }
+
+    func testLoadMoreMovesEachStateOneWay() {
+        typealias Machine = AidenChatPagesMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let atEnd = machine(), ready = machine(after: .listed(next: "a"))
+        let reading = machine(after: .listed(next: "a"), .asked(1))
+        let failed = machine(after: .listed(next: "a"), .asked(1), .failed(1, "Down"))
+        XCTAssertEqual([atEnd, ready, reading, failed].map(\.next), [nil, "a", "a", "a"])
+        XCTAssertEqual([atEnd, ready, reading, failed].map(\.reading), [nil, nil, 1, nil])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (atEnd, .restarted(next: "b"), .settled(next: "b"), []),
+            (ready, .restarted(next: nil), .settled(next: nil), []),
+            (reading, .restarted(next: "b"), .settled(next: "b"), []),
+            (failed, .restarted(next: "b"), .settled(next: "b"), []),
+            (atEnd, .listed(next: "b"), .settled(next: "b"), []),
+            (failed, .listed(next: "a"), .settled(next: "a"), []),
+            (reading, .listed(next: "b"), .reading(next: "b", 1, attempt: 1), []),
+            (ready, .asked(2), .reading(next: "a", 2, attempt: 1), [.read(after: "a", 2)]),
+            (failed, .asked(2), .reading(next: "a", 2, attempt: 1), [.read(after: "a", 2)]),
+            (reading, .overtaken(1), .reading(next: "a", 1, attempt: 2), [.read(after: "a", 1)]),
+            (reading, .admitted(1, next: "b"), .settled(next: "b"), []),
+            (reading, .admitted(1, next: nil), .settled(next: nil), []),
+            (reading, .failed(1, "Gone"), .failed(next: "a", "Gone"), []),
+            (reading, .stopped(1), .settled(next: "a"), []),
+            (machine(after: .listed(next: "a"), .asked(1), .listed(next: nil)), .overtaken(1), .settled(next: nil), []),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        var overtaken = reading
+        for attempt in 2...Machine.limit {
+            _ = overtaken.handle(.listed(next: "page-\(attempt)"))
+            XCTAssertEqual(overtaken.handle(.overtaken(1)), [.read(after: "page-\(attempt)", 1)], "It reads on from where the list is now")
+        }
+        XCTAssertEqual(overtaken.handle(.overtaken(1)), [])
+        guard case .failed(next: "page-\(Machine.limit)", _) = overtaken.state else {
+            return XCTFail("A list that never holds still ends in words, not \(overtaken.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [atEnd, ready, reading, failed] {
+            for event in [Machine.Event.overtaken(9), .admitted(9, next: "z"), .failed(9, "Late"), .stopped(9)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A late \(event) changed \(from.state)")
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        for from in [atEnd, reading] {
+            var machine = from
+            XCTAssertEqual(machine.handle(.asked(9)), [])
+            XCTAssertEqual(machine, from)
+            XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "asked in \(from.state)")
+        }
+    }
+
+    // MARK: Two writes on one row
+
+    /// A chat opened while its swipe is out has been read, so the swipe's
+    /// refusal puts the row back without its dot.
+    @MainActor
+    func testARefusedSwipeLeavesAChatOpenedMeanwhileRead() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 5, unread: true)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.responder.reply(instanceId: "studio", method: "POST", path: "/chats/row/triage", status: 500, json: Data("{}".utf8))
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+
+        model.markViewed(chatID: "row")
+        release()
+        let landed = await swipe.value
+
+        XCTAssertFalse(landed)
+        XCTAssertNil(model.chats.first?.inbox.doneAt)
+        XCTAssertEqual(model.chats.first?.unread, false)
+    }
+
+    /// Each write puts back only what it changed.
+    @MainActor
+    func testARefusedMarkReadLeavesASwipeThatLanded() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        let row = fixture.row("row", age: 5, unread: true)
+        fixture.serve([row.merging(["lastAssistantAt": row["updatedAt"]!, "lastAssistantMessageId": "msg_1"]) { $1 }], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.responder.reply(instanceId: "studio", method: "POST", path: "/chats/row/read", status: 500, json: Data("{}".utf8))
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/read")
+        let read = Task { await model.markRead(chatID: "row", host: studio) }
+        await fixture.waitUntil("the read to go out") { fixture.requests("POST /chats/row/read", on: "studio") == 1 }
+
+        let landed = await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now)
+        XCTAssertTrue(landed)
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        release()
+        await read.value
+
+        XCTAssertEqual(model.chats.first?.inbox.triageRevision, 1)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The refused read undid the swipe")
+        XCTAssertEqual(model.chats.first?.unread, true)
+    }
+
+    func testARowsEditKeepsWhatTheOneBeforeStillOwns() {
+        let row = summary("row", minutesAgo: 1)
+        let seen = AidenChatInboxSignals(lastAssistantAt: ago(minutes: 2))
+        func edit(_ change: AidenHomeRowEdit.Change, over pending: AidenHomeRowEdit?, persisted: UInt64 = 0) -> AidenHomeRowEdit {
+            AidenHomeRowEdit(change, summary: row, over: pending, generation: 9, token: 90, persisted: persisted)
+        }
+        let whole = AidenHomeRowEdit(.whole, summary: row, over: nil, generation: 5, token: 50, persisted: 0)
+        let activity = AidenHomeRowEdit(.activity, summary: row, over: nil, generation: 5, token: 50, persisted: 0)
+        let swipe = AidenHomeRowEdit(.triage(readThrough: seen), summary: row, over: whole, generation: 6, token: 60, persisted: 0)
+        XCTAssertEqual(whole.wholeGeneration, 5)
+        XCTAssertTrue(activity.activityOnly)
+        XCTAssertEqual(activity.wholeGeneration, 0)
+        XCTAssertEqual(swipe.readThrough, seen)
+
+        for pending in [nil, whole, activity, swipe] {
+            let changes: [AidenHomeRowEdit.Change] = [.whole, .activity, .triage(readThrough: nil), .triage(readThrough: seen), .read(through: seen)]
+            for change in changes {
+                let next = edit(change, over: pending)
+                XCTAssertEqual(next.generation, 9)
+                XCTAssertEqual(next.token, 90, "\(change) is its own write")
+                XCTAssertEqual(next.wholeGeneration, change == .whole ? 9 : pending?.wholeGeneration ?? 0)
+                XCTAssertEqual(next.triageOnly, change == .triage(readThrough: nil) || change == .triage(readThrough: seen))
+            }
+            let settled = edit(.readSettled(through: seen), over: pending)
+            XCTAssertEqual(settled.token, pending?.token ?? 0, "Nothing was saved for it")
+            XCTAssertEqual(settled.triageOnly, pending?.triageOnly ?? false)
+            XCTAssertEqual(settled.readThrough, seen)
+        }
+
+        // An activity change is only that once the edit before it is saved.
+        XCTAssertFalse(edit(.activity, over: whole, persisted: 4).activityOnly)
+        XCTAssertFalse(edit(.activity, over: swipe, persisted: 5).activityOnly)
+        XCTAssertTrue(edit(.activity, over: whole, persisted: 5).activityOnly)
+        XCTAssertTrue(edit(.activity, over: activity, persisted: 0).activityOnly)
+        XCTAssertNil(edit(.activity, over: swipe).readThrough)
+    }
+
+    /// No page knows of a swipe that is still out, and opening the chat
+    /// meanwhile doesn't change that.
+    @MainActor
+    func testAPageLandingDuringASwipeKeepsARowOpenedMeanwhileMoved() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 5, unread: true)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+
+        model.markViewed(chatID: "row")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The page brought the row back")
+        XCTAssertEqual(model.chats.first?.unread, false, "The page brought the dot back")
+        release()
+        let landed = await swipe.value
+        XCTAssertTrue(landed)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+    }
+
+    /// The swipe hides only what it was made on: a reply that lands while its
+    /// write is still out shows, whatever else was done to the row meanwhile.
+    @MainActor
+    func testAReplyLandingDuringASwipeStillShowsOnARowOpenedMeanwhile() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        let cursor = "cur_next.\(String(repeating: "a", count: 43))"
+        let first = fixture.row("row", age: 5, unread: true)
+        fixture.serve([first.merging(["lastAssistantAt": first["updatedAt"]!, "lastAssistantMessageId": "msg_1"]) { $1 }], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+
+        model.markViewed(chatID: "row")
+        let second = fixture.row("row", age: 1, unread: true)
+        fixture.serve([second.merging(["lastAssistantAt": second["updatedAt"]!, "lastAssistantMessageId": "msg_2"]) { $1 }], next: cursor, on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+
+        XCTAssertEqual(model.chats.first?.inbox.lastAssistantMessageId, "msg_2", "The new reply was dropped")
+        XCTAssertEqual(model.chats.first?.unread, true, "The new reply has no dot")
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+
+        fixture.responder.reply(
+            instanceId: "studio", path: "/chat-summaries", query: "limit=100&cursor=\(cursor)",
+            status: 200, json: fixture.page([fixture.row("older", age: 9)])
+        )
+        await model.loadMoreChats(host: studio)
+        XCTAssertEqual(model.chats.map(\.id), ["row", "older"])
+        XCTAssertEqual(model.chats.first?.inbox.lastAssistantMessageId, "msg_2", "Load more brought the old reply back")
+        XCTAssertEqual(model.chats.first?.unread, true)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+        release()
+        _ = await swipe.value
+    }
+
+    /// The chat's run starting or ending is no more news of the swipe than
+    /// opening it is.
+    @MainActor
+    func testAPageLandingDuringASwipeKeepsARowWhoseRunChangedMeanwhileMoved() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 5)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+        // The swipe has to be saved first, or the change that follows still counts as the swipe's own.
+        for _ in 0..<2_000 where await fixture.cache.loadChatSummaries(instanceId: "studio")?.summaries.first?.inbox.doneAt == nil {
+            await Task.yield()
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        model.setActivity(.active, forChatID: "row")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The page brought the row back")
+        XCTAssertEqual(model.chats.first?.activity, .idle, "The page is newer than the change")
+        release()
+        let landed = await swipe.value
+        XCTAssertTrue(landed)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+    }
 }
 #endif

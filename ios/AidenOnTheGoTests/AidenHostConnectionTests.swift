@@ -513,6 +513,74 @@ final class AidenHostConnectionLifecycleTests: XCTestCase {
         XCTAssertEqual(lifecycle.connectionState, .needsPairing)
     }
 
+    /// Every state the coordinator can find a machine in, with what it learns
+    /// about it there.
+    func testWhatTheCoordinatorLearnsMovesEachStateOneWay() {
+        typealias Event = AidenHostConnectionLifecycle.OwnerEvent
+        let offline = AidenRemoteConnectionState.offline(message: sampleIssue.message)
+        let states: [AidenRemoteConnectionState] = [.connecting, .connected, offline, .needsPairing]
+        _ = AidenMachineTrace.take(from: AidenHostConnectionLifecycle.self)
+
+        func after(_ event: Event, from state: AidenRemoteConnectionState, revoked: Bool) -> AidenHostConnectionLifecycle {
+            var lifecycle = AidenHostConnectionLifecycle(
+                connectionState: state,
+                connectionIssue: sampleIssue,
+                custody: revoked ? .revoked(purgePending: true) : .active
+            )
+            let before = lifecycle
+            let effects = lifecycle.apply(event)
+            XCTAssertEqual(effects, event == .credentialMissing ? [.notifyNeedsPairing] : [], "\(event) from \(state)")
+            XCTAssertEqual(lifecycle.custody, before.custody)
+            XCTAssertEqual(lifecycle.hostGeneration, before.hostGeneration)
+            XCTAssertEqual(lifecycle.connectionGeneration, before.connectionGeneration)
+            return lifecycle
+        }
+
+        for state in states {
+            let answered = after(.answered, from: state, revoked: false)
+            XCTAssertEqual(answered.connectionState, .connected)
+            XCTAssertNil(answered.connectionIssue)
+
+            let missing = after(.credentialMissing, from: state, revoked: false)
+            XCTAssertEqual(missing.connectionState, .needsPairing)
+            XCTAssertEqual(missing.connectionIssue, sampleIssue)
+
+            let arrived = after(.arrivedAfterRemoval, from: state, revoked: false)
+            XCTAssertEqual(arrived.connectionState, state == .connected ? .connected : .connecting)
+            XCTAssertEqual(arrived.connectionIssue, state == .connected ? sampleIssue : nil)
+
+            let next = after(.connectFollows, from: state, revoked: false)
+            XCTAssertEqual(next.connectionState, .connecting)
+            XCTAssertEqual(next.connectionIssue, sampleIssue)
+        }
+        XCTAssertTrue(AidenMachineTrace.take(from: AidenHostConnectionLifecycle.self).isEmpty)
+
+        for state in states {
+            XCTAssertEqual(after(.credentialMissing, from: state, revoked: true).connectionState, .needsPairing)
+            XCTAssertEqual(after(.arrivedAfterRemoval, from: state, revoked: true).connectionState, state)
+            XCTAssertEqual(after(.connectFollows, from: state, revoked: true).connectionState, state)
+            XCTAssertTrue(AidenMachineTrace.take(from: AidenHostConnectionLifecycle.self).isEmpty)
+            XCTAssertEqual(after(.answered, from: state, revoked: true).connectionState, state)
+            XCTAssertEqual(
+                AidenMachineTrace.take(from: AidenHostConnectionLifecycle.self).map(\.event),
+                ["answered"],
+                "A revoked machine never comes back"
+            )
+        }
+    }
+
+    /// What the coordinator learns replaces the state a cancelled connect
+    /// would have gone back to.
+    func testACancelledConnectNeverGoesBackPastWhatTheCoordinatorLearned() {
+        var lifecycle = AidenHostConnectionLifecycle(connectionState: .offline(message: "Away"))
+        _ = lifecycle.beginConnect(over: .interactive)
+        XCTAssertEqual(lifecycle.apply(.answered), [])
+        XCTAssertNil(lifecycle.settledState)
+
+        XCTAssertNotNil(lifecycle.cancelConnect())
+        XCTAssertEqual(lifecycle.connectionState, .connected)
+    }
+
     func testGenerationMonotonicityAcrossConnectCancelExpireDisconnectAndRevoke() {
         var lifecycle = AidenHostConnectionLifecycle(
             generation: 10,

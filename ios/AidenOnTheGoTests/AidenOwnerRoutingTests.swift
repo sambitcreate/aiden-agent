@@ -340,6 +340,75 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    private func laptopChats() throws -> AidenWorkspaceChatsModel {
+        AidenWorkspaceChatsModel(
+            coordinator: coordinator,
+            owner: try coordinator.ownerContext(for: "laptop"),
+            workspaceId: "default",
+            cache: cache
+        )
+    }
+
+    func testAListOnItsWayIsNeitherReadNorEmpty() async throws {
+        serveDefaultWorkspaces()
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        let model = try laptopChats()
+        XCTAssertFalse(model.isLoading)
+
+        let load = Task { await model.load() }
+        try await waitUntil("the chats request to be parked") { self.requests("laptop").contains("GET /chats") }
+        XCTAssertTrue(model.isLoading)
+        XCTAssertFalse(model.hasLoaded)
+        release()
+        await load.value
+
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    /// The page only says a workspace has no chats once the Mac said so.
+    func testAFirstReadThatFailedDoesNotCountAsRead() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+
+        await model.load()
+
+        XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.hasLoaded)
+    }
+
+    func testAReadAfterAFailedOneGetsTheList() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+        await model.load()
+        model.presentedError = nil
+        serveDefaultWorkspaces()
+
+        await model.load()
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    func testARereadThatFailsKeepsTheListAndSaysNothing() async throws {
+        serveDefaultWorkspaces()
+        let model = try laptopChats()
+        await model.load()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+
+        await model.load()
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
     // MARK: Workspace Settings
 
     /// Both machines list a "default" workspace; this is the laptop's, as it read it.
@@ -844,6 +913,54 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertTrue(coordinator.workspaceSaveNotices.isEmpty)
         XCTAssertTrue(coordinator.workspacesBeingRemoved.isEmpty)
         XCTAssertNil(coordinator.enqueueWorkspaceSave(workspace, name: "Again", on: owner))
+    }
+
+    func testASecondRemoveJoinsTheOneOnItsWay() async throws {
+        let workspace = try await laptopsDefault()
+        responder.reply(instanceId: "laptop", method: "DELETE", path: "/workspaces/default", status: 204, json: Data())
+        let owner = try coordinator.ownerContext(for: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/workspaces/default")
+        let first = try XCTUnwrap(coordinator.enqueueWorkspaceRemoval(workspace, on: owner))
+        try await waitUntil("the removal is on its way") { requests("laptop").contains("DELETE /workspaces/default") }
+        // Held too, so the machine has removed it while the removal still runs.
+        let releaseList = responder.hold(instanceId: "laptop", path: "/workspaces")
+        let lists = requests("laptop").filter { $0 == "GET /workspaces" }.count
+
+        XCTAssertEqual(coordinator.enqueueWorkspaceRemoval(workspace, on: owner), first)
+        release()
+        try await waitUntil("the list is read back") {
+            requests("laptop").filter { $0 == "GET /workspaces" }.count == lists + 1
+        }
+        XCTAssertEqual(coordinator.enqueueWorkspaceRemoval(workspace, on: owner), first)
+        listWorkspaces([workspaceObject("other", name: "Other")], on: "laptop")
+        releaseList()
+
+        guard case .success = await first.value else { return XCTFail("Not removed") }
+        XCTAssertEqual(requests("laptop").filter { $0 == "DELETE /workspaces/default" }.count, 1)
+        XCTAssertTrue(coordinator.workspacesBeingRemoved.isEmpty)
+        XCTAssertNil(try shownDefault())
+    }
+
+    /// The removal's end says nothing of the machine once its pairing is gone.
+    func testForgettingAMachineMidRemovalEndsItQuietly() async throws {
+        let workspace = try await laptopsDefault()
+        answerWorkspaceSaves()
+        responder.reply(instanceId: "laptop", method: "DELETE", path: "/workspaces/default", status: 500, json: serverFailure)
+        let owner = try coordinator.ownerContext(for: "laptop")
+        let release = responder.hold(instanceId: "laptop", path: "/workspaces/default")
+        let removal = try XCTUnwrap(coordinator.enqueueWorkspaceRemoval(workspace, on: owner))
+        try await waitUntil("the removal is on its way") { requests("laptop").contains("DELETE /workspaces/default") }
+        let save = try XCTUnwrap(coordinator.enqueueWorkspaceSave(workspace, permission: .full, on: owner))
+
+        guard case .success = await coordinator.removeInstallationOutcome("laptop") else { return XCTFail("Not forgotten") }
+        release()
+
+        guard case .stale = await removal.value else { return XCTFail("The removal outlived its pairing") }
+        guard case .stale = await save.value else { return XCTFail("The save outlived its pairing") }
+        XCTAssertFalse(requests("laptop").contains("PATCH /workspaces/default"))
+        XCTAssertTrue(coordinator.workspaceSaveNotices.isEmpty)
+        XCTAssertTrue(coordinator.workspacesBeingRemoved.isEmpty)
+        XCTAssertNil(coordinator.enqueueWorkspaceRemoval(workspace, on: owner))
     }
 
     func testWorkspaceSettingsRemoveFromTheWorkspacesOwnMachine() async throws {
@@ -2403,5 +2520,136 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertFalse(requests("studio").contains("GET /workspaces/workspace_app/files"))
         XCTAssertEqual(coordinator.defaultInstanceId, "studio")
     }
+
+    func testAWorkspaceRemovalMovesEachStateOneWay() {
+        typealias Machine = AidenWorkspaceRemovalMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let open = machine(), removing = machine(after: .remove)
+        let settling = machine(after: .remove, .machineRemovedIt)
+        let removed = machine(after: .remove, .machineRemovedIt, .ended)
+        let cancelled = machine(after: .remove, .pairingEnded)
+        XCTAssertEqual(open.state, .open)
+        XCTAssertEqual(removing.state, .removing)
+        XCTAssertEqual(settling.state, .removed(settling: true))
+        XCTAssertEqual(removed.state, .removed(settling: false))
+        XCTAssertEqual(cancelled.state, .cancelled)
+        XCTAssertEqual([open, removing, settling, removed, cancelled].map(\.acceptsSaves), [true, true, false, false, false])
+        XCTAssertEqual([open, removing, settling, removed, cancelled].map(\.isRunning), [false, true, true, false, false])
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (open, .remove, .removing, [.queueRemoval]),
+            (open, .pairingEnded, .cancelled, []),
+            (removing, .remove, .removing, [.joinRemoval]),
+            (removing, .machineRemovedIt, .removed(settling: true), []),
+            (removing, .ended, .open, [.showWorkspace]),
+            (removing, .pairingEnded, .cancelled, []),
+            (settling, .remove, .removed(settling: true), [.joinRemoval]),
+            (settling, .ended, .removed(settling: false), [.showWorkspace, .forgetLane]),
+            (settling, .pairingEnded, .cancelled, []),
+            (removed, .pairingEnded, .cancelled, []),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let refused: [(Machine, [Machine.Event])] = [
+            (open, [.machineRemovedIt, .ended]),
+            (settling, [.machineRemovedIt]),
+            (removed, [.remove, .machineRemovedIt, .ended]),
+            (cancelled, [.remove, .machineRemovedIt, .ended, .pairingEnded]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
 }
 #endif
+
+final class AidenWorkspaceChatListMachineTests: XCTestCase {
+    private typealias Machine = AidenWorkspaceChatListMachine
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private func states() -> [(name: String, machine: Machine)] {
+        [
+            ("unread", Machine()),
+            ("preparing", machine(after: .load)),
+            ("asking", machine(after: .load, .asked(1))),
+            ("listed", machine(after: .load, .asked(1), .ended(1, .listed))),
+            ("unanswered", machine(after: .load, .asked(1), .ended(1, .unanswered))),
+            ("gone", machine(after: .load, .ended(1, .gone))),
+        ]
+    }
+
+    func testAnotherReadsResultChangesNothingInAnyState() {
+        for (name, start) in states() {
+            for event in [Machine.Event.asked(99), .ended(99, .listed), .ended(99, .gone)] {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], name)
+                XCTAssertEqual(machine, start, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAskingTwiceIsRecordedAndChangesNothing() {
+        let start = machine(after: .load, .asked(1))
+        var machine = start
+        XCTAssertEqual(machine.handle(.asked(1)), [])
+        XCTAssertEqual(machine, start)
+        XCTAssertEqual(
+            AidenMachineTrace.take(from: Machine.self),
+            [.init(machine: "AidenWorkspaceChatListMachine", state: "asking", event: "asked")]
+        )
+    }
+
+    func testALoadStartsOnlyWhenNoReadIsOut() {
+        for (name, start) in states() {
+            var machine = start
+            let isReading = name == "preparing" || name == "asking"
+            XCTAssertEqual(machine.handle(.load), isReading ? [] : [.startRead(name == "unread" ? 1 : 2)], name)
+            XCTAssertEqual(machine.settled, start.settled, name)
+        }
+    }
+
+    func testEachEndingSettlesTheList() {
+        let endings: [(Machine.Ending, over: Machine, Machine.Settled)] = [
+            (.listed, machine(), .listed),
+            (.unanswered, machine(), .unanswered),
+            (.gone, machine(), .gone),
+            (.unanswered, machine(after: .load, .ended(1, .listed)), .listed),
+            (.unanswered, machine(after: .load, .ended(1, .gone)), .unanswered),
+            (.listed, machine(after: .load, .ended(1, .unanswered)), .listed),
+        ]
+        for (ending, before, settled) in endings {
+            var machine = before
+            guard case .startRead(let id)? = machine.handle(.load).first else { return XCTFail("No read") }
+            _ = machine.handle(.asked(id))
+            XCTAssertTrue(machine.isAsking)
+            _ = machine.handle(.ended(id, ending))
+            XCTAssertEqual(machine.state, .settled(settled))
+            XCTAssertEqual(machine.hasAnswer, settled != .unanswered)
+        }
+    }
+}

@@ -1,6 +1,106 @@
 import Foundation
 import Observation
 
+/// Reading one workspace's chat list. The chats are the model's: creating,
+/// renaming and deleting one changes them without a read.
+struct AidenWorkspaceChatListMachine: Equatable, Sendable {
+    typealias ReadID = Int
+
+    /// What the reads so far have come to.
+    enum Settled: Equatable, Sendable {
+        case unread
+        case listed
+        /// The read failed or was called off, and none before it was answered.
+        case unanswered
+        /// The workspace's machine left or was revoked, so nothing is on its way.
+        case gone
+    }
+
+    enum State: Equatable, Sendable {
+        case settled(Settled)
+        /// The saved list is being looked up, before the Mac is asked.
+        case preparing(ReadID, over: Settled)
+        case asking(ReadID, over: Settled)
+    }
+
+    enum Ending: Equatable, Sendable {
+        case listed
+        case unanswered
+        case gone
+    }
+
+    enum Event: Equatable, Sendable {
+        case load
+        case asked(ReadID)
+        case ended(ReadID, Ending)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startRead(ReadID)
+    }
+
+    private(set) var state: State = .settled(.unread)
+    private var lastRead: ReadID = 0
+
+    var isAsking: Bool {
+        if case .asking = state { return true }
+        return false
+    }
+
+    var settled: Settled {
+        switch state {
+        case .settled(let settled), .preparing(_, let settled), .asking(_, let settled): settled
+        }
+    }
+
+    /// Whether an empty list means the workspace has no chats.
+    var hasAnswer: Bool {
+        switch settled {
+        case .listed, .gone: true
+        case .unread, .unanswered: false
+        }
+    }
+
+    private var read: ReadID? {
+        switch state {
+        case .settled: nil
+        case .preparing(let id, _), .asking(let id, _): id
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.load, .settled(let settled)):
+            lastRead += 1
+            state = .preparing(lastRead, over: settled)
+            return [.startRead(lastRead)]
+        case (.load, .preparing), (.load, .asking):
+            return []
+
+        case (.asked(let id), .preparing(let current, let settled)) where id == current:
+            state = .asking(id, over: settled)
+            return []
+
+        case (.ended(let id, let ending), .preparing(let current, let settled)) where id == current,
+             (.ended(let id, let ending), .asking(let current, let settled)) where id == current:
+            state = .settled(Self.settle(ending, over: settled))
+            return []
+
+        case (.asked(let id), _), (.ended(let id, _), _):
+            if id == read { AidenMachineTrace.refused(event, in: state, by: Self.self) }
+            return []
+        }
+    }
+
+    private static func settle(_ ending: Ending, over settled: Settled) -> Settled {
+        switch ending {
+        case .listed: .listed
+        case .gone: .gone
+        case .unanswered: settled == .listed ? .listed : .unanswered
+        }
+    }
+}
+
 /// One workspace's chats, on the machine that owns it. Workspace ids repeat across
 /// machines (`"default"` is on every one), so the owner, not the id, says which.
 @MainActor
@@ -22,7 +122,8 @@ final class AidenWorkspaceChatsModel {
     private(set) var hasLoaded = false
     private(set) var isMutating = false
     var presentedError: String?
-    @ObservationIgnored private var inFlightRead: Task<Void, Never>?
+    @ObservationIgnored private var list = AidenWorkspaceChatListMachine()
+    @ObservationIgnored private var reading = AidenTaskSlot<AidenWorkspaceChatListMachine.ReadID>()
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -71,34 +172,40 @@ final class AidenWorkspaceChatsModel {
     /// cancel the read it began and see the next one turned away, leaving the
     /// list empty.
     func load() async {
-        if let inFlightRead { return await inFlightRead.value }
-        let read = Task {
-            await self.read()
-            self.hasLoaded = true
-            self.inFlightRead = nil
-        }
-        inFlightRead = read
-        await read.value
+        send(.load)
+        await reading.task?.value
     }
 
-    private func read() async {
-        guard let context = try? requestContext() else { return }
+    private func send(_ event: AidenWorkspaceChatListMachine.Event) {
+        let effects = list.handle(event)
+        if isLoading != list.isAsking { isLoading = list.isAsking }
+        if hasLoaded != list.hasAnswer { hasLoaded = list.hasAnswer }
+        for case .startRead(let id) in effects {
+            reading.start(id) {
+                let ending = await self.read(id)
+                self.send(.ended(id, ending))
+                self.reading.finish(id)
+            }
+        }
+    }
+
+    private func read(_ id: AidenWorkspaceChatListMachine.ReadID) async -> AidenWorkspaceChatListMachine.Ending {
+        guard let context = try? requestContext() else { return .gone }
         let instanceId = context.instanceId
         let metadataWriteToken = cache.reserveChatWrite()
         if chats.isEmpty, let cached = await cache.admittedWorkspaceChats(instanceId: instanceId, workspaceId: workspaceId) {
-            guard coordinator.holds(context) else { return }
+            guard coordinator.holds(context) else { return .gone }
             var presented: [AidenChat] = []
             for row in AidenChat.regularWorkspaceChats(from: cached) {
                 if let current = await cache.presentedWorkspaceChat(instanceId: instanceId, workspaceId: workspaceId, chatId: row.id) { presented.append(current) }
             }
-            guard coordinator.holds(context) else { return }
-            chats = Self.sorted(presented)
+            guard coordinator.holds(context) else { return .gone }
+            show(presented)
         }
-        isLoading = true
-        defer { isLoading = false }
+        send(.asked(id))
         do {
             let remote = try await coordinator.remoteClient(for: context).chats(workspaceId: workspaceId)
-            guard coordinator.holds(context) else { return }
+            guard coordinator.holds(context) else { return .gone }
             // Commit before publishing: a held list response may have lost to a
             // detail owner, another list, or removal while HTTP was in flight.
             do {
@@ -107,25 +214,32 @@ final class AidenWorkspaceChatsModel {
                 // Admission precedes IO; preserve the in-memory winner on disk failure.
             }
             let admitted = await cache.admittedWorkspaceChats(instanceId: instanceId, workspaceId: workspaceId)
-            guard coordinator.holds(context) else { return }
+            guard coordinator.holds(context) else { return .gone }
             var presented: [AidenChat] = []
             for row in AidenChat.regularWorkspaceChats(from: admitted ?? []) {
                 if let current = await cache.presentedWorkspaceChat(instanceId: instanceId, workspaceId: workspaceId, chatId: row.id) { presented.append(current) }
             }
-            guard coordinator.holds(context) else { return }
-            chats = Self.sorted(presented)
+            guard coordinator.holds(context) else { return .gone }
+            show(presented)
+            return .listed
         } catch where Task.isCancelled || error is CancellationError {
             // The read was called off, not refused. Nothing was kept, so the
             // next appearance or refresh reads it again. No caller cancels the
             // shared read, so a `URLError.cancelled` here is the session
             // refusing the request, as a rejected certificate pin does, and is
             // reported below like any other failure.
-            return
+            return .unanswered
         } catch {
-            if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard coordinator.holds(context) else { return }
+            if await coordinator.handleCredentialRevocation(error, context: context) { return .gone }
+            guard coordinator.holds(context) else { return .gone }
             if chats.isEmpty { presentedError = error.localizedDescription }
+            return .unanswered
         }
+    }
+
+    private func show(_ read: [AidenChat]) {
+        let sorted = Self.sorted(read)
+        if chats != sorted { chats = sorted }
     }
 
     func create() async -> AidenChat? {

@@ -526,26 +526,53 @@ enum AgentLiveActivityReusePolicy {
     }
 }
 
+/// Every change to a card's content. The phase is read off the saved fields
+/// rather than saved: iOS keeps a card's content across app updates, so its
+/// shape can't change.
 enum AgentRunActivityStateReducer {
-    static func updatingSessionTitle(
-        _ title: String,
-        state: AgentRunActivityAttributes.ContentState
-    ) -> AgentRunActivityAttributes.ContentState {
-        AgentRunActivityAttributes.ContentState(
-            sessionID: state.sessionID,
-            sessionTitle: title,
-            status: state.status,
-            currentActivity: state.currentActivity,
-            responseExcerpt: state.responseExcerpt,
-            startedAt: state.startedAt,
-            // Renaming the chat changes presentation metadata, not run progress.
-            updatedAt: state.updatedAt,
-            isStale: state.isStale,
-            isFinal: state.isFinal,
-            errorSummary: state.errorSummary,
-            toolCallCount: state.toolCallCount,
-            approval: state.approval
-        )
+    typealias ContentState = AgentRunActivityAttributes.ContentState
+
+    enum Phase: Equatable, CaseIterable, Sendable {
+        case working
+        case waitingForApproval
+        case waitingForAnswer
+        case finished
+    }
+
+    enum Event: Equatable, Sendable {
+        case token(String)
+        case interimReply(String)
+        case reasoning
+        case toolStarted(name: String?)
+        case toolCompleted
+        /// The approval this device may answer from the card; nil leaves the
+        /// card with Review only.
+        case approvalRequired(AgentRunApprovalTarget?)
+        case questionRequired
+        /// Answered from a card or notification. Nil when it was settled
+        /// without saying how.
+        case approvalAnswered(AgentRunApprovalAnswer?)
+        /// A reply sent from a notification, which the Mac took.
+        case questionAnswered
+        /// A status snapshot from the Mac. It can refresh the labels, but
+        /// doesn't claim new progress.
+        case statusRefreshed(AgentRunActivityStatus, activity: String)
+        /// The same for a snapshot that only says the run is waiting.
+        case waitingRefreshed
+        case wentStale
+        case renamed(String)
+        case excerptCleared
+        case finished(AgentRunActivityStatus, activity: String, errorSummary: String? = nil)
+    }
+
+    static func phase(of state: ContentState) -> Phase {
+        if state.isFinal { return .finished }
+        return switch state.status {
+        case .waitingForApproval: .waitingForApproval
+        case .waitingForAnswer: .waitingForAnswer
+        case .starting, .thinking, .usingTool, .searchingFiles, .readingFiles, .runningCommand, .responding,
+             .complete, .failed, .cancelled: .working
+        }
     }
 
     /// `toolCallCount` lets a queued/reconciling restart keep the count the
@@ -555,8 +582,8 @@ enum AgentRunActivityStateReducer {
         sessionTitle: String,
         startedAt: Date = Date(),
         toolCallCount: Int = 0
-    ) -> AgentRunActivityAttributes.ContentState {
-        AgentRunActivityAttributes.ContentState(
+    ) -> ContentState {
+        ContentState(
             sessionID: sessionID,
             sessionTitle: sessionTitle,
             status: .starting,
@@ -567,254 +594,152 @@ enum AgentRunActivityStateReducer {
         )
     }
 
-    static func appendingToken(
-        _ text: String,
-        to state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        guard !text.isEmpty else { return state }
-        return AgentRunActivityAttributes.ContentState(
-            sessionID: state.sessionID,
-            sessionTitle: state.sessionTitle,
-            status: .responding,
-            currentActivity: String(localized: "Writing response"),
-            responseExcerpt: state.responseExcerpt + text,
-            startedAt: state.startedAt,
-            updatedAt: now,
-            toolCallCount: state.toolCallCount
-        )
+    /// The run's events and the Mac's answers don't arrive in order, so one
+    /// from before the end can come after it. A run that really goes on again
+    /// starts from `initialState`.
+    private static func allows(_ event: Event, in phase: Phase) -> Bool {
+        switch (event, phase) {
+        case (_, .working), (_, .waitingForApproval), (_, .waitingForAnswer): true
+        case (.wentStale, .finished), (.renamed, .finished), (.excerptCleared, .finished), (.finished, .finished): true
+        case (.token, .finished), (.interimReply, .finished), (.reasoning, .finished), (.toolStarted, .finished),
+             (.toolCompleted, .finished), (.approvalRequired, .finished), (.questionRequired, .finished),
+             (.approvalAnswered, .finished), (.questionAnswered, .finished), (.statusRefreshed, .finished),
+             (.waitingRefreshed, .finished): false
+        }
     }
 
-    static func responding(
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        statusState(
-            .responding,
-            activity: String(localized: "Writing response"),
-            state: state,
-            now: now
-        )
+    static func reduce(_ event: Event, state: ContentState, now: Date = Date()) -> ContentState {
+        guard allows(event, in: phase(of: state)) else { return state }
+        switch event {
+        case .token(let text):
+            guard !text.isEmpty else { return state }
+            return writing(excerpt: state.responseExcerpt + text, state: state, now: now)
+        case .interimReply(let text):
+            let excerpt = AgentRunActivitySanitizer.responseExcerpt(text)
+            guard !excerpt.isEmpty else { return state }
+            return writing(excerpt: excerpt, state: state, now: now)
+        case .reasoning:
+            return progressed(.thinking, String(localized: "Thinking"), state: state, now: now)
+        case .toolStarted(let name):
+            return toolStarted(name: name, state: state, now: now)
+        case .toolCompleted:
+            return progressed(.responding, String(localized: "Processing result"), state: state, now: now)
+
+        case .approvalRequired(let target):
+            var waiting = progressed(.waitingForApproval, state: state, now: now)
+            waiting.approval = target
+            return waiting
+        case .questionRequired:
+            return progressed(.waitingForAnswer, state: state, now: now)
+        case .approvalAnswered(let decision):
+            let line = switch decision {
+            case .deny: String(localized: "Denied")
+            case .allow: String(localized: "Approved")
+            case nil: String(localized: "No longer waiting")
+            }
+            return progressed(.thinking, line, state: state, now: now)
+        case .questionAnswered:
+            return progressed(.thinking, String(localized: "Answered"), state: state, now: now)
+
+        case .statusRefreshed(let status, let activity):
+            return progressed(status, activity, state: state, now: state.updatedAt)
+        case .waitingRefreshed:
+            let status = AgentRunBlockingStatus.refreshedWaitingStatus(current: state.status)
+            return progressed(status, state: state, now: state.updatedAt)
+
+        // None of these is progress, so `updatedAt` stays and the "updated …
+        // ago" chip keeps aging.
+        case .wentStale:
+            var next = state
+            next.isStale = true
+            if next.currentActivity.isEmpty {
+                next.currentActivity = AgentRunStalePresentation.lead(for: state.status)
+            }
+            return next.sanitized()
+        case .renamed(let title):
+            var next = state
+            next.sessionTitle = title
+            return next.sanitized()
+        case .excerptCleared:
+            var next = state
+            next.responseExcerpt = ""
+            return next.sanitized()
+
+        case .finished(let status, let activity, let errorSummary):
+            return ContentState(
+                sessionID: state.sessionID,
+                sessionTitle: state.sessionTitle,
+                status: status,
+                currentActivity: activity,
+                responseExcerpt: state.responseExcerpt,
+                startedAt: state.startedAt,
+                updatedAt: now,
+                isFinal: true,
+                errorSummary: errorSummary,
+                toolCallCount: state.toolCallCount
+            )
+        }
     }
 
-    /// A server status snapshot can refresh labels without claiming new agent progress.
-    static func refreshedStatus(
-        _ status: AgentRunActivityStatus,
-        activity: String,
-        state: AgentRunActivityAttributes.ContentState
-    ) -> AgentRunActivityAttributes.ContentState {
-        statusState(status, activity: activity, state: state, now: state.updatedAt)
+    private static func writing(excerpt: String, state: ContentState, now: Date) -> ContentState {
+        var next = progressed(.responding, String(localized: "Writing response"), state: state, now: now)
+        next.responseExcerpt = AgentRunActivitySanitizer.responseExcerpt(excerpt)
+        return next
     }
 
-    static func settingInterimAssistant(
-        _ text: String,
-        on state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        let excerpt = AgentRunActivitySanitizer.responseExcerpt(text)
-        guard !excerpt.isEmpty else { return state }
-        return AgentRunActivityAttributes.ContentState(
-            sessionID: state.sessionID,
-            sessionTitle: state.sessionTitle,
-            status: .responding,
-            currentActivity: String(localized: "Writing response"),
-            responseExcerpt: excerpt,
-            startedAt: state.startedAt,
-            updatedAt: now,
-            toolCallCount: state.toolCallCount
-        )
-    }
-
-    static func clearingResponseExcerpt(
-        state: AgentRunActivityAttributes.ContentState
-    ) -> AgentRunActivityAttributes.ContentState {
-        AgentRunActivityAttributes.ContentState(
-            sessionID: state.sessionID,
-            sessionTitle: state.sessionTitle,
-            status: state.status,
-            currentActivity: state.currentActivity,
-            responseExcerpt: "",
-            startedAt: state.startedAt,
-            // Clearing a now-disallowed excerpt is a privacy update, not progress.
-            updatedAt: state.updatedAt,
-            isStale: state.isStale,
-            isFinal: state.isFinal,
-            errorSummary: state.errorSummary,
-            toolCallCount: state.toolCallCount,
-            approval: state.approval
-        )
-    }
-
-    static func reasoning(
-        _ text: String,
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        let activity = String(localized: "Thinking")
-        return statusState(.thinking, activity: activity, state: state, now: now)
-    }
-
-    static func toolStarted(
-        name: String?,
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
+    private static func toolStarted(name: String?, state: ContentState, now: Date) -> ContentState {
         var state = state
         state.toolCallCount = AgentRunFreshness.clampedToolCallCount(state.toolCallCount + 1)
         switch AgentRunActivitySanitizer.toolKind(name: name) {
         case .command:
-            return statusState(.runningCommand, activity: String(localized: "Running command"), state: state, now: now)
+            return progressed(.runningCommand, String(localized: "Running command"), state: state, now: now)
         case .search:
-            return statusState(.searchingFiles, activity: String(localized: "Searching files"), state: state, now: now)
+            return progressed(.searchingFiles, String(localized: "Searching files"), state: state, now: now)
         case .files:
-            return statusState(.readingFiles, activity: String(localized: "Reading files"), state: state, now: now)
+            return progressed(.readingFiles, String(localized: "Reading files"), state: state, now: now)
         case .generic(let label):
-            return statusState(.usingTool, activity: String(localized: "Using \(label)"), state: state, now: now)
+            return progressed(.usingTool, String(localized: "Using \(label)"), state: state, now: now)
         }
     }
 
-    static func toolCompleted(
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        statusState(.responding, activity: String(localized: "Processing result"), state: state, now: now)
-    }
-
-    /// `target` is the approval this device may answer from the card; nil
-    /// leaves the card with Review only.
-    static func waitingForApproval(
-        state: AgentRunActivityAttributes.ContentState,
-        target: AgentRunApprovalTarget? = nil,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        var waiting = blocked(.waitingForApproval, state: state, now: now)
-        waiting.approval = target
-        return waiting
-    }
-
-    /// The person answered the approval from a card or notification: the run
-    /// goes back to work, and the card says what they chose.
-    static func answered(
-        decision: AgentRunApprovalAnswer?,
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        let line = switch decision {
-        case .deny: String(localized: "Denied")
-        case .allow: String(localized: "Approved")
-        case nil: String(localized: "No longer waiting")
-        }
-        return statusState(
-            .thinking,
-            activity: line,
-            state: state,
-            now: now
-        )
-    }
-
-    static func waitingForAnswer(
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        blocked(.waitingForAnswer, state: state, now: now)
-    }
-
-    /// The person replied from a notification and the Mac took it: the run
-    /// goes back to work.
-    static func replied(
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        statusState(.thinking, activity: String(localized: "Answered"), state: state, now: now)
-    }
-
-    /// Server status refresh for a `waiting_for_approval` snapshot: keeps the
-    /// approval-vs-question distinction and does not claim new progress.
-    static func refreshedWaiting(
-        state: AgentRunActivityAttributes.ContentState
-    ) -> AgentRunActivityAttributes.ContentState {
-        let status = AgentRunBlockingStatus.refreshedWaitingStatus(current: state.status)
-        return refreshedStatus(
-            status,
-            activity: AgentRunBlockingStatus.activityLine(for: status) ?? status.title,
-            state: state
-        )
-    }
-
-    private static func blocked(
+    /// Fresh and unfinished. The initializer drops the approval for every
+    /// status but `.waitingForApproval`.
+    private static func progressed(
         _ status: AgentRunActivityStatus,
-        state: AgentRunActivityAttributes.ContentState,
+        _ activity: String? = nil,
+        state: ContentState,
         now: Date
-    ) -> AgentRunActivityAttributes.ContentState {
-        statusState(
-            status,
-            activity: AgentRunBlockingStatus.activityLine(for: status) ?? status.title,
-            state: state,
-            now: now
-        )
-    }
-
-    static func stale(
-        state: AgentRunActivityAttributes.ContentState
-    ) -> AgentRunActivityAttributes.ContentState {
-        AgentRunActivityAttributes.ContentState(
+    ) -> ContentState {
+        ContentState(
             sessionID: state.sessionID,
             sessionTitle: state.sessionTitle,
-            status: state.status,
-            currentActivity: state.currentActivity.isEmpty ? AgentRunStalePresentation.lead(for: state.status) : state.currentActivity,
+            status: status,
+            currentActivity: activity ?? AgentRunBlockingStatus.activityLine(for: status) ?? status.title,
             responseExcerpt: state.responseExcerpt,
             startedAt: state.startedAt,
-            // Keep the last real agent update: marking stale is not progress,
-            // and the "updated … ago" chip must keep aging.
-            updatedAt: state.updatedAt,
-            isStale: true,
-            isFinal: state.isFinal,
-            errorSummary: state.errorSummary,
+            updatedAt: now,
             toolCallCount: state.toolCallCount,
             approval: state.approval
         )
     }
+}
 
-    static func final(
-        status: AgentRunActivityStatus,
-        activity: String,
-        state: AgentRunActivityAttributes.ContentState,
-        errorSummary: String? = nil,
-        now: Date = Date()
-    ) -> AgentRunActivityAttributes.ContentState {
-        AgentRunActivityAttributes.ContentState(
-            sessionID: state.sessionID,
-            sessionTitle: state.sessionTitle,
+private extension AgentRunActivityAttributes.ContentState {
+    /// Back through the initializer, which bounds every field the card shows.
+    func sanitized() -> Self {
+        Self(
+            sessionID: sessionID,
+            sessionTitle: sessionTitle,
             status: status,
-            currentActivity: activity,
-            responseExcerpt: state.responseExcerpt,
-            startedAt: state.startedAt,
-            updatedAt: now,
-            isStale: false,
-            isFinal: true,
+            currentActivity: currentActivity,
+            responseExcerpt: responseExcerpt,
+            startedAt: startedAt,
+            updatedAt: updatedAt,
+            isStale: isStale,
+            isFinal: isFinal,
             errorSummary: errorSummary,
-            toolCallCount: state.toolCallCount
-        )
-    }
-
-    private static func statusState(
-        _ status: AgentRunActivityStatus,
-        activity: String,
-        state: AgentRunActivityAttributes.ContentState,
-        now: Date
-    ) -> AgentRunActivityAttributes.ContentState {
-        AgentRunActivityAttributes.ContentState(
-            sessionID: state.sessionID,
-            sessionTitle: state.sessionTitle,
-            status: status,
-            currentActivity: activity,
-            responseExcerpt: state.responseExcerpt,
-            startedAt: state.startedAt,
-            updatedAt: now,
-            toolCallCount: state.toolCallCount,
-            // Kept only while the status stays `.waitingForApproval`; the
-            // initializer drops it for every other status.
-            approval: state.approval
+            toolCallCount: toolCallCount,
+            approval: approval
         )
     }
 }

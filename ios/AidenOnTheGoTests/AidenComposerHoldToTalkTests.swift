@@ -145,6 +145,166 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         XCTAssertFalse(session.isHoldingToTalk)
     }
 
+    func testATapClearsALeftoverHoldAndAHoldWithNoReleaseDoesntBlockTheNext() async {
+        let voice = HoldToTalkFakeVoice()
+        let session = AidenComposerSession(voice: voice)
+        await session.beginHoldToTalk()
+        voice.interrupt()
+        await session.toggleVoice()
+        XCTAssertTrue(session.isRecording)
+        XCTAssertFalse(session.isHoldingToTalk, "a tap's recording isn't held")
+        await session.toggleVoice()
+
+        await session.beginHoldToTalk()
+        XCTAssertTrue(session.isHoldingToTalk)
+        XCTAssertEqual(voice.starts, 3)
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isRecording)
+    }
+
+    func testLeavingWhileAHoldStartsRecordsNothing() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.holdsStart = true
+        let session = AidenComposerSession(voice: voice)
+        let hold = Task { await session.beginHoldToTalk() }
+        while !voice.isBusy { await Task.yield() }
+
+        session.stopVoice()
+        voice.finishStarting()
+        await hold.value
+
+        XCTAssertFalse(session.isRecording)
+        XCTAssertFalse(session.isHoldingToTalk)
+    }
+
+    func testAStartThatFailsEndsTheHoldAndTheNextOneWorks() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.failsStart = true
+        let session = AidenComposerSession(voice: voice)
+        await session.beginHoldToTalk()
+        XCTAssertFalse(session.isHoldingToTalk)
+        await session.endHoldToTalk()
+        XCTAssertEqual(voice.starts, 1, "the release of a hold that never recorded starts nothing")
+
+        voice.failsStart = false
+        await session.beginHoldToTalk()
+        XCTAssertTrue(session.isHoldingToTalk)
+        XCTAssertTrue(session.isRecording)
+    }
+
+    func testHoldingAgainWhileTheMicStartsKeepsRecordingUntilThatHoldEnds() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.holdsStart = true
+        let session = AidenComposerSession(voice: voice)
+        let first = Task { await session.beginHoldToTalk() }
+        while !voice.isBusy { await Task.yield() }
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isHoldingToTalk)
+        await session.beginHoldToTalk()
+        XCTAssertTrue(session.isHoldingToTalk, "the finger is down again")
+
+        voice.finishStarting()
+        await first.value
+
+        XCTAssertTrue(session.isRecording, "the recording ended under the finger that took it up")
+        XCTAssertEqual(voice.starts, 1)
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isRecording)
+    }
+
+    func testADroppedHoldsLateStartDoesntEndTheRecordingThatFollowed() async {
+        let voice = HoldToTalkFakeVoice()
+        voice.holdsStart = true
+        let session = AidenComposerSession(voice: voice)
+        let first = Task { await session.beginHoldToTalk() }
+        while !voice.isBusy { await Task.yield() }
+        session.stopVoice()
+
+        voice.holdsStart = false
+        await session.toggleVoice()
+        XCTAssertTrue(session.isRecording)
+        voice.finishStarting()
+        await first.value
+
+        XCTAssertTrue(session.isRecording, "the dropped hold ended a tap's recording")
+    }
+
+    // MARK: The hold's own states
+
+    func testEveryHoldStateAnswersEveryEvent() {
+        typealias Machine = AidenComposerHoldMachine
+        func machine(_ events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let none = machine()
+        let starting = machine(.holdBegan(.idle))
+        let released = machine(.holdBegan(.idle), .released(.busy))
+        let held = machine(.holdBegan(.idle), .startReturned(1, .listening))
+        XCTAssertEqual([none, starting, released, held].map(\.state), [
+            .none, .starting(1, released: false), .starting(1, released: true), .held(1),
+        ])
+        XCTAssertEqual([none, starting, released, held].map(\.isDown), [false, true, false, true])
+
+        let cases: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (none, .holdBegan(.idle), .starting(1, released: false), [.startRecording(1)]),
+            (none, .startReturned(1, .idle), .none, []),
+            (none, .tapped, .none, []),
+            (none, .left, .none, []),
+            (starting, .holdBegan(.idle), .starting(2, released: false), [.startRecording(2)]),
+            (starting, .startReturned(1, .listening), .held(1), []),
+            (starting, .startReturned(1, .busy), .held(1), []),
+            (starting, .startReturned(1, .idle), .none, []),
+            (starting, .released(.busy), .starting(1, released: true), []),
+            (starting, .released(.listening), .none, [.stopRecording]),
+            (starting, .tapped, .starting(1, released: true), []),
+            (starting, .left, .none, []),
+            (released, .holdBegan(.idle), .starting(2, released: false), [.startRecording(2)]),
+            (released, .holdBegan(.busy), .starting(1, released: false), []),
+            (released, .holdBegan(.listening), .starting(1, released: false), []),
+            (released, .startReturned(1, .listening), .none, [.stopRecording]),
+            (released, .startReturned(1, .busy), .none, []),
+            (released, .startReturned(1, .idle), .none, []),
+            (released, .tapped, .starting(1, released: true), []),
+            (released, .left, .none, []),
+            (held, .holdBegan(.idle), .starting(2, released: false), [.startRecording(2)]),
+            (held, .released(.listening), .none, [.stopRecording]),
+            (held, .released(.busy), .none, []),
+            (held, .released(.idle), .none, []),
+            (held, .tapped, .none, []),
+            (held, .left, .none, []),
+        ]
+        for (start, event, state, effects) in cases {
+            var machine = start
+            XCTAssertEqual(machine.handle(event), effects, "\(start.state) + \(event)")
+            XCTAssertEqual(machine.state, state, "\(start.state) + \(event)")
+        }
+
+        for start in [none, starting, released, held] {
+            for mic in [Machine.Mic.idle, .busy, .listening] {
+                var machine = start
+                XCTAssertEqual(machine.handle(.startReturned(99, mic)), [], "\(start.state) heard another hold's start")
+                XCTAssertEqual(machine, start)
+            }
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let refused: [(Machine, Machine.Event)] = [
+            (none, .holdBegan(.busy)), (none, .holdBegan(.listening)), (none, .released(.listening)),
+            (starting, .holdBegan(.busy)), (released, .released(.busy)), (held, .holdBegan(.listening)),
+        ]
+        for (start, event) in refused {
+            var machine = start
+            XCTAssertEqual(machine.handle(event), [], "\(start.state) + \(event)")
+            XCTAssertEqual(machine, start)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map { "\($0.state) \($0.event)" }, [
+            "none holdBegan", "none holdBegan", "none released",
+            "starting holdBegan", "starting released", "held holdBegan",
+        ])
+    }
+
     // MARK: Levels
 
     func testLevelsRunFromSilenceToFullScale() {
@@ -193,8 +353,11 @@ private final class HoldToTalkFakeVoice: AidenComposerVoiceCapture {
     var errorMessage: String?
     var audioLevels: [Float] = []
     var holdsStart = false
+    /// The microphone was refused or couldn't start.
+    var failsStart = false
     private(set) var starts = 0
     private(set) var discards = 0
+    @ObservationIgnored private var session = 0
     @ObservationIgnored private var draftAtStart = ""
     @ObservationIgnored private var updateDraft: ((String) -> Void)?
     @ObservationIgnored private var startGate: CheckedContinuation<Void, Never>?
@@ -214,13 +377,19 @@ private final class HoldToTalkFakeVoice: AidenComposerVoiceCapture {
         draftAtStart = currentDraft
         self.updateDraft = updateDraft
         isStarting = true
+        session += 1
+        let mine = session
         if holdsStart { await withCheckedContinuation { startGate = $0 } }
+        // As the real microphone: a start that was cancelled never records.
+        guard mine == session else { return }
         isStarting = false
-        isListening = true
+        isListening = !failsStart
     }
 
     func cancelDiscardingRecording() {
         if isListening { discards += 1 }
+        session += 1
+        isStarting = false
         isListening = false
         audioLevels = []
     }

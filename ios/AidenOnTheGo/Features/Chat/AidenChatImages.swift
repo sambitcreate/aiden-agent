@@ -289,8 +289,7 @@ struct AidenAttachmentGalleryView: View {
     let attachments: [AidenMessageAttachment]
     let loadData: (AidenMessageAttachment) async -> Data?
     @State private var selectedID: String
-    @State private var isSaving = false
-    @State private var toastMessage: String?
+    @State private var saver = AidenGallerySaver()
     @State private var showsPhotoSettingsRecovery = false
     @State private var hapticScope = UUID()
 
@@ -342,18 +341,18 @@ struct AidenAttachmentGalleryView: View {
                             }
                         }
                     } label: {
-                        if isSaving {
+                        if saver.isSaving {
                             ProgressView().tint(.white)
                         } else {
                             Image(systemName: "square.and.arrow.down")
                         }
                     }
-                    .disabled(isSaving)
+                    .disabled(saver.isSaving)
                     .accessibilityLabel("Save images")
                 }
             }
             .overlay(alignment: .bottom) {
-                if let toastMessage {
+                if let toastMessage = saver.toastMessage {
                     Text(toastMessage)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
@@ -402,51 +401,150 @@ struct AidenAttachmentGalleryView: View {
     }
 
     private func save(_ requested: [AidenMessageAttachment]) {
-        guard !requested.isEmpty, !isSaving else { return }
-        let operationID = UUID()
-        isSaving = true
-        toastMessage = nil
-        Task {
-            defer { isSaving = false }
-            do {
-                let savedCount = try await AidenPhotoLibrarySaving.save(
-                    attachments: Array(requested.prefix(20)),
-                    loadData: loadData
-                )
-                announce(savedCount == 1
-                    ? String(localized: "Saved to Photos")
-                    : String(localized: "Saved \(savedCount) images to Photos"))
-                haptics.play(
-                    .success,
-                    scope: hapticScope,
-                    dedupeKey: "photo-save:\(operationID.uuidString)"
-                )
-            } catch AidenPhotoLibrarySavingError.denied {
-                announce(AidenPhotoLibrarySavingError.denied.localizedDescription)
-                showsPhotoSettingsRecovery = true
-                haptics.play(
-                    .warning,
-                    scope: hapticScope,
-                    dedupeKey: "photo-save:\(operationID.uuidString)"
-                )
-            } catch let error where aidenIsCancellation(error) {
-                return
-            } catch {
-                announce(error.localizedDescription)
-                haptics.play(
-                    .error,
-                    scope: hapticScope,
-                    dedupeKey: "photo-save:\(operationID.uuidString)"
-                )
+        guard !requested.isEmpty else { return }
+        saver.save {
+            try await AidenPhotoLibrarySaving.save(
+                attachments: Array(requested.prefix(20)),
+                loadData: loadData
+            )
+        } onEnd: { ending, message, saveID in
+            AccessibilityNotification.Announcement(message).post()
+            if ending == .denied { showsPhotoSettingsRecovery = true }
+            let haptic: AidenHapticEvent = switch ending {
+            case .saved: .success
+            case .denied: .warning
+            case .failed: .error
             }
-            try? await Task.sleep(for: .seconds(2.5))
-            if !Task.isCancelled { toastMessage = nil }
+            haptics.play(haptic, scope: hapticScope, dedupeKey: "photo-save:\(saveID.uuidString)")
+        }
+    }
+}
+
+/// One save at a time from the gallery, and the message that says how it went.
+struct AidenGallerySaveMachine: Equatable, Sendable {
+    /// Also names the save to the haptic center, so it is never reused.
+    typealias SaveID = UUID
+
+    enum State: Equatable, Sendable {
+        case idle
+        case saving(SaveID)
+        case showingMessage(SaveID, String)
+    }
+
+    enum Event: Equatable, Sendable {
+        case saveAsked(SaveID)
+        case ended(SaveID, message: String)
+        /// There is nothing to say about a save that was called off.
+        case cancelled(SaveID)
+        case messageTimedOut(SaveID)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startSave(SaveID)
+    }
+
+    private(set) var state: State = .idle
+
+    private var current: SaveID? {
+        switch state {
+        case .idle: nil
+        case .saving(let id), .showingMessage(let id, _): id
         }
     }
 
-    private func announce(_ message: String) {
-        toastMessage = message
-        AccessibilityNotification.Announcement(message).post()
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.saveAsked(let id), .idle), (.saveAsked(let id), .showingMessage):
+            state = .saving(id)
+            return [.startSave(id)]
+        case (.saveAsked, .saving):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+
+        case (.ended(let id, let message), .saving(let current)) where id == current:
+            state = .showingMessage(id, message)
+            return []
+
+        case (.cancelled(let id), .saving(let current)) where id == current,
+             (.messageTimedOut(let id), .showingMessage(let current, _)) where id == current:
+            state = .idle
+            return []
+
+        case (.ended(let id, _), _), (.cancelled(let id), _), (.messageTimedOut(let id), _):
+            if id == current { AidenMachineTrace.refused(event, in: state, by: Self.self) }
+            return []
+        }
+    }
+}
+
+/// Saves the gallery's pictures, and says how it went.
+@MainActor
+@Observable
+final class AidenGallerySaver {
+    enum Ending: Equatable, Sendable {
+        case saved
+        case denied
+        case failed
+    }
+
+    private(set) var isSaving = false
+    private(set) var toastMessage: String?
+    @ObservationIgnored private var machine = AidenGallerySaveMachine()
+    @ObservationIgnored private var saving = AidenTaskSlot<AidenGallerySaveMachine.SaveID>()
+    /// How long the message stays.
+    @ObservationIgnored private let toastPause: @MainActor () async -> Void
+
+    init(toastPause: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(2.5)) }) {
+        self.toastPause = toastPause
+    }
+
+    /// Nil when it isn't started. `onEnd` isn't called for a save that was
+    /// cancelled: there is nothing to say.
+    @discardableResult
+    func save(
+        _ work: @escaping @MainActor () async throws -> Int,
+        onEnd: @escaping @MainActor (Ending, _ message: String, _ saveID: UUID) -> Void
+    ) -> Task<Void, Never>? {
+        let asked = UUID()
+        guard case .startSave(let id)? = send(.saveAsked(asked)).first else { return nil }
+        return saving.start(id) { [self] in
+            @MainActor func end(_ ending: Ending, _ message: String) {
+                send(.ended(id, message: message))
+                onEnd(ending, message, id)
+            }
+            do {
+                let savedCount = try await work()
+                end(.saved, savedCount == 1
+                    ? String(localized: "Saved to Photos")
+                    : String(localized: "Saved \(savedCount) images to Photos"))
+            } catch AidenPhotoLibrarySavingError.denied {
+                end(.denied, AidenPhotoLibrarySavingError.denied.localizedDescription)
+            } catch let error where aidenIsCancellation(error) {
+                send(.cancelled(id))
+                saving.finish(id)
+                return
+            } catch {
+                end(.failed, error.localizedDescription)
+            }
+            await toastPause()
+            send(.messageTimedOut(id))
+            saving.finish(id)
+        }
+    }
+
+    @discardableResult
+    private func send(_ event: AidenGallerySaveMachine.Event) -> [AidenGallerySaveMachine.Effect] {
+        let effects = machine.handle(event)
+        let isBusy: Bool
+        let message: String?
+        switch machine.state {
+        case .idle: (isBusy, message) = (false, nil)
+        case .saving: (isBusy, message) = (true, nil)
+        case .showingMessage(_, let text): (isBusy, message) = (false, text)
+        }
+        if isSaving != isBusy { isSaving = isBusy }
+        if toastMessage != message { toastMessage = message }
+        return effects
     }
 }
 
@@ -454,21 +552,19 @@ private struct AidenFullSizeAttachmentView: View {
     let attachment: AidenMessageAttachment
     let loadData: (AidenMessageAttachment) async -> Data?
     let isActive: Bool
-    @State private var image: UIImage?
-    @State private var failed = false
-    @State private var attempt = 0
+    @State private var loader = AidenFullSizeImageLoader()
 
     var body: some View {
         ZStack {
             Color.black
-            if let image {
+            if let image = loader.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .accessibilityLabel(attachment.name)
-            } else if failed {
+            } else if loader.failed {
                 Button {
-                    attempt += 1
+                    loader.retry()
                 } label: {
                     Label("Retry Image", systemImage: "arrow.clockwise")
                         .foregroundStyle(.white)
@@ -479,22 +575,107 @@ private struct AidenFullSizeAttachmentView: View {
                     .accessibilityLabel("Loading \(attachment.name)")
             }
         }
-        .task(id: "\(attempt)-\(isActive)") {
-            image = nil
-            failed = false
-            guard isActive else { return }
-            guard let data = await loadData(attachment), !Task.isCancelled,
-                  let decoded = await AidenAttachmentImageDecoding.thumbnail(
-                      data: data,
-                      maximumPixelSize: 2_560
-                  ),
-                  !Task.isCancelled
-            else {
-                if !Task.isCancelled { failed = true }
-                return
+        .task(id: "\(loader.attempt)-\(isActive)") {
+            await loader.load(isActive: isActive) {
+                guard let data = await loadData(attachment), !Task.isCancelled else { return nil }
+                return await AidenAttachmentImageDecoding.thumbnail(data: data, maximumPixelSize: 2_560)
             }
-            image = decoded
         }
+    }
+}
+
+/// Reading one gallery page's picture at full size.
+struct AidenFullSizeImageMachine: Equatable, Sendable {
+    typealias LoadID = Int
+
+    enum State: Equatable, Sendable {
+        /// Off screen, or waiting for the view's task to run again.
+        case unloaded
+        case loading(LoadID)
+        case loaded(UIImage)
+        case failed
+    }
+
+    enum Event: Equatable, Sendable {
+        /// The view's task began: on a page appearing, coming into or going
+        /// out of reach, and a retry. It replaces the read before it.
+        case taskBegan(isActive: Bool)
+        case loaded(LoadID, UIImage)
+        case failed(LoadID)
+        case retryAsked
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startLoad(LoadID)
+    }
+
+    private(set) var state: State = .unloaded
+    /// Changes on a retry, so the view's task runs again.
+    private(set) var attempt = 0
+    private var lastLoad: LoadID = 0
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (event, state) {
+        case (.taskBegan(isActive: false), _):
+            state = .unloaded
+            return []
+        case (.taskBegan(isActive: true), _):
+            lastLoad += 1
+            state = .loading(lastLoad)
+            return [.startLoad(lastLoad)]
+
+        case (.loaded(let id, let image), .loading(let current)) where id == current:
+            state = .loaded(image)
+            return []
+        case (.failed(let id), .loading(let current)) where id == current:
+            state = .failed
+            return []
+        case (.loaded, _), (.failed, _):
+            return []
+
+        case (.retryAsked, .failed):
+            attempt += 1
+            state = .unloaded
+            return []
+        case (.retryAsked, .unloaded), (.retryAsked, .loading), (.retryAsked, .loaded):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
+/// One gallery page's picture at full size. Only the page on screen and its
+/// neighbours hold theirs.
+@MainActor
+@Observable
+final class AidenFullSizeImageLoader {
+    private(set) var image: UIImage?
+    private(set) var failed = false
+    private(set) var attempt = 0
+    @ObservationIgnored private var machine = AidenFullSizeImageMachine()
+
+    func retry() {
+        send(.retryAsked)
+    }
+
+    /// Run by the view's task, which cancels it when the page leaves the
+    /// screen or is asked again.
+    func load(isActive: Bool, read: @MainActor () async -> UIImage?) async {
+        guard case .startLoad(let id)? = send(.taskBegan(isActive: isActive)).first else { return }
+        let picture = await read()
+        guard !Task.isCancelled else { return }
+        send(picture.map { .loaded(id, $0) } ?? .failed(id))
+    }
+
+    @discardableResult
+    private func send(_ event: AidenFullSizeImageMachine.Event) -> [AidenFullSizeImageMachine.Effect] {
+        let effects = machine.handle(event)
+        let picture: UIImage? = if case .loaded(let loaded) = machine.state { loaded } else { nil }
+        if image !== picture { image = picture }
+        let hasFailed = machine.state == .failed
+        if failed != hasFailed { failed = hasFailed }
+        if attempt != machine.attempt { attempt = machine.attempt }
+        return effects
     }
 }
 
