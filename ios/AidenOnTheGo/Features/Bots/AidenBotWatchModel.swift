@@ -221,7 +221,13 @@ final class AidenBotWatchModel {
     }
 
     /// Opens a watch to look at or change. False when it can't be opened now.
+    /// A draft kept from before is carried on with, never replaced.
     func open(_ watch: AidenBotWatch) -> Bool {
+        if hasChanges {
+            guard baseline?.id != watch.id else { return true }
+            message = "Continue or discard your saved draft before opening another watch."
+            return false
+        }
         begin(watch: watch)
         return draft != nil
     }

@@ -923,6 +923,21 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertNil(model.draft, "An empty new watch is not a draft")
     }
 
+    func testOpeningAWatchNeverThrowsAwayAKeptDraft() async throws {
+        let (model, _) = try await setup()
+        let watch = try decode(AidenBotWatch.self, watchObject())
+        let other = try decode(AidenBotWatch.self, watchObject(["id": UUID().uuidString.lowercased(), "name": "Other"]))
+        XCTAssertTrue(model.open(watch)); model.draft?.prompt = "Typed words"; model.leave()
+
+        XCTAssertFalse(model.open(other))
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+        XCTAssertEqual(model.baseline?.id, watch.id)
+        XCTAssertNotNil(model.message, "It says why the other watch didn't open")
+
+        XCTAssertTrue(model.open(watch), "The same watch opens where it was left")
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+    }
+
     func testAChangeThatWorkedIsNoAlertAndAProblemIs() async throws {
         let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
         let paused = watchObject(["revision": "2", "enabled": false])
