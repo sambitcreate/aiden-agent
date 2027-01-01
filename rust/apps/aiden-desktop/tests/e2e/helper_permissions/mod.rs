@@ -17,6 +17,7 @@ mod card_moves;
 mod connector_cards;
 mod phone_cards;
 mod started_chat;
+mod waits_for_you;
 pub(crate) mod web_search;
 mod workflow_stages;
 

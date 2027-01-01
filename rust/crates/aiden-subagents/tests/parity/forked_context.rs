@@ -439,8 +439,8 @@ fn bot_helper_child_compaction_keeps_isolated_summary_request() {
     assert!(isolated_summary[0]["content"].as_str().unwrap().contains("context summarization assistant"));
 }
 
-/// rust-only: a PDF the Electron app attached is not sent to a model, and must not stop a helper
-/// from starting with the chat's context.
+/// rust-only: a helper's copy of the chat holds no PDF. It must not refuse the helper, which is told
+/// what it does not have.
 #[test]
 fn a_pdf_in_the_chat_is_left_out_of_a_helpers_context_and_does_not_refuse_it() {
     let mut messages = persisted_messages();
@@ -451,5 +451,13 @@ fn a_pdf_in_the_chat_is_left_out_of_a_helpers_context_and_does_not_refuse_it() {
     }));
     let with_pdf = capture_persisted_subagent_context("chat-fork", 30, &messages, None).unwrap();
     let without = capture_persisted_subagent_context("chat-fork", 30, &persisted_messages(), None).unwrap();
-    assert_eq!(serde_json::to_value(&with_pdf.messages).unwrap(), serde_json::to_value(&without.messages).unwrap());
+    let mut told = serde_json::to_value(&with_pdf.messages).unwrap();
+    let files = |messages: &mut serde_json::Value| {
+        let message = messages.as_array_mut().unwrap().iter_mut().find(|m| m["attachments"].is_array()).unwrap();
+        message["attachments"].as_array_mut().unwrap().pop().unwrap()
+    };
+    let note = files(&mut told);
+    assert_eq!((note["name"].as_str(), note["kind"].as_str()), (Some("report.pdf"), Some("text")));
+    assert!(note["text"].as_str().unwrap().contains("this PDF is not part of your copy"), "{note}");
+    assert_eq!(told, serde_json::to_value(&without.messages).unwrap(), "the rest is the same");
 }

@@ -4,6 +4,8 @@ use aiden_chat_orchestration::goal::GoalStatus;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value, json};
 
+use crate::local_host_adapter::{create_chat, launch_and_pair, open_chat, phone_turn};
+
 const REVIEW_PROMPT: &str = "You are now checking whether the goal set in this chat is done";
 
 const LONG_OBJECTIVE: &str = "Finish the settings migration: move every remaining preference into the new store, keep reading the old file until the copy is verified, delete the old file only after a successful read, and note anything that could not be moved";
@@ -403,4 +405,43 @@ fn a_suggested_goal_that_reads_like_a_command_runs_nothing() {
         assert!(sent, "{objective} reached the model as words");
     }
     assert!(!ran.exists(), "nothing ran");
+}
+
+/// `turns: (turn) => aidenStartedTurn(turn) || turn.remoteAudience` (chat-turn-tool-policy.ts:499): a
+/// paired phone's turn has the tool and is refused its call, so no card appears at the computer. The
+/// next turn, sent at the computer in the same chat, may suggest one.
+#[test]
+fn a_paired_phones_turn_suggests_no_goal_and_the_next_turn_at_the_computer_may() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(true, false);
+    let chat_id = create_chat(port, &credential);
+    open_chat(&mut app, &chat_id);
+    let suggests = |app: &AppHarness, prompt: &str, objective: &str| {
+        let arguments = [("objective", Value::from(objective))].into_iter().collect();
+        app.provider
+            .enqueue_tool_scenario(ToolScenario {
+                prompt: prompt.to_owned(),
+                calls: vec![ScriptedCall { name: "propose_goal".to_owned(), arguments }],
+                final_text: format!("Answered: {prompt}"),
+            })
+            .expect("enqueue the proposal")
+    };
+
+    let from_phone = suggests(&app, "Tidy the docs from the phone", "Tidy every page in the docs folder");
+    phone_turn(port, &credential, &chat_id, "turn-start-key-goal0001", "Tidy the docs from the phone");
+    app.wait_until("the phone's turn is answered", |a| {
+        from_phone.state().completed && a.has_text_containing("Answered: Tidy the docs from the phone")
+    });
+    app.wait_until("idle after the phone's turn", |a| a.button("Stop generating").is_none());
+    let results = from_phone.state().results;
+    let told = results.first().map(|(_, value)| aiden_json::to_string(value)).unwrap_or_default();
+    assert!(told.contains("propose_goal is not available in this turn"), "{told}");
+    assert!(told.contains("a goal is suggested only to the person at this computer"), "{told}");
+    assert!(app.role("group", "Suggested goal: Tidy every page in the docs folder").is_none());
+
+    suggests(&app, "Tidy the docs from here", "Tidy the docs until they build");
+    app.send("Tidy the docs from here");
+    app.wait_until("the suggestion of the turn sent here", |a| {
+        a.role("group", "Suggested goal: Tidy the docs until they build").is_some()
+    });
 }

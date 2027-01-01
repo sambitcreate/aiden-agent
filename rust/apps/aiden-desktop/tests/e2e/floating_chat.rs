@@ -831,6 +831,24 @@ fn temporary_chats_left_behind_go_at_the_next_start_and_no_others() {
     assert!(shown("ordinary") && shown("promoted"), "the sidebar has them");
 }
 
+/// `!temporaryChat` (llm-client.ts:3721): a goal is kept for a chat that stays.
+#[test]
+fn a_temporary_chat_is_not_offered_to_suggest_a_goal() {
+    let mut app = launch_seeded();
+    open_quick_chat(&mut app);
+    fill_and_enter(&mut app, "Tidy the project until it builds");
+    app.wait_until("the answer", |app| qc_text(app).contains(E2E_ASSISTANT_RESPONSE));
+    let turns: Vec<String> = app
+        .provider
+        .requests()
+        .iter()
+        .map(|request| aiden_json::to_string(&request.body))
+        .filter(|body| body.contains("Tidy the project until it builds") && body.contains("schedule_task"))
+        .collect();
+    assert!(!turns.is_empty(), "the turn has its other tools");
+    assert!(turns.iter().all(|body| !body.contains("propose_goal")));
+}
+
 /// Rust-only: Quick Chat draws its conversation with the main window's transcript (`MessageList
 /// compact`): what you said is a bubble at the end, the answer runs from the start, and Markdown is
 /// drawn, not spelled out.

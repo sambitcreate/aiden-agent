@@ -468,7 +468,7 @@ pub fn without_agents_instructions(system_prompt: &str) -> String {
             let close_tag = format!("</agents-instructions-{nonce}>");
             if let Some(close_rel) = rest[nonce_end + 1..].find(&close_tag) {
                 let mut cut_start = open_idx;
-                if cut_start >= 2 && &rest[cut_start - 2..cut_start] == "\n\n" {
+                if rest[..cut_start].ends_with("\n\n") {
                     cut_start -= 2;
                 }
                 out.push_str(&rest[..cut_start]);

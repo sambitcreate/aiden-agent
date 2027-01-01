@@ -26,6 +26,7 @@ mod pi_session_port;
 mod pi_tool_discovery;
 mod pi_verification_store;
 mod prompt_cache_lifetimes;
+mod sections_after_compaction;
 mod side_call_prefix;
 mod support;
 mod workflow_evidence_store;

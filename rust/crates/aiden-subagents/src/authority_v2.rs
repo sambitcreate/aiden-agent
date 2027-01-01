@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use aiden_approvals::subagent_run_grant::{SubagentAuthorityLike, subagent_authority_digest_from_json};
 use aiden_json::Value;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::safe_text::is_safe_subagent_identifier;
@@ -158,9 +159,9 @@ pub struct SubagentRolloutPolicyV2 {
     pub delegation: bool,
 }
 
-/// `SubagentAuthorityV2`.
+/// `SubagentAuthorityV2`. It is only ever read through [`parse_subagent_authority_v2`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "serde_json::Value")]
 pub struct SubagentAuthorityV2 {
     pub version: u8,
     pub grant_id: String,
@@ -187,7 +188,8 @@ pub struct SubagentAuthorityV2 {
 }
 
 /// Input to [`create_subagent_authority_v2`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateSubagentAuthorityV2Input {
     pub grant_id: String,
     pub tree_root_id: String,
@@ -206,7 +208,9 @@ pub struct CreateSubagentAuthorityV2Input {
     pub execution: SubagentExecutionModeV2,
     pub context: SubagentContextModeV2,
     pub thinking_level: String,
+    #[serde(deserialize_with = "stored_capabilities")]
     pub capabilities: SubagentCapabilitySetV2,
+    #[serde(deserialize_with = "stored_budgets")]
     pub budgets: SubagentBudgetV2,
     pub expires_at: i64,
 }
@@ -757,6 +761,37 @@ pub fn create_subagent_authority_v2(input: CreateSubagentAuthorityV2Input) -> Re
         budgets: input.budgets,
         expires_at: input.expires_at,
     })
+}
+
+fn stored_capabilities<'de, D: Deserializer<'de>>(from: D) -> Result<SubagentCapabilitySetV2, D::Error> {
+    parse_subagent_capability_set_v2(&Value::deserialize(from)?).map_err(D::Error::custom)
+}
+
+fn stored_budgets<'de, D: Deserializer<'de>>(from: D) -> Result<SubagentBudgetV2, D::Error> {
+    parse_subagent_budget_v2(&Value::deserialize(from)?).map_err(D::Error::custom)
+}
+
+/// `parseSubagentAuthorityV2`: exactly the keys of this version, and every rule of
+/// [`create_subagent_authority_v2`]. A record of another version is refused, so nothing writes over
+/// what this app doesn't know.
+pub fn parse_subagent_authority_v2(mut value: serde_json::Value) -> Result<SubagentAuthorityV2, String> {
+    let invalid = || "Invalid subagent V2 authority.".to_owned();
+    let fields = value.as_object_mut().ok_or_else(invalid)?;
+    let version = fields.remove("version");
+    if version.and_then(|version| version.as_f64()) != Some(f64::from(SUBAGENT_AUTHORITY_VERSION))
+        || fields.get("parentRunId").is_some_and(serde_json::Value::is_null)
+    {
+        return Err(invalid());
+    }
+    create_subagent_authority_v2(serde_json::from_value(value).map_err(|_| invalid())?)
+}
+
+impl TryFrom<serde_json::Value> for SubagentAuthorityV2 {
+    type Error = String;
+
+    fn try_from(value: serde_json::Value) -> Result<Self, String> {
+        parse_subagent_authority_v2(value)
+    }
 }
 
 /// `assertSubagentLaunchRolloutV2`.
