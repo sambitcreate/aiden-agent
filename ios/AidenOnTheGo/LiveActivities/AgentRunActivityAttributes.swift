@@ -594,7 +594,22 @@ enum AgentRunActivityStateReducer {
         )
     }
 
+    /// The run's events and the Mac's answers don't arrive in order, so one
+    /// from before the end can come after it. A run that really goes on again
+    /// starts from `initialState`.
+    private static func allows(_ event: Event, in phase: Phase) -> Bool {
+        switch (event, phase) {
+        case (_, .working), (_, .waitingForApproval), (_, .waitingForAnswer): true
+        case (.wentStale, .finished), (.renamed, .finished), (.excerptCleared, .finished), (.finished, .finished): true
+        case (.token, .finished), (.interimReply, .finished), (.reasoning, .finished), (.toolStarted, .finished),
+             (.toolCompleted, .finished), (.approvalRequired, .finished), (.questionRequired, .finished),
+             (.approvalAnswered, .finished), (.questionAnswered, .finished), (.statusRefreshed, .finished),
+             (.waitingRefreshed, .finished): false
+        }
+    }
+
     static func reduce(_ event: Event, state: ContentState, now: Date = Date()) -> ContentState {
+        guard allows(event, in: phase(of: state)) else { return state }
         switch event {
         case .token(let text):
             guard !text.isEmpty else { return state }

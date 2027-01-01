@@ -1463,6 +1463,58 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertEqual(summary.content.state.rows.first { $0.streamID == "s2" }?.status, .starting)
     }
 
+    /// The run ends while the Mac is being asked how it is: the older answer
+    /// must not put its row back to work, or the summary never ends.
+    @MainActor
+    func testAStatusAskedForBeforeARunEndedDoesNotRestartItsRow() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        let responder = AidenDemoResponder()
+        let coordinator = try await connectedDemoMachines(responder)
+        let client = try coordinator.remoteClient(for: coordinator.ownerContext(for: "laptop"))
+        let suffix = UUID().uuidString
+        let mac = "summary-late-status-\(suffix)"
+        let streams = ["s1-\(suffix)", "s2-\(suffix)"]
+        for stream in streams {
+            responder.reply(instanceId: "laptop", path: "/streams/\(stream)", status: 200, json: Data("""
+            {"streamId":"\(stream)","chatId":"chat_laptop_1","turnId":"turn-1",
+            "state":"running","lastSequence":3,"updatedAt":"2026-08-19T19:00:00.000Z"}
+            """.utf8))
+        }
+        let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+        defer { Task { @MainActor in await manager.endAll(forInstanceID: mac) } }
+        for stream in streams {
+            await manager.start(instanceID: mac, chatID: stream, title: stream, streamID: stream, machineName: "Mac")
+        }
+        let summary = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+            $0.attributes.instanceID == mac
+        })
+
+        let releases = streams.map { responder.hold(instanceId: "laptop", path: "/streams/\($0)") }
+        let reconciling = Task { await manager.reconcile(instanceID: mac, client: client, isCurrent: { true }) }
+        var asked: String?
+        await waitUntil {
+            asked = streams.first { responder.requests(instanceId: "laptop").contains("GET /streams/\($0)") }
+            return asked != nil
+        }
+        let ended = try XCTUnwrap(asked)
+        await manager.finish(instanceID: mac, streamID: ended, status: .complete, message: "Response complete")
+        releases.forEach { $0() }
+        await reconciling.value
+
+        await manager.finish(
+            instanceID: mac,
+            streamID: try XCTUnwrap(streams.first { $0 != ended }),
+            status: .complete,
+            message: "Response complete"
+        )
+        let over = await eventually("the summary to end with its last run") {
+            summary.activityState != .active && summary.activityState != .stale
+        }
+        XCTAssertTrue(over)
+    }
+
     /// A run the phone took for finished can still be going on the Mac. When
     /// the chat attaches to it again its row works again.
     @MainActor
@@ -1770,28 +1822,22 @@ final class AidenNativeIntegrationTests: XCTestCase {
                 let next = AgentRunActivityStateReducer.reduce(event, state: state)
                 // A snapshot only says the run waits, so a question the phone
                 // knows about stays one.
-                let expected = event == .waitingRefreshed && phase == .waitingForAnswer ? .waitingForAnswer : leads ?? phase
+                let expected = phase == .finished ? .finished
+                    : event == .waitingRefreshed && phase == .waitingForAnswer ? .waitingForAnswer : leads ?? phase
                 XCTAssertEqual(AgentRunActivityStateReducer.phase(of: next), expected, "\(phase) + \(event)")
             }
         }
     }
 
-    /// Pins today's answer: whatever arrives after the end restarts the run.
-    func testProgressAfterTheEndRestartsAFinishedCard() {
+    /// The Mac's answers and the run's own events don't arrive in order.
+    func testProgressAfterTheEndLeavesAFinishedCardAsItWas() {
         let finished = AgentRunActivityStateReducer.reduce(
-            .finished(.complete, activity: "Response complete"),
+            .finished(.failed, activity: "Response failed", errorSummary: "No room"),
             state: approvalBase()
         )
-        XCTAssertFalse(AgentRunActivityStateReducer.reduce(.token("late"), state: finished).isFinal)
-        XCTAssertFalse(AgentRunActivityStateReducer.reduce(.reasoning, state: finished).isFinal)
-        XCTAssertFalse(AgentRunActivityStateReducer.reduce(.toolCompleted, state: finished).isFinal)
-        XCTAssertFalse(AgentRunActivityStateReducer.reduce(.approvalRequired(nil), state: finished).isFinal)
-        XCTAssertFalse(
-            AgentRunActivityStateReducer.reduce(
-                .statusRefreshed(.responding, activity: "Writing response"),
-                state: finished
-            ).isFinal
-        )
+        for (event, leads) in Self.liveActivityEvents where leads != nil && leads != .finished {
+            XCTAssertEqual(AgentRunActivityStateReducer.reduce(event, state: finished), finished, "\(event)")
+        }
     }
 
     private func approvalBase() -> AgentRunActivityAttributes.ContentState {
@@ -3710,6 +3756,12 @@ final class AidenRunCardMachineTests: XCTestCase {
         _ = machine.handle(.rowChanged(other, change(.reasoning)))
         _ = machine.handle(.mergeBegan(instanceID: "mac", [], adding: "s2", row("Two")))
         XCTAssertEqual(machine.rows["mac"]?["s2"]?.content.status, .thinking)
+
+        _ = machine.handle(.rowChanged(other, change(finished)))
+        _ = machine.handle(.rowChanged(other, change(.reasoning)))
+        XCTAssertEqual(machine.rows["mac"]?["s2"]?.content.isFinal, true)
+        _ = machine.handle(.mergeBegan(instanceID: "mac", [], adding: "s2", row("Two")))
+        XCTAssertEqual(machine.rows["mac"]?["s2"], row("Two"), "A finished run that is started again starts over")
     }
 
     func testTheSummaryEndsWithItsLastRun() {

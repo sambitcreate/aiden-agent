@@ -154,7 +154,8 @@ struct AidenRunCardMachine: Equatable, Sendable {
             }
             // A run already on the summary is reattaching: its row keeps what
             // it last showed, and the status that follows brings it up to date.
-            if macRows[streamID] == nil { macRows[streamID] = row }
+            // One that had finished starts over.
+            if macRows[streamID]?.content.isFinal != false { macRows[streamID] = row }
             rows[instanceID] = macRows
             return [.updateSummary(instanceID: instanceID, summary(for: instanceID))]
         case .mergeFailed(let instanceID, let ids):
