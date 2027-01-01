@@ -1260,14 +1260,13 @@ final class AidenBotSessionModel {
     /// Shared staging store keeping in-flight cards and zero-flash preview handoffs.
     let attachmentStagingStore = AidenAttachmentStagingStore()
     var stagingAttachments: [AidenStagingAttachment] { attachmentStagingStore.items }
-    @ObservationIgnored private var activeAttachBatchID: UUID?
+    @ObservationIgnored private var attachmentBatch = AidenBotAttachmentBatchMachine()
     /// Attachments are being prepared or uploaded; the + and Send wait for them.
     private(set) var isAttaching = false
     /// Revision 50: the phone holds `attachments:raw`, so pictures go as their own bytes.
     var rawImageUploads = false
     /// How far the attachments being uploaded have got; nil while none are.
     private(set) var uploadProgress: AidenUploadProgress?
-    @ObservationIgnored private var uploadProgressID: UUID?
     @ObservationIgnored private var attachTask: Task<Int, Never>?
     /// The bytes of each staged photo, for its thumbnail; never written to disk.
     @ObservationIgnored private var attachmentImages: [String: Data] = [:]
@@ -2817,20 +2816,16 @@ final class AidenBotSessionModel {
     @discardableResult
     func attach(_ items: [@MainActor () async throws -> AidenAttachmentUpload]) async -> Int {
         guard canAttach, !items.isEmpty else { return items.count }
-        let batchID = UUID()
-        activeAttachBatchID = batchID
-        isAttaching = true
-        let task = Task { await performAttach(items) }
-        attachTask = task
-        let failures = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        if activeAttachBatchID == batchID {
-            activeAttachBatchID = nil
-            attachTask = nil
-            isAttaching = false
+        var failures = items.count
+        for case let .attach(token) in handleAttachments(.started) {
+            let task = Task { await performAttach(items, token: token) }
+            attachTask = task
+            failures = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            handleAttachments(.ended(token))
         }
         return failures
     }
@@ -2843,24 +2838,28 @@ final class AidenBotSessionModel {
         let capacity = attachmentCapacity
         let accepted = Array(items.prefix(capacity))
         let overflowFailures = max(0, items.count - capacity)
-        let batchID = UUID()
-        activeAttachBatchID = batchID
-        isAttaching = true
-        attachmentStagingStore.beginBatch(accepted)
-        let task = Task { [weak self] () -> Int in
-            guard let self else { return items.count }
-            defer {
-                if activeAttachBatchID == batchID {
-                    activeAttachBatchID = nil
-                    attachTask = nil
-                    isAttaching = false
-                    attachmentStagingStore.finishBatch()
-                }
+        for case let .attach(token) in handleAttachments(.started) {
+            attachmentStagingStore.beginBatch(accepted)
+            attachTask = Task { [weak self] () -> Int in
+                guard let self else { return items.count }
+                defer { handleAttachments(.ended(token)) }
+                return await performStagedAttach(accepted, token: token, overflowFailures: overflowFailures)
             }
-            return await performStagedAttach(accepted, overflowFailures: overflowFailures)
         }
-        attachTask = task
-        return task
+        return attachTask
+    }
+
+    @discardableResult
+    private func handleAttachments(_ event: AidenBotAttachmentBatchMachine.Event) -> [AidenBotAttachmentBatchMachine.Effect] {
+        let effects = attachmentBatch.handle(event)
+        if isAttaching != attachmentBatch.isAttaching { isAttaching = attachmentBatch.isAttaching }
+        if uploadProgress != attachmentBatch.progress { uploadProgress = attachmentBatch.progress }
+        if effects.contains(.cancel) { attachTask?.cancel() }
+        if effects.contains(.clearCards) {
+            attachTask = nil
+            attachmentStagingStore.finishBatch()
+        }
+        return effects
     }
 
     /// Cancels one in-flight or queued staging card while preserving already-staged attachments.
@@ -2872,8 +2871,7 @@ final class AidenBotSessionModel {
     /// reached the Mac stays ready to send.
     func cancelUploads() {
         attachmentStagingStore.cancelAll()
-        attachTask?.cancel()
-        isAttaching = false
+        handleAttachments(.stopped)
     }
 
     var isPreparingAttachments: Bool { isAttaching || !attachmentStagingStore.isEmpty }
@@ -2882,22 +2880,7 @@ final class AidenBotSessionModel {
         cancelUploads()
     }
 
-    /// A late report from an earlier upload or batch never moves the bar back.
-    private func recordUploadProgress(_ fraction: Double, index: Int, id: UUID) {
-        guard uploadProgressID == id, let current = uploadProgress, current.index == index,
-              let next = current.advanced(to: fraction) else { return }
-        uploadProgress = next
-    }
-
-    private func performStagedAttach(_ batch: [AidenAttachmentStageItem], overflowFailures: Int) async -> Int {
-        let progressID = UUID()
-        uploadProgressID = progressID
-        defer {
-            if uploadProgressID == progressID {
-                uploadProgressID = nil
-                uploadProgress = nil
-            }
-        }
+    private func performStagedAttach(_ batch: [AidenAttachmentStageItem], token: AidenBotAttachmentBatchMachine.Token, overflowFailures: Int) async -> Int {
         let rawImages = rawImageUploads
         var failures = overflowFailures
         for (index, item) in batch.enumerated() {
@@ -2952,13 +2935,13 @@ final class AidenBotSessionModel {
             }
             if Task.isCancelled || released { return batch.count }
 
-            uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
+            handleAttachments(.uploading(token, index: index, count: batch.count))
             attachmentStagingStore.setPhase(.uploading(0), for: item.id)
             let percentGate = AidenMonotonicPercentGate()
             let progress: @Sendable (Double) -> Void = { [weak self] fraction in
                 guard let acceptedFraction = percentGate.accept(fraction) else { return }
                 Task { @MainActor in
-                    self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                    self?.handleAttachments(.progressed(token, index: index, fraction: acceptedFraction))
                     self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
                 }
             }
@@ -3046,15 +3029,7 @@ final class AidenBotSessionModel {
         return failures
     }
 
-    private func performAttach(_ items: [@MainActor () async throws -> AidenAttachmentUpload]) async -> Int {
-        let progressID = UUID()
-        uploadProgressID = progressID
-        defer {
-            if uploadProgressID == progressID {
-                uploadProgressID = nil
-                uploadProgress = nil
-            }
-        }
+    private func performAttach(_ items: [@MainActor () async throws -> AidenAttachmentUpload], token: AidenBotAttachmentBatchMachine.Token) async -> Int {
         let batch = Array(items.prefix(attachmentCapacity))
         let rawImages = rawImageUploads
         var failures = max(0, items.count - attachmentCapacity)
@@ -3063,12 +3038,12 @@ final class AidenBotSessionModel {
             do {
                 let upload = try await prepare()
                 if Task.isCancelled || released { return items.count }
-                uploadProgress = AidenUploadProgress(index: index, count: batch.count, fraction: 0)
+                handleAttachments(.uploading(token, index: index, count: batch.count))
                 let percentGate = AidenMonotonicPercentGate()
                 let progress: @Sendable (Double) -> Void = { [weak self] fraction in
                     guard let acceptedFraction = percentGate.accept(fraction) else { return }
                     Task { @MainActor in
-                        self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                        self?.handleAttachments(.progressed(token, index: index, fraction: acceptedFraction))
                     }
                 }
                 // A photo can take longer than a message on a slow connection.

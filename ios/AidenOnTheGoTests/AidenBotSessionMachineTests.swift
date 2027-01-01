@@ -22,6 +22,7 @@ extension AidenBotIssueMachine: BotSessionMachine {}
 extension AidenBotOutboxRestoreMachine: BotSessionMachine {}
 extension AidenBotOutgoingMessage: BotSessionMachine {}
 extension AidenBotFeedMachine: BotSessionMachine {}
+extension AidenBotAttachmentBatchMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -610,6 +611,49 @@ final class AidenBotOutgoingMessageTests: XCTestCase {
         XCTAssertEqual(sent().after(.revisited(at: day)).phase, .failed(.refused))
         XCTAssertEqual(sent().after(.revisited(at: day.addingTimeInterval(-1))).status, .sending)
         XCTAssertEqual(sent().after(.uploadsLapsed).phase, .failed(.uploadsGone))
+    }
+}
+
+// MARK: - A batch of attachments
+
+final class AidenBotAttachmentBatchMachineTests: XCTestCase {
+    private typealias Machine = AidenBotAttachmentBatchMachine
+    private var attaching: Machine { Machine().after(.started) }
+    private var uploading: Machine { attaching.after(.uploading(1, index: 1, count: 3)) }
+
+    func testAnOldBatchChangesNothingInAnyState() {
+        let stale: [Machine.Event] = [.uploading(99, index: 0, count: 1), .progressed(99, index: 1, fraction: 1), .ended(99)]
+        expectStale(stale, in: [
+            "idle": Machine(), "attaching": attaching, "uploading": uploading, "stopping": uploading.after(.stopped), "ended": attaching.after(.ended(1)),
+        ])
+        expectStale([.ended(1), .uploading(1, index: 2, count: 3)], in: ["the next batch": uploading.after(.stopped, .started)])
+    }
+
+    func testABatchIsRefusedBesideAnotherButNotBesideAStoppedOne() {
+        expectRefused(.started, "started", in: ["attaching": attaching, "attaching": uploading])
+        var stopped = uploading.after(.stopped)
+        XCTAssertEqual(stopped.handle(.started), [.attach(2)])
+        XCTAssertNil(stopped.progress, "it doesn't take on the stopped batch's progress")
+    }
+
+    func testStopFreesTheComposerAtOnceAndTheCardsGoWithTheBatch() {
+        var machine = uploading
+        XCTAssertEqual(machine.handle(.stopped), [.cancel])
+        XCTAssertFalse(machine.isAttaching)
+        XCTAssertEqual(machine.handle(.stopped), [])
+        XCTAssertEqual(machine.after(.progressed(1, index: 1, fraction: 1)), machine)
+        XCTAssertEqual(machine.handle(.ended(1)), [.clearCards])
+        XCTAssertEqual(machine.state, .idle)
+        XCTAssertEqual(Machine().after(.stopped), Machine())
+    }
+
+    func testProgressOnlyMovesForwardWithinTheFileThatIsOut() {
+        XCTAssertNil(attaching.after(.progressed(1, index: 0, fraction: 0.5)).progress)
+        let half = uploading.after(.progressed(1, index: 1, fraction: 0.5))
+        XCTAssertEqual(half.progress?.fraction, 0.5)
+        XCTAssertEqual(half.after(.progressed(1, index: 1, fraction: 0.2)), half)
+        XCTAssertEqual(half.after(.progressed(1, index: 0, fraction: 1)), half)
+        XCTAssertEqual(half.after(.uploading(1, index: 2, count: 3)).progress, AidenUploadProgress(index: 2, count: 3, fraction: 0))
     }
 }
 
