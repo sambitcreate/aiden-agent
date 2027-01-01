@@ -593,3 +593,49 @@ fn toggling_the_tail_trail_keeps_the_chat_following() {
         assert_eq!(app.h.rt.scroll_pinned(SCROLL_KEY), Some(true), "open={open}: the view still follows its end");
     }
 }
+
+/// rust-only: the harness's window takes its new size at once, also when something else changes the app
+/// in the same frame (Rune would ease to it), and when the window gets too narrow for the sidebar.
+#[test]
+fn a_new_window_size_is_there_at_once_whatever_else_changes() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let user_data = app.paths().user_data.clone();
+    let workspace_id = app.state().workspaces.first().map(|w| w.id.clone());
+    seed_sticky_chat(&user_data, workspace_id.as_deref(), 24);
+    let mut app = app.relaunch();
+    let places = |app: &AppHarness| -> std::collections::BTreeMap<String, [f32; 4]> {
+        // The message box's row of buttons follows its own width a moment later.
+        let of_chat = |path: &str| path.contains("/conversation/transcript") && !path.contains("/composer-footer");
+        let all = app.h.elements().into_iter().filter(|e| of_chat(&e.path) && !e.exiting);
+        all.map(|e| (e.path, e.rect)).collect()
+    };
+    for _ in 0..30 {
+        app.pump();
+    }
+    for (size, busy) in [
+        ((1280.0, 640.0), false),
+        ((1280.0, 800.0), true),
+        ((1280.0, 640.0), true),
+        ((600.0, 640.0), false),
+        ((1280.0, 640.0), true),
+        ((600.0, 640.0), true),
+    ] {
+        if busy {
+            app.h.rt.update(|s: &mut aiden_desktop::app::App, _| s.sync());
+        }
+        app.resize(size);
+        let at_once = places(&app);
+        for _ in 0..30 {
+            app.pump();
+        }
+        let later = places(&app);
+        let moved: Vec<_> = at_once
+            .iter()
+            .filter_map(|(path, was)| later.get(path).map(|is| (path, was, is)))
+            .filter(|(_, was, is)| was.iter().zip(*is).any(|(a, b)| (a - b).abs() > 1.0))
+            .collect();
+        assert!(!at_once.is_empty(), "the chat is open");
+        assert!(moved.is_empty(), "{size:?}, something else changed: {busy}: {moved:#?}");
+    }
+}

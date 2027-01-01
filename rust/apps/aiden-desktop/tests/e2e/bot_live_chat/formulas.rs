@@ -39,7 +39,7 @@ fn a_bots_formulas_are_typeset() {
     app.wait_until("the reply is saved", |a| {
         let pane = &a.state().bots_ui.chat_pane;
         let saved = |entry: &BotTranscriptEntry| matches!(entry, BotTranscriptEntry::Assistant { text, .. } if text.contains(TEX));
-        !pane.is_running() && pane.entries().last().is_some_and(|last| saved(last))
+        !pane.is_running() && pane.entries().last().is_some_and(saved)
     });
     // The sidebar's line of the last message is plain text and shows the source.
     app.wait_until("the sidebar's preview", |a| !sources(a).is_empty());

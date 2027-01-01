@@ -1334,10 +1334,10 @@ impl AppHarness {
         let scale = if self.options.golden { aiden_rune_test::RENDER_SCALE } else { 1.0 };
         self.h.set_viewport(size, scale);
         self.options.viewport = size;
+        self.pump();
         // A person's resize lands at once. Rune makes it a spring when something else changes the app in
         // the same frame (a provider's or Git's answer), which is up to the machine.
         self.h.settle();
-        self.pump();
         self.pump();
     }
 
