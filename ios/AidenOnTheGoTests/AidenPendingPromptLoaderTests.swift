@@ -799,4 +799,95 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("approval loaded over SSE fallback") { loader.entry(for: row)?.prompt != nil }
         XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-413")
     }
+
+    func testAPromptCardMovesEachStateOneWay() {
+        typealias Machine = AidenPromptCardMachine
+        func machine(after events: Machine.Event...) -> Machine {
+            var machine = Machine()
+            for event in events { _ = machine.handle(event) }
+            return machine
+        }
+        let idle = machine(), queued = machine(after: .appeared("v1"))
+        let reading = machine(after: .appeared("v1"), .turnCame(1))
+        let read = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .prompt(nil)))
+        let answering = machine(after: .appeared("v1"), .turnCame(1), .readEnded(1, .prompt(nil)), .answerSent)
+        let answeringThenReads = machine(after: .appeared("v1"), .turnCame(1), .answerSent)
+        let unlisted = machine(after: .answerSent, .leftTheList)
+        let back = machine(after: .answerSent, .leftTheList, .appeared("v2"))
+        XCTAssertEqual(idle.state, .idle(read: nil))
+        XCTAssertEqual(queued.state, .queued("v1"))
+        XCTAssertEqual(reading.state, .reading("v1", 1))
+        XCTAssertEqual(read.state, .idle(read: "v1"))
+        XCTAssertEqual(answering.state, .answering(read: "v1", next: nil))
+        XCTAssertEqual(answeringThenReads.state, .answering(read: nil, next: "v1"))
+        XCTAssertEqual(unlisted.state, .answeringUnlisted(next: nil))
+        XCTAssertEqual(back.state, .answeringUnlisted(next: "v2"))
+
+        let moves: [(Machine, Machine.Event, Machine.State, [Machine.Effect])] = [
+            (idle, .appeared("v1"), .queued("v1"), [.showLoading, .queue]),
+            (idle, .disappeared, .idle(read: nil), []),
+            (idle, .leftTheList, .idle(read: nil), []),
+            (idle, .answerSent, .answering(read: nil, next: nil), []),
+            (read, .appeared("v1"), .idle(read: "v1"), []),
+            (read, .appeared("v2"), .queued("v2"), [.showLoading, .queue]),
+            (read, .disappeared, .idle(read: "v1"), []),
+            (read, .leftTheList, .idle(read: nil), []),
+            (queued, .appeared("v1"), .queued("v1"), []),
+            (queued, .appeared("v2"), .queued("v2"), [.stopRead, .showLoading, .queue]),
+            (queued, .disappeared, .idle(read: nil), [.stopRead, .hideLoading]),
+            (queued, .leftTheList, .idle(read: nil), [.stopRead]),
+            (queued, .turnCame(2), .reading("v1", 2), []),
+            (queued, .answerSent, .answering(read: nil, next: "v1"), [.stopRead]),
+            (reading, .appeared("v1"), .reading("v1", 1), []),
+            (reading, .appeared("v2"), .queued("v2"), [.stopRead, .showLoading, .queue]),
+            (reading, .disappeared, .idle(read: nil), [.stopRead, .hideLoading]),
+            (reading, .leftTheList, .idle(read: nil), [.stopRead]),
+            (reading, .unreachable(1), .idle(read: nil), [.stopRead, .hideLoading]),
+            (reading, .failedToOpen(1), .idle(read: nil), [.stopRead, .show(nil, version: nil)]),
+            (reading, .readEnded(1, .prompt(nil)), .idle(read: "v1"), [.stopRead, .show(nil, version: "v1")]),
+            (reading, .readEnded(1, .nothing), .idle(read: nil), [.stopRead, .show(nil, version: "v1")]),
+            (reading, .readEnded(1, .cancelled), .reading("v1", 1), []),
+            (reading, .answerSent, .answering(read: nil, next: "v1"), [.stopRead]),
+            (answering, .appeared("v1"), .answering(read: "v1", next: nil), []),
+            (answering, .appeared("v2"), .answering(read: "v1", next: "v2"), []),
+            (answering, .disappeared, .answering(read: "v1", next: nil), []),
+            (answering, .leftTheList, .answeringUnlisted(next: nil), []),
+            (answering, .answerEnded, .idle(read: "v1"), []),
+            (answeringThenReads, .answerEnded, .queued("v1"), [.showLoading, .queue]),
+            (unlisted, .appeared("v2"), .answeringUnlisted(next: "v2"), []),
+            (unlisted, .disappeared, .answeringUnlisted(next: nil), []),
+            (unlisted, .answerEnded, .idle(read: nil), []),
+            (back, .leftTheList, .answeringUnlisted(next: nil), []),
+            (back, .answerEnded, .queued("v2"), [.showLoading, .queue]),
+        ]
+        for (from, event, state, effects) in moves {
+            var machine = from
+            XCTAssertEqual(machine.handle(event), effects, "\(event) in \(from.state)")
+            XCTAssertEqual(machine.state, state, "\(event) in \(from.state)")
+        }
+
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for from in [idle, read, queued, reading, answering, unlisted] {
+            for event in [Machine.Event.unreachable(9), .failedToOpen(9), .readEnded(9, .nothing)] {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from, "A read that was stopped changed \(from.state)")
+            }
+            XCTAssertFalse(from.isReading(9))
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+
+        let refused: [(Machine, [Machine.Event])] = [
+            (idle, [.turnCame(2), .answerEnded]), (queued, [.answerEnded]), (reading, [.turnCame(2), .answerEnded]),
+            (answering, [.turnCame(2), .answerSent]), (unlisted, [.turnCame(2), .answerSent]),
+        ]
+        for (from, events) in refused {
+            for event in events {
+                var machine = from
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(from.state)")
+                XCTAssertEqual(machine, from)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).count, 1, "\(event) in \(from.state)")
+            }
+        }
+    }
 }

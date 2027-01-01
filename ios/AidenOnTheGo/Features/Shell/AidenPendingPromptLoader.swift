@@ -90,6 +90,162 @@ extension AidenPendingPromptSource {
     }
 }
 
+/// One prompt card's reading and answering. What the card shows is kept apart,
+/// in the loader's entries: a card reads again over what it already shows.
+struct AidenPromptCardMachine: Equatable, Sendable {
+    typealias Token = UInt64
+    typealias ReadOutcome = AidenPendingPromptLoader.ReadOutcome
+
+    enum State: Equatable, Sendable {
+        /// `read` is the version already read. Without one the card reads the
+        /// next time it shows.
+        case idle(read: String?)
+        /// Waiting for a read to finish elsewhere.
+        case queued(String)
+        case reading(String, Token)
+        /// An answer is out. `next` is a version seen meanwhile, read once it lands.
+        case answering(read: String?, next: String?)
+        /// As `answering`, for a row that has left the list. It may have come
+        /// back since, as `next`.
+        case answeringUnlisted(next: String?)
+    }
+
+    enum Event: Equatable, Sendable {
+        case appeared(String)
+        case disappeared
+        case leftTheList
+        case turnCame(Token)
+        /// The machine is out of reach for now, which says nothing of the run.
+        case unreachable(Token)
+        case failedToOpen(Token)
+        case readEnded(Token, ReadOutcome)
+        case answerSent
+        case answerEnded
+    }
+
+    enum Effect: Equatable, Sendable {
+        /// A prompt or an answer already on the card stays while it reads again.
+        case showLoading
+        case hideLoading
+        case queue
+        case stopRead
+        /// Nil when there's nothing this phone can answer.
+        case show(AidenPendingPrompt?, version: String?)
+    }
+
+    private(set) var state: State = .idle(read: nil)
+
+    var isAnswering: Bool {
+        switch state {
+        case .answering, .answeringUnlisted: true
+        case .idle, .queued, .reading: false
+        }
+    }
+
+    var version: String? {
+        switch state {
+        case .idle(let read), .answering(let read, _): read
+        case .queued(let version), .reading(let version, _): version
+        case .answeringUnlisted: nil
+        }
+    }
+
+    func isReading(_ token: Token) -> Bool {
+        if case .reading(_, token) = state { return true }
+        return false
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.idle(let read), .appeared(let version)):
+            guard version != read else { return [] }
+            return queue(version)
+        case (.queued(let current), .appeared(let version)), (.reading(let current, _), .appeared(let version)):
+            guard version != current else { return [] }
+            return [.stopRead] + queue(version)
+        case (.answering(let read, _), .appeared(let version)):
+            if version != read { state = .answering(read: read, next: version) }
+            return []
+        case (.answeringUnlisted, .appeared(let version)):
+            state = .answeringUnlisted(next: version)
+            return []
+
+        case (.queued, .disappeared), (.reading, .disappeared):
+            state = .idle(read: nil)
+            return [.stopRead, .hideLoading]
+        case (.idle, .disappeared), (.answering, .disappeared), (.answeringUnlisted, .disappeared):
+            return []
+
+        case (.idle, .leftTheList):
+            state = .idle(read: nil)
+            return []
+        case (.queued, .leftTheList), (.reading, .leftTheList):
+            state = .idle(read: nil)
+            return [.stopRead]
+        case (.answering, .leftTheList), (.answeringUnlisted, .leftTheList):
+            state = .answeringUnlisted(next: nil)
+            return []
+
+        case (.queued(let version), .turnCame(let token)):
+            state = .reading(version, token)
+            return []
+        case (.reading(_, let current), .unreachable(let token)):
+            guard token == current else { return [] }
+            state = .idle(read: nil)
+            return [.stopRead, .hideLoading]
+        case (.reading(_, let current), .failedToOpen(let token)):
+            guard token == current else { return [] }
+            state = .idle(read: nil)
+            return [.stopRead, .show(nil, version: nil)]
+        case (.reading(let version, let current), .readEnded(let token, let outcome)):
+            guard token == current else { return [] }
+            switch outcome {
+            case .prompt(let prompt):
+                state = .idle(read: version)
+                return [.stopRead, .show(prompt, version: version)]
+            case .nothing, .fallbackToStream:
+                // A read that failed says nothing of the run.
+                state = .idle(read: nil)
+                return [.stopRead, .show(nil, version: version)]
+            case .cancelled:
+                return []
+            }
+
+        case (.idle(let read), .answerSent):
+            state = .answering(read: read, next: nil)
+            return []
+        case (.queued(let version), .answerSent), (.reading(let version, _), .answerSent):
+            // What the read found would be older than the answer, so its
+            // version is read again after it.
+            state = .answering(read: nil, next: version)
+            return [.stopRead]
+        case (.answering(let read, let next), .answerEnded):
+            state = .idle(read: read)
+            return next.map { queue($0) } ?? []
+        case (.answeringUnlisted(let next), .answerEnded):
+            state = .idle(read: nil)
+            return next.map { queue($0) } ?? []
+
+        // Every read these could be from was stopped.
+        case (.idle, .unreachable), (.idle, .failedToOpen), (.idle, .readEnded),
+             (.queued, .unreachable), (.queued, .failedToOpen), (.queued, .readEnded),
+             (.answering, .unreachable), (.answering, .failedToOpen), (.answering, .readEnded),
+             (.answeringUnlisted, .unreachable), (.answeringUnlisted, .failedToOpen), (.answeringUnlisted, .readEnded):
+            return []
+        case (.idle, .turnCame), (.reading, .turnCame), (.answering, .turnCame), (.answeringUnlisted, .turnCame),
+             (.answering, .answerSent), (.answeringUnlisted, .answerSent),
+             (.idle, .answerEnded), (.queued, .answerEnded), (.reading, .answerEnded):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+
+    private mutating func queue(_ version: String) -> [Effect] {
+        state = .queued(version)
+        return [.showLoading, .queue]
+    }
+}
+
 /// The Inbox's prompt cards: for each Needs you row that waits on an approval
 /// or a question, the prompt itself, read from the row's run while the row is
 /// on screen, and answered in place.
@@ -133,13 +289,12 @@ final class AidenPendingPromptLoader {
     @ObservationIgnored private let source: AidenPendingPromptSource
     @ObservationIgnored private let readTimeout: Duration
     @ObservationIgnored private let settleDelay: Duration
+    /// A row that isn't here has nothing out and nothing read.
+    @ObservationIgnored private var cards: [AidenHostObjectID: AidenPromptCardMachine] = [:]
     @ObservationIgnored private var reads: [AidenHostObjectID: Task<Void, Never>] = [:]
+    /// The cards whose turn hasn't come, in order.
     @ObservationIgnored private var waiting: [AidenHostObjectID] = []
-    @ObservationIgnored private var keys: [AidenHostObjectID: String] = [:]
-    @ObservationIgnored private var tokens: [AidenHostObjectID: UUID] = [:]
-    @ObservationIgnored private var answers: [AidenHostObjectID: Task<Void, Never>] = [:]
-    /// A newer version of a row seen while its answer was out, read once it lands.
-    @ObservationIgnored private var deferredKeys: [AidenHostObjectID: String] = [:]
+    @ObservationIgnored private var lastToken: AidenPromptCardMachine.Token = 0
 
     /// `settleDelay` is how long a run must go quiet before what it has said
     /// so far counts as its open prompt.
@@ -206,60 +361,68 @@ final class AidenPendingPromptLoader {
 
     /// A card came on screen for `id` at version `key`.
     func appear(_ id: AidenHostObjectID, key: String) {
-        if answers[id] != nil {
-            if keys[id] != key { deferredKeys[id] = key }
-            return
-        }
-        if keys[id] == key, let entry = entries[id], entry != .loading { return }
-        if keys[id] == key, reads[id] != nil || waiting.contains(id) { return }
-        keys[id] = key
-        cancelRead(id)
-        // A prompt or an answer already on the card stays while it reads again.
-        switch entries[id] {
-        case nil, .unavailable, .loading: entries[id] = .loading
-        case .loaded, .answering, .answered: break
-        }
-        waiting.append(id)
+        tell(id, .appeared(key))
         startWaitingReads()
     }
 
     /// The card went off screen: its read stops. A prompt already read stays.
     func disappear(_ id: AidenHostObjectID) {
-        forgetRead(id)
+        tell(id, .disappeared)
         startWaitingReads()
     }
 
     /// Rows that left the list take their cards with them.
     func retain(_ ids: Set<AidenHostObjectID>) {
-        for id in Set(entries.keys).union(keys.keys) where !ids.contains(id) {
-            cancelRead(id)
+        for id in Set(entries.keys).union(cards.keys) where !ids.contains(id) {
+            tell(id, .leftTheList)
             entries[id] = nil
-            keys[id] = nil
             failures[id] = nil
             promptVersions[id] = nil
-            deferredKeys[id] = nil
         }
         startWaitingReads()
     }
 
     /// The list went away: every read stops. Answers already sent finish.
     func stopReading() {
-        for id in Array(reads.keys) + waiting { forgetRead(id) }
+        for id in Array(reads.keys) + waiting { tell(id, .disappeared) }
     }
 
-    /// Stops a read and forgets its version, so the card reads again when it
-    /// shows again. A prompt it already had stays on the card meanwhile.
-    private func forgetRead(_ id: AidenHostObjectID) {
-        guard reads[id] != nil || waiting.contains(id) else { return }
-        cancelRead(id)
-        keys[id] = nil
-        if entries[id] == .loading { entries[id] = nil }
+    private func tell(_ id: AidenHostObjectID, _ event: AidenPromptCardMachine.Event) {
+        var card = cards[id] ?? AidenPromptCardMachine()
+        let effects = card.handle(event)
+        cards[id] = card.state == .idle(read: nil) ? nil : card
+        for effect in effects {
+            switch effect {
+            case .showLoading:
+                switch entries[id] {
+                case nil, .unavailable: entries[id] = .loading
+                case .loading, .loaded, .answering, .answered: break
+                }
+            case .hideLoading:
+                if entries[id] == .loading { entries[id] = nil }
+            case .queue:
+                waiting.append(id)
+            case .stopRead:
+                reads.removeValue(forKey: id)?.cancel()
+                waiting.removeAll { $0 == id }
+            case .show(let prompt, let version):
+                show(id, prompt, version: version)
+            }
+        }
     }
 
-    private func cancelRead(_ id: AidenHostObjectID) {
-        reads.removeValue(forKey: id)?.cancel()
-        waiting.removeAll { $0 == id }
-        tokens[id] = nil
+    private func show(_ id: AidenHostObjectID, _ prompt: AidenPendingPrompt?, version: String?) {
+        if let prompt {
+            promptVersions[id] = version
+            entries[id] = .loaded(prompt)
+        } else if case .answered = entries[id] {
+            // A card this phone answered keeps saying so when the run has
+            // nothing left open, now for this version too; the row leaves once
+            // its machine's list says so.
+            if let version { promptVersions[id] = version }
+        } else {
+            entries[id] = .unavailable
+        }
     }
 
     private func startWaitingReads() {
@@ -269,25 +432,19 @@ final class AidenPendingPromptLoader {
     }
 
     private func read(_ id: AidenHostObjectID) {
-        let token = UUID()
-        tokens[id] = token
+        lastToken += 1
+        let token = lastToken
+        tell(id, .turnCame(token))
         let access = source.access(id)
         guard access.canObserve else {
-            // The machine is out of reach for now, not empty: the row shows
-            // plain, and reads again when it comes back or shows again.
-            tokens[id] = nil
-            keys[id] = nil
-            if entries[id] == .loading { entries[id] = nil }
-            startWaitingReads()
+            tell(id, .unreachable(token))
             return
         }
-        let version = keys[id]
         let snapshotFetch: (@Sendable () async throws -> AidenCurrentRunPendingPrompt)?
         do {
             snapshotFetch = try source.snapshot(id)
         } catch {
-            keys[id] = nil
-            settle(id, token: token, version: nil, with: .unavailable)
+            tell(id, .failedToOpen(token))
             return
         }
         if let snapshotFetch {
@@ -295,36 +452,29 @@ final class AidenPendingPromptLoader {
             reads[id] = Task { [weak self] in
                 let outcome = await Self.openPrompt(from: snapshotFetch, access: access, timeout: timeout)
                 guard let self, !Task.isCancelled else { return }
-                switch outcome {
-                case .cancelled:
-                    return
-                case .prompt(let prompt):
-                    self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
-                case .nothing:
-                    self.settle(id, token: token, version: version, with: .unavailable, readsAgain: true)
-                case .fallbackToStream:
-                    guard self.tokens[id] == token else { return }
-                    self.startStreamRead(id, token: token, version: version, access: access)
+                if outcome == .fallbackToStream {
+                    guard self.cards[id]?.isReading(token) == true else { return }
+                    self.startStreamRead(id, token: token, access: access)
+                } else {
+                    self.endRead(id, token: token, with: outcome)
                 }
             }
             return
         }
-        startStreamRead(id, token: token, version: version, access: access)
+        startStreamRead(id, token: token, access: access)
     }
 
     private func startStreamRead(
         _ id: AidenHostObjectID,
-        token: UUID,
-        version: String?,
+        token: AidenPromptCardMachine.Token,
         access: AidenPendingPromptAccess
     ) {
         let stream: AsyncThrowingStream<AidenRemoteRunEvent, Error>
         do {
             stream = try source.events(id)
         } catch {
-            // The next appearance tries again.
-            keys[id] = nil
-            settle(id, token: token, version: nil, with: .unavailable)
+            tell(id, .failedToOpen(token))
+            startWaitingReads()
             return
         }
         let timeout = readTimeout
@@ -332,40 +482,16 @@ final class AidenPendingPromptLoader {
         reads[id] = Task { [weak self] in
             let outcome = await Self.openPrompt(in: stream, access: access, timeout: timeout, settleDelay: settleDelay)
             guard let self, !Task.isCancelled else { return }
-            switch outcome {
-            case .cancelled:
-                return
-            case .prompt(let prompt):
-                self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
-            case .nothing, .fallbackToStream:
-                self.settle(id, token: token, version: version, with: .unavailable, readsAgain: true)
-            }
+            self.endRead(id, token: token, with: outcome)
         }
     }
 
-    /// `version` is the row's version the read was for. `readsAgain` for a
-    /// read that failed: it says nothing of the run, so the next appearance tries again.
-    private func settle(
+    private func endRead(
         _ id: AidenHostObjectID,
-        token: UUID,
-        version: String?,
-        with entry: Entry,
-        readsAgain: Bool = false
+        token: AidenPromptCardMachine.Token,
+        with outcome: ReadOutcome
     ) {
-        guard tokens[id] == token else { return }
-        if readsAgain { keys[id] = nil }
-        tokens[id] = nil
-        reads[id] = nil
-        // A card this phone answered keeps saying so when the run has
-        // nothing left open, now for this version too; the row leaves once
-        // its machine's list says so.
-        if entry == .unavailable, case .answered = entries[id] {
-            if let version { promptVersions[id] = version }
-            startWaitingReads()
-            return
-        }
-        if case .loaded = entry { promptVersions[id] = version }
-        entries[id] = entry
+        tell(id, .readEnded(token, outcome))
         startWaitingReads()
     }
 
@@ -468,7 +594,7 @@ final class AidenPendingPromptLoader {
     /// Sends an approval answer. The card reads as answered at once; if the
     /// machine doesn't take it, the card comes back with why.
     func answer(_ id: AidenHostObjectID, choice: AidenPendingPromptChoice) {
-        guard answers[id] == nil, case .loaded(.approval(let prompt)) = entries[id],
+        guard cards[id]?.isAnswering != true, case .loaded(.approval(let prompt)) = entries[id],
               prompt.choices.contains(choice) || prompt.moreChoices.contains(choice) else { return }
         let taken = AidenPendingPromptSettlement.approval(
             approvalID: prompt.approvalId,
@@ -481,7 +607,7 @@ final class AidenPendingPromptLoader {
 
     /// Sends a quick reply to a question, as `answer` does.
     func reply(_ id: AidenHostObjectID, with reply: AidenPendingQuestionReply) {
-        guard answers[id] == nil, case .loaded(.question(let prompt)) = entries[id],
+        guard cards[id]?.isAnswering != true, case .loaded(.question(let prompt)) = entries[id],
               prompt.replies.contains(reply) else { return }
         let key = UUID()
         send(
@@ -501,16 +627,10 @@ final class AidenPendingPromptLoader {
         taken: AidenPendingPromptSettlement,
         request: @escaping @MainActor () async throws -> Void
     ) {
-        // An answer retires any read in flight: its result would be older.
-        // The version that read was for is read again once the answer lands.
-        if reads[id] != nil || waiting.contains(id), let key = keys[id] {
-            deferredKeys[id] = deferredKeys[id] ?? key
-            keys[id] = nil
-        }
-        cancelRead(id)
+        tell(id, .answerSent)
         failures[id] = nil
         entries[id] = .answering(prompt, line: line)
-        answers[id] = Task { [weak self] in
+        Task { [weak self] in
             let outcome: Result<Void, Error>
             do {
                 try await request()
@@ -519,9 +639,11 @@ final class AidenPendingPromptLoader {
                 outcome = .failure(error)
             }
             guard let self else { return }
-            self.answers[id] = nil
             // Whatever happened, a version seen meanwhile is read now.
-            defer { self.readDeferred(id) }
+            defer {
+                self.tell(id, .answerEnded)
+                self.startWaitingReads()
+            }
             // The row may have left the list meanwhile. Its machine and its
             // Live Activity hear how the answer went either way.
             var isShown = false
@@ -568,12 +690,6 @@ final class AidenPendingPromptLoader {
         case .question:
             return .question(landed: false)
         }
-    }
-
-    /// The row changed while its answer was out: read it now.
-    private func readDeferred(_ id: AidenHostObjectID) {
-        guard let key = deferredKeys.removeValue(forKey: id) else { return }
-        appear(id, key: key)
     }
 }
 
