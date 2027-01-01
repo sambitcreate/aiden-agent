@@ -11,19 +11,18 @@ final class AidenBotUXUITests: XCTestCase {
     func testCaptureBotUXScreensDark() { walk(.dark) }
 
     /// Several machines under All: the active machine's templates show once,
-    /// after every machine's Bots, under a heading that names that machine.
+    /// after every machine's Bots, on a row that names that machine.
     func testTemplatesShowOnceUnderAllOnTheBotsHome() {
         let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
         AidenStateMatrix.openArea("Bots", in: app)
         XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
-        let template = app.descendants(matching: .any).matching(identifier: "bot-template-chief-of-staff")
-        for _ in 0..<6 where !(template.firstMatch.exists && template.firstMatch.isHittable) {
-            app.swipeUp()
-        }
-        XCTAssertTrue(template.firstMatch.waitForExistence(timeout: 10), "No templates under All")
-        XCTAssertEqual(template.count, 1, "The templates show once, not under each machine")
-        let heading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Start from a template on "))
-        XCTAssertEqual(heading.count, 1, "The heading names the machine the templates come from")
+        let templates = app.buttons.matching(identifier: "bots-templates")
+        for _ in 0..<6 where !(templates.firstMatch.exists && templates.firstMatch.isHittable) { app.swipeUp() }
+        XCTAssertTrue(templates.firstMatch.waitForExistence(timeout: 10), "No templates under All")
+        XCTAssertEqual(templates.count, 1, "The templates show once, not under each machine")
+        XCTAssertTrue(
+            templates.firstMatch.label.hasPrefix("Start from a template on "), "It names the machine the templates come from"
+        )
         AidenStateMatrix.capture("bots-all-templates", in: self)
         if let folder = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"], !folder.isEmpty {
             let url = URL(fileURLWithPath: folder).appendingPathComponent("bots-all-templates.png")
@@ -38,8 +37,13 @@ final class AidenBotUXUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
         AidenStateMatrix.openArea("Bots", in: app)
         XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
-        let template = app.descendants(matching: .any).matching(identifier: "bot-template-meal-planner").firstMatch
-        for _ in 0..<8 where !(template.exists && template.isHittable) { app.swipeUp() }
+        let templates = app.buttons["bots-templates"].firstMatch
+        for _ in 0..<8 where !(templates.exists && templates.isHittable) { app.swipeUp() }
+        XCTAssertTrue(templates.isHittable, "No templates under All")
+        templates.tap()
+        let template = app.buttons["bot-template-meal-planner"].firstMatch
+        XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5), "Templates did not open")
+        for _ in 0..<4 where !(template.exists && template.isHittable) { app.swipeUp() }
         XCTAssertTrue(template.isHittable, "No template to use")
         template.tap()
         let said = app.descendants(matching: .any)
@@ -84,19 +88,15 @@ final class AidenBotUXUITests: XCTestCase {
         goBack(in: app)
 
         // Templates, and one-field New Bot.
+        let templates = app.buttons["bots-templates"].firstMatch
+        XCTAssertTrue(templates.waitForExistence(timeout: 10), "No templates after the Bots")
+        templates.tap()
+        XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5), "Templates did not open")
+        shoot("templates")
+        app.navigationBars.buttons["Close"].firstMatch.tap()
         let newBot = app.navigationBars.buttons["New Bot"].firstMatch
         XCTAssertTrue(newBot.waitForExistence(timeout: 10), "No New Bot")
         newBot.tap()
-        let templates = app.buttons["Templates"].firstMatch
-        if templates.waitForExistence(timeout: 5) {
-            templates.tap()
-            XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5), "Templates did not open")
-            shoot("templates")
-            app.navigationBars.buttons["Close"].firstMatch.tap()
-            newBot.tap()
-        }
-        let create = app.buttons["New Bot"].firstMatch
-        if create.waitForExistence(timeout: 5) { create.tap() }
         // Meet your Bot: the look first, then its name on the next card.
         XCTAssertTrue(app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot does not open on Meet your Bot")
         shoot("meet-your-bot")

@@ -267,8 +267,34 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["failed"]?.tileAccessibilityLabel(now: now).contains("Failed"), true)
     }
 
-    /// A tile says what the Bot last said; a Bot nobody has talked to yet
-    /// says what it's for, and VoiceOver reads name, chip and summary.
+    /// The line under the name never says the same thing twice, a resting Bot
+    /// has no word, and a time shows only when the Mac sent one.
+    func testARowSaysItsStateOnceAndATimeOnlyWhenTheMacSentOne() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-18T18:00:00Z"))
+        let bots = [
+            try summary(id: "asks", name: "Asks", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", needsYou: true, lastActiveAt: "2026-08-18T17:55:00.000Z"),
+            try summary(id: "paused", name: "Paused", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "paused"),
+            try summary(id: "no-model", name: "No model", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
+            try summary(id: "working", name: "Working", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", lastActiveAt: "2026-08-18T17:10:00.000Z"),
+            try summary(id: "idle", name: "Idle", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
+            try summary(id: "done", name: "Done", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:55:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(bots: bots, conversations: [], query: "").map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["asks"]?.tileAccessibilityLabel(now: now), "Asks, Needs you, Books travel")
+        XCTAssertEqual(rows["paused"]?.tileAccessibilityLabel(now: now), "Paused, Paused, Books travel")
+        XCTAssertEqual(rows["no-model"]?.tileSummary(now: now), AidenBotSessionCopy.needsModel, "what to fix is more than the word")
+        XCTAssertNil(rows["idle"]?.tileWord(now: now))
+        XCTAssertEqual(rows["idle"]?.tileStatus(now: now), .idle)
+        XCTAssertEqual(rows["done"]?.tileWord(now: now), AidenRowStatus("Done", tone: .neutral))
+        XCTAssertEqual(rows["asks"]?.tileWord(now: now), AidenRowStatus("Needs you", tone: .warning))
+        XCTAssertEqual(rows["asks"]?.tileTime(now: now)?.shown, "5m")
+        XCTAssertEqual(rows["working"]?.tileTime(now: now)?.shown, "Now")
+        XCTAssertNil(rows["idle"]?.tileTime(now: now), "no guess from when its settings last changed")
+    }
+
+    /// A row says what the Bot last said; a Bot nobody has talked to yet says
+    /// what it's for, and VoiceOver reads name, status and summary.
     func testTileSummaryFallsBackToPurposeOnlyBeforeTheFirstMessage() throws {
         let bots = [
             try summary(id: "talked", name: "Meal Planner", purpose: "Plans meals", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running"),

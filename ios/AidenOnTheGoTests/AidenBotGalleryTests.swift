@@ -107,22 +107,6 @@ final class AidenBotGalleryTests: XCTestCase {
 
     // MARK: Gallery
 
-    func testGallerySubtitleCountsBotsOnTheirMachines() {
-        XCTAssertEqual(AidenBotGalleryCopy.subtitle(botCount: 3, machines: ["Studio Mac"]), "3 Bots on Studio Mac")
-        XCTAssertEqual(AidenBotGalleryCopy.subtitle(botCount: 1, machines: ["Studio Mac"]), "1 Bot on Studio Mac")
-        XCTAssertEqual(
-            AidenBotGalleryCopy.subtitle(botCount: 5, machines: ["Studio Mac", "MacBook Air"]),
-            "5 Bots on 2 computers"
-        )
-        XCTAssertEqual(AidenBotGalleryCopy.subtitle(botCount: 4, machines: ["Studio Mac", "Studio Mac"]), "4 Bots on Studio Mac")
-        XCTAssertEqual(AidenBotGalleryCopy.subtitle(botCount: 2, machines: [""]), "2 Bots")
-        XCTAssertNil(AidenBotGalleryCopy.subtitle(botCount: 0, machines: ["Studio Mac"]), "an empty gallery has no count")
-    }
-
-    /// Every tile reads as its Bot's: in every theme the wash is a visible
-    /// tint of the page, never the plain page, and every Bot's differs. The
-    /// tile's small text adapts to that wash instead: its summary, a neutral
-    /// chip and a Needs you chip all keep 4.5:1 on what they sit on.
     func testTemplatesShowOnceForTheActiveMachineUnderAllOrWhenItIsChosen() {
         let listed = ["studio", "laptop", "mini"]
         XCTAssertTrue(
@@ -147,41 +131,19 @@ final class AidenBotGalleryTests: XCTestCase {
         XCTAssertEqual(AidenBotGalleryCopy.templateCaption(machine: " "), "Start from a template")
     }
 
-    func testTileWashTintsEveryThemeAndKeepsItsTextReadable() {
+    /// A row's word sits on the page itself, in the same small type as the
+    /// line it starts, so it has to read there in every theme.
+    func testAStatusWordReadsOnThePageInEveryTheme() {
         for preset in AidenThemePresetID.allCases {
             for scheme in [ColorScheme.light, .dark] {
                 let page = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-                var washes: Set<String> = []
-                for color in AidenBotAvatarColor.allCases {
-                    let tile = AidenBotTileColors(color, palette: page, isDark: scheme == .dark)
-                    let label = "\(preset)/\(scheme)/\(color)"
-                    washes.insert(tile.washHex.uppercased())
-                    // Eight steps in some channel is plainly visible on screen; even the
-                    // palest Bot colour, graphite, clears it on the greyest light canvas.
+                for status in [AidenBotTileStatus.working, .needsYou, .paused, .failed] {
                     XCTAssertGreaterThanOrEqual(
-                        Self.channelDistance(tile.washHex, page.canvasHex), 8, "\(label): the wash is barely there"
+                        Color.contrastRatio(status.tone.textHex(page), page.canvasHex), 4.5, "\(preset)/\(scheme) \(status)"
                     )
-                    let wash = tile.washHex
-                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(page.foregroundHex, wash), 4.5, "\(label) name")
-                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(tile.palette.secondaryHex, wash), 4.5, "\(label) summary")
-                    for tone in AidenStatusTone.allCases {
-                        XCTAssertGreaterThanOrEqual(
-                            Color.contrastRatio(tone.textHex(tile.palette), wash), 4.5, "\(label) \(tone) status"
-                        )
-                    }
                 }
-                XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(preset)/\(scheme): two Bots wash the same")
             }
         }
-    }
-
-    /// The largest difference between two colours in any one sRGB channel.
-    private static func channelDistance(_ first: String, _ second: String) -> Int {
-        func channels(_ hex: String) -> [Int] {
-            let value = Int(hex.dropFirst(), radix: 16) ?? 0
-            return [(value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF]
-        }
-        return zip(channels(first), channels(second)).map { abs($0 - $1) }.max() ?? 0
     }
 
     // MARK: Demo

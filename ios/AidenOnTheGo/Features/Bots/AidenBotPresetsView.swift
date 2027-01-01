@@ -172,6 +172,7 @@ struct AidenBotTemplatesView: View {
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                         .padding(.top, 4)
+                        .accessibilityIdentifier("bot-template-\(preset.id)")
                 } else {
                     Button("Use Template") { onUse(preset) }
                         .buttonStyle(.borderedProminent)
@@ -179,6 +180,7 @@ struct AidenBotTemplatesView: View {
                         .aidenSolidFillTint()
                         .disabled(isBusy || !canCreate)
                         .padding(.top, 4)
+                        .accessibilityIdentifier("bot-template-\(preset.id)")
                 }
             }
             Spacer(minLength: 0)

@@ -914,30 +914,17 @@ struct AidenBotPendingCreateRow: View {
     /// Named when it's on its way to a machine other than the default.
     var machine: String?
 
-    @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var faceSize = AidenBotRowMetrics.face
 
     private var status: String { machine.map(AidenBotCreateCopy.creating(on:)) ?? AidenBotCreateCopy.creating }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            AidenBotSkeletonBlock(width: 52, height: 52, radius: 26, reduceMotion: reduceMotion)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(pending.name)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(1)
-                Text(status)
-                    .font(.body)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(pending.name), \(status)")
+        let side = min(faceSize, AidenBotRowMetrics.largestFace)
+        AidenTextRow(title: pending.name, detail: status, leading: {
+            AidenBotSkeletonBlock(width: side, height: side, radius: side / 2, reduceMotion: reduceMotion)
+        })
+        .padding(.horizontal, AidenSpacing.m)
     }
 }
 

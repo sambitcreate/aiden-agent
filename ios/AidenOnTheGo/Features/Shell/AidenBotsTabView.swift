@@ -55,11 +55,13 @@ struct AidenBotsTabView: View {
             AidenNoComputersEmptyView(surface: .bots, onAddComputer: onAddComputer)
                 .navigationTitle("Bots")
         } else if machines == nil, let explanation = availability.tabExplanation {
-            ContentUnavailableView(
-                "Bots unavailable",
-                image: AidenChromeSymbols.botsSlash,
-                description: Text(explanation)
-            )
+            AidenPlainNotice("Bots unavailable", message: explanation) {
+                if availability.isFixedOnAComputer {
+                    Button("Open Computers") { navigation.open(.machines) }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+            }
+            .frame(maxHeight: .infinity)
             .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("Bots")
         } else {
@@ -107,6 +109,16 @@ struct AidenBotsTabView: View {
     private var selectedBot: AidenHostObjectID? {
         guard case .bot(let id)? = selection else { return nil }
         return id
+    }
+}
+
+extension AidenBotsAvailability {
+    /// What's missing is on a paired computer: an update, or its OK.
+    var isFixedOnAComputer: Bool {
+        switch self {
+        case .unsupported, .notGranted: true
+        case .available, .mobileDisabled: false
+        }
     }
 }
 
@@ -536,28 +548,21 @@ struct AidenMachineBotMessaging {
     }
 }
 
-/// The switch at the foot of a machine's Bots, when that machine offers it.
+/// A machine's switch under its Bots, when that machine offers it.
 struct AidenMachineBotMessagingRow: View {
     let messaging: AidenMachineBotMessaging
-
-    @Environment(\.aidenPalette) private var palette
+    /// The machine's name, where several machines' switches stand together
+    /// under a heading that says what they do.
+    var machineName: String? = nil
 
     var body: some View {
         Group {
             if messaging.isOffered, let value = messaging.value {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Bots can message each other", isOn: Binding(
-                        get: { value.enabled },
-                        set: { enabled in Task { await messaging.set(enabled: enabled) } }
-                    ))
-                        .aidenSwitchStyle()
-                    .disabled(!messaging.canChange)
-                    if let error = messaging.error {
-                        Text(error).font(.footnote).foregroundStyle(palette.secondary)
-                    }
+                AidenBotMessagingToggle(
+                    machineName: machineName, isOn: value.enabled, isEnabled: messaging.canChange, error: messaging.error
+                ) { enabled in
+                    Task { await messaging.set(enabled: enabled) }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
             } else {
                 Color.clear.frame(height: 0)
             }
@@ -565,6 +570,44 @@ struct AidenMachineBotMessagingRow: View {
         .task(id: messaging.context) {
             if messaging.value == nil { await messaging.load() }
         }
+    }
+}
+
+/// "Bots can message each other" as one quiet line under a list of Bots.
+struct AidenBotMessagingToggle: View {
+    static let title = String(localized: "Bots can message each other")
+
+    /// Named in place of the title where a heading already says it.
+    var machineName: String? = nil
+    let isOn: Bool
+    let isEnabled: Bool
+    /// Why the last flip came back.
+    let error: String?
+    let onChange: (Bool) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Toggle(isOn: Binding(get: { isOn }, set: onChange)) {
+                Text(verbatim: machineName ?? Self.title)
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .accessibilityLabel(machineName.map { "\(Self.title), \($0)" } ?? Self.title)
+            }
+            .aidenSwitchStyle()
+            .disabled(!isEnabled)
+            .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+            if let error {
+                Text(verbatim: error)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.dangerText)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, AidenSpacing.xl)
+        .aidenAnimation(.fade, value: error)
+        .aidenHaptic(.error, trigger: error)
     }
 }
 
