@@ -1437,5 +1437,98 @@ extension AidenInboxTests {
         await fixture.waitUntil("the count") { store.needsYouCount == 2 }
         XCTAssertTrue(heard.changed)
     }
+
+    // MARK: Reading the chat list
+
+    /// The states `chatListLoadState` passes through while `body` runs.
+    @MainActor
+    private func listStates(of model: AidenHomeModel, during body: () async throws -> Void) async rethrows -> [AidenHomeModel.ChatListLoadState] {
+        var states = [model.chatListLoadState]
+        func watch() {
+            withObservationTracking { _ = model.chatListLoadState } onChange: {
+                Task { @MainActor in
+                    if states.last != model.chatListLoadState { states.append(model.chatListLoadState) }
+                    watch()
+                }
+            }
+        }
+        watch()
+        try await body()
+        await Task.yield()
+        if states.last != model.chatListLoadState { states.append(model.chatListLoadState) }
+        return states
+    }
+
+    @MainActor
+    func testAPollNeverShowsTheListLoading() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.responder.reply(instanceId: "studio", path: "/chat-summaries", status: 500, json: Data("{}".utf8))
+
+        let failing = try await listStates(of: model) {
+            let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries")
+            let poll = Task { await model.pollChats(host: studio, walkingPages: false, now: fixture.now) }
+            await fixture.waitUntil("the poll to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 1 }
+            XCTAssertEqual(model.chatListLoadState, .unresolved)
+            release()
+            guard case .failed = await poll.value else { return XCTFail("The poll got through") }
+        }
+        XCTAssertEqual(failing.count, 2)
+        guard case .failed = failing.last else { return XCTFail("The first poll failed without a word") }
+
+        fixture.serve([fixture.row("row", age: 1)], on: "studio")
+        let landing = try await listStates(of: model) {
+            _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        }
+        XCTAssertEqual(landing, [try XCTUnwrap(failing.last), .loaded])
+        XCTAssertFalse(model.isLoading)
+    }
+
+    @MainActor
+    func testAPollThatFailsOverAListLeavesItLoaded() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 1)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        XCTAssertEqual(model.chatListLoadState, .loaded)
+        fixture.responder.reply(instanceId: "studio", path: "/chat-summaries", status: 500, json: Data("{}".utf8))
+
+        let states = await listStates(of: model) {
+            _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        }
+
+        XCTAssertEqual(states, [.loaded])
+        XCTAssertEqual(model.chats.map(\.id), ["row"])
+    }
+
+    @MainActor
+    func testALoadThatANewerOneTookOverFromChangesNothing() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 1)], on: "studio")
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries")
+        let first = Task { await model.load(host: studio) }
+        await fixture.waitUntil("the first load to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 1 }
+        XCTAssertEqual(model.chatListLoadState, .loading)
+        let second = Task { await model.load(host: studio) }
+        await fixture.waitUntil("the second load to go out") { fixture.requests("GET /chat-summaries", on: "studio") == 2 }
+
+        first.cancel()
+        await first.value
+        XCTAssertEqual(model.chatListLoadState, .loading, "The first load ended the second's spinner")
+        XCTAssertTrue(model.isLoading)
+        release()
+        await second.value
+
+        XCTAssertEqual(model.chatListLoadState, .loaded)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(model.chats.map(\.id), ["row"])
+    }
 }
 #endif
