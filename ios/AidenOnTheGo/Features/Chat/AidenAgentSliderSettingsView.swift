@@ -7,12 +7,9 @@ import SwiftUI
 struct AidenAgentSliderSettingsView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     @Environment(\.aidenPalette) private var palette
-    @State private var catalog: AidenModelCatalog?
-    @State private var errorMessage: String?
+    @State private var model = AidenAgentSliderSettingsModel()
     /// Each Try again reloads once; a newer one cancels the one before.
     @State private var attempt = 0
-    /// The computer `catalog` came from.
-    @State private var loadedInstanceId: String?
 
     private struct LoadKey: Hashable {
         let instanceId: String?
@@ -21,7 +18,7 @@ struct AidenAgentSliderSettingsView: View {
 
     var body: some View {
         List {
-            if let catalog, let slider = catalog.agentSlider {
+            if let catalog = model.catalog, let slider = catalog.agentSlider {
                 let views = AidenAgentSliderResolver.views(for: slider, catalog: catalog)
                 let home = AidenAgentSliderResolver.homeStopIndex(slider)
                 Section {
@@ -43,7 +40,7 @@ struct AidenAgentSliderSettingsView: View {
                     Text("New chats start on the stop or model you last chose in a new chat on this phone, or else on the model you last used on your computer. Reset to home returns a chat to the home stop. Change the stops on your computer in Settings → Models & Context → Agent Slider.")
                         .foregroundStyle(palette.secondary)
                 }
-            } else if let catalog {
+            } else if let catalog = model.catalog {
                 Section {
                     Text(catalog.agentSliderUnreadable
                         ? "This version of Aiden can't read your computer's Agent Slider. Update Aiden on this phone to use it."
@@ -51,7 +48,7 @@ struct AidenAgentSliderSettingsView: View {
                         .foregroundStyle(palette.secondary)
                         .listRowBackground(palette.raised)
                 }
-            } else if errorMessage == nil {
+            } else if model.errorMessage == nil {
                 // Skeleton stops while the computer answers, not a spinner.
                 Section {
                     ForEach(0..<3, id: \.self) { _ in
@@ -64,7 +61,7 @@ struct AidenAgentSliderSettingsView: View {
                 .accessibilityLabel("Loading the Agent Slider")
                 .accessibilityIdentifier("aiden.settings.agentSlider.loading")
             }
-            if let errorMessage {
+            if let errorMessage = model.errorMessage {
                 Section {
                     Text(errorMessage).foregroundStyle(palette.danger)
                     Button("Try again", systemImage: "arrow.clockwise") { attempt += 1 }
@@ -77,29 +74,13 @@ struct AidenAgentSliderSettingsView: View {
         .background(palette.canvas.ignoresSafeArea())
         .navigationTitle("Agent Slider")
         .task(id: LoadKey(instanceId: coordinator.server?.instanceId, attempt: attempt)) {
-            // Try again keeps the stops on screen while it reloads; only
-            // another computer's slider starts from the skeleton.
-            let instanceId = coordinator.server?.instanceId
-            if loadedInstanceId != instanceId { catalog = nil }
-            loadedInstanceId = instanceId
-            errorMessage = nil
-            await load()
-        }
-    }
-
-    private func load() async {
-        guard let context = try? coordinator.requestContext() else {
-            errorMessage = String(localized: "Connect to your paired computer.")
-            return
-        }
-        do {
-            let value = try await coordinator.remoteClient(for: context).modelCatalog()
-            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
-            catalog = value
-            errorMessage = nil
-        } catch {
-            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
-            errorMessage = String(localized: "Couldn't load the Agent Slider from your computer.")
+            await model.load(instanceId: coordinator.server?.instanceId) { [coordinator] in
+                guard let context = try? coordinator.requestContext() else { return nil }
+                return .init(
+                    read: { try await coordinator.remoteClient(for: context).modelCatalog() },
+                    isCurrent: { coordinator.isCurrent(context) }
+                )
+            }
         }
     }
 }
