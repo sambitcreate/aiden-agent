@@ -1,16 +1,17 @@
 import Foundation
 
-/// One chat as the Chats tab and the drawer's Recents list it.
+/// One chat as Home, All chats and the drawer's Recents list it.
 struct AidenChatListEntry: Identifiable, Equatable, Sendable {
     /// Host-scoped: two machines can hold the same chat id.
     let id: AidenHostObjectID
-    let title: String
-    let updatedAt: Date
+    let chat: AidenChatSummary
     /// False for a machine that is offline; its chats stay, marked offline.
     let isOnline: Bool
     /// From the chat's own machine, because workspace ids repeat across machines.
     let workspaceName: String?
 
+    var title: String { chat.title }
+    var updatedAt: Date { chat.updatedAt }
     var route: AidenAppRoute { .chat(id) }
 }
 
@@ -41,8 +42,7 @@ enum AidenChatsList {
                 }
                 byID[id] = AidenChatListEntry(
                     id: id,
-                    title: chat.title,
-                    updatedAt: chat.updatedAt,
+                    chat: chat,
                     isOnline: snapshot.isOnline,
                     workspaceName: snapshot.workspaceNames[chat.workspaceId]
                 )

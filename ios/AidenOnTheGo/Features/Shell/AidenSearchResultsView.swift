@@ -317,54 +317,6 @@ private extension AidenSearchTitleRow where Mark == EmptyView {
     }
 }
 
-/// A chat on some machine: its title, then where it lives. Search results
-/// and the Chats tab list chats with it.
-struct AidenChatListRowView: View {
-    let title: String
-    let isOnline: Bool
-    let machineName: String?
-    let workspaceName: String?
-    let chip: AidenMachineLabel?
-
-    @Environment(\.aidenPalette) private var palette
-
-    private var machine: String { machineName ?? String(localized: "Unknown computer") }
-
-    private var subtitle: String {
-        [workspaceName, machine, isOnline ? nil : String(localized: "offline")]
-            .compactMap { $0 }
-            .joined(separator: " · ")
-    }
-
-    var body: some View {
-        AidenListRowLayout(isStacked: false, hasSummary: true) {
-            AidenListRowGlyph(systemName: "bubble.left")
-        } title: {
-            Text(title)
-                .font(.body)
-                .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.leading)
-        } summary: {
-            HStack(spacing: AidenSpacing.xs) {
-                if let chip { AidenMachineChip(label: chip) }
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
-            }
-        } trailing: {
-            EmptyView()
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(
-            isOnline
-                ? String(localized: "\(title), chat on \(machine)")
-                : String(localized: "\(title), chat on \(machine), offline")
-        )
-    }
-}
-
 private extension AidenUnifiedInboxRow {
     var chatTitle: String {
         guard case .chat(let summary, _) = content else { return "" }

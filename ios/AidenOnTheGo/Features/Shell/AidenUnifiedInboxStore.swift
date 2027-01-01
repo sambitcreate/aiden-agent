@@ -33,6 +33,12 @@ final class AidenUnifiedInboxStore {
     private(set) var hiddenMachines: Set<String> = []
     /// Built when its inputs change, so a view can read it freely.
     private(set) var inbox = AidenUnifiedInbox()
+    /// The whole Inbox, whatever machine or words the one on screen is
+    /// narrowed to. Home reads this one.
+    private(set) var homeInbox = AidenUnifiedInbox()
+    /// `listState` and `refreshFailed` for every machine shown, as Home needs them.
+    private(set) var homeListState = AidenInboxListState.loading
+    private(set) var homeRefreshFailed = false
     /// What's drawn around the rows to say which machine is which.
     private(set) var roster = AidenMachineRoster()
     /// The tab's badge. Kept apart from `inbox`, so whoever shows it redraws
@@ -599,6 +605,10 @@ final class AidenUnifiedInboxStore {
                 showAllEarlier: showsAllEarlier
             )
             if rebuilt != inbox { inbox = rebuilt }
+            let whole = listedFilter == .all && searchText.isEmpty ? rebuilt : AidenUnifiedInbox.make(
+                snapshots: Array(snapshots.values), filter: .all, hiddenMachines: hidden, openChat: openChat, now: now()
+            )
+            if whole != homeInbox { homeInbox = whole }
             countNeedsYou()
             let hasRunning = !rebuilt.running.isEmpty
             if hasRunning != hasRunningChats { hasRunningChats = hasRunning }
@@ -646,6 +656,16 @@ final class AidenUnifiedInboxStore {
         var failed = listed.contains { $0.read.failure != nil }
         if case .failed = state { failed = false }
         if failed != refreshFailed { refreshFailed = failed }
+
+        let whole = AidenInboxListState.make(
+            hasRows: !(homeInbox.running.isEmpty && homeInbox.needsYou.isEmpty && homeInbox.updates.isEmpty
+                && homeInbox.earlier.isEmpty),
+            machines: shown.map(\.read),
+            hasHiddenMachines: hasHiddenMachines
+        )
+        if whole != homeListState { homeListState = whole }
+        let anyFailed = shown.contains { $0.read.failure != nil }
+        if anyFailed != homeRefreshFailed { homeRefreshFailed = anyFailed }
 
         let more = AidenInboxMoreChats.make(listed)
         if more != moreChats { moreChats = more }

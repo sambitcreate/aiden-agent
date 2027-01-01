@@ -1,8 +1,8 @@
 import XCTest
 @testable import AidenOnTheGo
 
-/// Home's greeting, its Bot sprites and its "From your Bots" card, and the
-/// routine feed they read.
+/// Home's greeting, its Bots, what they have to say, and the
+/// routine feed it's read from.
 @MainActor
 final class AidenHomeDigestTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_793_000_000)
@@ -78,7 +78,7 @@ final class AidenHomeDigestTests: XCTestCase {
 
     // MARK: The digest
 
-    func testTheCardShowsAtMostThreeBotsAndOffersTheRest() {
+    func testBotsComeNewestNewsFirst() {
         let bots = entries(bot("ada"), bot("bea"), bot("cal"), bot("dot"), bot("eve"))
         let items = feed(
             item("r1", bot: "ada", minutesAgo: 1), item("r2", bot: "bea", minutesAgo: 2),
@@ -88,18 +88,7 @@ final class AidenHomeDigestTests: XCTestCase {
 
         let digest = AidenHomeDigest.make(bots: bots, feed: items)
 
-        XCTAssertEqual(digest.rows.map(\.bot.id), ["ada", "bea", "cal"], "Newest news first, three rows")
-        XCTAssertEqual(digest.total, 5)
-        XCTAssertTrue(digest.hasMore)
-    }
-
-    func testThreeOrFewerBotsNeedNoSeeAll() {
-        let digest = AidenHomeDigest.make(
-            bots: entries(bot("ada"), bot("bea")),
-            feed: feed(item("r1", bot: "ada", minutesAgo: 1), item("r2", bot: "bea", minutesAgo: 2))
-        )
-        XCTAssertEqual(digest.rows.count, 2)
-        XCTAssertFalse(digest.hasMore)
+        XCTAssertEqual(digest.rows.map(\.bot.id), ["ada", "bea", "cal", "dot", "eve"])
     }
 
     func testNeedsYouOutranksWorkingWhichOutranksNewerNews() {
@@ -184,8 +173,7 @@ final class AidenHomeDigestTests: XCTestCase {
             feed: feed(
                 item("r1", bot: "fresh", minutesAgo: 1),
                 item("r2", bot: "broken", status: "failed", minutesAgo: 240)
-            ),
-            limit: 4
+            )
         )
 
         XCTAssertEqual(digest.rows.map(\.bot.id), ["stuck", "broken", "busy", "fresh"])
@@ -236,38 +224,6 @@ final class AidenHomeDigestTests: XCTestCase {
         XCTAssertEqual(AidenHomeBotsState.make(hasBots: false, machines: [asleep]), .offline)
         XCTAssertEqual(AidenHomeBotsState.make(hasBots: false, machines: [noGrant, hidden]), .none)
         XCTAssertEqual(AidenHomeBotsState.make(hasBots: false, machines: []), .none)
-
-        XCTAssertTrue(AidenHomeBotsState.isAllOffline([asleep, noGrant]))
-        XCTAssertFalse(AidenHomeBotsState.isAllOffline([asleep, answered]))
-    }
-
-    func testTheCardSaysNothingNewOnlyAfterEveryShownMachineWasRead() {
-        typealias Machine = AidenHomeFeedState.Machine
-        let read: Set<String> = ["studio"]
-        let studio = Machine(id: "studio", isConnected: true, isOffline: false)
-        let mini = Machine(id: "mini", isConnected: true, isOffline: false)
-        let asleep = Machine(id: "mini", isConnected: false, isOffline: true)
-        let joining = Machine(id: "mini", isConnected: false, isOffline: false)
-        func state(
-            _ outcomes: [String: AidenBotRoutineFeedReader.Outcome] = [:],
-            rows: Bool = false,
-            machines: [Machine]
-        ) -> AidenHomeFeedState {
-            AidenHomeFeedState.make(hasRows: rows, machines: machines, outcomes: outcomes) { read.contains($0) }
-        }
-
-        XCTAssertEqual(state(machines: [studio]), .quiet)
-        XCTAssertEqual(state(machines: [studio, mini]), .loading, "One read machine doesn't speak for one still being read")
-        XCTAssertEqual(state(["mini": .read], machines: [studio, mini]), .loading, "A read that left no window isn't a read")
-        XCTAssertEqual(state(machines: [studio, joining]), .loading, "A machine still connecting may yet answer")
-        XCTAssertEqual(state(["mini": .failed], machines: [studio, mini]), .partial)
-        XCTAssertEqual(state(["mini": .skipped], machines: [studio, mini]), .partial, "A skipped read isn't a read")
-        XCTAssertEqual(state(machines: [studio, asleep]), .partial)
-        XCTAssertEqual(state(["mini": .failed], machines: [mini]), .failed)
-        XCTAssertEqual(state(["mini": .skipped], machines: [mini]), .failed)
-        XCTAssertEqual(state(machines: [asleep]), .offline, "An offline machine never leaves the card on skeletons")
-        XCTAssertEqual(state(machines: [studio, mini]), .loading)
-        XCTAssertEqual(state(rows: true, machines: [mini]), .rows)
     }
 
     func testNewsFromABotTheRosterDoesntListIsDropped() {

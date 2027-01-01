@@ -841,48 +841,27 @@ struct AidenAppShellView: View {
         }
     }
 
-    /// Home's "See all": Catch Up when something waits on the person (the
-    /// digest's hidden rows are among it), else every Bot.
-    private func seeAllFromHome() {
-        if catchUpQueue.first != nil {
-            markViewed(navigation.startCatchUp(in: catchUpQueue))
-            hideOverlaidList(on: .inbox)
-        } else {
-            navigation.selectTabRoot(.bots)
-        }
-    }
-
-    /// The Chats list, which is also Home: the greeting, the Bots and their
-    /// news above every chat, newest first, the ambient background behind
-    /// it, and Home's composer below. Beside an open chat the list is just
-    /// a list: one composer on screen, and no background next to the chat.
+    /// Home, which is also the Chats list, with Home's composer below. Beside
+    /// an open chat the list is just a list: one composer on screen, and no
+    /// background next to the chat.
     private func chatsList(selection: AidenAppRoute?) -> some View {
         let showsHome = !navigation.besideList || selection == nil
-        return AidenChatsTabView(
+        return AidenHomeView(
+            coordinator: coordinator,
             store: inboxStore,
-            hasNoComputers: hasNoComputers,
-            onAddComputer: openAddComputer,
+            feedModel: homeFeed,
             selection: selection,
-            header: AnyView(AidenHomeHeader(
-                coordinator: coordinator,
-                store: inboxStore,
-                feedModel: homeFeed,
-                onOpen: openFromHome,
-                onOpenBots: { navigation.selectTabRoot(.bots) },
-                onSeeAll: seeAllFromHome
-            )),
-            showsAmbientBackground: showsHome,
-            onRefresh: {
-                // A pull reads the Bots' news too, even news read a moment ago.
-                async let lists: Void = inboxStore.refreshAll()
-                async let feed: Void = homeFeed.refresh(
-                    coordinator: coordinator, hiddenMachines: inboxStore.hiddenMachines, force: true
-                )
-                _ = await (lists, feed)
-            }
-        ) { route in
-            openFromHome(route)
-        }
+            showsField: showsHome,
+            actions: AidenHomeActions(
+                open: openFromHome,
+                openBots: { navigation.selectTabRoot(.bots) },
+                openWorkspaces: { navigation.selectTabRoot(.workspaces) },
+                openInbox: { chooseChatsFilter(.inbox) },
+                openAllChats: navigation.besideList ? nil : { navigation.showAllChats() },
+                showRunning: { show(.runningChats) },
+                addComputer: openAddComputer
+            )
+        )
         // The dock steps aside while the Home field's keyboard is up, and the
         // drawer gives the field its focus back when it closes, so a tap on
         // the list, or a drag down it, puts the keyboard away and brings the
@@ -897,11 +876,8 @@ struct AidenAppShellView: View {
             if phase == .interacting { homeComposer.session.putAwayKeyboard() }
         }
         .gesture(AidenTranscriptTap { homeComposer.session.putAwayKeyboard() })
-        .safeAreaInset(edge: .top, spacing: 0) {
-            AidenConnectionNotice(coordinator: coordinator)
-        }
-        // Above the connection notice: at compact width Home draws its own
-        // header and hides the navigation bar, keeping the title for Back.
+        // At compact width Home draws its own header and hides the navigation
+        // bar, keeping the title for Back.
         .safeAreaBar(edge: .top, spacing: 0) {
             if tabChrome == .dock { chatsHeaderBar(on: .chats) }
         }
@@ -926,8 +902,13 @@ struct AidenAppShellView: View {
     }
 
     /// A row, Bot or chat chosen on Home (the Chats list).
+    /// On a stack a Bot goes over Home too, so Back returns here.
     private func openFromHome(_ route: AidenAppRoute) {
-        navigation.pick(route, fromListOf: .chats)
+        if navigation.besideList {
+            navigation.pick(route, fromListOf: .chats)
+        } else {
+            navigation.open(route, on: .chats)
+        }
         hideOverlaidList(on: .chats)
     }
 
@@ -1122,10 +1103,14 @@ struct AidenAppShellView: View {
     /// stack, so switching shows the other at once.
     private func chatsFilterPicker(showing filter: AidenAppTab) -> some View {
         AidenChatsFilterPicker(selection: filter, needsYouCount: inboxStore.needsYouCount) { chosen in
-            guard chosen != navigation.tab else { return }
-            coordinator.haptics.play(.selection, scope: newWork.hapticScope)
-            navigation.selectChatsFilter(chosen)
+            chooseChatsFilter(chosen)
         }
+    }
+
+    private func chooseChatsFilter(_ filter: AidenAppTab) {
+        guard filter != navigation.tab else { return }
+        coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+        navigation.selectChatsFilter(filter)
     }
 
     /// The filter in the bar's middle beside the list (iPad).

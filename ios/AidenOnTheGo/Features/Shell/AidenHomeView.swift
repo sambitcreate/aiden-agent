@@ -15,7 +15,7 @@ enum AidenHomeFeedRefresh {
         let reader = reader ?? .shared
         let snapshotCache = coordinator.readSnapshotCache
         // Hydrate saved routine digest rows even for machines still connecting,
-        // so cold launch renders "From your Bots" without a loading skeleton.
+        // so a cold launch has the Bots' news from the start.
         for connection in coordinator.hosts.ordered
         where !connection.isRevoked && !hiddenMachines.contains(connection.instanceId) {
             let instanceId = connection.instanceId
@@ -70,8 +70,8 @@ enum AidenHomeFeedRefresh {
     }
 }
 
-/// How Home's feed reads went, kept by the shell so a pull to refresh and the
-/// card share them. A machine with no outcome yet is still being read.
+/// How Home's feed reads went, kept by the shell so they outlast a rebuilt
+/// Home. A machine with no outcome yet is still being read.
 @MainActor
 @Observable
 final class AidenHomeFeedModel {
@@ -167,65 +167,60 @@ struct AidenHomeFeedKey: Equatable {
     var connected: Set<String>
 }
 
-/// The top of Home: the greeting, the Bots as sprites, and "From your Bots".
-/// List content, so the screen it sits on keeps its own list below.
-struct AidenHomeHeader: View {
+/// Where Home's rows and headings lead.
+struct AidenHomeActions {
+    let open: (AidenAppRoute) -> Void
+    /// The Bots tab, where a Bot is made.
+    let openBots: () -> Void
+    let openWorkspaces: () -> Void
+    /// Everything that needs the person, with Done and Snoozed beside it.
+    let openInbox: () -> Void
+    /// Nil beside an open chat, where the list already has every chat.
+    let openAllChats: (() -> Void)?
+    let showRunning: () -> Void
+    let addComputer: () -> Void
+}
+
+/// Home, the Chats tab's list: a greeting, the Bots, what needs the person,
+/// what's running, and the newest chats.
+struct AidenHomeView: View {
     let coordinator: AidenRemoteCoordinator
     let store: AidenUnifiedInboxStore
     let feedModel: AidenHomeFeedModel
-    let onOpen: (AidenAppRoute) -> Void
-    /// The Bots tab, where a Bot is made and every Bot is listed.
-    let onOpenBots: () -> Void
-    /// "See all": Catch Up when something waits, else every Bot.
-    let onSeeAll: () -> Void
+    /// The route the detail beside the list shows, so its row reads as chosen.
+    /// Nil on a stack.
+    var selection: AidenAppRoute? = nil
+    /// Home's field and its ambient background are on screen. Beside an open
+    /// chat the list is just a list.
+    var showsField = true
+    let actions: AidenHomeActions
 
-    @AppStorage(AidenHomeName.defaultsKey) private var localName = ""
     @AppStorage(AidenHomeVisit.defaultsKey) private var lastVisit: Double = 0
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
     /// The visit before this one, read once as Home appears, so "while you
     /// were away" holds while the person reads.
     @State private var previousVisit: Date?
+    @State private var now = Date.now
 
     var body: some View {
         let hidden = store.hiddenMachines
         let bots = AidenHomeBots.entries(snapshots: store.snapshots, hiddenMachines: hidden)
-        let machines = AidenHomeBots.machines(coordinator: coordinator, snapshots: store.snapshots, hiddenMachines: hidden)
-        let state = AidenHomeBotsState.make(hasBots: !bots.isEmpty, machines: machines)
         let shown = Set(bots.map(\.instanceId))
-        let reader = feedModel.reader
-        let feed = shown.sorted().flatMap { instanceId in
-            reader.notifications(for: instanceId, grants: grants(on: instanceId))
-                .map { AidenHomeDigest.FeedEntry(instanceId: instanceId, notification: $0) }
-        }
-        let digest = AidenHomeDigest.make(
-            bots: bots, feed: feed, since: Date.now.addingTimeInterval(-AidenHomeDigest.newsWindow)
+        let connected = shown.filter { coordinator.hosts.connection(for: $0)?.connectionState == .connected }
+        AidenHomeList(
+            coordinator: coordinator,
+            page: page(bots: bots, connected: connected),
+            now: now,
+            selection: selection,
+            showsAmbientBackground: showsField,
+            actions: actions,
+            onOpen: open,
+            onRetry: { Task { await retry() } },
+            // A pull reads the Bots' news too, even news read a moment ago.
+            onRefresh: refresh
         )
-        let feedMachines = shown.sorted().map { instanceId in
-            let connection = coordinator.hosts.connection(for: instanceId)
-            return AidenHomeFeedState.Machine(
-                id: instanceId,
-                isConnected: connection?.connectionState == .connected,
-                isOffline: connection.map { $0.isKnownOffline || $0.isRevoked } ?? true
-            )
-        }
-        let feedState = AidenHomeFeedState.make(
-            hasRows: !digest.rows.isEmpty,
-            machines: feedMachines,
-            outcomes: feedModel.outcomes,
-            hasRead: { reader.hasFullRead($0) }
-        )
+        .navigationTitle("Chats")
         // Read again when a machine connects, not only on the next pass.
-        let readable = AidenHomeFeedKey(shown: shown, connected: Set(feedMachines.filter(\.isConnected).map(\.id)))
-        Section {
-            greeting(away: digest.hasNewSince(previousVisit))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            botsArea(state: state, entries: bots, machines: machines)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        }
-        .aidenTabTask(id: readable) {
+        .aidenTabTask(id: AidenHomeFeedKey(shown: shown, connected: connected)) {
             feedModel.keep(only: shown)
             guard !shown.isEmpty else { return }
             await feedModel.keepReading(coordinator: coordinator, hiddenMachines: hidden)
@@ -234,9 +229,76 @@ struct AidenHomeHeader: View {
             if previousVisit == nil, lastVisit > 0 { previousVisit = Date(timeIntervalSince1970: lastVisit) }
             lastVisit = Date.now.timeIntervalSince1970
         }
-        if !bots.isEmpty {
-            digestSection(digest, state: feedState)
+        .aidenTabTask(id: 0) {
+            // The rows' times, the greeting and ended snoozes follow this phone's clock.
+            while !Task.isCancelled {
+                now = .now
+                store.refreshClock()
+                try? await Task.sleep(for: .seconds(30))
+            }
         }
+    }
+
+    private func page(bots: [AidenHomeDigest.BotEntry], connected: Set<String>) -> AidenHomePage {
+        let hidden = store.hiddenMachines
+        let reader = feedModel.reader
+        let feed = Set(bots.map(\.instanceId)).sorted().flatMap { instanceId in
+            reader.notifications(for: instanceId, grants: grants(on: instanceId))
+                .map { AidenHomeDigest.FeedEntry(instanceId: instanceId, notification: $0) }
+        }
+        let digest = AidenHomeDigest.make(
+            bots: bots, feed: feed, since: now.addingTimeInterval(-AidenHomeDigest.newsWindow)
+        )
+        let sections = AidenHomeSections.make(
+            inbox: store.homeInbox,
+            snapshots: store.snapshots,
+            hiddenMachines: hidden,
+            digest: digest,
+            answered: store.homeInbox.answeredRows(store.answeredPrompts),
+            recentLimit: actions.openAllChats == nil ? nil : AidenHomeSections.recentLimit,
+            now: now
+        )
+        let botsState = AidenHomeBotsState.make(
+            hasBots: !bots.isEmpty,
+            machines: AidenHomeBots.machines(coordinator: coordinator, snapshots: store.snapshots, hiddenMachines: hidden)
+        )
+        let hasComputers = !coordinator.installationStore.installations.isEmpty
+        let offline = store.roster.offline
+        let status = AidenHomeStatusLine.resolve(
+            machines: store.roster.visible.map { machine in
+                let away = offline.first { $0.id == machine.instanceId }
+                return .init(name: machine.name, isOffline: away != nil, isReconnecting: away?.isReconnecting ?? false)
+            },
+            hasChats: !sections.items.isEmpty,
+            listState: store.homeListState,
+            chatsFailed: store.homeRefreshFailed,
+            botNewsFailed: connected.contains { feedModel.outcomes[$0] == .failed && !reader.hasFullRead($0) },
+            isExplained: coordinator.connectionIssue != nil
+        )
+        let isEmpty = hasComputers && sections.items.isEmpty
+        return AidenHomePage(
+            isAway: digest.hasNewSince(previousVisit),
+            status: hasComputers ? status : nil,
+            botsState: botsState,
+            bots: AidenHomeBotRoster.sprites(bots).compactMap { entry in
+                AidenHomeBots.route(entry, snapshots: store.snapshots).map {
+                    .init(entry: entry, route: $0, isOnline: store.snapshots[entry.instanceId]?.isOnline ?? false)
+                }
+            },
+            needsComputer: !hasComputers,
+            isLoading: isEmpty && store.homeListState == .loading,
+            setup: isEmpty && store.homeListState == .noChats && offline.isEmpty ? setup(botsState) : nil,
+            sections: sections
+        )
+    }
+
+    private func setup(_ botsState: AidenHomeBotsState) -> AidenHomeSetup? {
+        AidenHomeSetup.resolve(
+            computers: store.roster.visible.map(\.name),
+            makesBot: botsState == .noBots,
+            addsWorkspace: coordinator.installationStore.activeInstallation?.hasNegotiatedAccess(to: .workspaceManage) == true,
+            hasField: showsField
+        )
     }
 
     private func grants(on instanceId: String) -> Set<AidenRemoteCapability> {
@@ -246,181 +308,415 @@ struct AidenHomeHeader: View {
         )
     }
 
-    private func greeting(away: Bool) -> some View {
-        TimelineView(.everyMinute) { context in
-            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                Text(AidenGreeting.make(date: context.date, name: AidenHomeName.resolve(host: nil, local: localName)))
-                    .aidenType(.statHero)
+    private func open(_ route: AidenAppRoute) {
+        if let id = route.chatID { store.homeModel(for: id.instanceId)?.markViewed(chatID: id.objectId) }
+        actions.open(route)
+    }
+
+    private func refresh() async {
+        async let lists: Void = store.refreshAll()
+        async let feed: Void = feedModel.refresh(
+            coordinator: coordinator, hiddenMachines: store.hiddenMachines, force: true
+        )
+        _ = await (lists, feed)
+    }
+
+    private func retry() async {
+        for machine in store.roster.offline { store.reconnect(machine.id) }
+        await refresh()
+    }
+}
+
+/// Everything on Home that can move a row, drawn and held as one.
+struct AidenHomePage: Equatable {
+    struct Bot: Equatable, Identifiable {
+        let entry: AidenHomeDigest.BotEntry
+        let route: AidenAppRoute
+        let isOnline: Bool
+
+        var id: AidenAppRoute { route }
+    }
+
+    var isAway = false
+    var status: AidenHomeStatusLine?
+    var botsState = AidenHomeBotsState.none
+    var bots: [Bot] = []
+    var needsComputer = false
+    var isLoading = false
+    var setup: AidenHomeSetup?
+    var sections = AidenHomeSections()
+}
+
+private struct AidenHomeList: View {
+    let coordinator: AidenRemoteCoordinator
+    let page: AidenHomePage
+    let now: Date
+    let selection: AidenAppRoute?
+    let showsAmbientBackground: Bool
+    let actions: AidenHomeActions
+    let onOpen: (AidenAppRoute) -> Void
+    let onRetry: () -> Void
+    let onRefresh: () async -> Void
+
+    @State private var held: AidenHeldRows<AidenHomePage>
+    @AppStorage(AidenHomeName.defaultsKey) private var localName = ""
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenTabPresence) private var presence
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        coordinator: AidenRemoteCoordinator,
+        page: AidenHomePage,
+        now: Date,
+        selection: AidenAppRoute?,
+        showsAmbientBackground: Bool,
+        actions: AidenHomeActions,
+        onOpen: @escaping (AidenAppRoute) -> Void,
+        onRetry: @escaping () -> Void,
+        onRefresh: @escaping () async -> Void
+    ) {
+        self.coordinator = coordinator
+        self.page = page
+        self.now = now
+        self.selection = selection
+        self.showsAmbientBackground = showsAmbientBackground
+        self.actions = actions
+        self.onOpen = onOpen
+        self.onRetry = onRetry
+        self.onRefresh = onRefresh
+        _held = State(initialValue: AidenHeldRows(page))
+    }
+
+    var body: some View {
+        let page = held.shown
+        List {
+            greeting(isAway: page.isAway).homeRow()
+            if let status = page.status { statusLine(status).homeRow() }
+            switch page.botsState {
+            case .bots: botsRow(page.bots).homeRow()
+            case .loading: botsSkeleton.homeRow()
+            case .noBots, .offline, .none: EmptyView()
+            }
+            if page.needsComputer {
+                AidenNoComputersEmptyView(surface: .chats, onAddComputer: actions.addComputer)
+                    // A greedy row in a self-sizing list never settles.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, AidenSpacing.xxxl)
+                    .homeRow()
+            }
+            if page.isLoading {
+                AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading chats")
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            if let setup = page.setup { setupRows(setup) }
+            ForEach(page.sections.items) { item($0) }
+        }
+        .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, AidenSettingsTokens.minimumHitSize)
+        .aidenKeepsListScroll()
+        .scrollContentBackground(.hidden)
+        .aidenAmbientAurora(showsAmbientBackground)
+        .background(palette.canvas.ignoresSafeArea())
+        .refreshable { await onRefresh() }
+        .onScrollPhaseChange { _, phase in hold(.scroll, phase != .idle) }
+        .gesture(AidenTouchDown { hold(.touch, $0) })
+        .onChange(of: self.page) { _, page in
+            // Hidden, or with nothing on screen yet, there's no move to follow.
+            if presence.isShowing, !held.shown.sections.items.isEmpty {
+                withAidenMotion(.change, reduceMotion: reduceMotion) { held.offer(page) }
+            } else {
+                held.offer(page)
+            }
+        }
+        .onDisappear {
+            held.set(.touch, false)
+            held.set(.scroll, false)
+        }
+    }
+
+    private func hold(_ hold: AidenHeldRows<AidenHomePage>.Hold, _ isHeld: Bool) {
+        withAidenMotion(.change, reduceMotion: reduceMotion) { held.set(hold, isHeld) }
+    }
+
+    // MARK: The top
+
+    private func greeting(isAway: Bool) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text(AidenGreeting.make(date: now, name: AidenHomeName.resolve(host: nil, local: localName)))
+                .aidenType(.pageTitle)
+                .foregroundStyle(palette.foreground)
+                // With no title in the bar, this is the screen's heading for the rotor.
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("home.greeting")
+            if isAway {
+                Text("Your Bots worked while you were away")
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityIdentifier("home.greeting.away")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, AidenSpacing.s)
+        .padding(.bottom, AidenSpacing.m)
+    }
+
+    private func statusLine(_ status: AidenHomeStatusLine) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.m))
+        return layout {
+            Text(verbatim: status.text)
+                .foregroundStyle(palette.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .aidenValueTransition()
+                .accessibilityIdentifier("home.status")
+            switch status.action {
+            case .tryAgain:
+                Button("Try again", action: onRetry)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.foreground)
-                    // With the nav bar's title gone at Home, the greeting is
-                    // the screen's heading for the rotor.
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("home.greeting")
-                if away {
-                    Text("Your Bots worked while you were away")
-                        .aidenType(.rowValue)
-                        .foregroundStyle(palette.secondary)
-                        .accessibilityIdentifier("home.greeting.away")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
-    private func botsArea(
-        state: AidenHomeBotsState,
-        entries: [AidenHomeDigest.BotEntry],
-        machines: [AidenHomeBotsState.Machine]
-    ) -> some View {
-        switch state {
-        case .bots:
-            VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                spriteRow(AidenHomeBotRoster.sprites(entries))
-                if AidenHomeBotsState.isAllOffline(machines) {
-                    offlineNote("Your computer is offline. These are your Bots as it last listed them.")
-                }
-            }
-        case .loading:
-            spriteSkeleton
-        case .noBots:
-            Button(action: onOpenBots) {
-                Label("Make your first Bot", systemImage: "plus.circle")
-                    .aidenType(.rowTitle)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
                     .contentShape(Rectangle())
+                    .buttonStyle(AidenPressStyle(scale: 1))
+                    .accessibilityIdentifier("home.status.retry")
+            case .trying:
+                Text("Trying…")
+                    .foregroundStyle(palette.secondary)
+            case nil:
+                EmptyView()
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(palette.accent)
-            .accessibilityHint("Opens Bots.")
-            .accessibilityIdentifier("home.bots.first")
-        case .offline:
-            offlineNote("Your computer is offline. Your Bots show here when it's back.")
-        case .none:
-            EmptyView()
         }
+        .aidenType(.control)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
     }
 
-    private func offlineNote(_ text: LocalizedStringKey) -> some View {
-        Label(text, systemImage: "wifi.slash")
-            .aidenType(.footnote)
-            .foregroundStyle(palette.secondary)
-            .accessibilityIdentifier("home.bots.offline")
+    private func botsRow(_ bots: [AidenHomePage.Bot]) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.xl))
+        return layout {
+            ForEach(bots) { bot in
+                Button { onOpen(bot.route) } label: {
+                    HStack(spacing: AidenSpacing.s) {
+                        face(of: bot.entry.bot, on: bot.entry.instanceId)
+                            .opacity(bot.isOnline ? 1 : 0.5)
+                        Text(verbatim: bot.entry.bot.name)
+                            .aidenType(.control)
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AidenPressStyle())
+                .accessibilityLabel(bot.entry.bot.name)
+                .accessibilityValue(
+                    bot.isOnline ? AidenBotAttention.reason(bot.entry.bot) ?? "" : String(localized: "Offline")
+                )
+                .accessibilityHint("Opens the Bot.")
+                .accessibilityIdentifier("home.bot")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var spriteSkeleton: some View {
-        HStack(spacing: AidenSpacing.l) {
+    private var botsSkeleton: some View {
+        HStack(spacing: AidenSpacing.xl) {
             ForEach(0..<3, id: \.self) { _ in
-                AidenBotSkeletonBlock(width: 56, height: 56, radius: 28, reduceMotion: reduceMotion)
-                    .frame(minWidth: 64)
+                AidenBotSkeletonBlock(width: 72, height: 24, radius: 12, reduceMotion: reduceMotion)
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Loading your Bots"))
         .accessibilityIdentifier("home.bots.loading")
     }
 
-    private func spriteRow(_ entries: [AidenHomeDigest.BotEntry]) -> some View {
-        HStack(alignment: .top, spacing: AidenSpacing.l) {
-            ForEach(entries, id: \.bot.id) { entry in
-                let isOnline = store.snapshots[entry.instanceId]?.isOnline ?? false
-                Button {
-                    if let route = AidenHomeBots.route(entry, snapshots: store.snapshots) { onOpen(route) }
-                } label: {
-                    VStack(spacing: AidenSpacing.xs) {
-                        AidenBotCanonicalAvatarView(
-                            coordinator: coordinator,
-                            machine: entry.instanceId,
-                            botID: entry.bot.id,
-                            avatar: entry.bot.avatar,
-                            name: entry.bot.name,
-                            size: 56,
-                            working: isOnline && AidenBotAttention.isRunning(entry.bot)
-                        )
-                        .opacity(isOnline ? 1 : 0.5)
-                        Text(entry.bot.name)
-                            .aidenType(.statCaption)
-                            .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(minWidth: 64, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(entry.bot.name)
-                .accessibilityValue(
-                    isOnline ? AidenBotAttention.reason(entry.bot) ?? "" : String(localized: "Offline")
-                )
-                .accessibilityHint("Opens the Bot.")
-                .accessibilityIdentifier("home.bot")
+    private func face(of bot: AidenBotSummary, on machine: String, isWorking: Bool = false) -> some View {
+        AidenBotCanonicalAvatarView(
+            coordinator: coordinator,
+            machine: machine,
+            botID: bot.id,
+            avatar: bot.avatar,
+            name: bot.name,
+            size: 24,
+            working: isWorking,
+            state: isWorking ? .thinking : nil
+        )
+    }
+
+    // MARK: Nothing yet
+
+    @ViewBuilder
+    private func setupRows(_ setup: AidenHomeSetup) -> some View {
+        Text(verbatim: setup.text)
+            .aidenType(.rowValue)
+            .foregroundStyle(palette.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, AidenSpacing.xl)
+            .homeRow()
+            .accessibilityIdentifier("home.setup")
+        if setup.makesBot {
+            setupRow("Make your first Bot", detail: "A helper you can chat with any time", action: actions.openBots) {
+                Image(AidenChromeSymbols.bots)
             }
-            Spacer(minLength: 0)
+            .accessibilityIdentifier("home.bots.first")
+        }
+        if setup.addsWorkspace {
+            setupRow("Add a workspace", detail: "A folder Aiden can work in", action: actions.openWorkspaces) {
+                Image(AidenChromeSymbols.workspaces)
+            }
+            .accessibilityIdentifier("home.workspaces.first")
+        }
+    }
+
+    private func setupRow(
+        _ title: LocalizedStringResource, detail: LocalizedStringResource, action: @escaping () -> Void,
+        icon: @escaping () -> Image
+    ) -> some View {
+        Button(action: action) {
+            AidenTextRow(title: String(localized: title), detail: String(localized: detail)) {
+                icon()
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .frame(width: 24)
+            } trailing: {
+                AidenDisclosureMark().foregroundStyle(palette.secondary)
+            }
+        }
+        .buttonStyle(AidenTextRowButtonStyle())
+        .aidenListRow()
+    }
+
+    // MARK: Sections
+
+    @ViewBuilder
+    private func item(_ item: AidenHomeSections.Item) -> some View {
+        switch item.content {
+        case .heading:
+            if case .heading(let section) = item.id { heading(section) }
+        case .row(let row):
+            let isSelected = selection?.screen == row.route.screen
+            Button { onOpen(row.route) } label: {
+                textRow(row).aidenListScrollRow(item.id)
+            }
+            .buttonStyle(AidenTextRowButtonStyle())
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .aidenListRow(isSelected: isSelected)
+        case .more(let count):
+            if case .more(let section) = item.id { more(count, in: section) }
         }
     }
 
     @ViewBuilder
-    private func digestSection(_ digest: AidenHomeDigest, state: AidenHomeFeedState) -> some View {
-        Section {
-            switch state {
-            case .rows:
-                EmptyView()
-            case .loading:
-                AidenChatListSkeleton(rowCount: 2, accessibilityText: "Loading news from your Bots")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("home.digest.loading")
-            case .failed:
-                Text("Couldn't get news from your Bots. Pull down to try again.")
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.secondary)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("home.digest.failed")
-            case .offline:
-                Text("Your computer is offline. News from your Bots shows up once it’s back.")
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.secondary)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("home.digest.offline")
-            case .partial:
-                Text("Nothing new from the computers that answered. Pull down to try the others.")
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.secondary)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("home.digest.partial")
-            case .quiet:
-                Text("Nothing new from your Bots today.")
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.secondary)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("home.digest.empty")
-            }
-            ForEach(digest.rows) { row in
-                Button {
-                    let entry = AidenHomeDigest.BotEntry(instanceId: row.instanceId, bot: row.bot)
-                    if let route = AidenHomeBots.route(entry, snapshots: store.snapshots) { onOpen(route) }
-                } label: {
-                    AidenHomeDigestRow(coordinator: coordinator, row: row)
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("home.digest.row")
-            }
-        } header: {
-            HStack {
-                Text("From your Bots")
-                    .aidenType(.sectionCaption)
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if digest.hasMore {
-                    Button("See all", action: onSeeAll)
-                        .aidenType(.sectionCaption)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("home.digest.seeAll")
+    private func heading(_ section: AidenHomeSection) -> some View {
+        switch section {
+        case .needsYou:
+            AidenListSectionHeader(title: String(localized: "Needs you"), action: actions.openInbox)
+                .padding(.top, AidenSpacing.s)
+                .accessibilityHint("Opens the Inbox.")
+                .accessibilityIdentifier("home.needsYou")
+        case .running:
+            AidenListSectionHeader(title: String(localized: "Running"))
+                .padding(.top, AidenSpacing.s)
+                .accessibilityIdentifier("home.running")
+        case .recent:
+            AidenListSectionHeader(title: String(localized: "Recent"), action: actions.openAllChats)
+                .padding(.top, AidenSpacing.s)
+                .accessibilityIdentifier("home.recent")
+        }
+    }
+
+    private func textRow(_ row: AidenHomeRow) -> some View {
+        AidenTextRow(
+            title: row.title,
+            status: row.status,
+            detail: row.detail,
+            time: row.time.map { AidenRowTime.text(for: $0.date, now: now) },
+            spokenTime: row.time.map(spoken),
+            marks: row.marks,
+            isUnread: row.isUnread,
+            isDimmed: row.isDimmed,
+            trailing: {
+                if let bot = row.workingBot {
+                    face(of: bot, on: row.route.instanceId ?? "", isWorking: true)
                 }
             }
-            .textCase(nil)
+        )
+    }
+
+    private func spoken(_ time: AidenHomeRow.Time) -> String {
+        let text = AidenRowTime.spoken(for: time.date, now: now)
+        return switch time {
+        case .since: text
+        case .started: String(localized: "Started \(text)")
+        }
+    }
+
+    private func more(_ count: Int, in section: AidenHomeSection) -> some View {
+        let (title, spoken, action): (String, String, () -> Void) = switch section {
+        case .needsYou:
+            (String(localized: "\(count) more"), String(localized: "\(count) more need you"), actions.openInbox)
+        case .running:
+            (String(localized: "\(count) more"), String(localized: "\(count) more running"), actions.showRunning)
+        case .recent:
+            (String(localized: "All chats"), String(localized: "All chats"), actions.openAllChats ?? {})
+        }
+        return Button(action: action) {
+            AidenTextRow(title: title, trailing: { AidenDisclosureMark().foregroundStyle(palette.secondary) })
+        }
+        .buttonStyle(AidenTextRowButtonStyle())
+        .accessibilityLabel(spoken)
+        .accessibilityInputLabels([Text(verbatim: title)])
+        .accessibilityIdentifier("home.\(section).more")
+        .aidenListRow()
+    }
+}
+
+private extension View {
+    /// Words on the page margin, straight on Home's background.
+    func homeRow() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.xl))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
+/// Tells when a finger is on the view, and when the last one has left. It
+/// never recognises anything, so taps, scrolls and presses go on as they were.
+private struct AidenTouchDown: UIGestureRecognizerRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> Recognizer {
+        let recognizer = Recognizer()
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesEnded = false
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: Recognizer, context: Context) {
+        recognizer.onChange = onChange
+    }
+
+    final class Recognizer: UIGestureRecognizer {
+        var onChange: ((Bool) -> Void)?
+        private var fingers: Set<UITouch> = []
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { change { fingers.formUnion(touches) } }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { change { fingers.subtract(touches) } }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { change { fingers.subtract(touches) } }
+        override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+        override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+
+        private func change(_ edit: () -> Void) {
+            let wasDown = !fingers.isEmpty
+            edit()
+            if fingers.isEmpty, wasDown { state = .failed }
+            if fingers.isEmpty == wasDown { onChange?(!wasDown) }
         }
     }
 }
@@ -429,67 +725,3 @@ struct AidenHomeHeader: View {
 enum AidenHomeVisit {
     static let defaultsKey = "aiden.home.lastVisit"
 }
-
-/// One "From your Bots" row: the Bot's sprite, its name and news, and a chip
-/// when it needs the person, works, or failed. At accessibility text sizes
-/// the chip goes under the name instead of squeezing it.
-private struct AidenHomeDigestRow: View {
-    let coordinator: AidenRemoteCoordinator
-    let row: AidenHomeDigest.Row
-
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        HStack(alignment: .top, spacing: AidenSpacing.m) {
-            AidenBotCanonicalAvatarView(
-                coordinator: coordinator,
-                machine: row.instanceId,
-                botID: row.bot.id,
-                avatar: row.bot.avatar,
-                name: row.bot.name,
-                size: 36,
-                working: row.status == .working
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                let nameLayout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
-                    : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
-                nameLayout {
-                    Text(row.bot.name)
-                        .aidenType(.rowTitle)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(palette.foreground)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    chip
-                }
-                Text(row.title)
-                    .aidenType(.rowValue)
-                    .foregroundStyle(palette.foreground)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                if !row.preview.isEmpty {
-                    Text(row.preview)
-                        .aidenType(.rowValue)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(2)
-                }
-            }
-        }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens the Bot.")
-    }
-
-    @ViewBuilder
-    private var chip: some View {
-        switch row.status {
-        case .needsYou: AidenStatusChip("Needs you", tone: .warning)
-        case .working: AidenStatusChip("Working", tone: .working)
-        case .failed: AidenStatusChip("Failed", tone: .danger)
-        case .update: EmptyView()
-        }
-    }
-}
-
