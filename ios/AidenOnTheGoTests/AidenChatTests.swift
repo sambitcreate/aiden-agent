@@ -20268,3 +20268,63 @@ extension AidenChatTests {
         await waiting.value
     }
 }
+
+// MARK: - Progress observation
+
+extension AidenChatTests {
+    /// Leaving the foreground ends a load's claim on progress even when no
+    /// observer was running yet to be stopped.
+    @MainActor
+    func testStoppingProgressDuringTheFirstLoadKeepsThatLoadFromStartingIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .open)
+        let arrived = expectation(description: "transcript read held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/chats/chat-progress-lifecycle") { arrived.fulfill() }
+        let loading = Task { await model.load() }
+        await fulfillment(of: [arrived], timeout: 10)
+        XCTAssertFalse(model.isProgressObservationRunning)
+
+        model.stopProgressObservation()
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await loading.value
+
+        XCTAssertFalse(model.isProgressObservationRunning)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.agentRequestCount, 0)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.progressRequestCount, 0)
+        XCTAssertNil(model.agentRoster)
+    }
+
+    @MainActor
+    func testAnObserverStartedDuringALoadStaysTheOnlyOne() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .open)
+        defer { model.stopProgressObservation() }
+        let arrived = expectation(description: "transcript read held")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/chats/chat-progress-lifecycle") { arrived.fulfill() }
+        let loading = Task { await model.load() }
+        await fulfillment(of: [arrived], timeout: 10)
+        model.startProgressObservation()
+        await waitForProgressRequestCount(1)
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        await loading.value
+
+        XCTAssertTrue(model.isProgressObservationRunning)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.agentRequestCount, 1)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.progressRequestCount, 1)
+    }
+
+    /// What was read stays, marked as last known, however observation ends.
+    @MainActor
+    func testStoppingProgressKeepsWhatItReadAsLastKnown() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .open)
+        model.startProgressObservation()
+        try await waitUntil { model.taskProgress != nil && model.agentRoster != nil && !model.isProgressStale }
+        model.stopProgressObservation()
+        XCTAssertFalse(model.isProgressObservationRunning)
+        XCTAssertTrue(model.isTaskProgressStale)
+        XCTAssertTrue(model.isAgentRosterStale)
+        XCTAssertNotNil(model.taskProgress)
+        XCTAssertNotNil(model.agentRoster)
+    }
+}
