@@ -325,7 +325,7 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
 
     private func setUp(_ run: AidenAttachmentCameraMachine.RunID) {
         do {
-            if let device = try hardware.setUp() { publishDevice(device, run) }
+            if let device = try hardware.setUp() { publishDevice(device) }
             hardware.run()
             report(.setUp(run))
         } catch AidenAttachmentCameraError.cameraUnavailable {
@@ -337,7 +337,7 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
 
     private func switchCamera(_ run: AidenAttachmentCameraMachine.RunID) {
         do {
-            if let device = try hardware.switchCamera() { publishDevice(device, run) }
+            if let device = try hardware.switchCamera() { publishDevice(device) }
             report(.switched(run))
         } catch {
             report(.switchFailed(run))
@@ -356,11 +356,12 @@ final class AidenAttachmentCameraController: NSObject, ObservableObject, @unchec
         }
     }
 
-    private func publishDevice(_ device: AVCaptureDevice, _ run: AidenAttachmentCameraMachine.RunID) {
+    /// The session stays on this camera for every later run, so it counts even
+    /// when the run that moved to it is over.
+    private func publishDevice(_ device: AVCaptureDevice) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, machine.run == run else { return }
-            captureDevice = device
-            cameraPosition = device.position
+            self?.captureDevice = device
+            self?.cameraPosition = device.position
         }
     }
 

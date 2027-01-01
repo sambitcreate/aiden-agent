@@ -19154,6 +19154,8 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
     private var photo: (@Sendable (Result<Data, Error>) -> Void)?
     private var calls: [String] = []
     private var gate: DispatchSemaphore?
+    private var moves: [AVCaptureDevice] = []
+    private var isSetUp = false
 
     var authorization: AVAuthorizationStatus {
         get { lock.withLock { access } }
@@ -19173,6 +19175,32 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
 
     func requestAccess(_ answer: @escaping @Sendable (Bool) -> Void) { lock.withLock { self.answer = answer } }
     func answerAccess(_ granted: Bool) { lock.withLock { answer }?(granted) }
+
+    /// What the first set up and each switch move to, in order. Nothing when empty.
+    var devices: [AVCaptureDevice] {
+        get { lock.withLock { moves } }
+        set { lock.withLock { moves = newValue } }
+    }
+
+    private func nextDevice() -> AVCaptureDevice? {
+        lock.withLock { moves.isEmpty ? nil : moves.removeFirst() }
+    }
+
+    /// The simulator has no cameras and the class can't be created, so this is
+    /// one only in name and position. It's never freed: it was never set up.
+    static func device(_ position: AVCaptureDevice.Position) -> AVCaptureDevice {
+        let name = "AidenTestCamera\(position.rawValue)"
+        let type: AnyClass = NSClassFromString(name) ?? {
+            let made: AnyClass = objc_allocateClassPair(AVCaptureDevice.self, name, 0)!
+            let answer: @convention(block) (AnyObject) -> Int = { _ in position.rawValue }
+            class_addMethod(made, #selector(getter: AVCaptureDevice.position), imp_implementationWithBlock(answer), "q@:")
+            objc_registerClassPair(made)
+            return made
+        }()
+        let device = class_createInstance(type, 0) as! AVCaptureDevice
+        _ = Unmanaged.passRetained(device)
+        return device
+    }
 
     /// Set up and switching wait until `release`.
     func hold() { lock.withLock { gate = DispatchSemaphore(value: 0) } }
@@ -19194,7 +19222,11 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
 
     func setUp() throws -> AVCaptureDevice? {
         try work("setUp")
-        return nil
+        let wasSetUp = lock.withLock { () -> Bool in
+            defer { isSetUp = true }
+            return isSetUp
+        }
+        return wasSetUp ? nil : nextDevice()
     }
 
     func run() {
@@ -19216,7 +19248,7 @@ private final class FakeAttachmentCamera: AidenAttachmentCameraHardware, @unchec
 
     func switchCamera() throws -> AVCaptureDevice? {
         try work("switch")
-        return nil
+        return nextDevice()
     }
 
     func capture(rotationAngle: CGFloat, completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
@@ -19568,6 +19600,30 @@ final class AidenAttachmentCameraControllerTests: XCTestCase {
         XCTAssertEqual(controller.status, .interrupted)
         post(AVCaptureSession.interruptionEndedNotification)
         await eventually("ready again") { controller.status == .ready }
+    }
+
+    func testLeavingDuringSetUpAndComingBackStillShowsThePicture() async {
+        camera.devices = [FakeAttachmentCamera.device(.back), FakeAttachmentCamera.device(.front)]
+        let (back, front) = (camera.devices[0], camera.devices[1])
+        camera.hold()
+        let controller = AidenAttachmentCameraController(hardware: camera)
+        controller.start()
+        await eventually("setting up") { self.camera.log == ["setUp"] }
+        controller.stop()
+        controller.start()
+        camera.release()
+        await eventually("ready") { controller.status == .ready }
+        XCTAssertTrue(controller.captureDevice === back, "ready with no camera to show")
+
+        camera.hold()
+        controller.switchCamera()
+        await eventually("the switch") { self.camera.log.last == "switch" }
+        controller.stop()
+        controller.start()
+        camera.release()
+        await eventually("ready on the other one") { controller.status == .ready }
+        XCTAssertTrue(controller.captureDevice === front, "still shows the camera it moved from")
+        XCTAssertEqual(controller.cameraPosition, .front)
     }
 
     func testAnInterruptionMeansNothingToACameraThatIsOff() async {
