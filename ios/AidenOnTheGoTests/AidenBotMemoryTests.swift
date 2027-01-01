@@ -144,7 +144,7 @@ final class AidenBotMemoryTests: XCTestCase {
 
         XCTAssertEqual(model.memory?.user.entries.count, 2)
         XCTAssertEqual(model.memory?.memory.entries.count, 1)
-        XCTAssertEqual(model.countSummary, "3 things")
+        XCTAssertEqual(model.countSummary, "3")
         XCTAssertNil(model.loadError)
     }
 
@@ -262,7 +262,7 @@ final class AidenBotMemoryTests: XCTestCase {
         await model.delete(target: .user, entryId: "1122334455667788")
 
         XCTAssertEqual(model.errorMessage, AidenBotMemoryCopy.entryChanged)
-        XCTAssertEqual(model.countSummary, "3 things", "the refetched view replaces the stale one")
+        XCTAssertEqual(model.countSummary, "3", "the refetched view replaces the stale one")
     }
 
     // MARK: Erase and unreadable memory
@@ -338,7 +338,7 @@ final class AidenBotMemoryTests: XCTestCase {
         let deleting = Task { await model.delete(target: .memory, entryId: "a1b2c3d4e5f60718") }
         try await waitUntil({ transport.heldEdits == 1 }, what: "the delete")
         XCTAssertEqual(model.memory?.memory.entries.count, 0, "gone at once")
-        XCTAssertEqual(model.countSummary, "2 things")
+        XCTAssertEqual(model.countSummary, "2")
         transport.releaseEdits()
         await deleting.value
         XCTAssertEqual(model.memory, before, "no view to refetch: back to what showed before")

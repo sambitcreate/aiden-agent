@@ -220,7 +220,7 @@ struct AidenBotPauseMachine: Equatable, Sendable {
 
 /// A page over the Profile.
 enum AidenBotProfilePage: Hashable, Sendable {
-    case edit, advanced, memory, allowed
+    case edit, routines, memory, allowed
 }
 
 /// Which page is over the Profile, and the one it was opened for, which shows
@@ -274,10 +274,7 @@ struct AidenBotProfileRouteMachine: Equatable, Sendable {
         case (.lost(let lost), .page(let page)):
             if page == lost { state = .profile }
             return []
-        // Advanced starts over by itself, under the new pairing.
-        case (.startedOver, .page(.advanced)):
-            return []
-        case (.startedOver, .page(.edit)), (.startedOver, .page(.memory)), (.startedOver, .page(.allowed)):
+        case (.startedOver, .page):
             state = .profile
             return []
         case (.lost, .profile), (.startedOver, .profile):

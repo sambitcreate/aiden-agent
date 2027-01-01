@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The soft wash a Bot's colour lays over the page behind its profile header.
+/// The soft wash a new Bot's colour lays over the page it's made on.
 enum AidenBotTint {
     /// How much of the Bot's colour the wash takes at the top, light and dark.
     static let lightStrength = 0.24
@@ -26,44 +26,25 @@ enum AidenBotTint {
     }
 }
 
-/// The top of a Bot's profile: its avatar large on a wash of its own colour
-/// that fades into the page, its name, and one line under it ("Working on
-/// Release notes", "Idle · Studio Mac"). The wash stops where the page's
-/// cards begin, so the cards below sit on the plain page.
+/// The top of a Bot's profile: its face, its name, what it's for, and a quiet
+/// line when there is something to say about it ("Working", "Active 2 hr. ago").
 struct AidenBotProfileHeader: View {
+    static let faceSize: CGFloat = 88
+
     let avatar: AidenBotSemanticAvatar
     let name: String
-    var line: String?
+    var purpose: String = ""
+    var stateLine: String?
     var state: AidenBotAvatarState?
-    var avatarSize: CGFloat = 96
     /// Draws the avatar instead of the semantic one, at the size given: a
-    /// Bot's own photo. The wash still takes the semantic colour.
+    /// Bot's own photo.
     var avatarContent: ((CGFloat) -> AnyView)?
 
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .largeTitle) private var avatarScale: CGFloat = 1
 
-    init(
-        avatar: AidenBotSemanticAvatar,
-        name: String,
-        line: String? = nil,
-        state: AidenBotAvatarState? = nil,
-        avatarSize: CGFloat = 96,
-        avatarContent: ((CGFloat) -> AnyView)? = nil
-    ) {
-        self.avatar = avatar
-        self.name = name
-        self.line = line
-        self.state = state
-        self.avatarSize = avatarSize
-        self.avatarContent = avatarContent
-    }
-
     var body: some View {
-        let wash = Color(aidenHex: AidenBotTint.washHex(avatar.recipe.color, palette: palette, isDark: colorScheme == .dark))
-        let page = AidenSettingsTokens.pageBackground(palette)
-        let size = min(avatarSize * avatarScale, avatarSize * 1.6)
+        let size = Self.faceSize * min(avatarScale, 1.6)
         VStack(spacing: AidenSpacing.m) {
             if let avatarContent {
                 avatarContent(size)
@@ -78,27 +59,26 @@ struct AidenBotProfileHeader: View {
             }
             VStack(spacing: AidenSpacing.xs) {
                 Text(verbatim: name)
-                    .aidenType(.statHero)
+                    .aidenType(.pageTitle)
                     .foregroundStyle(palette.foreground)
-                    .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
-                if let line {
-                    Text(verbatim: line)
+                if !purpose.isEmpty {
+                    Text(verbatim: purpose)
                         .aidenType(.rowValue)
                         .foregroundStyle(palette.secondary)
-                        .multilineTextAlignment(.center)
+                }
+                if let stateLine {
+                    Text(verbatim: stateLine)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .aidenValueTransition()
+                        .transition(.opacity)
                 }
             }
+            .multilineTextAlignment(.center)
         }
-        .padding(.top, AidenSpacing.xxl)
-        .padding(.bottom, AidenSpacing.xl)
-        .padding(.horizontal, AidenSpacing.l)
         .frame(maxWidth: .infinity)
-        .background(
-            LinearGradient(colors: [wash, page], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .top)
-                .accessibilityHidden(true)
-        )
+        .aidenAnimation(.change, value: stateLine)
         .accessibilityElement(children: .combine)
         .accessibilityValue(state?.accessibilityValue.map { Text($0) } ?? Text(""))
     }
@@ -106,17 +86,18 @@ struct AidenBotProfileHeader: View {
 
 #Preview("Bot profile header") {
     ScrollView {
-        VStack(spacing: 0) {
+        VStack(spacing: AidenSpacing.xxl) {
             AidenBotProfileHeader(
                 avatar: .recipe(AidenBotAvatarRecipe(shape: .orb, color: .sky)),
                 name: "Relay",
-                line: "Working on Release notes",
+                purpose: "Keeps the release on track",
+                stateLine: "Working",
                 state: .writing
             )
             AidenBotProfileHeader(
                 avatar: .recipe(AidenBotAvatarRecipe(shape: .drop, color: .coral)),
                 name: "Courier",
-                line: "Idle · Studio Mac"
+                purpose: "Receipts and travel papers"
             )
         }
     }

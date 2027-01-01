@@ -65,19 +65,18 @@ struct AidenTranscriptRowStack<Rows: View>: View {
 }
 
 enum AidenSessionAction: Hashable, Identifiable {
-    case rename, fork, readAloud, profile, files, memory, advanced, delete
+    case rename, fork, readAloud, profile, files, memory, edit, delete
 
     var id: Self { self }
 
     var systemImage: String {
         switch self {
-        case .rename: "pencil"
+        case .rename, .edit: "pencil"
         case .fork: "arrow.triangle.branch"
         case .readAloud: "speaker.wave.2"
         case .profile: "person.crop.circle"
         case .files: "folder"
         case .memory: AidenBotMemorySymbol.name
-        case .advanced: "slider.horizontal.3"
         case .delete: "trash"
         }
     }
@@ -100,7 +99,7 @@ struct AidenSessionSheetConfig: Equatable {
         case .profile: String(localized: "Profile")
         case .files: String(localized: "Files")
         case .memory: String(localized: "Memory")
-        case .advanced: String(localized: "Advanced")
+        case .edit: String(localized: "Edit")
         case .delete: String(localized: "Delete")
         }
     }
@@ -147,14 +146,13 @@ struct AidenSessionSheetConfig: Equatable {
         title: String,
         hasFiles: Bool,
         hasMemory: Bool,
-        hasAdvanced: Bool = true,
         canDelete: Bool,
         isDeleting: Bool
     ) -> Self {
         Self(
             sheetTitle: title,
             actions: [.profile] + (hasFiles ? [.files] : []) + (hasMemory ? [.memory] : [])
-                + (hasAdvanced ? [.advanced] : []) + (canDelete ? [.delete] : []),
+                + [.edit] + (canDelete ? [.delete] : []),
             unavailable: isDeleting ? [.delete] : []
         )
     }

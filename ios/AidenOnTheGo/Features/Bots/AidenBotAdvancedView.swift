@@ -79,27 +79,42 @@ func aidenBotAdvancedSave(
     }
 }
 
-/// One page for the settings most people never need: the AI model, the image
-/// model, and what the Bot can use. Name, subtitle,
-/// character, and instructions live on the Profile.
+/// Which of a Bot's two saved settings pages to show.
+enum AidenBotAdvancedPage: Hashable, Sendable {
+    /// The AI model, and the one that looks at photos.
+    case model
+    /// What it can use, and whether it may message other Bots.
+    case access
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .model: "AI model"
+        case .access: "Can use"
+        }
+    }
+}
+
+/// A Bot's AI model, or what it can use: changed together and saved together.
+/// Its name, look and instructions live on Edit, and save as they're left.
 struct AidenBotAdvancedView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     /// The Bot's own machine, which Advanced reads and writes; nil follows the selected one.
     let machine: String?
     let botID: String
+    let page: AidenBotAdvancedPage
+    /// The Bot as the page behind last had it from the Mac. That page saves it
+    /// too, and a save of its own that lands here moves this one's revision on.
+    var latest: AidenBotDetail?
     var onSaved: (AidenBotDetail) -> Void = { _ in }
-    /// A Save that didn't reach the Mac, after Advanced closed: the screen behind says so.
+    /// A Save that didn't reach the Mac, after the page closed: the screen behind says so.
     var onSaveFailed: (String) -> Void = { _ in }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
-    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var settings = AidenBotAdvancedMachine()
     @State private var isConfirmingDiscard = false
-    @State private var chatActivityModel: AidenBotChatActivityModel?
-    @State private var isShowingChatActivity = false
-    /// Chat activity saves, reported to the screens behind Advanced once, even after it closes.
-    @State private var chatActivityReport = AidenBotChatActivityReport()
+    @State private var isTurningOffATool = false
 
     private var sessionIdentity: AidenBotCustomAccessSessionIdentity {
         AidenBotCustomAccessSessionIdentity(coordinator: coordinator, machine: machine)
@@ -130,16 +145,18 @@ struct AidenBotAdvancedView: View {
 
     var body: some View {
         content
-            .navigationTitle("Advanced")
+            .navigationTitle(page.title)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(isDirty)
             .toolbar {
                 if isDirty {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { isConfirmingDiscard = true }
+                            .aidenBotBarButton()
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { save() }
+                            .aidenBotBarButton()
                             .disabled(!canSave)
                     }
                 }
@@ -152,15 +169,9 @@ struct AidenBotAdvancedView: View {
                 guard connected, baselineBot != nil else { return }
                 run(settings.handle(.askedAgain))
             }
-            .onAppear { chatActivityReport.appeared(.advanced) }
-            .onDisappear {
-                // Closing Advanced (not opening Chat activity over it) reports a saved pick once;
-                // one that lands later is reported when it lands.
-                chatActivityReport.disappeared(
-                    .advanced,
-                    replacedBy: isShowingChatActivity ? .chatActivity : nil,
-                    reportBehind: onSaved
-                )
+            .onChange(of: latest) { _, latest in
+                guard let latest, settings.editing != nil else { return }
+                run(settings.handle(.botSaved(latest)))
             }
             .confirmationDialog(
                 "Discard changes?",
@@ -172,78 +183,69 @@ struct AidenBotAdvancedView: View {
             }
     }
 
-    @ViewBuilder
     private var content: some View {
-        if let editing = settings.editing {
-            form(editing.catalog)
-        } else if let failure = settings.failure {
-            ContentUnavailableView {
-                Label("Couldn’t Load", systemImage: "exclamationmark.bubble")
-            } description: {
-                Text(failure)
-            } actions: {
-                Button("Try Again") { run(settings.handle(.askedAgain)) }
+        AidenLargeTitlePage(page.title) {
+            if let editing = settings.editing {
+                form(editing.catalog)
+            } else if let failure = settings.failure {
+                AidenPlainNotice("Couldn’t Load", message: failure) {
+                    Button("Try Again") { run(settings.handle(.askedAgain)) }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+                .padding(.top, AidenSpacing.xxxl)
+            } else {
+                AidenGroupedCard {
+                    AidenSkeletonRow(showsIcon: false, titleWidth: 0.4, showsSubtitle: false)
+                    AidenSkeletonRow(showsIcon: false, titleWidth: 0.55, showsSubtitle: false)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Loading")
             }
-        } else {
-            VStack(alignment: .leading, spacing: 16) {
-                AidenBotSkeletonBlock(width: nil, height: 112, radius: 18, reduceMotion: reduceMotion)
-                AidenBotSkeletonBlock(width: nil, height: 126, radius: 18, reduceMotion: reduceMotion)
+        }
+        .navigationDestination(isPresented: $isTurningOffATool) {
+            if let catalog = settings.editing?.catalog {
+                AidenBotTurnOffToolView(tools: AidenBotTool.available(in: catalog)) { tool in
+                    draft = draft?.disabling(tool, catalog: catalog)
+                    isTurningOffATool = false
+                }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Loading")
         }
     }
 
-    /// Only a phone that may not change Bots is locked; Chat activity has its own rules.
-    private var isLocked: Bool { !canWrite }
-
+    @ViewBuilder
     private func form(_ catalog: AidenBotCapabilityCatalog) -> some View {
-        Form {
-            if !canWrite {
-                Section {
-                    Label(readOnlyMessage, systemImage: "lock.fill")
-                        .foregroundStyle(palette.secondary)
-                }
-            } else if coordinator.botConnectionState(on: machine) != .connected {
-                Section {
-                    // Never a lock: changes save once the Mac is reachable.
-                    Text(AidenBotSessionCopy.connecting)
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-            modelSection(catalog).disabled(isLocked)
-            accessSection(catalog).disabled(isLocked)
+        if !canWrite {
+            note(readOnlyMessage)
+        } else if coordinator.botConnectionState(on: machine) != .connected {
+            // Never a lock: changes save once the Mac is reachable.
+            note(AidenBotSessionCopy.connecting)
+        }
+        // Only a phone that may not change Bots is locked.
+        switch page {
+        case .model:
+            modelSection(catalog).disabled(!canWrite)
+        case .access:
+            // The switch under it keeps out of the animation, or it would cross the lists.
+            accessSection(catalog).disabled(!canWrite)
             messagingSection
-            chatActivitySection
-            Group {
-                if draft?.usesFullAccess == false {
-                    optionSection(title: "Connections", options: catalog.connections, keyPath: \.connectionIDs)
-                    optionSection(title: "Skills", options: catalog.skills, keyPath: \.skillIDs)
-                    filesAndCommandsSection(catalog)
-                    optionSection(title: "Other", options: catalog.otherCapabilities, keyPath: \.otherCapabilityIDs)
-                }
-            }
-            .disabled(isLocked)
         }
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
-        .scrollDismissesKeyboard(.interactively)
-        .navigationDestination(isPresented: $isShowingChatActivity) {
-            if let chatActivityModel, let baselineBot {
-                AidenBotChatActivityView(
-                    bot: baselineBot,
-                    canWrite: coordinator.botInstallation(on: machine)?.canWriteBots == true,
-                    model: chatActivityModel
-                )
-                .onAppear { chatActivityReport.appeared(.chatActivity) }
-                // The sheet or the chat can close straight from here, with Advanced never showing again.
-                .onDisappear { chatActivityReport.disappeared(.chatActivity, reportBehind: onSaved) }
-            }
+    }
+
+    /// What can be turned on one by one, under "Only what I pick".
+    private func picked(_ catalog: AidenBotCapabilityCatalog) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
+            optionSection(title: "Connections", options: catalog.connections, keyPath: \.connectionIDs)
+            optionSection(title: "Skills", options: catalog.skills, keyPath: \.skillIDs)
+            filesAndCommandsSection(catalog)
+            optionSection(title: "Other", options: catalog.otherCapabilities, keyPath: \.otherCapabilityIDs)
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .aidenType(.footnote)
+            .foregroundStyle(palette.secondary)
+            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
     }
 
     @ViewBuilder
@@ -260,7 +262,7 @@ struct AidenBotAdvancedView: View {
     }
 
     private func modelSection(_ catalog: AidenBotCapabilityCatalog) -> some View {
-        Section {
+        AidenSettingsSection {
             AidenBotModelRow(
                 title: "Model",
                 catalog: catalog,
@@ -268,7 +270,8 @@ struct AidenBotAdvancedView: View {
                 modelID: draft?.customAccess.modelID,
                 recommended: recommendedDraft(catalog).map {
                     AidenBotModelSelection(providerId: $0.customAccess.providerID, modelId: $0.customAccess.modelID)
-                }
+                },
+                inCard: true
             ) { providerID, modelID in
                 draft?.selectModel(providerID: providerID, modelID: modelID, catalog: catalog)
             }
@@ -276,126 +279,61 @@ struct AidenBotAdvancedView: View {
             case .none:
                 EmptyView()
             case .unavailable:
-                Text("To look at photos, add an AI that can see images on your computer.")
-                    .foregroundStyle(palette.secondary)
+                AidenSettingsRow(
+                    title: "Photos",
+                    subtitle: "To look at photos, add an AI that can see images on your computer."
+                )
             case .choose:
                 AidenBotModelRow(
                     title: "Photos",
                     catalog: catalog,
                     providerID: draft?.visionProviderID,
                     modelID: draft?.visionModelID,
-                    imagesOnly: true
+                    imagesOnly: true,
+                    inCard: true
                 ) { providerID, modelID in
                     draft?.selectVisionModel(providerID: providerID, modelID: modelID, catalog: catalog)
                 }
             }
-            Button("Use recommended") { useRecommendedModels(catalog) }
-                .disabled(isRecommended(catalog))
-        } header: {
-            Text("AI model")
+            AidenSettingsRow(title: "Use recommended", action: {
+                haptics?.play(.selection)
+                useRecommendedModels(catalog)
+            })
+            .disabled(isRecommended(catalog))
         }
     }
+
+    /// What a choice opens fades in where the other choice's stood. That one
+    /// goes at once, so the two never show through each other.
+    private static let choiceArrival = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
 
     private func accessSection(_ catalog: AidenBotCapabilityCatalog) -> some View {
-        Section {
-            Picker("What it can use", selection: fullAccessBinding(catalog)) {
-                Text("Everything").tag(true)
-                Text("Only what I pick").tag(false)
-            }
-            .pickerStyle(.segmented)
-            if draft?.usesFullAccess == true, coordinator.botInstallation(on: machine)?.offersBotUX == true {
-                // Revision 61: turn one tool off without picking everything else.
-                let tools = AidenBotTool.available(in: catalog)
-                if !tools.isEmpty {
-                    Menu {
-                        ForEach(tools, id: \.tool) { entry in
-                            Button(entry.label) { draft = draft?.disabling(entry.tool, catalog: catalog) }
-                        }
-                    } label: {
-                        Label("Disable a Tool", systemImage: "minus.circle")
-                    }
-                }
-            }
-        } header: {
-            Text("What it can use")
-        } footer: {
+        VStack(alignment: .leading, spacing: AidenSpacing.l) {
+            AidenPillSegmentedControl(
+                selection: fullAccessBinding(catalog),
+                options: [true, false],
+                accessibilityLabel: "What it can use"
+            ) { $0 ? "Everything" : "Only what I pick" }
             if draft?.usesFullAccess == true {
-                Text("It can use everything your computer allows. Your computer still asks before risky steps.")
-            } else {
-                Text("Turn on only what this Bot needs.")
-            }
-        }
-    }
-
-    /// Revision 30: hidden unless the Mac announces `bot-activity-v1` and this phone holds
-    /// `bot:activity`. It opens from the cached Bot, so it stays reachable offline.
-    @ViewBuilder
-    private var chatActivitySection: some View {
-        if aidenBotShowsChatActivity(
-            server: coordinator.botServer(on: machine),
-            installation: coordinator.botInstallation(on: machine),
-            hasBaseline: baselineBot != nil
-        ), let baselineBot {
-            Section {
-                Button {
-                    openChatActivity(baselineBot)
-                } label: {
-                    HStack {
-                        LabeledContent(AidenBotChatActivityCopy.title, value: AidenBotChatActivityCopy.summary(baselineBot.chatActivity))
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(palette.secondary.opacity(0.6))
-                            .accessibilityHidden(true)
+                // Revision 61: turn one tool off without picking everything else.
+                if coordinator.botInstallation(on: machine)?.offersBotUX == true,
+                   !AidenBotTool.available(in: catalog).isEmpty {
+                    AidenSettingsSection {
+                        AidenSettingsRow(title: "Turn off a tool", accessory: .chevron, action: { isTurningOffATool = true })
                     }
-                    .contentShape(Rectangle())
+                    .transition(Self.choiceArrival)
                 }
-                .buttonStyle(.plain)
-                .disabled(isDirty)
-            } footer: {
-                Text(isDirty ? "Save or cancel your changes first." : "How its status line reads while it works. Each computer’s Show tool activity switch decides whether to show the steps.")
+                note("It can use everything your computer allows. Your computer still asks before risky steps.")
+                    .transition(Self.choiceArrival)
+            } else {
+                note("Turn on only what this Bot needs.")
+                    .transition(Self.choiceArrival)
+                picked(catalog)
+                    .padding(.top, AidenSpacing.xxl - AidenSpacing.l)
+                    .transition(Self.choiceArrival)
             }
         }
-    }
-
-    private func openChatActivity(_ bot: AidenBotDetail) {
-        // A model still saving keeps its own revision; reopening it must not fork a second writer.
-        if chatActivityModel?.isSaving != true {
-            let botID = bot.id
-            // The pairing this page opens under; every request and result stays with it.
-            let context = try? coordinator.botContext(on: machine)
-            let isCurrent: @MainActor () -> Bool = { [coordinator] in
-                context.map(coordinator.holds) == true
-            }
-            chatActivityModel = AidenBotChatActivityModel(
-                bot: bot,
-                save: { next, revision in
-                    guard let context else { throw AidenRemoteClientError.installationChanged }
-                    let client = try coordinator.remoteClient(for: context)
-                    return try await client.updateBotIdentity(
-                        id: botID,
-                        revision: revision,
-                        patch: try AidenBotIdentityPatch(chatActivity: next)
-                    )
-                },
-                refresh: {
-                    guard let context else { throw AidenRemoteClientError.installationChanged }
-                    let client = try coordinator.remoteClient(for: context)
-                    return try await client.bot(id: botID)
-                },
-                onSaved: { [report = chatActivityReport, onSaved] saved in
-                    // Another pairing's Bot is never shown, cached or reported here.
-                    guard let context, isCurrent() else { return }
-                    // Advanced's own Save, and its summary row, move to the newest revision.
-                    // The screens behind hear about it once Advanced closes, or at once after.
-                    run(settings.handle(.botSaved(saved)))
-                    cacheDetail(saved, for: context)
-                    report.saved(saved, reportBehind: onSaved)
-                },
-                waitForConnection: { hold in await coordinator.waitForBotConnection(on: machine, hold: hold) },
-                isCurrent: isCurrent
-            )
-        }
-        isShowingChatActivity = true
+        .aidenAnimation(.settle, value: draft?.usesFullAccess)
     }
 
     private func cacheDetail(_ detail: AidenBotDetail, for context: AidenRemoteRequestContext) {
@@ -412,39 +350,34 @@ struct AidenBotAdvancedView: View {
     }
 
     private func filesAndCommandsSection(_ catalog: AidenBotCapabilityCatalog) -> some View {
-        Section {
+        AidenSettingsSection("Files and commands") {
             ForEach(aidenBotVisibleCapabilityOptionsForFiles(catalog)) { option in
-                Toggle(isOn: optionBinding(id: option.id, available: option.available, keyPath: \.fileScopeIDs)) {
-                    Text(optionTitle(option.label, available: option.available))
-                }
-                    .aidenSwitchStyle()
+                AidenSettingsRow(
+                    title: "\(optionTitle(option.label, available: option.available))",
+                    accessory: .toggle(optionBinding(id: option.id, available: option.available, keyPath: \.fileScopeIDs))
+                )
             }
-            Toggle("Run commands", isOn: shellBinding(catalog))
-                .aidenSwitchStyle()
+            AidenSettingsRow(title: "Run commands", accessory: .toggle(shellBinding(catalog)))
                 .disabled(!catalog.shellAvailable && !(draft?.customAccess.shellEnabled ?? false))
-        } header: {
-            Text("Files and commands")
         }
     }
 
     @ViewBuilder
     private func optionSection(
-        title: String,
+        title: LocalizedStringKey,
         options: [AidenBotCapabilityOption],
         keyPath: WritableKeyPath<AidenBotCustomAccessDraft, Set<String>>
     ) -> some View {
         let selected = draft?.customAccess[keyPath: keyPath] ?? []
         let visible = aidenBotVisibleCapabilityOptions(options, selectedIDs: selected)
         if !visible.isEmpty {
-            Section {
+            AidenSettingsSection(title) {
                 ForEach(visible) { option in
-                    Toggle(isOn: optionBinding(id: option.id, available: option.available, keyPath: keyPath)) {
-                        Text(aidenBotCapabilityOptionTitle(option, isSelected: selected.contains(option.id)))
-                    }
-                        .aidenSwitchStyle()
+                    AidenSettingsRow(
+                        title: "\(aidenBotCapabilityOptionTitle(option, isSelected: selected.contains(option.id)))",
+                        accessory: .toggle(optionBinding(id: option.id, available: option.available, keyPath: keyPath))
+                    )
                 }
-            } header: {
-                Text(title)
             }
         }
     }
@@ -543,9 +476,7 @@ struct AidenBotAdvancedView: View {
             switch effect {
             case .startOver:
                 isConfirmingDiscard = false
-                chatActivityModel = nil
-                isShowingChatActivity = false
-                chatActivityReport = AidenBotChatActivityReport()
+                isTurningOffATool = false
             case .read(let token):
                 await read(token)
             }
@@ -610,7 +541,7 @@ struct AidenBotAdvancedView: View {
         let (context, catalog, draft, baselineBot) = (editing.context, editing.catalog, editing.draft, editing.bot)
         let botID = baselineBot.id
         let coordinator = coordinator
-        let report = chatActivityReport
+        let haptics = haptics
         let onSaved = onSaved
         let onSaveFailed = onSaveFailed
         let operations = AidenBotAdvancedSaveOperations(
@@ -630,7 +561,7 @@ struct AidenBotAdvancedView: View {
             guard coordinator.holds(context) else { return }
             switch outcome {
             case let .saved(latest):
-                report.reportedByAdvanced()
+                haptics?.play(.success)
                 _ = await coordinator.withRetainedInstallationData(for: context) {
                     _ = try? await AidenBotCache.shared.upsertDetailAndStore(
                         latest,
@@ -640,6 +571,7 @@ struct AidenBotAdvancedView: View {
                 }
                 onSaved(latest)
             case let .failed(message):
+                haptics?.play(.error)
                 onSaveFailed(message)
             case .stopped:
                 break
@@ -684,6 +616,28 @@ func aidenBotModelListSections(
     }
 }
 
+/// The tools a Bot with everything can lose one of. Picking one turns it off
+/// and leaves the rest on.
+private struct AidenBotTurnOffToolView: View {
+    let tools: [(tool: AidenBotTool, label: String)]
+    let onPick: (AidenBotTool) -> Void
+
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
+    var body: some View {
+        AidenLargeTitlePage("Turn off a tool", subtitle: "Everything else stays on.") {
+            AidenGroupedCard {
+                ForEach(tools, id: \.tool) { entry in
+                    AidenSettingsRow(title: "\(entry.label)", action: {
+                        haptics?.play(.selection)
+                        onPick(entry.tool)
+                    })
+                }
+            }
+        }
+    }
+}
+
 /// A row naming the chosen model; it pushes the model list.
 struct AidenBotModelRow: View {
     let title: String
@@ -692,6 +646,8 @@ struct AidenBotModelRow: View {
     let modelID: String?
     var imagesOnly = false
     var recommended: AidenBotModelSelection? = nil
+    /// A line of text in a grouped card, rather than a row of a form.
+    var inCard = false
     let onSelect: (String, String) -> Void
 
     @Environment(\.aidenPalette) private var palette
@@ -703,12 +659,27 @@ struct AidenBotModelRow: View {
     }
 
     var body: some View {
-        NavigationLink {
-            AidenBotModelListView(
-                title: title, catalog: catalog, providerID: providerID, modelID: modelID,
-                imagesOnly: imagesOnly, recommended: recommended, onSelect: onSelect
-            )
-        } label: {
+        if inCard {
+            NavigationLink(destination: list) {
+                AidenSettingsRow(title: "\(title)", accessory: .valueChevron("\(current?.model.label ?? "Choose")"))
+            }
+            .buttonStyle(AidenSettingsRowButtonStyle())
+            .accessibilityLabel(title)
+            .accessibilityValue(current?.model.label ?? "None")
+        } else {
+            formRow
+        }
+    }
+
+    private var list: some View {
+        AidenBotModelListView(
+            title: title, catalog: catalog, providerID: providerID, modelID: modelID,
+            imagesOnly: imagesOnly, recommended: recommended, onSelect: onSelect
+        )
+    }
+
+    private var formRow: some View {
+        NavigationLink(destination: list) {
             HStack(spacing: 8) {
                 Text(title).foregroundStyle(palette.foreground)
                 Spacer(minLength: 8)
@@ -737,6 +708,7 @@ struct AidenBotModelListView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var query = ""
 
     var body: some View {
@@ -751,10 +723,7 @@ struct AidenBotModelListView: View {
                 Section {
                     ForEach(section.models) { model in row(section.provider, model) }
                 } header: {
-                    HStack(spacing: 6) {
-                        AidenProviderIcon(providerID: section.provider.id, providerLabel: section.provider.label, size: 14)
-                        Text(section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
-                    }
+                    Text(section.provider.available ? section.provider.label : "\(section.provider.label) · Not set up")
                 }
             }
         }
@@ -769,14 +738,17 @@ struct AidenBotModelListView: View {
         let usable = provider.available && model.available
         let isSelected = provider.id == providerID && model.id == modelID
         return Button {
+            if !isSelected { haptics?.play(.selection) }
             onSelect(provider.id, model.id)
             dismiss()
         } label: {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.label).foregroundStyle(palette.foreground)
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    Text(model.label)
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(palette.foreground)
                     Text(usable ? (model.supportsImages ? "Reads images" : "Text only") : "Set up on your computer")
-                        .font(.footnote)
+                        .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
                 }
                 Spacer()
@@ -786,12 +758,14 @@ struct AidenBotModelListView: View {
             }
         }
         .disabled(!usable)
+        .listRowBackground(AidenSettingsTokens.cardFill(palette))
+        .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
     }
 }
 
 // MARK: - Chat activity (spec §7, contract revision 30)
 
-/// Advanced offers Chat activity on a Mac that announces `bot-activity-v1` to a phone that
+/// Edit offers the status line (Chat activity) on a Mac that announces `bot-activity-v1` to a phone that
 /// holds `bot:activity`, once a Bot's detail (cached or fresh) is on screen. Offline, the
 /// pairing's last-known capabilities decide (R21).
 func aidenBotShowsChatActivity(server: AidenServer?, installation: AidenInstallation?, hasBaseline: Bool) -> Bool {
@@ -843,12 +817,9 @@ func aidenBotWaitForConnection(_ coordinator: AidenRemoteCoordinator, hold: Dura
 /// Copy shared with the desktop page (`bot-chat-activity-page.tsx`) and Android
 /// (spec section 11).
 enum AidenBotChatActivityCopy {
-    static let title = "Chat activity"
+    static let title = "Status line"
     static let levelTitle = "How much to show"
     static let wordingTitle = "What the status line says"
-    static let phonesTitle = "On iPhone and Android"
-    static let phonesFooter = "Always just the line, with the same words."
-    static let recommended = "Recommended"
     static let saveFailed = "Aiden couldn’t save that choice."
     static let saveConflict = "This changed on your computer. Showing what it has now."
     static let saveUnreachable = "Aiden couldn’t reach your computer to save that choice."
@@ -891,12 +862,6 @@ enum AidenBotChatActivityCopy {
         }
     }
 
-    /// Advanced's trailing value: "Quiet · Follows the work".
-    static func summary(_ value: AidenBotChatActivity?) -> String {
-        let resolved = value ?? .standard
-        return "\(label(resolved.level)) · \(label(resolved.wording))"
-    }
-
     static func description(botName: String) -> String {
         "How \(botName)’s status line reads while it works. Each computer’s Show tool activity switch decides whether its chats show the steps; Detailed turns them on for a computer that hasn’t chosen. Changes save as you pick them."
     }
@@ -915,7 +880,6 @@ enum AidenBotChatActivityPreview {
         let recapOpen: Bool
     }
 
-    static let durations: [TimeInterval] = [1.4, 1.6, 1.6, 1.4, 2.8]
     static let prompt = "Plan dinners for this week"
     static let reply = "Here’s a plan for the week."
     static let recap = "Worked for 18s · read 1 file, searched the web, edited 1 file"
@@ -927,21 +891,10 @@ enum AidenBotChatActivityPreview {
         AidenBotActivityPhase.display(phase: $0, wording: .follows, app: nil).word
     }
 
-    /// Reduce Motion's still frame. Summary's whole point is the recap above the reply, so it
+    /// The one moment the page shows. Summary's whole point is the recap above the reply, so it
     /// holds the reply; Quiet and Detailed hold the line (and Detailed's steps) mid-turn.
     static func stillIndex(for level: AidenBotChatActivityLevel) -> Int {
         level == .summary ? phases.count - 1 : 2
-    }
-
-    static func frameIndex(elapsed: TimeInterval) -> Int {
-        let total = durations.reduce(0, +)
-        var time = elapsed.truncatingRemainder(dividingBy: total)
-        if time < 0 { time += total }
-        for (index, duration) in durations.enumerated() {
-            if time < duration { return index }
-            time -= duration
-        }
-        return durations.count - 1
     }
 
     static func frame(index: Int, level: AidenBotChatActivityLevel) -> Frame {
@@ -986,43 +939,6 @@ enum AidenBotChatActivityFailure: Equatable {
 /// The save may or may not have reached the Mac: no answer came, so a late success is possible.
 func aidenBotChatActivityTransportFailure(_ error: Error) -> Bool {
     error is AidenBotRequestTimedOut || error is URLError
-}
-
-/// Reports Chat activity saves to the screens behind Advanced. While Advanced or
-/// its Chat activity page shows, it holds the newest, to report once when the
-/// last of them closes, whichever page that is (the sheet can close from Chat
-/// activity); a save that lands after that is reported at once, so it is never lost.
-@MainActor
-final class AidenBotChatActivityReport {
-    enum Page: Hashable {
-        case advanced, chatActivity
-    }
-
-    private var showing: Set<Page> = [.advanced]
-    private var unreported: AidenBotDetail?
-
-    func saved(_ detail: AidenBotDetail, reportBehind: (AidenBotDetail) -> Void) {
-        if showing.isEmpty {
-            reportBehind(detail)
-        } else {
-            unreported = detail
-        }
-    }
-
-    func appeared(_ page: Page) { showing.insert(page) }
-
-    /// `page` left the screen; `replacedBy` is the page pushed over it. Once neither
-    /// page shows, what was held is reported once, and later saves go straight behind.
-    func disappeared(_ page: Page, replacedBy next: Page? = nil, reportBehind: (AidenBotDetail) -> Void) {
-        showing.remove(page)
-        if let next { showing.insert(next) }
-        guard showing.isEmpty, let detail = unreported else { return }
-        unreported = nil
-        reportBehind(detail)
-    }
-
-    /// Advanced's own Save reported the newest Bot; nothing older is held.
-    func reportedByAdvanced() { unreported = nil }
 }
 
 /// Applies each pick at once and saves it with no Save button, like the Mac page.
@@ -1150,6 +1066,8 @@ struct AidenBotChatActivityView: View {
     let canWrite: Bool
     @State private var model: AidenBotChatActivityModel
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     init(bot: AidenBotDetail, canWrite: Bool, model: AidenBotChatActivityModel) {
         botName = bot.name
@@ -1158,59 +1076,34 @@ struct AidenBotChatActivityView: View {
     }
 
     var body: some View {
-        Form {
-            if !canWrite {
-                Section {
-                    Label("This phone can look but not change Bots.", systemImage: "lock.fill")
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-            Section {
-                Text(AidenBotChatActivityCopy.description(botName: botName))
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .listRowBackground(palette.raised)
-            }
-            Section(AidenBotChatActivityCopy.levelTitle) {
-                let levels = AidenBotChatActivityLevel.allCases
-                ForEach(Array(levels.enumerated()), id: \.element) { index, level in
-                    choiceRow(
-                        title: AidenBotChatActivityCopy.label(level),
+        AidenLargeTitlePage(
+            "\(AidenBotChatActivityCopy.title)",
+            subtitle: canWrite ? nil : "This phone can look but not change Bots."
+        ) {
+            AidenBotChatActivityPreviewView(level: model.value.level, wording: model.value.wording)
+                .aidenAnimation(.change, value: model.value)
+            AidenSettingsSection("\(AidenBotChatActivityCopy.levelTitle)") {
+                ForEach(AidenBotChatActivityLevel.allCases, id: \.self) { level in
+                    choice(
+                        AidenBotChatActivityCopy.label(level),
                         detail: AidenBotChatActivityCopy.detail(level),
-                        recommended: level == .quiet,
-                        selected: model.value.level == level,
-                        neighbors: neighbors(levels.map { model.value.level == $0 }, index),
-                        preview: AidenBotChatActivityPreviewView(level: level, wording: model.value.wording)
-                    ) { Task { await model.pick(AidenBotChatActivity(level: level, wording: model.value.wording)) } }
+                        AidenBotChatActivity(level: level, wording: model.value.wording)
+                    )
                 }
             }
-            Section(AidenBotChatActivityCopy.wordingTitle) {
-                let wordings = AidenBotChatActivityWording.allCases
-                ForEach(Array(wordings.enumerated()), id: \.element) { index, wording in
-                    choiceRow(
-                        title: AidenBotChatActivityCopy.label(wording),
+            AidenSettingsSection(
+                "\(AidenBotChatActivityCopy.wordingTitle)",
+                footer: "\(AidenBotChatActivityCopy.description(botName: botName))"
+            ) {
+                ForEach(AidenBotChatActivityWording.allCases, id: \.self) { wording in
+                    choice(
+                        AidenBotChatActivityCopy.label(wording),
                         detail: AidenBotChatActivityCopy.detail(wording),
-                        recommended: false,
-                        selected: model.value.wording == wording,
-                        neighbors: neighbors(wordings.map { model.value.wording == $0 }, index),
-                        preview: AidenBotChatActivityPreviewView(level: .quiet, wording: wording)
-                    ) { Task { await model.pick(AidenBotChatActivity(level: model.value.level, wording: wording)) } }
+                        AidenBotChatActivity(level: model.value.level, wording: wording)
+                    )
                 }
-            }
-            Section {
-                AidenBotChatActivityPreviewView(level: .quiet, wording: model.value.wording)
-                    .listRowBackground(palette.raised)
-            } header: {
-                Text(AidenBotChatActivityCopy.phonesTitle)
-            } footer: {
-                Text(AidenBotChatActivityCopy.phonesFooter)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
-        .navigationTitle(AidenBotChatActivityCopy.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .disabled(!canWrite)
         .alert(
             "Couldn’t Save",
             isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
@@ -1221,58 +1114,24 @@ struct AidenBotChatActivityView: View {
         }
     }
 
-    /// Which separators touch the selected row; those are hidden so no sliver shows above it.
-    private func neighbors(_ selected: [Bool], _ index: Int) -> (top: Bool, bottom: Bool) {
-        let above = index > 0 && selected[index - 1]
-        let below = index < selected.count - 1 && selected[index + 1]
-        return (selected[index] || above, selected[index] || below)
-    }
-
-    /// A radio row: the radio and the row's background show the choice; there is no border.
-    /// The row reads as one element (title, Recommended, detail); the preview is decoration.
-    private func choiceRow(
-        title: String,
-        detail: String,
-        recommended: Bool,
-        selected: Bool,
-        neighbors: (top: Bool, bottom: Bool),
-        preview: AidenBotChatActivityPreviewView,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? palette.accent : palette.secondary)
-                    .font(.title3)
+    private func choice(_ title: String, detail: String, _ value: AidenBotChatActivity) -> some View {
+        let isSelected = model.value == value
+        return AidenSettingsRow(title: "\(title)", subtitle: "\(detail)", action: canWrite ? {
+            guard !isSelected else { return }
+            haptics?.play(.selection)
+            Task { await model.pick(value) }
+        } : nil) {
+            // Beside the words it keeps its place; under them, at the largest sizes, it would leave a gap.
+            if isSelected || !dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "checkmark")
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .opacity(isSelected ? 1 : 0)
+                    .aidenAnimation(.choose, value: isSelected)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(title).foregroundStyle(palette.foreground)
-                        if recommended {
-                            Text(AidenBotChatActivityCopy.recommended)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.secondary)
-                        }
-                    }
-                    Text(detail).font(.footnote).foregroundStyle(palette.secondary)
-                    preview
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        // No dedicated selection token exists; the accent wash is what Appearance and onboarding use.
-        .listRowBackground(
-            ZStack {
-                palette.raised
-                if selected { palette.accent.opacity(0.12) }
-            }
-        )
-        .listRowSeparator(neighbors.top ? .hidden : .automatic, edges: .top)
-        .listRowSeparator(neighbors.bottom ? .hidden : .automatic, edges: .bottom)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -1289,59 +1148,51 @@ struct AidenBotChatActivityPreviewView: View {
     @State private var onScreen = true
     @ScaledMetric(relativeTo: .caption) private var markSize: CGFloat = 14
 
-    private var still: Bool { systemReduceMotion || appReduceMotion }
-    private var paused: Bool { still || scenePhase != .active || !onScreen }
+    /// The mark is the page's one moving thing, as it is in the chat.
+    private var marks: Bool { !systemReduceMotion && !appReduceMotion && scenePhase == .active && onScreen }
 
     var body: some View {
-        // One shared clock, so every preview on the page is on the same step of the turn.
-        TimelineView(.animation(minimumInterval: 0.2, paused: paused)) { context in
-            let index = still
-                ? AidenBotChatActivityPreview.stillIndex(for: level)
-                : AidenBotChatActivityPreview.frameIndex(elapsed: context.date.timeIntervalSinceReferenceDate)
-            content(AidenBotChatActivityPreview.frame(index: index, level: level))
-        }
-        .padding(10)
-        .background(palette.canvas, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        // A Form's rows come and go as they scroll, so appearing is being on screen.
-        .onAppear { onScreen = true }
-        .onDisappear { onScreen = false }
-        .accessibilityHidden(true)
+        content(AidenBotChatActivityPreview.frame(index: AidenBotChatActivityPreview.stillIndex(for: level), level: level))
+            .padding(.vertical, AidenSpacing.s)
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private func content(_ frame: AidenBotChatActivityPreview.Frame) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             Text(AidenBotChatActivityPreview.prompt)
-                .font(.caption)
+                .aidenType(.control)
                 .foregroundStyle(palette.foreground)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if let recap = frame.recap {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.xs) {
                     Image(systemName: frame.recapOpen ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
+                        .aidenType(.footnote)
                     Text(recap).fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.caption2)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
             }
             ForEach(frame.steps, id: \.self) { step in
-                Text(step).font(.caption2).foregroundStyle(palette.secondary).padding(.leading, 14)
+                Text(step).aidenType(.footnote).foregroundStyle(palette.secondary).padding(.leading, AidenSpacing.l)
             }
             if let running = frame.running {
-                Text(running).font(.caption2.weight(.medium)).foregroundStyle(palette.foreground).padding(.leading, 14)
+                Text(running).aidenType(.footnote).foregroundStyle(palette.foreground).padding(.leading, AidenSpacing.l)
             }
             if let phase = frame.phase {
                 let shown = AidenBotActivityPhase.display(phase: phase, wording: wording, app: nil)
-                HStack(spacing: 6) {
-                    AidenActivityMark(mark: shown.mark, size: markSize, active: !paused, color: palette.secondary)
-                    Text(shown.word).font(.caption)
+                HStack(spacing: AidenSpacing.s) {
+                    AidenActivityMark(mark: shown.mark, size: markSize, active: marks, color: palette.secondary)
+                    Text(shown.word).aidenType(.control)
                 }
                 .foregroundStyle(palette.secondary)
             } else {
-                Text(AidenBotChatActivityPreview.reply).font(.caption).foregroundStyle(palette.foreground)
+                Text(AidenBotChatActivityPreview.reply).aidenType(.control).foregroundStyle(palette.foreground)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1455,41 +1306,50 @@ struct AidenBotMessagingSection: View {
     let bot: AidenBotDetail
     let locked: Bool
     let onSaved: (AidenBotDetail) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     @State private var saving = AidenBotMessagingSwitchMachine()
 
     private var enabled: Bool {
         coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine))?.enabled == true
     }
 
+    private var footer: LocalizedStringKey? {
+        if coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine))?.enabled == false { return "Turned off for all Bots" }
+        if !enabled { return "Connect to check Bot messaging." }
+        return locked ? "Save or cancel your changes first." : nil
+    }
+
     var body: some View {
-        Section {
-            if let value = saving.optimistic ?? bot.botMessaging {
-                if coordinator.botInstallation(on: machine)?.offersBotUX == true {
-                    // Revision 61: one switch, as on the Mac. It reads on only when
-                    // both stored directions are on, and writes both.
-                    Toggle("Can message other Bots", isOn: Binding(
-                        get: { aidenBotMessagingSingleSwitch(value) }, set: { save(receive: $0, send: $0) }
-                    ))
-                        .aidenSwitchStyle()
-                } else {
-                    Toggle("Other Bots can message \(bot.name)", isOn: Binding(
-                        get: { value.receive }, set: { save(receive: $0) }
-                    ))
-                        .aidenSwitchStyle()
-                    Toggle("\(bot.name) can message other Bots", isOn: Binding(
-                        get: { value.send }, set: { save(send: $0) }
-                    ))
-                        .aidenSwitchStyle()
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenSettingsSection(footer: footer) {
+                if let value = saving.optimistic ?? bot.botMessaging {
+                    if coordinator.botInstallation(on: machine)?.offersBotUX == true {
+                        // Revision 61: one switch, as on the Mac. It reads on only when
+                        // both stored directions are on, and writes both.
+                        AidenSettingsRow(title: "Can message other Bots", accessory: .toggle(Binding(
+                            get: { aidenBotMessagingSingleSwitch(value) }, set: { save(receive: $0, send: $0) }
+                        )))
+                    } else {
+                        AidenSettingsRow(title: "Other Bots can message \(bot.name)", accessory: .toggle(Binding(
+                            get: { value.receive }, set: { save(receive: $0) }
+                        )))
+                        AidenSettingsRow(title: "\(bot.name) can message other Bots", accessory: .toggle(Binding(
+                            get: { value.send }, set: { save(send: $0) }
+                        )))
+                    }
                 }
             }
-            if let message = saving.message { Text(message).foregroundStyle(.secondary) }
-        } header: {
-            Text("Other Bots")
-        } footer: {
-            if coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine))?.enabled == false { Text("Turned off for all Bots") }
-            else if !enabled { Text("Connect to check Bot messaging.") }
-            else if locked { Text("Save or cancel your changes first.") }
+            if let message = saving.message {
+                Text(verbatim: message)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.dangerText)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
+                    .transition(.opacity)
+            }
         }
+        .aidenAnimation(.fade, value: saving.message)
         .disabled(!aidenBotMessagingControlsEnabled(
             settings: coordinator.botMessaging.value(for: try? coordinator.botContext(on: machine)),
             canWrite: !locked, saving: saving.isSaving || coordinator.botMessaging.isSaving(for: try? coordinator.botContext(on: machine))
@@ -1536,6 +1396,7 @@ struct AidenBotMessagingSection: View {
                 case .failed(let authoritative):
                     if let authoritative { onSaved(authoritative) }
                     _ = saving.handle(.failed(token))
+                    haptics?.play(.error)
                 }
             }
         }

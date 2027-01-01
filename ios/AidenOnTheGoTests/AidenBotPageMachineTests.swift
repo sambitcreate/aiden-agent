@@ -465,7 +465,7 @@ final class AidenBotProfileRouteMachineTests: XCTestCase {
     func testThePageItWasOpenedForShowsOnceWhenReady() {
         let opening = Machine(opensFirst: .memory)
         XCTAssertNil(opening.page)
-        XCTAssertNil(opening.after(.ready(.advanced)).page)
+        XCTAssertNil(opening.after(.ready(.edit)).page)
         let open = opening.after(.ready(.memory))
         XCTAssertEqual(open.page, .memory)
         XCTAssertNil(open.after(.closed, .ready(.memory)).page, "each reload makes it ready again")
@@ -482,7 +482,7 @@ final class AidenBotProfileRouteMachineTests: XCTestCase {
         XCTAssertNil(Machine().after(.opened(.allowed), .lost(.allowed)).page)
         XCTAssertEqual(Machine().after(.opened(.memory), .lost(.allowed)).page, .memory)
         XCTAssertNil(Machine().after(.opened(.memory), .startedOver).page)
-        XCTAssertEqual(Machine().after(.opened(.advanced), .startedOver).page, .advanced)
+        XCTAssertNil(Machine().after(.opened(.edit), .startedOver).page)
     }
 }
 

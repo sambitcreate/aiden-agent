@@ -724,11 +724,11 @@ final class AidenChatDockTests: XCTestCase {
     func testTheBotSheetKeepsEveryActionOfItsMenu() {
         XCTAssertEqual(
             AidenSessionSheetConfig.bot(title: "Bot", hasFiles: true, hasMemory: true, canDelete: true, isDeleting: false).actions,
-            [.profile, .files, .memory, .advanced, .delete]
+            [.profile, .files, .memory, .edit, .delete]
         )
         XCTAssertEqual(
             AidenSessionSheetConfig.bot(title: "Bot", hasFiles: false, hasMemory: false, canDelete: false, isDeleting: false).actions,
-            [.profile, .advanced]
+            [.profile, .edit]
         )
     }
 

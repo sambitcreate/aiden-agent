@@ -469,10 +469,10 @@ final class AidenBotHomeProfileTests: XCTestCase {
 
     func testMemoryRowCountReadsQuietly() throws {
         XCTAssertEqual(AidenBotMemoryCopy.count(try memory(user: [], notes: [])), "Nothing yet")
-        XCTAssertEqual(AidenBotMemoryCopy.count(try memory(user: ["Prefers tea"], notes: [])), "1 thing")
+        XCTAssertEqual(AidenBotMemoryCopy.count(try memory(user: ["Prefers tea"], notes: [])), "1")
         XCTAssertEqual(
             AidenBotMemoryCopy.count(try memory(user: ["a", "b", "c"], notes: ["d", "e", "f"])),
-            "6 things"
+            "6"
         )
         XCTAssertEqual(
             AidenBotMemoryCopy.count(try memory(user: ["a"], notes: [], readable: false)),
@@ -756,6 +756,31 @@ final class AidenBotInstantEditTests: XCTestCase {
         let outcomes = [await first.value, await second.value]
         XCTAssertEqual(sent.map(\.1), ["bot_revision_7", "rev_8"], "the second waits and goes on the first's revision")
         XCTAssertEqual(outcomes, [.saved(try detail(revision: "rev_8", name: "Scout II")), .saved(try detail(revision: "rev_9", name: "Scout III"))])
+    }
+
+    /// A status line picked while a name is still saving goes out on the
+    /// revision that save leaves, not the one it was opened on.
+    func testSettlingWaitsForTheEditsInLineAndSaysTheRevisionTheyLeft() async throws {
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        let saver = AidenBotIdentitySaver(
+            send: { patch, _ in
+                for await _ in answers { break }
+                return try self.detail(revision: "rev_8", name: patch.name ?? "Scout")
+            },
+            refresh: { try self.detail() }
+        )
+        saver.adopt(try detail())
+        let untouched = await saver.settled()
+        XCTAssertEqual(untouched, "bot_revision_7")
+
+        let rename = try AidenBotIdentityPatch(name: "Scout II")
+        let save = Task { await saver.save(rename) }
+        while saver.inFlight == 0 { await Task.yield() }
+        let settled = Task { await saver.settled() }
+        answer.yield()
+        let revision = await settled.value
+        XCTAssertEqual(revision, "rev_8")
+        _ = await save.value
     }
 
     func testAProfileEditTheMacSavedThoughItsAnswerWasLostCountsAsSaved() async throws {

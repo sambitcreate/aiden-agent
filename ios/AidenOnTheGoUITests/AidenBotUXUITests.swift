@@ -105,26 +105,36 @@ final class AidenBotUXUITests: XCTestCase {
         shoot("new-bot-one-field")
         app.buttons["Close"].firstMatch.tap()
 
-        // Advanced: one messaging switch, Disable a Tool, no per-Bot chat activity page.
+        // Edit: what it can use, one tool turned off, one messaging switch,
+        // and no per-Bot chat activity page.
         bot.press(forDuration: 1.0)
-        let advanced = app.buttons["Advanced"].firstMatch
-        if advanced.waitForExistence(timeout: 5) {
-            advanced.tap()
-            XCTAssertTrue(app.staticTexts["What it can use"].firstMatch.waitForExistence(timeout: 15), "Advanced did not open")
-            shoot("bot-advanced")
-            app.swipeUp()
-            shoot("bot-advanced-messaging")
-            let disable = app.buttons["Disable a Tool"].firstMatch
-            if disable.waitForExistence(timeout: 3) {
-                // Shoot only once the menu's tools are on screen.
-                // The row spans the width but only its label opens the menu.
-                app.staticTexts["Disable a Tool"].firstMatch.tap()
-                XCTAssertTrue(app.descendants(matching: .any)["Mail"].firstMatch.waitForExistence(timeout: 5),
-                              "Disable a Tool did not open its menu")
-                shoot("bot-advanced-disable-tool")
-                AidenStateMatrix.tapOutsidePopover(in: app)
-            }
-        }
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit in the Bot's menu")
+        edit.tap()
+        let canUse = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "What it can use")).firstMatch
+        XCTAssertTrue(canUse.waitForExistence(timeout: 15), "Edit did not open")
+        shoot("bot-edit")
+        XCTAssertFalse(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Status line")).firstMatch.exists,
+            "The phone's own setting replaced the Bot's status line"
+        )
+        canUse.tap()
+        let turnOff = app.buttons["Turn off a tool"].firstMatch
+        XCTAssertTrue(turnOff.waitForExistence(timeout: 15), "No Turn off a tool")
+        XCTAssertTrue(app.switches["Can message other Bots"].firstMatch.exists, "No messaging switch")
+        shoot("bot-can-use")
+        turnOff.tap()
+        let mail = app.buttons["Mail"].firstMatch
+        XCTAssertTrue(mail.waitForExistence(timeout: 5), "No tools to turn off")
+        shoot("bot-turn-off-a-tool")
+        mail.tap()
+        // Everything else stays on, now picked one by one.
+        let mailSwitch = app.switches["Mail"].firstMatch
+        XCTAssertTrue(mailSwitch.waitForExistence(timeout: 5), "It did not come back to what was picked")
+        XCTAssertEqual(mailSwitch.value as? String, "0", "Mail is still on")
+        XCTAssertEqual(app.switches["Calendar"].firstMatch.value as? String, "1", "Another tool went off with it")
+        XCTAssertTrue(app.buttons["Save"].firstMatch.isEnabled, "Nothing to save")
+        shoot("bot-can-use-picked")
         app.terminate()
 
         // Settings: Approvals and Show tool activity.

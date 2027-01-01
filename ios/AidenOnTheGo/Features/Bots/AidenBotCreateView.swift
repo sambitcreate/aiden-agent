@@ -817,7 +817,7 @@ struct AidenBotCreateView: View {
             } header: {
                 Text("AI model")
             } footer: {
-                Text("You can change this later in Advanced.")
+                Text("You can change this later in Edit.")
             }
         } else if !allowsModellessCreate {
             Section {
@@ -855,7 +855,7 @@ struct AidenBotCreateView: View {
         if allowsModellessCreate {
             return "It needs an AI model before it can reply. Choose one on your computer."
         }
-        return "It can use everything your computer allows. You can change this later in Advanced."
+        return "It can use everything your computer allows. You can change this later in Edit."
     }
 
     private func prefill() {

@@ -61,7 +61,7 @@ private struct AidenGalleryBots: View {
     var body: some View {
         ScrollView {
             VStack(spacing: AidenSpacing.xxl) {
-                AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", line: "Working on Release notes", state: .writing)
+                AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", purpose: "Keeps the release on track", stateLine: "Working", state: .writing)
                 VStack(spacing: AidenSpacing.xxl) {
                     AidenBotActionTiles([
                         AidenBotActionTile(id: "chat", symbol: "bubble.left", title: "Chat", action: {}),

@@ -43,6 +43,12 @@ final class AidenBotIdentitySaver {
         if inFlight == 0 { revision = detail.revision }
     }
 
+    /// Waits for the saves already asked for, then says the revision they left.
+    func settled() async -> String? {
+        await lane?.value
+        return revision
+    }
+
     func save(_ patch: AidenBotIdentityPatch) async -> Outcome {
         inFlight += 1
         defer { inFlight -= 1 }
@@ -90,11 +96,9 @@ extension AidenBotIdentityPatch {
     }
 }
 
-/// A Bot's profile, pushed from its chat: its face on a wash of its colour,
-/// Chat, Voice and Pause one tap away, its routines (switched in place), a
-/// glance at its memory and what it can use. Photo, name, subtitle,
-/// character and instructions live behind ••• → Edit Bot; models and access
-/// behind ••• → Advanced.
+/// A Bot's profile, pushed from its chat: its face, name and what it's for;
+/// Chat, Voice and Pause one tap away; then a line for each thing it has and
+/// does. Everything about the Bot itself is behind Edit.
 struct AidenBotProfileView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     /// The Bot's own machine, which Profile reads and writes; nil follows the selected one.
@@ -116,7 +120,8 @@ struct AidenBotProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
     /// The Mac's Bot, with the edits it hasn't answered on top.
     @State private var identity = AidenPendingEdits<AidenBotIdentityEdit>()
     @State private var capturedContext: AidenRemoteRequestContext?
@@ -140,18 +145,12 @@ struct AidenBotProfileView: View {
     @State private var route = AidenBotProfileRouteMachine()
     @State private var allowedModel: AidenBotAllowedModel?
     @State private var memoryModel: AidenBotMemoryModel?
-    /// What the Mac offers this Bot, for "Can use"; nil until read.
+    @State private var routines: AidenBotRoutinesModel?
+    /// What the Mac offers this Bot, which names its AI model; nil until read.
     @State private var catalog: AidenBotCapabilityCatalog?
-    @State private var isLoadingCatalog = false
     @State private var catalogRead = 0
-    /// The Edit Bot field being typed in; a read of the Bot leaves its text alone.
+    /// The Edit field being typed in; a read of the Bot leaves its text alone.
     @State private var editingField: AidenBotProfileField?
-    /// Bumped by a pull to refresh or a connection coming back, so the
-    /// routines card reads again too.
-    @State private var routinesReloadToken = 0
-    /// The header has scrolled up under the bar, which then shows its background.
-    @State private var headerScrolledAway = false
-    @State private var headerHeight: CGFloat = 0
     /// The pairing this page last started over for.
     @State private var startedPairing: AidenBotCustomAccessSessionIdentity.Pairing?
 
@@ -179,7 +178,7 @@ struct AidenBotProfileView: View {
     /// this phone and reports the Bot's session state.
     private var canPause: Bool { offersPause && !pausing.isChanging }
 
-    /// The Pause tile stays put while a change is on its way.
+    /// The Pause button stays put while a change is on its way.
     private var offersPause: Bool {
         canWrite && detail?.sessionState != nil
             && coordinator.botServer(on: machine)?.supportsBotHandoffs == true
@@ -200,6 +199,7 @@ struct AidenBotProfileView: View {
                 startedPairing = expectedSession.pairing
                 reset(for: expectedSession)
             }
+            readRoutines()
             await load(for: expectedSession)
         }
         .onChange(of: coordinator.botInstallation(on: machine)?.deviceCapabilities) { _, _ in
@@ -208,12 +208,13 @@ struct AidenBotProfileView: View {
         }
         .onChange(of: coordinator.botInstallation(on: machine)?.serverCapabilities) { _, _ in
             dropAllowed()
+            readRoutines()
             Task { await load(for: sessionIdentity) }
         }
         .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
             guard connected, detail != nil else { return }
             let expectedSession = sessionIdentity
-            routinesReloadToken &+= 1
+            readRoutines()
             Task { await load(for: expectedSession) }
         }
         .task(id: avatarModel?.sessionIdentity) {
@@ -290,12 +291,16 @@ struct AidenBotProfileView: View {
                     if showsDismissButton {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { dismiss() }
+                                .aidenBotBarButton()
                                 .disabled(isDeleting)
                         }
                     }
                     if detail != nil {
                         ToolbarItem(placement: .primaryAction) {
-                            moreMenu
+                            Button("Edit") { open(.edit) }
+                                .disabled(isDeleting)
+                                .aidenBotBarButton()
+                                .accessibilityLabel("Edit Bot")
                         }
                     }
                 }
@@ -308,22 +313,17 @@ struct AidenBotProfileView: View {
     @ViewBuilder
     private func destination(_ page: AidenBotProfilePage) -> some View {
         switch page {
-        case .advanced:
-            AidenBotAdvancedView(
-                coordinator: coordinator,
-                machine: machine,
-                botID: botID,
-                onSaved: { updated in
-                    apply(updated)
-                    onChanged()
-                },
-                onSaveFailed: { mutationError = $0 }
-            )
+        case .routines:
+            if let routines {
+                AidenBotRoutinesPage(
+                    coordinator: coordinator, model: routines, showsRoutines: servesRoutines, canWrite: canWrite
+                )
+            }
         case .allowed:
             if let allowedModel { AidenBotAllowedView(model: allowedModel, botName: detail?.name ?? "Bot", canWrite: canWrite) }
         case .memory:
             if let memoryModel {
-                AidenBotMemoryView(model: memoryModel, canWrite: canWrite, avatar: detail?.avatar.semantic)
+                AidenBotMemoryView(model: memoryModel, canWrite: canWrite)
             }
         case .edit:
             if let detail { editPage(detail) }
@@ -337,113 +337,50 @@ struct AidenBotProfileView: View {
         } else if loading.isCold {
             AidenBotProfileSkeletonView(reduceMotion: reduceMotion)
         } else {
-            ContentUnavailableView {
-                Label("Couldn’t Load Bot", systemImage: "exclamationmark.bubble")
-            } description: {
-                Text(loading.failure ?? "Connect to your computer, then try again.")
-            } actions: {
+            AidenPlainNotice("Couldn’t Load Bot", message: loading.failure ?? "Connect to your computer, then try again.") {
                 Button("Try Again") {
                     let expectedSession = sessionIdentity
                     Task { await load(for: expectedSession) }
                 }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
             }
+            .frame(maxHeight: .infinity)
+            .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
         }
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            Button("Edit Bot", systemImage: "pencil") {
-                open(.edit)
-            }
-            Button("Advanced", systemImage: "slider.horizontal.3") {
-                open(.advanced)
-            }
-            if canPause {
-                Button(
-                    shownPaused ? AidenBotSessionCopy.resumeBot : AidenBotSessionCopy.pauseBot,
-                    systemImage: shownPaused ? "play.circle" : "pause.circle"
-                ) {
-                    Task { await setPaused(!shownPaused) }
-                }
-            }
-            if canDelete {
-                Button("Delete Bot", systemImage: "trash", role: .destructive) {
-                    isConfirmingDelete = true
-                }
-            }
-        } label: {
-            Image(systemName: AidenChromeSymbols.overflowMenu)
-        }
-        .disabled(isDeleting)
-        .accessibilityLabel("More")
     }
 
     // MARK: Glance
 
     private func glance(_ detail: AidenBotDetail) -> some View {
         ScrollView {
-            VStack(spacing: 0) {
+            VStack(spacing: AidenSpacing.xl) {
                 header(detail)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                    // The wash carries on above the header, behind the bar and
-                    // into any pull-down, and scrolls away with it.
-                    .background(alignment: .top) {
-                        Color(aidenHex: AidenBotTint.washHex(
-                            detail.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark
-                        ))
-                        .frame(height: 800)
-                        .offset(y: -800)
-                        .accessibilityHidden(true)
-                    }
-                VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
-                    if loading.isOffline {
-                        Label("Offline — showing saved details", systemImage: "wifi.slash")
-                            .aidenType(.footnote)
-                            .foregroundStyle(palette.secondary)
-                            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
-                    }
-                    AidenBotActionTiles(tiles)
-                    if AidenBotHostFeature.isAdvertised(AidenBotHostFeature.routines, by: coordinator.botFeatures(on: machine)) {
-                        AidenBotRoutinesSection(
-                            coordinator: coordinator,
-                            machine: machine,
-                            botID: detail.id,
-                            canWrite: canWrite,
-                            reloadToken: routinesReloadToken
-                        )
-                    }
-                    if let memoryModel {
-                        AidenBotMemorySummaryCard(model: memoryModel) { open(.memory) }
-                    }
-                    canUse(detail)
-                    AidenBotProfileMoreCard(
-                        coordinator: coordinator,
-                        machine: machine,
-                        detail: detail,
-                        allowedSummary: allowedModel?.countSummary,
-                        onAllowed: allowedModel != nil && aidenBotAllowedSupported(coordinator.botInstallation(on: machine))
-                            ? { open(.allowed) } : nil
-                    )
+                actions
+                if loading.isOffline {
+                    Text("Offline — showing saved details")
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
                 }
-                .padding(.horizontal, AidenSpacing.l)
-                .padding(.bottom, AidenSpacing.xxl)
-                .frame(maxWidth: AidenSettingsTokens.readableWidth)
-                .frame(maxWidth: .infinity)
+                AidenBotProfileCards(
+                    coordinator: coordinator,
+                    machine: machine,
+                    detail: detail,
+                    routines: routines,
+                    memory: memoryModel,
+                    allowed: aidenBotAllowedSupported(coordinator.botInstallation(on: machine)) ? allowedModel : nil,
+                    open: open
+                )
             }
-        }
-        // Over the header the bar is clear, on its wash; once the header has
-        // scrolled away the bar takes its background back, so rows never
-        // run under bare buttons.
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            headerHeight > 0 && geometry.contentOffset.y + geometry.contentInsets.top > headerHeight - 44
-        } action: { _, scrolledAway in
-            headerScrolledAway = scrolledAway
+            .padding(.horizontal, AidenSpacing.l)
+            .padding(.top, AidenSpacing.s)
+            .padding(.bottom, AidenSpacing.xxl)
+            .frame(maxWidth: AidenSettingsTokens.readableWidth)
+            .frame(maxWidth: .infinity)
         }
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
-        .toolbarBackgroundVisibility(headerScrolledAway ? .visible : .hidden, for: .navigationBar)
         .refreshable {
             let expectedSession = sessionIdentity
-            routinesReloadToken &+= 1
+            readRoutines()
             await load(for: expectedSession)
             await refreshLastActive(for: expectedSession)
         }
@@ -457,8 +394,8 @@ struct AidenBotProfileView: View {
         return AidenBotProfileHeader(
             avatar: detail.avatar.semantic,
             name: detail.name,
-            line: AidenBotProfileGlance.headerLine(
-                machineName: coordinator.botInstallation(on: machine)?.name,
+            purpose: detail.purpose,
+            stateLine: AidenBotProfileGlance.stateLine(
                 sessionState: state,
                 paused: paused,
                 // Revision 71 (`bot:last-active`) on the Bot list; a summary
@@ -482,204 +419,82 @@ struct AidenBotProfileView: View {
         }
     }
 
-    private var tiles: [AidenBotActionTile] {
-        AidenBotProfileGlance.actions(offersVoice: onVoice != nil, canPause: offersPause, paused: shownPaused).map { action in
-            switch action {
-            case .chat:
-                AidenBotActionTile(id: action.rawValue, symbol: action.symbol, title: "Chat") {
-                    if let onChat { onChat() } else { dismiss() }
+    /// Side by side, or one under the other when the words need the width.
+    private var actions: some View {
+        let offered = AidenBotProfileGlance.actions(offersVoice: onVoice != nil, canPause: offersPause, paused: shownPaused)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: AidenSpacing.s))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
+        return layout {
+            // By place, so Pause turns into Resume where it is.
+            ForEach(Array(offered.enumerated()), id: \.offset) { _, action in
+                Button { perform(action) } label: {
+                    Label {
+                        Text(action.title).contentTransition(.opacity)
+                    } icon: {
+                        Image(systemName: action.symbol).contentTransition(.symbolEffect(.replace))
+                    }
                 }
-            case .voice:
-                AidenBotActionTile(id: action.rawValue, symbol: action.symbol, title: "Voice") { onVoice?() }
-            case .pause, .resume:
-                AidenBotActionTile(
-                    id: "pause",
-                    symbol: action.symbol,
-                    title: action == .pause ? "Pause" : "Resume"
-                ) {
-                    Task { await setPaused(action == .pause) }
-                }
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
             }
         }
     }
 
-    @ViewBuilder
-    private func canUse(_ detail: AidenBotDetail) -> some View {
-        if let catalog {
-            AidenBotCanUseCard(
-                items: AidenBotProfileGlance.canUseItems(access: detail.access, catalog: catalog),
-                onManage: { open(.advanced) }
-            )
-        } else if isLoadingCatalog {
-            AidenSettingsSection("Can use") {
-                AidenSkeletonRow(showsSubtitle: false)
-                AidenSkeletonRow(titleWidth: 0.4, showsSubtitle: false)
-            }
-        } else {
-            // A Mac without a catalog for this Bot: its own words for the access.
-            AidenSettingsSection("Can use") {
-                AidenSettingsRow(
-                    icon: "slider.horizontal.3",
-                    title: "\(detail.access.summary)",
-                    accessory: .chevron,
-                    action: { open(.advanced) }
-                )
-            }
+    private func perform(_ action: AidenBotProfileGlance.Action) {
+        switch action {
+        case .chat: if let onChat { onChat() } else { dismiss() }
+        case .voice: onVoice?()
+        case .pause, .resume: Task { await setPaused(action == .pause) }
         }
     }
 
-    // MARK: Edit Bot
+    // MARK: Edit
 
     private func editPage(_ detail: AidenBotDetail) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                avatarHeader(detail)
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 12)
-                AidenBotIdentityFields(
-                    name: $nameText,
-                    subtitle: $subtitleText,
-                    editing: $editingField,
-                    isEnabled: canWrite
-                ) { field in
-                    Task { await commit(field) }
-                }
-                .padding(.bottom, 16)
-
-                sectionLabel("Character")
-                AidenBotCharacterCard(draft: AidenBotCharacterDraft(avatar: detail.avatar.semantic), isEnabled: canWrite) { next in
-                    Task { await saveCharacter(next) }
-                }
-                Text("How this Bot looks everywhere")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-
-                instructionsRow(detail)
-            }
-            .frame(maxWidth: 640)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background(palette.canvas.ignoresSafeArea())
-        .navigationTitle("Edit Bot")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func sectionLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline)
-            .foregroundStyle(palette.secondary)
-            .padding(.horizontal, 16)
-    }
-
-    private func avatarHeader(_ detail: AidenBotDetail) -> some View {
-        VStack(spacing: 12) {
-            ZStack(alignment: .bottomTrailing) {
-                if let image = avatarModel?.candidateImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 112, height: 112)
-                        .clipShape(Circle())
-                        .accessibilityLabel("New photo preview")
-                } else {
-                    AidenBotCanonicalAvatarView(
-                        coordinator: coordinator,
-                        machine: machine,
-                        botID: detail.id,
-                        avatar: detail.avatar,
-                        name: detail.name,
-                        size: 112,
-                        isDecorative: false
-                    )
-                }
-                photoMenu(detail)
-            }
-            if avatarModel?.isBusy == true {
-                // The photo is on its way: a shimmer, never a spinner (R15).
-                AidenBotSkeletonBlock(width: 112, height: 6, radius: 3, reduceMotion: reduceMotion)
-                    .accessibilityElement()
-                    .accessibilityLabel("Saving photo")
-            }
-            if avatarModel?.hasCandidate == true {
-                HStack(spacing: 12) {
-                    Button("Cancel") { avatarModel?.cancelCandidate() }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    Button("Use This Photo") {
-                        Task { await avatarModel?.useCandidate() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .aidenSolidFillTint()
-                    .disabled(avatarModel?.canUseCandidate != true)
-                }
-            }
-            if let message = avatarModel?.errorMessage {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(palette.danger)
-                    .multilineTextAlignment(.center)
-            }
+        AidenBotEditView(
+            coordinator: coordinator,
+            machine: machine,
+            detail: detail,
+            confirmed: identity.confirmed,
+            catalog: catalog,
+            name: $nameText,
+            subtitle: $subtitleText,
+            editing: $editingField,
+            avatarModel: avatarModel,
+            canWrite: canWrite,
+            canDelete: canDelete,
+            actions: AidenBotEditActions(
+                commit: { field in Task { await commit(field) } },
+                choose: { next in Task { await saveCharacter(next) } },
+                saveInstructions: startInstructionsSave,
+                adopt: { updated in
+                    apply(updated)
+                    onChanged()
+                },
+                report: { mutationError = $0 },
+                settle: { await saver?.settled() },
+                delete: { isConfirmingDelete = true }
+            )
+        ) {
+            photoCard(detail)
         }
     }
 
-    private func photoMenu(_ detail: AidenBotDetail) -> some View {
+    private func photoCard(_ detail: AidenBotDetail) -> some View {
         AidenBotImagePlaygroundSupportReader { canGenerate in
-            Menu {
+            AidenGroupedCard {
                 PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) {
-                    Label("Choose Photo", systemImage: "photo.on.rectangle")
+                    AidenSettingsRow(title: "Choose photo")
                 }
+                .buttonStyle(AidenSettingsRowButtonStyle())
                 if canGenerate {
-                    Button("Create with Apple Intelligence", systemImage: "apple.intelligence") {
-                        isConfirmingImagePlaygroundPrivacy = true
-                    }
+                    AidenSettingsRow(title: "Create with Apple Intelligence", action: { isConfirmingImagePlaygroundPrivacy = true })
                 }
                 if detail.avatar.asset != nil {
-                    Button("Remove Photo", systemImage: "trash", role: .destructive) {
-                        isConfirmingPhotoRemoval = true
-                    }
+                    AidenSettingsRow(title: "Remove photo", action: { isConfirmingPhotoRemoval = true })
                 }
-            } label: {
-                Image(systemName: AidenChromeSymbols.overflowMenu)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(palette.foreground)
-                    .frame(width: 36, height: 36)
-                    .background(palette.raised, in: Circle())
-                    .contentShape(Circle())
             }
-            .disabled(!canWrite || avatarModel == nil || avatarModel?.isBusy == true)
-            .accessibilityLabel("Photo options")
         }
-    }
-
-    private func instructionsRow(_ detail: AidenBotDetail) -> some View {
-        NavigationLink {
-            AidenBotInstructionsEditorView(initialText: detail.instructions, canSave: canWrite) { text in
-                startInstructionsSave(text)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-                Text("Instructions")
-                    .foregroundStyle(palette.foreground)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-            }
-            .padding(16)
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: Loading
@@ -695,6 +510,7 @@ struct AidenBotProfileView: View {
         allowedModel?.invalidate()
         allowedModel = nil
         memoryModel = nil
+        routines = nil
         _ = route.handle(.startedOver)
         editingField = nil
         catalog = nil
@@ -728,6 +544,18 @@ struct AidenBotProfileView: View {
     }
 
     private func open(_ page: AidenBotProfilePage) { _ = route.handle(.opened(page)) }
+
+    private var servesRoutines: Bool {
+        AidenBotHostFeature.isAdvertised(AidenBotHostFeature.routines, by: coordinator.botFeatures(on: machine))
+    }
+
+    /// The Routines line, its count and its page, only on a Mac that has any.
+    private func readRoutines() {
+        guard servesRoutines || coordinator.botServer(on: machine)?.supportsBotRoutineModels == true else { return }
+        let model = routines ?? AidenBotRoutinesModel(coordinator: coordinator, machine: machine, botID: botID)
+        routines = model
+        if servesRoutines { Task { await model.load() } }
+    }
 
     private func run(_ effects: [AidenBotProfileLoadMachine.Effect]) {
         for case .read(let token) in effects {
@@ -769,7 +597,6 @@ struct AidenBotProfileView: View {
         if let confirmed = identity.confirmed { saver?.adopt(confirmed) }
     }
 
-    @MainActor
     /// The summary the header reads: the one the profile opened with, last
     /// active no earlier than a pull to refresh found.
     private var shownSummary: AidenBotSummary {
@@ -829,7 +656,7 @@ struct AidenBotProfileView: View {
             capturedContext = context
             prepareSaver(context: context)
             run(loading.handle(.loaded(token)))
-            _ = route.handle(.ready(.advanced))
+            _ = route.handle(.ready(.edit))
             if aidenBotAllowedSupported(coordinator.botInstallation(on: machine)) {
                 if allowedModel == nil, let client = try? coordinator.remoteClient(for: context) {
                     let grants = coordinator.botInstallation(on: machine)?.deviceCapabilities
@@ -872,7 +699,7 @@ struct AidenBotProfileView: View {
 
     private func stop(_ token: AidenBotProfileLoadMachine.Token) { run(loading.handle(.stopped(token))) }
 
-    /// "Can use" reads the Mac's catalog for this Bot: the saved one at once,
+    /// Edit names the AI model from the Mac's catalog for this Bot: the saved one at once,
     /// then the Mac's. A read that lands after a newer one is dropped.
     @MainActor
     private func loadCatalog(
@@ -890,8 +717,6 @@ struct AidenBotProfileView: View {
            isCurrent() {
             catalog = cached
         }
-        isLoadingCatalog = catalog == nil
-        defer { if catalogRead == read { isLoadingCatalog = false } }
         guard let loaded = try? await coordinator.remoteClient(for: context).botCapabilityCatalog(botId: botID),
               isCurrent() else { return }
         catalog = loaded
@@ -981,6 +806,7 @@ struct AidenBotProfileView: View {
             if let authoritative { identity.adopt(authoritative, readAt: identity.readMark) }
             identity.fail(id)
             showIdentity()
+            haptics?.play(.error)
             mutationError = AidenBotIdentitySaver.failedMessage
             return false
         }
@@ -1002,8 +828,9 @@ struct AidenBotProfileView: View {
     @MainActor
     private func setPaused(_ pause: Bool) async {
         guard canPause, let context = capturedContext, let detail else { return }
+        haptics?.play(pause ? .actionStopped : .actionStarted)
         // Shown at once; the Mac's answer, or a failure, settles it.
-        let effects = withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+        let effects = withAidenMotion(.choose, reduceMotion: reduceMotion) {
             pausing.handle(.asked(pause: pause, key: UUID()))
         }
         for case .send(let attempt) in effects {
@@ -1020,8 +847,11 @@ struct AidenBotProfileView: View {
             } catch is CancellationError {
                 _ = pausing.handle(.failed(attempt.key, mayHaveArrived: true))
             } catch {
-                _ = pausing.handle(.failed(attempt.key, mayHaveArrived: aidenBotSessionFailureIsAmbiguous(error)))
+                _ = withAidenMotion(.choose, reduceMotion: reduceMotion) {
+                    pausing.handle(.failed(attempt.key, mayHaveArrived: aidenBotSessionFailureIsAmbiguous(error)))
+                }
                 if await coordinator.handleCredentialRevocation(error, context: context) { return }
+                haptics?.play(.error)
                 mutationError = pause
                     ? "\(detail.name) wasn’t paused. Please try again."
                     : "\(detail.name) wasn’t resumed. Please try again."
@@ -1037,6 +867,7 @@ struct AidenBotProfileView: View {
         guard canDelete, let detail else { return }
         let botID = detail.id
         let revision = detail.revision
+        haptics?.play(.firm)
         isDeleting = true
         coordinator.deleteBotInBackground(
             botID: botID,
@@ -1075,25 +906,29 @@ struct AidenBotInstructionsEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             TextEditor(text: $text)
+                .aidenType(.rowTitle)
+                .foregroundStyle(palette.foreground)
                 .scrollContentBackground(.hidden)
-                .padding(12)
+                .padding(AidenSpacing.m)
                 .frame(minHeight: 220, alignment: .top)
-                .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
                 .accessibilityLabel("Instructions")
             if let problem {
-                Label(problem, systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(palette.danger)
+                Text(verbatim: problem)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.dangerText)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, AidenSpacing.l)
+        .padding(.vertical, AidenSpacing.s)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(palette.canvas.ignoresSafeArea())
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
         .navigationTitle("Instructions")
         .navigationBarTitleDisplayMode(.inline)
+        .aidenHaptic(.error, trigger: problem)
         .onChange(of: text) { _, _ in problem = nil }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -1105,9 +940,7 @@ struct AidenBotInstructionsEditorView: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .aidenSolidFillTint()
+                .aidenBotBarButton()
                 .disabled(!canSave || text == initialText)
             }
         }

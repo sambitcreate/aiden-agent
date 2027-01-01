@@ -2484,7 +2484,7 @@ final class AidenShellUITests: XCTestCase {
     }
 
     /// An approval for a chat the person isn't looking at leaves their keyboard
-    /// alone. Here the chat sits under its Bot's profile and Edit Bot, still
+    /// alone. Here the chat sits under its Bot's profile and Edit, still
     /// listening, while the person types the Bot's name; the approval arrives
     /// under the pushed pages.
     func testAnApprovalUnderASheetLeavesTheSheetsKeyboardUp() {
@@ -2505,14 +2505,11 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertFalse(card.exists, "The approval came too soon to test")
 
         app.buttons["Scout"].firstMatch.tap()
-        let more = app.buttons["More"].firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "The profile did not open")
-        more.tap()
         let edit = app.buttons["Edit Bot"].firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit Bot in the profile's menu")
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), "The profile did not open")
         edit.tap()
         let name = app.textFields["Name"].firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 10), "Edit Bot did not open")
+        XCTAssertTrue(name.waitForExistence(timeout: 10), "Edit did not open")
         name.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "The keyboard did not come up")
@@ -2520,7 +2517,7 @@ final class AidenShellUITests: XCTestCase {
         // The approval is due 12 s after the chat first listened.
         let due = opened.addingTimeInterval(16).timeIntervalSinceNow
         if due > 0 { Thread.sleep(forTimeInterval: due) }
-        XCTAssertTrue(keyboard.exists, "The approval under the pages put Edit Bot's keyboard away")
+        XCTAssertTrue(keyboard.exists, "The approval under the pages put Edit's keyboard away")
 
         goBack(in: app)
         goBack(in: app)

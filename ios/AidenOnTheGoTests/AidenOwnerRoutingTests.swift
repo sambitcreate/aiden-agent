@@ -1144,7 +1144,7 @@ final class AidenOwnerRoutingTests: XCTestCase {
 
 
     /// A Bot chat opened on the laptop, with the studio as the default, sends
-    /// Profile, Advanced, Files and Delete to the laptop.
+    /// Profile, its settings, Files and Delete to the laptop.
     func testABotChatOnAnotherMachineSendsItsToolsThere() async throws {
         responder.reply(instanceId: "laptop", method: "DELETE", path: "/bots/bot_scout", status: 204, json: Data())
         let list = try await coordinator.remoteClient(for: coordinator.ownerContext(for: "laptop")).bots()
@@ -1157,8 +1157,8 @@ final class AidenOwnerRoutingTests: XCTestCase {
         )
         let tools = view.tools
 
-        XCTAssertEqual(tools.profile(summary, opensMemory: false, onChanged: {}, onDeleted: {}).machine, "laptop")
-        XCTAssertEqual(tools.advanced(onSaved: { _ in }, onSaveFailed: { _ in }).machine, "laptop")
+        XCTAssertEqual(tools.profile(summary, onChanged: {}, onDeleted: {}).machine, "laptop")
+        XCTAssertEqual(tools.settings(.model, onSaved: { _ in }, onSaveFailed: { _ in }).machine, "laptop")
         let files = tools.filesTools(chatID: "chat_bot_scout")
         XCTAssertEqual(files.machine, "laptop")
         XCTAssertTrue(tools.canDelete)
@@ -1258,6 +1258,46 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertTrue(requests("laptop").contains("PUT /bots/messaging"))
         XCTAssertFalse(requests("studio").contains("PUT /bots/messaging"))
         XCTAssertNil(AidenMachineBotMessaging(coordinator: coordinator, instanceId: "studio").value)
+    }
+
+    private func routines(enabled: Bool = true) -> Data {
+        json(["routines": [[
+            "id": "task_brief", "botId": "bot_scout", "name": "Morning brief", "message": "What's on today?",
+            "schedule": ["kind": "daily", "time": "08:00"], "timezone": "UTC", "label": "Every day at 8:00 AM",
+            "enabled": enabled, "updatedAt": "2026-12-01T08:00:00.000Z", "revision": "routine_1",
+        ]]])
+    }
+
+    /// The Profile's Routines line has no number until the Bot's own machine gives one.
+    func testABotsRoutinesAreCountedOnItsOwnMachine() async throws {
+        responder.reply(instanceId: "laptop", path: "/bots/bot_scout/routines", status: 200, json: routines())
+        let model = AidenBotRoutinesModel(coordinator: coordinator, machine: "laptop", botID: "bot_scout")
+        XCTAssertNil(model.count)
+        await model.load()
+        XCTAssertEqual(model.count, 1)
+        XCTAssertFalse(requests("studio").contains { $0.contains("/routines") })
+
+        // Read again and refused: the count it had stays, and the page says why.
+        responder.reply(instanceId: "laptop", path: "/bots/bot_scout/routines", status: 500, json: Data())
+        await model.load()
+        XCTAssertEqual(model.count, 1)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    func testARoutineSwitchFlipsAtOnceAndGoesBackWhenRefused() async throws {
+        responder.reply(instanceId: "laptop", path: "/bots/bot_scout/routines", status: 200, json: routines())
+        responder.reply(instanceId: "laptop", method: "PATCH", path: "/bots/bot_scout/routines/task_brief", status: 500, json: Data())
+        let model = AidenBotRoutinesModel(coordinator: coordinator, machine: "laptop", botID: "bot_scout")
+        await model.load()
+        let routine = try XCTUnwrap(model.routines.first)
+
+        let change = try XCTUnwrap(model.setEnabled(routine, false))
+        XCTAssertFalse(model.isOn(routine), "It shows before the Mac answers")
+        XCTAssertNil(model.setEnabled(routine, true), "One change at a time")
+        let landed = await change.value
+        XCTAssertFalse(landed)
+        XCTAssertTrue(model.isOn(try XCTUnwrap(model.routines.first)))
+        XCTAssertNotNil(model.errorMessage)
     }
 
     func testAManagedWorktreeRefreshesItsOwnMachinesWorkspaces() async throws {

@@ -210,9 +210,9 @@ enum AidenBotsHomeSheet: Identifiable, Equatable, Sendable {
     /// Revision 61 (`bot:templates`): the Mac's templates, with their versions.
     case templates
     case profile(AidenBotSummary)
-    /// Profile, opened straight to Memory or Advanced from a row's menu.
+    /// Profile, opened straight to Memory or Edit from a row's menu.
     case memory(AidenBotSummary)
-    case advanced(AidenBotSummary)
+    case edit(AidenBotSummary)
 
     /// One for New Bot either way, or its page would be rebuilt as it sends.
     var id: String {
@@ -221,7 +221,7 @@ enum AidenBotsHomeSheet: Identifiable, Equatable, Sendable {
         case .templates: "templates"
         case let .profile(bot): "profile-\(bot.id)"
         case let .memory(bot): "memory-\(bot.id)"
-        case let .advanced(bot): "advanced-\(bot.id)"
+        case let .edit(bot): "edit-\(bot.id)"
         }
     }
 }
@@ -271,7 +271,7 @@ struct AidenBotsHomeSheetMachine: Equatable, Sendable {
             return []
         // An earlier launch's Bot is sent again with no sheet up.
         case (.sent, .closed), (.sent, .open(.templates)), (.sent, .open(.profile)),
-             (.sent, .open(.memory)), (.sent, .open(.advanced)):
+             (.sent, .open(.memory)), (.sent, .open(.edit)):
             return []
 
         case (.closed, .open):

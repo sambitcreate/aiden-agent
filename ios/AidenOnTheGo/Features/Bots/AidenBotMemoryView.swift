@@ -51,8 +51,7 @@ enum AidenBotMemoryCopy {
         guard memory.readable else { return unreadableCount }
         switch memory.entryCount {
         case 0: return nothingYetCount
-        case 1: return "1 thing"
-        case let count: return "\(count) things"
+        case let count: return "\(count)"
         }
     }
 

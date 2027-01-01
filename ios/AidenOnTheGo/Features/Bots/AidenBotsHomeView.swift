@@ -454,13 +454,13 @@ struct AidenBotsHomeView: View {
                         openExisting(botID: bot.id)
                     }
                 )
-            case let .advanced(bot):
+            case let .edit(bot):
                 AidenBotProfileView(
                     coordinator: coordinator,
                     machine: nil,
                     initialSummary: bot,
                     onChanged: { Task { await load() } },
-                    opensFirst: .advanced,
+                    opensFirst: .edit,
                     onChat: {
                         show(nil)
                         openExisting(botID: bot.id)
@@ -811,8 +811,8 @@ struct AidenBotsHomeView: View {
                 show(.memory(bot))
             }
         }
-        Button("Advanced", systemImage: "slider.horizontal.3") {
-            show(.advanced(bot))
+        Button("Edit", systemImage: "pencil") {
+            show(.edit(bot))
         }
         if AidenBotDeletion.isAvailable(coordinator: coordinator, machine: nil) {
             Divider()

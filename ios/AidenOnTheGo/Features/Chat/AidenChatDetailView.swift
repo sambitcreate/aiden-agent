@@ -1393,7 +1393,7 @@ struct AidenChatDetailView: View {
             }
         case .delete:
             isConfirmingBotDelete = true
-        case .memory, .advanced:
+        case .memory, .edit:
             // A durable Bot's own sheet has these; this screen never lists them.
             break
         }

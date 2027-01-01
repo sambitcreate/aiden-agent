@@ -1,25 +1,24 @@
 import XCTest
 
 /// A Bot's profile, pushed from its chat on the `full` demo machine with
-/// `-AidenDemoBotPause`: one tap to chat or pause, routines that switch where
-/// they are, memory and what the Bot can use at a glance, and editing behind
-/// ••• → Edit Bot.
+/// `-AidenDemoBotPause`: one tap to chat or pause, a line for each thing it
+/// has, routines that switch on their own page, and everything about the Bot
+/// itself behind Edit.
 final class AidenBotProfileUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
     }
 
-    func testTheProfilePausesSwitchesRoutinesInPlaceAndEditsBehindMore() {
+    func testTheProfilePausesSwitchesARoutineAndOpensEdit() {
         let app = openScoutsProfile(.light)
 
-        XCTAssertTrue(app.buttons["Chat"].firstMatch.exists, "No Chat tile")
+        XCTAssertTrue(app.buttons["Chat"].firstMatch.exists, "No Chat button")
         XCTAssertTrue(app.staticTexts["Memory"].firstMatch.exists, "No Memory row")
-        XCTAssertTrue(revealed(app.staticTexts["Can use"].firstMatch, in: app), "No Can use card")
+        XCTAssertTrue(app.staticTexts["Runs on"].firstMatch.exists, "No Runs on row")
 
         // Pause shows at once, before the Mac's answer, and then stays.
-        app.swipeDown()
         let pause = app.buttons["Pause"].firstMatch
-        XCTAssertTrue(pause.waitForExistence(timeout: 10), "No Pause tile")
+        XCTAssertTrue(pause.waitForExistence(timeout: 10), "No Pause button")
         pause.tap()
         XCTAssertTrue(app.buttons["Resume"].firstMatch.waitForExistence(timeout: 2), "Pause did not turn into Resume")
         XCTAssertTrue(paused(in: app).exists, "The header does not say Paused")
@@ -28,7 +27,10 @@ final class AidenBotProfileUITests: XCTestCase {
         app.buttons["Resume"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 2), "Resume did not turn back into Pause")
 
-        // A routine switches where it is, and stays switched.
+        // A routine switches on its page, and stays switched.
+        let routines = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Routines")).firstMatch
+        XCTAssertTrue(routines.waitForExistence(timeout: 5), "No Routines row")
+        routines.tap()
         let routine = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "Weekly review")).firstMatch
         XCTAssertTrue(revealed(routine, in: app), "No Weekly review routine")
         XCTAssertEqual(routine.value as? String, "0", "Weekly review should start off")
@@ -37,11 +39,9 @@ final class AidenBotProfileUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(routine.value as? String, "1", "The Mac's answer switched the routine back")
 
-        // Editing the Bot is behind •••.
-        app.swipeDown()
-        app.buttons["More"].firstMatch.tap()
+        goBack(in: app)
         let edit = app.buttons["Edit Bot"].firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit Bot in •••")
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit")
         edit.tap()
         XCTAssertTrue(app.textFields["Name"].firstMatch.waitForExistence(timeout: 5), "Edit Bot has no name field")
         goBack(in: app)
@@ -54,11 +54,10 @@ final class AidenBotProfileUITests: XCTestCase {
         app.terminate()
     }
 
-    func testARenameInEditBotReachesTheMacAndTheHeader() {
+    func testARenameInEditReachesTheMacAndTheHeader() {
         let app = openScoutsProfile(.light)
-        app.buttons["More"].firstMatch.tap()
         let edit = app.buttons["Edit Bot"].firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit Bot in •••")
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit")
         edit.tap()
 
         // Done on the keyboard saves the name.
@@ -79,7 +78,6 @@ final class AidenBotProfileUITests: XCTestCase {
         app.swipeDown()
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertTrue(headerNamed("Ranger", in: app).exists, "The Mac did not keep the new name")
-        app.buttons["More"].firstMatch.tap()
         app.buttons["Edit Bot"].firstMatch.tap()
         XCTAssertTrue(subtitle.waitForExistence(timeout: 5))
         XCTAssertEqual(subtitle.value as? String, "Keeps the trail notes", "The Mac did not keep the new subtitle")
@@ -94,9 +92,12 @@ final class AidenBotProfileUITests: XCTestCase {
         let scout = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Scout")).firstMatch
         XCTAssertTrue(scout.waitForExistence(timeout: 15), "No Scout on the Bots tab")
         scout.press(forDuration: 1.0)
-        let advanced = app.buttons["Advanced"].firstMatch
-        XCTAssertTrue(advanced.waitForExistence(timeout: 5), "No Advanced in the Bot's menu")
-        advanced.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit in the Bot's menu")
+        edit.tap()
+        let settings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "AI model")).firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15), "No AI model in Edit")
+        settings.tap()
 
         let model = app.buttons["Model"].firstMatch
         XCTAssertTrue(model.waitForExistence(timeout: 15), "No Model row")
@@ -143,16 +144,11 @@ final class AidenBotProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Memory"].firstMatch.waitForExistence(timeout: 10))
         // Revision 71: the list said when Scout was last active, and the
         // profile pushed from its chat still says so.
-        let active = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Runs on Studio Mac · active ")).firstMatch
+        let active = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Active ")).firstMatch
         XCTAssertTrue(active.waitForExistence(timeout: 10), "The header doesn't say when Scout was last active")
         shoot("profile-\(appearance.rawValue)")
-        app.swipeUp()
-        shoot("profile-\(appearance.rawValue)-lower")
-        app.swipeDown()
-        app.buttons["More"].firstMatch.tap()
         let edit = app.buttons["Edit Bot"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
-        shoot("more-menu-\(appearance.rawValue)")
         edit.tap()
         XCTAssertTrue(app.textFields["Name"].firstMatch.waitForExistence(timeout: 5))
         shoot("edit-bot-\(appearance.rawValue)")
@@ -178,7 +174,7 @@ final class AidenBotProfileUITests: XCTestCase {
 
     /// Clears a text field and types `text` into it.
     private func replaceText(in field: XCUIElement, with text: String) {
-        // The text is centred, so a tap at the far end puts the caret after it.
+        // A tap at the far end puts the caret after it.
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
         let current = field.value as? String ?? ""
         if !current.isEmpty {

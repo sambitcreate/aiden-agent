@@ -120,154 +120,71 @@ enum AidenBotRoutinesCopy {
     static let tryDailyCheckIn = "Try a daily check-in"
 }
 
-/// Profile → Routines: each routine's name, the host's schedule label, and an
-/// enabled switch that flips at once, plus "Add routine". A Bot with no routines on a Mac that
-/// serves `bot-proactive-v1` also offers "Try a daily check-in".
-struct AidenBotRoutinesSection: View {
-    @Bindable var coordinator: AidenRemoteCoordinator
-    /// The Bot's own machine; nil follows the selected one.
-    let machine: String?
-    let botID: String
-    let canWrite: Bool
-    /// Bumped by the profile (pull to refresh, a connection coming up) to
-    /// read the routines again.
-    var reloadToken = 0
-
+/// A Bot's routines: the Profile reads them for its count, and the Routines
+/// page shows and switches the same ones.
+@MainActor
+@Observable
+final class AidenBotRoutinesModel {
     /// Where the first read stands: the skeleton shows only while it runs.
     enum Phase: Equatable { case loading, loaded, failed }
 
-    @Environment(\.aidenPalette) private var palette
-    @State private var routines: [AidenBotRoutine] = []
+    let botID: String
+    /// The Bot's own machine; nil follows the selected one.
+    let machine: String?
+    private(set) var routines: [AidenBotRoutine] = []
+    private(set) var phase: Phase = .loading
+    private(set) var errorMessage: String?
+    private(set) var suggestion: AidenBotRoutineSuggestion?
     /// Switches flipped before the Mac answered, by routine id; the row shows
     /// this value, and it is dropped once the answer (or a failure) lands.
-    @State private var pendingEnabled: [String: Bool] = [:]
-    @State private var phase: Phase = .loading
-    @State private var editing: AidenBotRoutineEditorTarget?
-    @State private var modelRoutine: AidenBotRoutine?
-    @State private var errorMessage: String?
-    @State private var suggestion: AidenBotRoutineSuggestion?
+    private var pendingEnabled: [String: Bool] = [:]
 
+    @ObservationIgnored private let coordinator: AidenRemoteCoordinator
+    /// Bumped as each read goes out, so an older one can't replace a newer.
+    @ObservationIgnored private var lastRead = 0
 
-    var body: some View {
-        AidenSettingsSection("Routines", footer: errorMessage.map { "\($0)" }) {
-            if phase == .loading, routines.isEmpty {
-                AidenSkeletonRow(showsSubtitle: true)
-            }
-            ForEach(routines) { routine in
-                row(routine)
-            }
-            if routines.isEmpty, let suggestion {
-                AidenSettingsRow(
-                    icon: "calendar.badge.clock",
-                    title: "\(AidenBotRoutinesCopy.tryDailyCheckIn)",
-                    subtitle: "\(suggestion.label)",
-                    accessory: .chevron,
-                    disabledReason: nil,
-                    action: canWrite ? { editing = .suggestion(suggestion) } : nil
-                )
-            }
-            switch phase {
-            case .loaded:
-                AidenSettingsRow(
-                    icon: "plus",
-                    title: "Add routine",
-                    action: canWrite ? { editing = .new } : nil
-                )
-            case .failed where routines.isEmpty:
-                AidenSettingsRow(
-                    icon: "arrow.clockwise",
-                    title: "Try again",
-                    action: { Task { await load() } }
-                )
-            case .loading, .failed:
-                EmptyView()
-            }
-        }
-        .task(id: AidenBotRoutinesLoadKey(botID: botID, reloadToken: reloadToken)) { await load() }
-        .sheet(item: $modelRoutine) { routine in
-            AidenBotRoutineModelsView(coordinator: coordinator, machine: machine, botID: botID, routineID: routine.id)
-        }
-        .sheet(item: $editing) { target in
-            AidenBotRoutineEditorView(
-                coordinator: coordinator,
-                machine: machine,
-                botID: botID,
-                routine: target.routine,
-                prefill: target.prefill
-            ) { change in
-                switch change {
-                case let .saved(routine):
-                    routines.removeAll { $0.id == routine.id }
-                    routines.append(routine)
-                    persistRoutines(routines)
-                case let .deleted(id):
-                    routines.removeAll { $0.id == id }
-                    persistRoutines(routines)
-                case let .stale(message):
-                    Task {
-                        await load()
-                        errorMessage = message
-                    }
-                }
+    init(coordinator: AidenRemoteCoordinator, machine: String?, botID: String) {
+        self.coordinator = coordinator
+        self.machine = machine
+        self.botID = botID
+    }
+
+    /// How many there are, once known.
+    var count: Int? { phase == .loaded ? routines.count : nil }
+
+    func isOn(_ routine: AidenBotRoutine) -> Bool { pendingEnabled[routine.id] ?? routine.enabled }
+    func isSwitching(_ routine: AidenBotRoutine) -> Bool { pendingEnabled[routine.id] != nil }
+
+    func apply(_ change: AidenBotRoutineChange) {
+        switch change {
+        case let .saved(routine):
+            routines.removeAll { $0.id == routine.id }
+            routines.append(routine)
+            persist()
+        case let .deleted(id):
+            routines.removeAll { $0.id == id }
+            persist()
+        case let .stale(message):
+            Task {
+                await load()
+                errorMessage = message
             }
         }
     }
 
-    /// The row opens the routine; its switch turns it on or off in place.
-    private func row(_ routine: AidenBotRoutine) -> some View {
-        let isOn = Binding(
-            get: { pendingEnabled[routine.id] ?? routine.enabled },
-            set: { enabled in
-                // Flipped in the setter itself, so the switch never bounces for a frame.
-                guard pendingEnabled[routine.id] == nil else { return }
-                pendingEnabled[routine.id] = enabled
-                Task { await setEnabled(routine, enabled) }
-            }
-        )
-        let offersModel = coordinator.botServer(on: machine)?.supportsBotRoutineModels == true
-        return HStack(spacing: 0) {
-            AidenSettingsRow(
-                icon: AidenBotProfileGlance.routineSymbol(routine.schedule),
-                title: "\(routine.name)",
-                subtitle: "\(routine.label)",
-                action: canWrite ? { editing = .existing(routine) } : nil
-            )
-            Toggle(routine.name, isOn: isOn)
-                .aidenSwitchStyle()
-                .labelsHidden()
-                .disabled(!canWrite || pendingEnabled[routine.id] != nil)
-                .padding(.trailing, AidenSettingsTokens.rowHPadding)
-        }
-        .contextMenu {
-            if canWrite {
-                Button("Edit", systemImage: "pencil") { editing = .existing(routine) }
-            }
-            if offersModel {
-                Button("Model", systemImage: "slider.horizontal.3") { modelRoutine = routine }
-            }
-        }
-        .accessibilityActions {
-            if offersModel {
-                Button("Model for \(routine.name)") { modelRoutine = routine }
-            }
-        }
-        // The row and its switch together are the card's row.
-        .aidenSeparatorInset(hasIcon: true)
-    }
-
-    @MainActor
-    private func persistRoutines(_ value: [AidenBotRoutine]) {
+    private func persist() {
         guard let context = try? coordinator.botContext(on: machine) else { return }
         coordinator.readSnapshotCache.enqueueSave(
-            value,
+            routines,
             key: AidenReadSnapshotKey.botRoutines(botId: botID),
             instanceId: context.instanceId,
             deviceId: context.deviceId
         )
     }
 
-    @MainActor
-    private func load() async {
+    func load() async {
+        lastRead += 1
+        let read = lastRead
         // Saved routines stay on screen while a read runs; only a cold one shimmers.
         if phase == .failed, routines.isEmpty { phase = .loading }
         if let context = try? coordinator.botContext(on: machine), routines.isEmpty,
@@ -289,36 +206,39 @@ struct AidenBotRoutinesSection: View {
         }
         do {
             let loaded = try await client.botRoutines(botId: botID)
-            guard coordinator.holds(context), !Task.isCancelled else { return }
+            guard coordinator.holds(context), !Task.isCancelled, read == lastRead else { return }
             routines = loaded
             phase = .loaded
             errorMessage = nil
-            persistRoutines(loaded)
+            persist()
             suggestion = await aidenBotRoutineSuggestion(
                 routines: loaded,
                 hostFeatures: coordinator.botServer(on: machine)?.features,
                 load: { try await client.botRoutineSuggestions(botId: botID) }
             )
-        } catch is CancellationError {
-            return
         } catch {
+            if aidenIsCancellation(error) { return }
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard coordinator.holds(context), !Task.isCancelled else { return }
+            guard coordinator.holds(context), !Task.isCancelled, read == lastRead else { return }
             // Routines already shown stay usable; with none, Try again reads them once more.
             if phase != .loaded { phase = .failed }
             errorMessage = "Routines couldn’t be loaded."
         }
     }
 
-    /// The switch flips at once and stays put while the Mac answers; a failure
-    /// puts it back and says so.
-    @MainActor
-    /// Sends the flip `pendingEnabled` already shows; the stored routine takes over once the Mac answers.
-    private func setEnabled(_ routine: AidenBotRoutine, _ enabled: Bool) async {
+    /// The switch flips now and stays put while the Mac answers; a failure puts
+    /// it back and says so. The task is false only when the Mac refused it.
+    func setEnabled(_ routine: AidenBotRoutine, _ enabled: Bool) -> Task<Bool, Never>? {
+        guard pendingEnabled[routine.id] == nil else { return nil }
+        pendingEnabled[routine.id] = enabled
+        return Task { await send(routine, enabled) }
+    }
+
+    private func send(_ routine: AidenBotRoutine, _ enabled: Bool) async -> Bool {
         defer { pendingEnabled[routine.id] = nil }
         guard let context = try? coordinator.botContext(on: machine),
               let client = try? coordinator.remoteClient(for: context),
-              let request = try? AidenBotRoutineUpdateRequest(enabled: enabled) else { return }
+              let request = try? AidenBotRoutineUpdateRequest(enabled: enabled) else { return true }
         do {
             let updated = try await client.updateBotRoutine(
                 botId: botID,
@@ -326,23 +246,140 @@ struct AidenBotRoutinesSection: View {
                 revision: routine.revision,
                 request: request
             )
-            guard coordinator.holds(context), let index = routines.firstIndex(where: { $0.id == updated.id }) else { return }
+            guard coordinator.holds(context), let index = routines.firstIndex(where: { $0.id == updated.id }) else { return true }
             routines[index] = updated
-            persistRoutines(routines)
+            persist()
+            return true
         } catch is CancellationError {
-            return
+            return true
         } catch {
             let failure = AidenBotRoutineFailure(error)
             await load()
             errorMessage = failure.needsReload ? failure.message : "That change wasn’t saved. Please try again."
+            return false
         }
     }
 }
 
-/// What re-reads the routines: another Bot, or the profile asking again.
-private struct AidenBotRoutinesLoadKey: Hashable {
-    let botID: String
-    let reloadToken: Int
+/// Profile → Routines: each routine's name, the host's schedule label, and an
+/// enabled switch that flips at once, plus "Add routine". A Bot with no routines on a Mac that
+/// serves `bot-proactive-v1` also offers "Try a daily check-in".
+struct AidenBotRoutinesPage: View {
+    @Bindable var coordinator: AidenRemoteCoordinator
+    let model: AidenBotRoutinesModel
+    /// False on a Mac that serves only the routines' models.
+    let showsRoutines: Bool
+    let canWrite: Bool
+
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @State private var editing: AidenBotRoutineEditorTarget?
+    @State private var modelRoutine: AidenBotRoutine?
+
+    private var offersModels: Bool { coordinator.botServer(on: model.machine)?.supportsBotRoutineModels == true }
+
+    var body: some View {
+        AidenLargeTitlePage("Routines") {
+            if showsRoutines { routines }
+            if offersModels {
+                AidenSettingsSection {
+                    NavigationLink {
+                        AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: model.machine, botID: model.botID)
+                    } label: {
+                        AidenSettingsRow(title: "Routine models", accessory: .chevron)
+                    }
+                    .buttonStyle(AidenSettingsRowButtonStyle())
+                }
+            }
+        }
+        .refreshable { await model.load() }
+        .sheet(item: $modelRoutine) { routine in
+            AidenBotRoutineModelsView(
+                coordinator: coordinator, machine: model.machine, botID: model.botID, routineID: routine.id
+            )
+        }
+        .sheet(item: $editing) { target in
+            AidenBotRoutineEditorView(
+                coordinator: coordinator,
+                machine: model.machine,
+                botID: model.botID,
+                routine: target.routine,
+                prefill: target.prefill,
+                onChange: model.apply
+            )
+        }
+    }
+
+    private var routines: some View {
+        AidenSettingsSection(footer: model.errorMessage.map { "\($0)" }) {
+            if model.phase == .loading, model.routines.isEmpty {
+                AidenSkeletonRow(showsIcon: false, showsSubtitle: true)
+            }
+            ForEach(model.routines) { routine in
+                row(routine)
+            }
+            if model.routines.isEmpty, let suggestion = model.suggestion {
+                AidenSettingsRow(
+                    title: "\(AidenBotRoutinesCopy.tryDailyCheckIn)",
+                    subtitle: "\(suggestion.label)",
+                    accessory: .chevron,
+                    disabledReason: nil,
+                    action: canWrite ? { editing = .suggestion(suggestion) } : nil
+                )
+            }
+            switch model.phase {
+            case .loaded:
+                AidenSettingsRow(
+                    title: "Add routine",
+                    action: canWrite ? { editing = .new } : nil
+                )
+            case .failed where model.routines.isEmpty:
+                AidenSettingsRow(
+                    title: "Try again",
+                    action: { Task { await model.load() } }
+                )
+            case .loading, .failed:
+                EmptyView()
+            }
+        }
+    }
+
+    /// The row opens the routine; its switch turns it on or off in place.
+    private func row(_ routine: AidenBotRoutine) -> some View {
+        let isOn = Binding(
+            get: { model.isOn(routine) },
+            set: { enabled in
+                guard let sending = model.setEnabled(routine, enabled) else { return }
+                Task { if await !sending.value { haptics?.play(.error) } }
+            }
+        )
+        return HStack(spacing: 0) {
+            AidenSettingsRow(
+                title: "\(routine.name)",
+                subtitle: "\(routine.label)",
+                action: canWrite ? { editing = .existing(routine) } : nil
+            )
+            Toggle(routine.name, isOn: isOn)
+                .aidenSwitchStyle()
+                .labelsHidden()
+                .disabled(!canWrite || model.isSwitching(routine))
+                .padding(.trailing, AidenSettingsTokens.rowHPadding)
+        }
+        .contextMenu {
+            if canWrite {
+                Button("Edit", systemImage: "pencil") { editing = .existing(routine) }
+            }
+            if offersModels {
+                Button("Model", systemImage: "slider.horizontal.3") { modelRoutine = routine }
+            }
+        }
+        .accessibilityActions {
+            if offersModels {
+                Button("Model for \(routine.name)") { modelRoutine = routine }
+            }
+        }
+        // The row and its switch together are the card's row.
+        .aidenSeparatorInset(hasIcon: false)
+    }
 }
 
 /// The suggestion to offer: only for a Bot with no routines, only when the
@@ -487,9 +524,11 @@ struct AidenBotRoutineEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .aidenBotBarButton()
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
+                        .aidenBotBarButton()
                         .disabled(isSaving || !draft.isSaveable)
                 }
             }

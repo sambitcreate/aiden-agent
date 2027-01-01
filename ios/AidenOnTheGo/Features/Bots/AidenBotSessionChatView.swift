@@ -105,14 +105,15 @@ struct AidenBotSessionChatView: View {
     @State private var isShowingProfile = false
     /// What the header avatar shows, spoken by the title capsule.
     @State private var settledAvatar: AidenBotAvatarState = .idle
-    /// The profile sheet opens straight to Memory (from "Saved to memory").
-    @State private var profileOpensMemory = false
-    /// The profile's Voice tile: dictation starts once the chat is back.
+    /// The page Profile opens straight to: Memory from "Saved to memory", Edit from the session sheet.
+    @State private var profileOpens: AidenBotProfilePage?
+    /// The profile's Voice button: dictation starts once the chat is back.
     @State private var startsVoiceOnReturn = false
-    @State private var isShowingAdvanced = false
+    /// The Bot's settings opened from a card here that asks for them.
+    @State private var settingsPage: AidenBotAdvancedPage?
     @State private var isConfirmingDelete = false
-    /// An Advanced Save that didn't reach the Mac after Advanced closed (R15).
-    @State private var advancedSaveError: String?
+    /// A settings Save that didn't reach the Mac after its page closed (R15).
+    @State private var settingsSaveError: String?
     /// The Bot's conversation tools, loaded once it has a conversation; Files
     /// is offered only when they grant file access.
     @State private var filesTools: AidenBotChatToolsModel?
@@ -174,7 +175,7 @@ struct AidenBotSessionChatView: View {
     /// Only while the chat itself is in front: any sheet over it, the session
     /// sheet included, ends the foreground visit.
     private var resumeVisitIsActive: Bool {
-        isChatVisible && scenePhase == .active && !isShowingProfile && !isShowingAdvanced && !showsSessionSheet
+        isChatVisible && scenePhase == .active && !isShowingProfile && settingsPage == nil && !showsSessionSheet
             && peerExchangeID == nil && presentedFilesGrant == nil && !isFileImporterPresented && !attachmentPicker.isPresented
     }
 
@@ -300,10 +301,6 @@ struct AidenBotSessionChatView: View {
         // Revision 47: re-read the Bot's month after each reply, send and refusal.
         .task(id: spendingRefreshKey) {
             await spending.refresh(owner: .bot(botID), transport: spendingTransport)
-        }
-        // Chat activity is changed in Advanced; reread the Bot when it closes.
-        .onChange(of: isShowingAdvanced) { _, showing in
-            if !showing { Task { await loadSummary() } }
         }
         .onChange(of: model?.isRunning == true) { _, running in
             busyMode = aidenBotBusyMode(busyMode, isRunning: running)
@@ -469,7 +466,7 @@ struct AidenBotSessionChatView: View {
                 tools.profile(
                     // The chat may have seen the Bot work since the Bot list said.
                     bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
-                    opensMemory: profileOpensMemory,
+                    opensFirst: profileOpens,
                     onChanged: { Task { await loadSummary() } },
                     onDeleted: {
                         isShowingProfile = false
@@ -485,36 +482,37 @@ struct AidenBotSessionChatView: View {
         }
         .onChange(of: isShowingProfile) { _, showing in
             guard !showing else { return }
-            profileOpensMemory = false
+            profileOpens = nil
             guard startsVoiceOnReturn else { return }
             startsVoiceOnReturn = false
             guard canStartVoice, !composerSession.isRecording else { return }
             Task { await composerSession.toggleVoice() }
         }
-        .navigationDestination(isPresented: $isShowingAdvanced) {
-            // "Set up" and "Advanced" land here; a saved model or access
+        .navigationDestination(item: $settingsPage) { page in
+            // "Set up" and "Can use" land here; a saved model or access
             // change refreshes the session state.
-            tools.advanced(
+            tools.settings(
+                page,
                 onSaved: { updated in
                     summary = AidenBotSummary(detail: updated, listed: bot)
                     storedWording = updated.chatActivity?.wording
                     applyWording()
                     Task { await model?.load() }
                 },
-                onSaveFailed: { advancedSaveError = $0 }
+                onSaveFailed: { settingsSaveError = $0 }
             )
         }
     }
 
-    /// A failed Advanced save, then unsent messages that couldn't be restored
+    /// A failed settings save, then unsent messages that couldn't be restored
     /// (shown even before the first snapshot), then the chat's own error once
     /// loaded. A refused delete is the app-wide alert's: the chat has closed.
     private var alertMessage: String? {
-        advancedSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
+        settingsSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
     }
 
     private func clearErrors() {
-        advancedSaveError = nil
+        settingsSaveError = nil
         model?.restoreNotice = nil
         // Before the first snapshot the chat's error is the connection hint, not this alert.
         if model?.hasLoaded == true { model?.errorMessage = nil }
@@ -530,7 +528,7 @@ struct AidenBotSessionChatView: View {
         "\(machineID)|\(model?.entries.isEmpty == false)"
     }
 
-    /// Profile, Files, Memory, Advanced and Delete for this Bot.
+    /// Profile, Files, Memory, Edit and Delete for this Bot.
     private var moreMenu: some View {
         Button {
             showsSessionSheet = true
@@ -547,7 +545,6 @@ struct AidenBotSessionChatView: View {
             title: bot?.name ?? "Bot",
             hasFiles: filesGrant != nil,
             hasMemory: isAdvertised(AidenBotHostFeature.memory),
-            hasAdvanced: true,
             canDelete: tools.canDelete,
             isDeleting: false
         )
@@ -562,10 +559,11 @@ struct AidenBotSessionChatView: View {
         case .files:
             presentedFilesGrant = filesGrant
         case .memory:
-            profileOpensMemory = true
+            profileOpens = .memory
             isShowingProfile = true
-        case .advanced:
-            isShowingAdvanced = true
+        case .edit:
+            profileOpens = .edit
+            isShowingProfile = true
         case .delete:
             isConfirmingDelete = true
         case .rename, .fork, .readAloud:
@@ -909,7 +907,7 @@ struct AidenBotSessionChatView: View {
             entryView(entry, model: model)
         case let .memoryUpdated(_, texts):
             AidenBotMemoryUpdatedCaption(texts: texts) {
-                profileOpensMemory = true
+                profileOpens = .memory
                 isShowingProfile = true
             }
             .disabled(bot == nil)
@@ -1319,7 +1317,7 @@ struct AidenBotSessionChatView: View {
             AidenBotNeedsModelCard(
                 botName: bot?.name ?? "this Bot",
                 canSetUp: canWrite,
-                onSetUp: { isShowingAdvanced = true }
+                onSetUp: { settingsPage = .model }
             )
         } else if model.isPaused {
             AidenBotPausedCard(
@@ -1335,8 +1333,7 @@ struct AidenBotSessionChatView: View {
                 canAct: canWrite,
                 onResume: { Task { await model.resume() } },
                 onDismiss: { Task { await model.dismiss() } },
-                canOpenAdvanced: true,
-                onOpenAdvanced: { isShowingAdvanced = true }
+                onReviewAccess: { settingsPage = .access }
             )
         }
     }
@@ -2067,8 +2064,7 @@ struct AidenBotInterruptedCard: View {
     let canAct: Bool
     let onResume: () -> Void
     let onDismiss: () -> Void
-    var canOpenAdvanced = true
-    var onOpenAdvanced: () -> Void = {}
+    var onReviewAccess: () -> Void = {}
 
     @Environment(\.aidenPalette) private var palette
 
@@ -2083,12 +2079,10 @@ struct AidenBotInterruptedCard: View {
             }
             HStack(spacing: 10) {
                 if isAccessBlocked {
-                    if canOpenAdvanced {
-                        Button(AidenBotSessionCopy.openAdvanced, action: onOpenAdvanced)
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .aidenSolidFillTint()
-                    }
+                    Button(AidenBotSessionCopy.reviewAccess, action: onReviewAccess)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .aidenSolidFillTint()
                 } else {
                     Button(AidenBotSessionCopy.resume, action: onResume)
                         .buttonStyle(.borderedProminent)
@@ -2274,7 +2268,7 @@ struct AidenBotBusyPill<ModeMenu: View>: View {
 /// Who the coordinator counts as showing a Bot chat's machine.
 private final class AidenBotChatOnScreen {}
 
-/// Where a Bot chat's tools go. Profile, Advanced, Files and Delete all read and
+/// Where a Bot chat's tools go. Profile, its settings, Files and Delete all read and
 /// write `machine`, the chat's own.
 @MainActor
 struct AidenBotSessionTools {
@@ -2284,7 +2278,7 @@ struct AidenBotSessionTools {
 
     func profile(
         _ bot: AidenBotSummary,
-        opensMemory: Bool,
+        opensFirst: AidenBotProfilePage? = nil,
         onChanged: @escaping () -> Void,
         onDeleted: @escaping () -> Void,
         onChat: @escaping () -> Void = {},
@@ -2297,13 +2291,14 @@ struct AidenBotSessionTools {
             onChanged: onChanged,
             onDeleted: onDeleted,
             showsDismissButton: false,
-            opensFirst: opensMemory ? .memory : nil,
+            opensFirst: opensFirst,
             onChat: onChat,
             onVoice: onVoice
         )
     }
 
-    func advanced(
+    func settings(
+        _ page: AidenBotAdvancedPage,
         onSaved: @escaping (AidenBotDetail) -> Void,
         onSaveFailed: @escaping (String) -> Void
     ) -> AidenBotAdvancedView {
@@ -2311,6 +2306,7 @@ struct AidenBotSessionTools {
             coordinator: coordinator,
             machine: machine,
             botID: botID,
+            page: page,
             onSaved: onSaved,
             onSaveFailed: onSaveFailed
         )
