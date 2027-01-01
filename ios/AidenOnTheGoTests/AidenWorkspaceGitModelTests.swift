@@ -136,10 +136,13 @@ final class AidenWorkspaceGitModelTests: XCTestCase {
         await refreshing.value
 
         XCTAssertTrue(model.isLoading, "Commit is offered while the branch is switching")
+        XCTAssertTrue(model.isChanging)
         XCTAssertFalse(model.canCommitReviewedChanges)
         releaseSwitch()
-        await switching.value
+        let switched = await switching.value
+        XCTAssertTrue(switched)
         XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.isChanging)
     }
 
     private func commit(_ model: AidenWorkspaceGitModel, _ git: Git, _ message: String) async -> Bool {
@@ -208,6 +211,34 @@ final class AidenWorkspaceGitModelTests: XCTestCase {
 
         XCTAssertNil(model.comparison, "The comparison with main would open for release")
         XCTAssertNil(model.errorMessage)
+    }
+
+    // MARK: Adding a workspace
+
+    /// A refusal shows in the sheet, in the computer's words and for what was
+    /// asked, and leaves nothing for the alert behind it.
+    func testARefusedWorkspaceIsSaidOnceAndCanBeAskedForAgain() async throws {
+        let git = try git()
+        await git.coordinator.connectActiveInstallation()
+        let computer = try XCTUnwrap(git.coordinator.defaultInstanceId)
+        let model = AidenAddWorkspaceModel()
+        git.responder.reply(
+            instanceId: computer, method: "POST", path: "/workspaces", status: 403,
+            json: Data(#"{"error":{"code":"capability_denied","message":"This phone can't add workspaces.","requestId":"r1","retryable":false}}"#.utf8)
+        )
+        let refused = await model.create(.named, name: "Field notes", coordinator: git.coordinator)
+        XCTAssertNil(refused)
+        XCTAssertEqual(model.refusal(of: .named), "This phone can't add workspaces.")
+        XCTAssertNil(model.refusal(of: .scratch), "The scratch row says the other one's refusal")
+        XCTAssertNil(git.coordinator.presentedError, "An alert would say it again")
+
+        git.responder.reply(
+            instanceId: computer, method: "POST", path: "/workspaces", status: 201,
+            json: Data(#"{"id":"workspace_field","name":"Field notes","permission":"ask","hasFolder":false,"isManagedWorktree":false,"revision":"r1","createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z"}"#.utf8)
+        )
+        let made = await model.create(.named, name: "Field notes", coordinator: git.coordinator)
+        XCTAssertEqual(made?.id, "workspace_field")
+        XCTAssertNil(model.refusal(of: .named))
     }
 }
 

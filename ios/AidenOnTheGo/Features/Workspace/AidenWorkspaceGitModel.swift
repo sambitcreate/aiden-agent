@@ -16,6 +16,8 @@ final class AidenWorkspaceGitModel {
     private(set) var pushCapability: AidenGitPushCapability?
     /// True while the review is read or a change is made.
     private(set) var isLoading = false
+    /// True while a change is made, without the reads around it.
+    private(set) var isChanging = false
     private(set) var canRetryPendingMutation = false
     var errorMessage: String?
     /// Why the last read of the review failed, kept after its alert is
@@ -91,6 +93,7 @@ final class AidenWorkspaceGitModel {
     private func showWhetherBusy() {
         let isBusy = reading.isReading || change.isRunning
         if isLoading != isBusy { isLoading = isBusy }
+        if isChanging != change.isRunning { isChanging = change.isRunning }
     }
 
     /// Reads Git on the target's machine, showing the saved summary first so
@@ -309,20 +312,23 @@ final class AidenWorkspaceGitModel {
         return await makeAndReread(request, client: client, workspaceId: workspaceId, isCurrent: isCurrent)
     }
 
-    func checkout(client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool) async {
-        _ = await makeAndReread(
+    @discardableResult
+    func checkout(client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        await makeAndReread(
             .checkout(snapshot: branchesSnapshotId ?? "", branch: branch), client: client, workspaceId: workspaceId, isCurrent: isCurrent
         )
     }
 
-    func createBranch(client: AidenRemoteClient, workspaceId: String, name: String, isCurrent: @escaping @MainActor () -> Bool) async {
-        _ = await makeAndReread(
+    @discardableResult
+    func createBranch(client: AidenRemoteClient, workspaceId: String, name: String, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        await makeAndReread(
             .createBranch(name: name, startPoint: branches?.current ?? "HEAD"), client: client, workspaceId: workspaceId, isCurrent: isCurrent
         )
     }
 
-    func createWorktree(client: AidenRemoteClient, workspaceId: String, branch: String, name: String, isCurrent: @escaping @MainActor () -> Bool) async {
-        _ = await makeAndReread(
+    @discardableResult
+    func createWorktree(client: AidenRemoteClient, workspaceId: String, branch: String, name: String, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        await makeAndReread(
             .createWorktree(branch: branch, name: name), client: client, workspaceId: workspaceId, isCurrent: isCurrent
         )
     }
@@ -434,6 +440,16 @@ struct AidenWorkspaceGitTarget {
     func client() -> AidenRemoteClient? {
         guard holds() else { return nil }
         return try? coordinator.remoteClient(for: context)
+    }
+
+    /// Runs `operation` against this machine, never whichever is selected now.
+    /// Nil when the machine can't be asked.
+    @discardableResult
+    func run<Value>(
+        _ operation: @MainActor (AidenRemoteClient, @escaping @MainActor () -> Bool) async -> Value
+    ) async -> Value? {
+        guard let client = client() else { return nil }
+        return await operation(client, holds)
     }
 
     /// Reads the target machine's workspace list again, as after a new worktree.

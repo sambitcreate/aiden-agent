@@ -161,7 +161,6 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoHosts.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoBotUX.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoFoundationRoutes.swift",
-  "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceFiles.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoAgentSlider.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenPreviewFixtureView.swift",
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostConnectScheduler.swift",
@@ -283,6 +282,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoInboxPrompts.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoLiveVoice.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoRevision71.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceFiles.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceRun.swift",
   "AidenOnTheGo/Features/Shared/AidenAudioLevelMeter.swift",
   "AidenOnTheGo/Features/Shared/AidenBotActionTiles.swift",
@@ -294,6 +294,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shared/AidenConfirmCover.swift",
   "AidenOnTheGo/Features/Shared/AidenGitDiffText.swift",
   "AidenOnTheGo/Features/Shared/AidenGitReviewScreen.swift",
+  "AidenOnTheGo/Features/Shared/AidenPageOutcome.swift",
   "AidenOnTheGo/Features/Shared/AidenInlineActionRow.swift",
   "AidenOnTheGo/Features/Shared/AidenKitButtons.swift",
   "AidenOnTheGo/Features/Shared/AidenMachineEditSheet.swift",
@@ -329,10 +330,14 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Workspace/AidenUsageByBotSection.swift",
   "AidenOnTheGo/Features/Workspace/AidenUsageMonth.swift",
   "AidenOnTheGo/Features/Workspace/AidenUsageOverview.swift",
-  "AidenOnTheGo/Features/Workspace/AidenWorkspaceAccessModel.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceChatRowStates.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsModel.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceGitView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceFilesView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceCompareSheet.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceBranchesSheet.swift",
+  "AidenOnTheGo/Features/Workspace/AidenAddWorkspaceSheet.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspacePromptMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenFolderPageMachine.swift",
   "AidenOnTheGo/Features/Workspace/AidenFolderBrowserModel.swift",
@@ -414,6 +419,7 @@ const workspaceShellSourcePaths = [
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceSettingsView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceDetailView.swift",
   "AidenOnTheGo/Features/Workspace/AidenWorkspaceDirectoryView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenAddWorkspaceSheet.swift",
 ];
 
 async function readWorkspaceShellSources() {
@@ -970,7 +976,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   }
   assert.match(
     shell,
-    /AidenWorkspacesDirectoryView[\s\S]*?Label\("New Workspace"[\s\S]*?Label\("Add Folder"/u,
+    /AidenWorkspacesDirectoryView[\s\S]*?"Add workspace"[\s\S]*?title: "New workspace"[\s\S]*?AidenFolderPageView\(/u,
   );
   // Compose's "Opening chat…" status floats on glass that never reacts to touch.
   assert.match(
@@ -994,7 +1000,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
     /count: homeModel\.scheduledTasks\.count|count: coordinator\.workspaces\.count/u,
   );
   assert.match(shell, /final class AidenWorkspaceArchiveStore[\s\S]*?workspaceIDsByInstance/u);
-  assert.match(shell, /Archived Workspaces[\s\S]*?hidden only on this device/u);
+  assert.match(shell, /workspaces-archived[\s\S]*?Hidden only on this device/u);
   assert.match(shell, /swipeActions\(edge: \.leading, allowsFullSwipe: false\)/u);
   assert.match(shell, /swipeActions\(edge: \.trailing, allowsFullSwipe: false\)/u);
   assert.match(
@@ -1317,7 +1323,7 @@ test("workspace revision conflicts retain a visible reload action", async () => 
     "utf8",
   );
   const page = await readFile(
-    `${iosRoot}AidenOnTheGo/Features/Remote/AidenWorkspaceEnvironmentView.swift`,
+    `${iosRoot}AidenOnTheGo/Features/Workspace/AidenWorkspaceFilesView.swift`,
     "utf8",
   );
   assert.match(model, /body\.code\.rawValue == "revision_conflict"/u);
@@ -1328,7 +1334,7 @@ test("workspace revision conflicts retain a visible reload action", async () => 
   );
   assert.match(
     page,
-    /if model\.isConflicted \{[\s\S]{0,120}?Button\("Reload from computer"/u,
+    /if model\.isConflicted \{[\s\S]{0,400}?reloadDocument\([\s\S]{0,200}?Text\("Reload from computer"/u,
     "revision conflicts must offer a reload action",
   );
 });

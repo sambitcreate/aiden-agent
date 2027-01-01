@@ -193,7 +193,7 @@ private struct AidenGalleryWorkspace: View {
 }
 
 private struct AidenGalleryGit: View {
-    @State private var included: Set<String> = ["Sources/Upload/Uploader.swift", "Tests/UploaderTests.swift"]
+    private let included: Set<String> = ["Sources/Upload/Uploader.swift", "Tests/UploaderTests.swift"]
     @State private var message = ""
 
     var body: some View {
@@ -206,9 +206,6 @@ private struct AidenGalleryGit: View {
             ],
             included: included,
             message: $message,
-            onToggleFile: { file in
-                if included.contains(file.id) { included.remove(file.id) } else { included.insert(file.id) }
-            },
             onCommit: {}
         )
     }

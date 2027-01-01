@@ -99,8 +99,8 @@ struct AidenVisualViewer: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let pendingPrompt { promptBar(pendingPrompt) }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isPageReady)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: pendingPrompt)
+                .aidenAnimation(.fade, value: isPageReady)
+                .aidenAnimation(.settle, value: pendingPrompt)
                 .task(id: documentID) {
                     // A page that never reports ready still shows itself.
                     try? await Task.sleep(for: .seconds(4))
@@ -111,45 +111,31 @@ struct AidenVisualViewer: View {
     }
 
     private var outdatedNote: some View {
-        Label("May be out of date. Your computer couldn't be reached.", systemImage: "clock.arrow.circlepath")
-            .font(.caption)
+        Text("May be out of date. Your computer couldn't be reached.")
+            .aidenType(.footnote)
             .foregroundStyle(palette.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(palette.raised)
+            .padding(.horizontal, AidenSpacing.xl)
+            .padding(.vertical, AidenSpacing.s)
+            .background(palette.canvas)
             .accessibilityElement(children: .combine)
     }
 
     private func failure(_ message: String) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.title2)
-                .foregroundStyle(palette.warning)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.center)
-            Button {
-                attempt += 1
-            } label: {
-                Text("Retry")
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-            }
-            .buttonStyle(AidenSolidFillButtonStyle(shape: Capsule()))
-            if let onViewImage {
-                Button("View image") {
-                    onViewImage()
-                    dismiss()
+        AidenPlainNotice("\(message)") {
+            VStack(spacing: AidenSpacing.s) {
+                Button("Retry") { attempt += 1 }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary))
+                if let onViewImage {
+                    Button("View image") {
+                        onViewImage()
+                        dismiss()
+                    }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
                 }
-                .font(.callout)
-                .foregroundStyle(palette.accent)
             }
         }
-        .padding(24)
+        .padding(AidenSpacing.xxl)
     }
 
     private func promptBar(_ prompt: String) -> some View {

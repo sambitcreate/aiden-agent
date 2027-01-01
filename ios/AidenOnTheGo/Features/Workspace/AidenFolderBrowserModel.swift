@@ -83,6 +83,8 @@ final class AidenFolderPageModel {
         if outcome.isDefinitiveFailure, coordinator.isCurrent(context) {
             addFailure = coordinator.presentedError
                 ?? String(localized: "The selection may have expired. Open the folder again and retry.")
+            // The page says it, so the shell's alert has nothing left to repeat.
+            coordinator.presentedError = nil
         }
         return nil
     }

@@ -9,14 +9,14 @@ final class AidenWorkspacesListGitTests: XCTestCase {
     // MARK: Workspaces list
 
     func testRowLineNamesTheBranchAndHowManyFilesChanged() {
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 3, fallback: "Ask"), "main · 3 changes")
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 1, fallback: "Ask"), "main · 1 change")
+        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 3), "main · 3 changes")
+        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "main", uncommitted: 1), "main · 1 change")
         // A clean branch is just its name; a count it doesn't know isn't zero.
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: 0, fallback: "Ask"), "feature/x")
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: nil, fallback: "Ask"), "feature/x")
-        // A folder that isn't a repository says what it is allowed to do instead.
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: nil, uncommitted: 4, fallback: "Ask"), "Ask")
-        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "  \n", uncommitted: 4, fallback: "Ask"), "Ask")
+        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: 0), "feature/x")
+        XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "feature/x", uncommitted: nil), "feature/x")
+        // A folder that isn't a repository is just its name.
+        XCTAssertNil(AidenWorkspaceRowDetail.text(branch: nil, uncommitted: 4))
+        XCTAssertNil(AidenWorkspaceRowDetail.text(branch: "  \n", uncommitted: 4))
     }
 
     func testTheListWaitsOnTheComputerWithSkeletonsOnlyWhileRowsAreOnTheirWay() {
@@ -120,16 +120,10 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         XCTAssertEqual(totals?.deletions, 2)
     }
 
-    func testOnlyWholeFileChangesAndConflictsAreColoured() {
-        let tone = { (status: AidenGitFileStatus) in
-            AidenGitReviewFile(AidenGitFile(id: "f", displayPath: "f", status: status, staged: nil, additions: nil, deletions: nil)).change.tone
-        }
-        XCTAssertEqual(tone(.modified), .neutral)
-        XCTAssertEqual(tone(.renamed), .neutral)
-        XCTAssertEqual(tone(.added), .success)
-        XCTAssertEqual(tone(.untracked), .success)
-        XCTAssertEqual(tone(.deleted), .danger)
-        XCTAssertEqual(tone(.conflicted), .warning)
+    func testACommitIsNamedByTheFirstLineOfItsMessage() {
+        XCTAssertEqual(AidenCommitSubject.of("\n  Retry uploads \n\nThe body."), "Retry uploads")
+        XCTAssertEqual(AidenCommitSubject.of(String(repeating: "a", count: 300)).count, 120)
+        XCTAssertEqual(AidenCommitSubject.of(" \n"), "")
     }
 
     // MARK: Diff lines
