@@ -37,13 +37,16 @@ extension AidenChatViewModel {
         selectModel(providerId: providerId, modelId: modelId, thinkingLevel: selection.thinkingLevel)
     }
 
-    /// One step left (-1) or right (+1), skipping stops that can't run.
-    func stepAgentSlider(_ direction: Int) {
+    /// One step back (-1) or ahead (+1), skipping stops that can't run. False
+    /// when there is nowhere to go.
+    @discardableResult
+    func stepAgentSlider(_ direction: Int) -> Bool {
         guard direction == 1 || direction == -1,
               let state = agentSliderState,
               let index = AidenAgentSliderResolver.step(state.views, from: state.position, direction: direction)
-        else { return }
+        else { return false }
         selectAgentSliderStop(id: state.views[index].id)
+        return true
     }
 
     /// Back to the home stop, when it can run.

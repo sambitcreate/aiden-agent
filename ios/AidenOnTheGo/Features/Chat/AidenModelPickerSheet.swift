@@ -36,126 +36,184 @@ struct AidenModelPickerSheet: View {
     }
 }
 
-/// Every model the Mac offers, by provider, and a page of levels for a model
-/// that has them. It's a list because a `Menu` builds every model and every
-/// level's submenu before it opens, which froze the app on a long catalog; a
-/// list builds only the rows on screen.
+/// The models on a stack of their own, for the composer's model chip.
 struct AidenModelPickerList: View {
-    /// A model whose levels are open.
-    private struct LevelsRoute: Hashable {
-        let providerId: String
-        let modelId: String
-    }
-
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.aidenPalette) private var palette
     let providers: [AidenProvider]
     let selectedProviderId: String?
     let selectedModelId: String?
     let selectedLevel: String?
     /// Provider, model and level; no level for a model without them.
     let onSelect: (String, String, String?) -> Void
-    @State private var path: [LevelsRoute] = []
+    @State private var path: [AidenModelPickerPage] = []
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            page(.models)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Label("Close", systemImage: "xmark")
+                        }
+                        .accessibilityIdentifier("aiden.modelPicker.close")
+                    }
+                }
+                .navigationDestination(for: AidenModelPickerPage.self) { page($0) }
+        }
+    }
+
+    private func page(_ page: AidenModelPickerPage) -> some View {
+        AidenModelPickerPageView(
+            page: page,
+            title: "Models",
+            providers: providers,
+            selectedProviderId: selectedProviderId,
+            selectedModelId: selectedModelId,
+            selectedLevel: selectedLevel,
+            onOpen: { path.append($0) },
+            onSelect: {
+                onSelect($0, $1, $2)
+                dismiss()
+            }
+        )
+    }
+}
+
+enum AidenModelPickerPage: Hashable {
+    case models
+    case levels(providerId: String, modelId: String)
+}
+
+/// A page of the model picker, for whichever stack it is on: the models, or
+/// one model's levels.
+struct AidenModelPickerPageView: View {
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    let page: AidenModelPickerPage
+    /// The title of the page of models.
+    let title: LocalizedStringKey
+    let providers: [AidenProvider]
+    let selectedProviderId: String?
+    let selectedModelId: String?
+    let selectedLevel: String?
+    let onOpen: (AidenModelPickerPage) -> Void
+    /// Provider, model and level; no level for a model without them.
+    let onSelect: (String, String, String?) -> Void
+
+    var body: some View {
+        switch page {
+        case .models:
+            AidenModelPickerModels(
+                title: title,
+                providers: providers,
+                selectedProviderId: selectedProviderId,
+                selectedModelId: selectedModelId,
+                selectedLevel: selectedLevel
+            ) { provider, model in
+                if model.thinkingLevels?.isEmpty == false {
+                    onOpen(.levels(providerId: provider.id, modelId: model.id))
+                } else {
+                    select(provider.id, model.id, nil)
+                }
+            }
+        case .levels(let providerId, let modelId):
+            if let model = providers.first(where: { $0.id == providerId })?.models.first(where: { $0.id == modelId }) {
+                AidenModelPickerLevels(
+                    model: model,
+                    selectedLevel: selectedProviderId == providerId && selectedModelId == modelId ? selectedLevel : nil
+                ) { level in
+                    select(providerId, modelId, level)
+                }
+            } else {
+                // The Mac dropped the model while its levels were open.
+                AidenPlainNotice("Model unavailable", message: String(localized: "Your computer no longer offers it."))
+                    .frame(maxHeight: .infinity)
+                    .modifier(AidenModelPickerBackground())
+            }
+        }
+    }
+
+    private func select(_ providerId: String, _ modelId: String, _ level: String?) {
+        haptics?.play(.selection)
+        onSelect(providerId, modelId, level)
+    }
+}
+
+/// Every model the Mac offers, by provider. It's a list because a `Menu`
+/// builds every model and every level's submenu before it opens, which froze
+/// the app on a long catalog; a list builds only the rows on screen.
+private struct AidenModelPickerModels: View {
+    @Environment(\.aidenPalette) private var palette
+    let title: LocalizedStringKey
+    let providers: [AidenProvider]
+    let selectedProviderId: String?
+    let selectedModelId: String?
+    let selectedLevel: String?
+    let onOpen: (AidenProvider, AidenModel) -> Void
     @State private var query = ""
     /// Worked out when the catalog or the search changes, not on every draw.
     @State private var sections: [AidenModelPickerSection]
 
     init(
+        title: LocalizedStringKey,
         providers: [AidenProvider],
         selectedProviderId: String?,
         selectedModelId: String?,
         selectedLevel: String?,
-        onSelect: @escaping (String, String, String?) -> Void
+        onOpen: @escaping (AidenProvider, AidenModel) -> Void
     ) {
+        self.title = title
         self.providers = providers
         self.selectedProviderId = selectedProviderId
         self.selectedModelId = selectedModelId
         self.selectedLevel = selectedLevel
-        self.onSelect = onSelect
+        self.onOpen = onOpen
         _sections = State(initialValue: AidenModelPickerSection.sections(providers, query: ""))
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                ForEach(sections) { section in
-                    Section {
-                        ForEach(section.models) { candidate in
-                            let isSelected = isSelected(candidate, in: section.provider)
-                            AidenModelPickerRow(
-                                model: candidate,
-                                isSelected: isSelected,
-                                selectedLevel: isSelected ? selectedLevel : nil
-                            ) {
-                                open(candidate, in: section.provider)
-                            }
+        List {
+            ForEach(sections) { section in
+                Section {
+                    ForEach(section.models) { candidate in
+                        let isSelected = selectedModelId == candidate.id && selectedProviderId == section.provider.id
+                        AidenModelPickerRow(
+                            model: candidate,
+                            isSelected: isSelected,
+                            selectedLevel: isSelected ? selectedLevel : nil
+                        ) {
+                            onOpen(section.provider, candidate)
                         }
-                    } header: {
-                        AidenModelPickerHeader(provider: section.provider)
                     }
-                    .listRowBackground(palette.raised)
+                } header: {
+                    AidenModelPickerHeader(title: section.provider.label)
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas)
-            .overlay {
-                if sections.isEmpty, !query.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-            .searchable(text: $query, prompt: "Search models")
-            .navigationTitle("Models")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label("Close", systemImage: "xmark")
-                    }
-                    .accessibilityIdentifier("aiden.modelPicker.close")
-                }
-            }
-            .accessibilityIdentifier("aiden.modelPicker")
-            .navigationDestination(for: LevelsRoute.self) { route in
-                levels(for: route)
+                .listRowBackground(AidenSettingsTokens.cardFill(palette))
             }
         }
+        .modifier(AidenModelPickerBackground())
+        .overlay {
+            if sections.isEmpty, !query.isEmpty {
+                AidenPlainNotice("No models match", message: String(localized: "Try another name or provider."))
+            }
+        }
+        .searchable(text: $query, prompt: "Search models")
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("aiden.modelPicker")
         .onChange(of: query) { sections = AidenModelPickerSection.sections(providers, query: query) }
         .onChange(of: providers) { sections = AidenModelPickerSection.sections(providers, query: query) }
     }
+}
 
-    @ViewBuilder
-    private func levels(for route: LevelsRoute) -> some View {
-        if let provider = providers.first(where: { $0.id == route.providerId }),
-           let candidate = provider.models.first(where: { $0.id == route.modelId }) {
-            AidenModelPickerLevels(
-                model: candidate,
-                selectedLevel: isSelected(candidate, in: provider) ? selectedLevel : nil
-            ) { level in
-                select(candidate, in: provider, level: level)
-            }
-        } else {
-            // The Mac dropped the model while its levels were open.
-            ContentUnavailableView("Model unavailable", systemImage: "list.bullet")
-        }
-    }
+private struct AidenModelPickerBackground: ViewModifier {
+    @Environment(\.aidenPalette) private var palette
 
-    private func isSelected(_ candidate: AidenModel, in provider: AidenProvider) -> Bool {
-        selectedModelId == candidate.id && selectedProviderId == provider.id
-    }
-
-    private func open(_ candidate: AidenModel, in provider: AidenProvider) {
-        if candidate.thinkingLevels?.isEmpty == false {
-            path.append(LevelsRoute(providerId: provider.id, modelId: candidate.id))
-        } else {
-            select(candidate, in: provider, level: nil)
-        }
-    }
-
-    private func select(_ candidate: AidenModel, in provider: AidenProvider, level: String?) {
-        onSelect(provider.id, candidate.id, level)
-        dismiss()
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
     }
 }
 
@@ -205,20 +263,25 @@ private struct AidenModelPickerRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Text(model.label)
-                    .foregroundStyle(palette.foreground)
-                Spacer(minLength: 8)
-                if let levelLabel {
-                    Text(levelLabel).foregroundStyle(palette.secondary)
+            HStack(spacing: AidenSpacing.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.label)
+                        .aidenType(.rowTitle)
+                        .foregroundStyle(palette.foreground)
+                    if let levelLabel {
+                        Text(levelLabel)
+                            .aidenType(.footnote)
+                            .foregroundStyle(palette.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if isSelected {
-                    Image(systemName: "checkmark").foregroundStyle(palette.accent)
-                }
-                if hasLevels {
+                    AidenModelPickerCheck()
+                } else if hasLevels {
                     Image(systemName: "chevron.forward")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
+                        .aidenType(.footnote)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(AidenSettingsTokens.chevron(palette))
                 }
             }
             .contentShape(Rectangle())
@@ -231,23 +294,27 @@ private struct AidenModelPickerRow: View {
     }
 }
 
-private struct AidenModelPickerHeader: View {
+private struct AidenModelPickerCheck: View {
     @Environment(\.aidenPalette) private var palette
-    let provider: AidenProvider
 
     var body: some View {
-        HStack(spacing: 6) {
-            AidenProviderIcon(
-                providerID: provider.id,
-                providerLabel: provider.label,
-                artwork: provider.artwork,
-                size: 16,
-                color: palette.secondary
-            )
-            Text(provider.label)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
+        Image(systemName: "checkmark")
+            .aidenType(.rowTitle)
+            .fontWeight(.medium)
+            .foregroundStyle(palette.accent)
+    }
+}
+
+private struct AidenModelPickerHeader: View {
+    @Environment(\.aidenPalette) private var palette
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .aidenType(.sectionCaption)
+            .foregroundStyle(palette.secondary)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -265,11 +332,11 @@ private struct AidenModelPickerLevels: View {
                     onSelect(level)
                 } label: {
                     HStack {
-                        Text(model.thinkingLabel(for: level)).foregroundStyle(palette.foreground)
-                        Spacer(minLength: 8)
-                        if level == selectedLevel {
-                            Image(systemName: "checkmark").foregroundStyle(palette.accent)
-                        }
+                        Text(model.thinkingLabel(for: level))
+                            .aidenType(.rowTitle)
+                            .foregroundStyle(palette.foreground)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if level == selectedLevel { AidenModelPickerCheck() }
                     }
                     .contentShape(Rectangle())
                 }
@@ -277,10 +344,9 @@ private struct AidenModelPickerLevels: View {
                 .accessibilityAddTraits(level == selectedLevel ? .isSelected : [])
                 .accessibilityIdentifier("aiden.modelPicker.level.\(level)")
             }
-            .listRowBackground(palette.raised)
+            .listRowBackground(AidenSettingsTokens.cardFill(palette))
         }
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
+        .modifier(AidenModelPickerBackground())
         .navigationTitle(model.label)
         .navigationBarTitleDisplayMode(.inline)
     }

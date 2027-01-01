@@ -3256,7 +3256,7 @@ struct AidenAgentSliderStop: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// Revision 70: the Mac's Agent Slider, 3 to 7 stops left to right, and the
-/// stop Reset to home returns to.
+/// stop Back to my usual returns to.
 struct AidenAgentSlider: Codable, Equatable, Sendable {
     static let minimumStops = 3
     static let maximumStops = 7

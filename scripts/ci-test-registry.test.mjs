@@ -629,8 +629,10 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   assert.deepEqual(validation.workflowIosUiTests, [
     "AidenAgentSliderUITests/testANewChatStaysOnTheStopItStartedOn",
     "AidenAgentSliderUITests/testAStopChosenOnTheSliderIsTheModelTheTurnRunsOn",
+    "AidenAgentSliderUITests/testDraggingTheThumbMovesTheChatAndNothingElseOnTheSheet",
     "AidenAgentSliderUITests/testOtherModelsPutsTheChatOnAModelAndLevelOffTheSlider",
     "AidenAgentSliderUITests/testTheComposersModelChipOpensTheModels",
+    "AidenAgentSliderUITests/testTheSheetFitsInTheDarkAndAtTheLargestText",
     "AidenSandboxedHTMLUITests/testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes",
     "AidenShellUITests/testShellLaunchesForEveryScenario",
     "AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput",
