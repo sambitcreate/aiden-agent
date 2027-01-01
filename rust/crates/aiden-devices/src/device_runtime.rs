@@ -23,8 +23,8 @@ use crate::android_device_feature_actions::{
     ANDROID_TEXT_CHUNK_BYTES, AndroidEraseDeps, chunk_device_text, erase_android_emulator,
 };
 use crate::device_actions::{
-    DeviceCommandOptions, DeviceCommandResult, DeviceHostContext, DeviceHostHelpers, read_device_settings,
-    run_device_action,
+    DeviceCommandOptions, DeviceCommandResult, DeviceHostContext, DeviceHostHelpers, TIMED_OUT_EXIT,
+    read_device_settings, run_device_action,
 };
 use crate::device_hub_proxy::{DeviceHubProxyServer, ProxyHubTarget, renderer_proxy_origins};
 use crate::device_recording::{
@@ -210,7 +210,7 @@ impl DeviceProcessRunner for SystemProcessRunner {
         Ok(DeviceCommandResult {
             stdout: collect(stdout),
             stderr: collect(stderr),
-            code: if terminated { 124 } else { status.code().unwrap_or(124) },
+            code: if terminated { TIMED_OUT_EXIT } else { status.code().unwrap_or(TIMED_OUT_EXIT) },
         })
     }
 }

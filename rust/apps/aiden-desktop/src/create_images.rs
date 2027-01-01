@@ -893,6 +893,10 @@ fn close(s: &mut App, request: CloseRequest, tx: &mut Tx) {
             }
         }
     }
+    if !s.services.quit.is_committed() {
+        // Aiden goes on: what is edited from here on is saved, also when the system ends the app.
+        s.create_images.discarded = false;
+    }
 }
 
 /// The edits the person gave up go with the window that held them, as a page's do, so no later

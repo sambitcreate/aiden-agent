@@ -582,6 +582,7 @@ struct DesktopDesignAppScaffoldDeps {
     design_md_reader: Arc<DesignMdReader>,
     chat_canvases: Arc<DesignChatCanvases>,
     views: DesignCanvasViews,
+    live_chats: DesignLiveChats,
     directory: Arc<Mutex<HostDirectory>>,
     broadcast: Arc<dyn Fn(DesignCanvasUpdated) + Send + Sync>,
     notify: Arc<dyn Fn(DesignRuntimeNotification) + Send + Sync>,
@@ -714,6 +715,7 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
         let broadcast = Arc::clone(&self.broadcast);
         let notify = Arc::clone(&self.notify);
         let by_person = input.by == ActionActor::Person;
+        let live_chats = Arc::clone(&self.live_chats);
         Box::pin(async move {
             let msg_view = match input.page {
                 DesignAppScaffoldPage::PageId(ref pid) if !pid.is_empty() => {
@@ -726,7 +728,9 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
                     views: Some(views),
                     chat_id: input.chat_id.clone(),
                     message: msg_view,
-                    prefer_kept_view: false,
+                    // The person may have gone to another page while the card waited; Aiden's own
+                    // app stays on the page its turn works on.
+                    prefer_kept_view: by_person,
                 },
             );
             let outcome = place_mock_home(
@@ -750,12 +754,12 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
                         page_id: req.page_id,
                         frame_ids: req.frame_ids,
                         focus_id: req.focus_id,
-                        own: Some(true),
+                        own: by_person.then_some(true),
                     }));
                 },
                 // S115, call site 7: the design app's `/`, after the store commit.
                 &move |width| report_app_frame_added(if by_person { "person" } else { "aiden" }, width),
-                None,
+                Some(live_chats),
             )
             .await;
             match outcome {
@@ -803,11 +807,16 @@ struct HostDirectory {
 
 impl HostDirectory {
     fn resolve_chat(&self, chat_id: &str) -> Option<DesignChatRecord> {
+        self.read_chat(chat_id).ok().flatten()
+    }
+
+    /// The chat, `None` when there is none, or why the chats could not be read.
+    fn read_chat(&self, chat_id: &str) -> Result<Option<DesignChatRecord>, String> {
         if let Some(chat) = self.chats.get(chat_id) {
-            return Some(chat.clone());
+            return Ok(Some(chat.clone()));
         }
-        let store = self.chat_store.as_ref()?;
-        let meta = store.get_meta(chat_id).ok().flatten()?;
+        let Some(store) = &self.chat_store else { return Ok(None) };
+        let Some(meta) = store.get_meta(chat_id).map_err(|error| error.to_string())? else { return Ok(None) };
         let workspace_id = aiden_chats::application::persisted_chat_workspace_id(&meta);
         let title = meta.get("title").and_then(Value::as_str).unwrap_or("New chat").to_owned();
         let design_mode = meta.get("designMode").and_then(Value::as_bool).unwrap_or(false);
@@ -816,7 +825,7 @@ impl HostDirectory {
         let owner = meta
             .get("owner")
             .map(|owner| owner.get("kind").or(Some(owner)).and_then(Value::as_str).unwrap_or("feature").to_owned());
-        Some(DesignChatRecord { id: chat_id.to_owned(), title, workspace_id, design_mode, bot_id, owner })
+        Ok(Some(DesignChatRecord { id: chat_id.to_owned(), title, workspace_id, design_mode, bot_id, owner }))
     }
 
     /// Design mode as saved (`chatStore.getMeta`): `chats` learns it later, too late for the entry a save starts.
@@ -1383,10 +1392,14 @@ impl DesktopDesignRuntime {
             Arc::new(move |chat_id: String, workspace_id: String| {
                 let dir = Arc::clone(&dir);
                 Box::pin(async move {
-                    lock_unpoisoned(&dir).resolve_chat(&chat_id).is_some_and(|c| c.workspace_id == workspace_id)
-                }) as BoxFuture<'static, bool>
+                    // Chats that cannot be read are not gone: the save fails and keeps its claims.
+                    let chat = lock_unpoisoned(&dir).read_chat(&chat_id)?;
+                    Ok(chat.is_some_and(|chat| chat.workspace_id == workspace_id))
+                }) as BoxFuture<'static, Result<bool, String>>
             })
         };
+
+        let is_live = create_design_live_chats(Arc::new(DirectoryChatLister { directory: Arc::clone(&directory) }));
 
         let chat_canvases = Arc::new(DesignChatCanvases::new(DesignChatCanvasesOptions {
             store: Arc::clone(&canvas_store)
@@ -1656,6 +1669,7 @@ impl DesktopDesignRuntime {
                 design_md_reader: Arc::clone(&design_md_reader),
                 chat_canvases: Arc::clone(&chat_canvases),
                 views: views.clone(),
+                live_chats: Arc::clone(&is_live),
                 directory: Arc::clone(&directory),
                 broadcast: Arc::clone(&broadcast_canvas),
                 notify: Arc::clone(&notify_fn),
@@ -1972,8 +1986,6 @@ impl DesktopDesignRuntime {
         };
 
         // 9. Liveness, title follow, chat cleanup, workspace cleanup, carry, and entry services.
-        let is_live = create_design_live_chats(Arc::new(DirectoryChatLister { directory: Arc::clone(&directory) }));
-
         let title_follow = Arc::new(DesignTitleFollowService::new(DesignTitleFollowDeps {
             canvases: Arc::clone(&chat_canvases),
             title_of: {

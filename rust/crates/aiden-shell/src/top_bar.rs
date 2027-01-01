@@ -395,7 +395,7 @@ fn workspace_tool_buttons<H: ShellHost>(
         Button::<H>::new(ENVIRONMENT_TOGGLE_KEY, env_label)
             .variant(Variant::Bar)
             .size(Size::Small)
-            .icon(&lucide::PANEL_RIGHT_OPEN)
+            .icon(if tools.environment_open { &lucide::PANEL_RIGHT_CLOSE } else { &lucide::PANEL_RIGHT_OPEN })
             .icon_only()
             .disabled(tools.git_dimmed)
             .on_press(|s: &mut H, tx| {

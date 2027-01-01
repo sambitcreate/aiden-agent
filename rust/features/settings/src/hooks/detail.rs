@@ -12,8 +12,8 @@ use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
-    tooltip,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, INFO_HINTS, alert_dialog, dialog,
+    dialog_footer, tooltip,
 };
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
@@ -230,7 +230,8 @@ fn digest_value<H: SettingsHost + 'static>(host: &H, hook: &HookListing, look: &
         .child(text(hook_short_digest(&hook.digest).to_owned()).font(t.small.family(t.code.family)).color(p.text));
     let mut value = row().child(short);
     if host.settings_ui().hooks.detail.digest_shown {
-        value = value.child(tooltip("hooks-detail-digest-tip", DIGEST_KEY, &hook.digest, p, t));
+        // In the window's own layer: the sheet's rows neither narrow it nor cover it.
+        value = value.portal(INFO_HINTS, tooltip("hooks-detail-digest-tip", DIGEST_KEY, &hook.digest, p, t));
     }
     value
 }

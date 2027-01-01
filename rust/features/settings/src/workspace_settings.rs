@@ -572,14 +572,27 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
             .icon(&lucide::FOLDER)
             .on_press(|s: &mut H, _| s.ws_open_folder())
             .build(p, t);
-        workspace_rows.push(dialog_field(
-            "workspace-settings-folder-row",
-            ("Folder", None),
-            Some(&folder),
-            open_btn,
-            FieldLayout::Trailing,
-            look,
-        ));
+        // A long path is cut, and shown whole on hover (`truncate`, `title`).
+        let path = text(folder.clone()).key("workspace-settings-folder-path").font(t.small).color(p.text2);
+        let copy = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text("Folder").font(t.strong_plain).color(p.text))
+            .child(path.mt(2.0).truncate().help(folder.clone()));
+        workspace_rows.push(
+            row()
+                .key("workspace-settings-folder-row")
+                .role("group")
+                .label("Folder")
+                .description(folder)
+                .w_full()
+                .items_center()
+                .padding(16.0)
+                .gap(20.0)
+                .min_h(48.0)
+                .child(copy)
+                .child(open_btn),
+        );
     }
 
     let perm = host.ws_permission();

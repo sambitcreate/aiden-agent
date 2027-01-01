@@ -1207,7 +1207,7 @@ pub type WorkspaceIdOfFn = Arc<dyn Fn(String) -> BoxFuture<'static, Option<Strin
 pub type WorkspaceExistsFn = Arc<dyn Fn(String) -> BoxFuture<'static, bool> + Send + Sync>;
 
 /// Callback checking whether a chat is still live in `workspace_id`.
-pub type ChatIsLiveFn = Arc<dyn Fn(String, String) -> BoxFuture<'static, bool> + Send + Sync>;
+pub type ChatIsLiveFn = Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<bool, String>> + Send + Sync>;
 
 /// Options for [`DesignChatCanvases::new`].
 pub struct DesignChatCanvasesOptions {
@@ -1323,7 +1323,7 @@ impl DesignChatCanvases {
                 Box::pin(async move {
                     let mut live = HashSet::new();
                     for id in chat_ids {
-                        if ask(id.clone(), ws_live.clone()).await {
+                        if ask(id.clone(), ws_live.clone()).await? {
                             live.insert(id);
                         }
                     }

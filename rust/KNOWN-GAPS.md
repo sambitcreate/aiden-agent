@@ -223,38 +223,22 @@ moment; they say so. Most were found by reading the two programs side by side an
 - A page that needs more than 2 s after loading to report is taken for missing until the next save. `features/design-mode/src/nodes/file_node.rs`
 - A new route can show the app's own "Not found" until a reload. `crates/aiden-design-canvas`
 - A save noticed late, or in the moment a card starts, gives no "updated" toast or dot. `crates/aiden-design-canvas/src/app_frames/app_save_watch.rs`
-- When the canvas page is changed while the question for the app's home frame waits, the frame lands on the page shown before. `D/design/runtime.rs`
-- After quitting in design mode, the sidebar stays closed at the next start on an ordinary chat. `D/design/layout.rs`
-- An unreadable chat is taken for a deleted one when an undo brings back its page. `D/design/runtime.rs`
-- A frame that reloads itself all the time can put off the canvas's save until quitting. `features/design-mode/src/canvas_shell/design_canvas_sync.rs`
 - When the browser engine does not answer, other frames wait behind up to three time limits. `D/design/page_host.rs`
 - Exports of tall pages can miss a row that was drawn late. `D/design/export_render.rs`
 - Dictate is missing in the box for design comments. `features/design-mode/src`
 - Look: dialogs stand in the middle of the canvas, only the title row of a chosen node is tinted, frame titles keep their size when zooming, the page menu has no greatest height, the line beside the side panel is missing, and paths in the component picker are not in the code font. `features/design-mode/src`
 - The wheel over the canvas's overview map moves instead of zooming; a press on Images' map jumps. `features/design-mode/src/canvas_shell/design_canvas_view.rs`, `features/images/src/views/canvas.rs`
-- A phone's turn in a design chat gets the design instructions though it has no canvas tools. `D/app.rs`
 - Images: a node without a saved size is only 48 points high, so its fields hang below it; the page shows the chat's top bar above its own. `features/images/src/views/nodes.rs`, `D/view.rs`
-- After "Discard" with Aiden left running, a later edit still waiting for its save is skipped when the system ends Aiden. `D/create_images.rs`
-- Devices: leaving the 3D view during a touch leaves the finger down; one refused connection ends the device log; a time limit over SSH reads "Could not connect". `D/devices_3d.rs`, `D/devices.rs`, `crates/aiden-devices`
 
 ## Settings and first start
 
-- "Other Custom Provider" in the first start needs Continue after Save. `features/onboarding/src/machine.rs`
-- The first start puts the keyboard in the name field, not on the heading. `D/hosts/onboarding.rs`
-- The form-fill model that Electron downloaded is not found, so it can't be removed here. `D/computer_use.rs`
 - Storage counts copies of some chat stores as "Other". `crates/aiden-storage-usage/src/inventory.rs`
 - The export of diagnostics does not warn that memory dumps can hold prompts, and there is no export with dumps. `features/settings/src`
-- With a damaged `settings.json`, Notifications shows previews as on while banners show only phrases. `features/settings/src/notifications.rs`
-- An empty `diagnostic-health.json` turns health counts off until it is removed. `crates/aiden-analytics/src/diagnostic_health.rs`
 - Skills: a description that Electron refuses is accepted here, and one odd way to close a list is refused. `crates/aiden-skills/src/discovery.rs`
-- The remove button of the last web search destination gives no reason. `features/settings/src`
 - The setup page of a Mac app connector names neither the version needed nor the Homebrew command. `features/settings/src/mcp/mac_app_setup.rs`
-- Sign-ins of retired connectors and the old voice models folder are never removed. `crates/aiden-settings-service/src/config_store.rs`, `crates/aiden-voice/src/local_speech/downloads.rs`
 - A shared fact can leave Settings, Memory until a chat recalls it when two workspaces are joined. `crates/aiden-memory/src/writer.rs`
 - Many lists treat a click on the chosen option as a change; the memory label of Workspace settings has no icon. `features/providers`, `features/models`, `features/onboarding`
 - An info hint opens by itself when a dialog gives the focus back. `crates/aiden-ui/src/components/overlay.rs`
-- The hook's digest hint can lie under the text below it. `features/settings/src/hooks/detail.rs`
-- The folder path in Workspace settings wraps instead of being cut. `features/settings/src/workspace_settings.rs`
 - Time fields of routines show 22:00, not 10:00 PM. `features/bots-pages/src/routines/editor.rs`
 
 ## Look
@@ -264,7 +248,6 @@ moment; they say so. Most were found by reading the two programs side by side an
 - Some numbers have no equal digit width: context meter, model details, Review's line numbers. `features/composer`, `features/models`
 - Longer texts break greedily; Electron evens out the lines. `crates/aiden-ui`
 - Some small labels are slightly bolder; "Done" and "Out of date" badges are stretched; the return arrow of a shortcut is smaller. `features`
-- The side panel button keeps its "open" icon while the panel is open. `crates/aiden-shell/src/top_bar.rs`
 - A menu option for a provider without a logo shows no letter. `crates/aiden-ui/src/components/overlay.rs`
 - A refused undo has the small shared buttons; the shared Bot card has round instead of squircle corners. `features/transcript/src/turn_checkpoint.rs`, `features/bots/src/shared_cards.rs`
 - The dictation pill shows all words in one colour, does not rise in, and draws its wave from one level. `features/voice/src/pill.rs`

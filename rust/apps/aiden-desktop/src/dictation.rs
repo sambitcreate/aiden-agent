@@ -2186,6 +2186,23 @@ pub fn cancel(s: &mut App) {
     apply_effects(s);
 }
 
+/// `prepareLocalSpeechStorage`: startup housekeeping, apart from the window. The unverified Parakeet
+/// folder of early versions goes, and so does what an interrupted download left behind.
+pub fn prepare_storage(s: &App) {
+    let models = s.dictation.local.models();
+    let retired = s.paths.user_data.join("parakeet-models");
+    std::thread::spawn(move || {
+        if let Err(error) = std::fs::remove_dir_all(&retired)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Could not remove the legacy Parakeet folder: {error}");
+        }
+        if let Err(error) = models.cleanup_leftovers() {
+            eprintln!("Could not remove what a voice model download left behind: {error}");
+        }
+    });
+}
+
 /// Runs `LocalVoicePreloader` on a background thread when `localVoicePreload` is on and a local
 /// model is installed; concurrent requests coalesce into at most one trailing pass.
 pub fn schedule_preload(s: &App) {
