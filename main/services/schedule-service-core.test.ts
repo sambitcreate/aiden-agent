@@ -12,8 +12,19 @@ import {
   type ScheduledRunTrigger,
 } from "./schedule-service-core.js";
 import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
+import { DataStore } from "./data-store.js";
 import { scheduledTaskScriptName } from "./schedule-script-policy.js";
-import { createScheduleStore } from "./schedule-store.js";
+import { createScheduleStore, nextScheduledRun } from "./schedule-store.js";
+import {
+  SCHEDULE_TASKS_MAX_BYTES,
+  SCHEDULE_TASKS_SCHEMA_VERSION,
+  createScheduleTasksPersistenceAdapter,
+  defaultScheduleTasksEnvelope,
+  extractScheduleTasksVersion,
+  isSafeScheduleTasksPayload,
+  normalizeScheduleTasksEnvelope,
+  type ScheduleTasksEnvelope,
+} from "./schedule-store-envelope.js";
 import type { ScheduledRun, ScheduledTask } from "./types.js";
 import { deferred } from "../shared/async-test-support.js";
 import { MemoryPersistence } from "./task-persistence-test-support.js";
@@ -170,10 +181,10 @@ for (const action of ["pause", "remove"] as const) {
       signalStart = resolve;
     });
     const execute = testbed.execution.run;
-    testbed.execution.run = (current) => {
+    testbed.execution.run = async (current) => {
       const result = execute(current);
       signalStart();
-      return result;
+      return testbed.store.recordRun(await result);
     };
     const initialRun = testbed.service.runNow(task.id);
     await admitted;
@@ -438,6 +449,16 @@ test("cancellation while an edited task run settles leaves the prior task schedu
 test("cancellation while a saved task is being scheduled rolls back persistence and its job", async () => {
   const testbed = harness();
   await testbed.service.start();
+  const originalSaveWithRollback = testbed.store.saveWithRollback.bind(testbed.store);
+  Object.defineProperty(testbed.store, "saveWithRollback", {
+    configurable: true,
+    value: async (...args: Parameters<typeof originalSaveWithRollback>) => {
+      const saved = await originalSaveWithRollback(...args);
+      // Simulate a schedule boundary rollover between save and schedule() so
+      // schedule() genuinely needs to persist an updated nextRunAt.
+      return { ...saved, task: { ...saved.task, nextRunAt: undefined } };
+    },
+  });
   const originalUpdateRuntime = testbed.store.updateRuntime.bind(testbed.store);
   let entered!: () => void;
   const updateEntered = new Promise<void>((resolve) => {
@@ -700,6 +721,17 @@ for (const invalidation of ["restart", "disable"] as const) {
     const entered = deferred<void>();
     const release = deferred<void>();
     const originalUpdate = testbed.store.updateRuntime.bind(testbed.store);
+    const originalBatchUpdate = testbed.store.updateRuntimeBatch.bind(testbed.store);
+    // Clear nextRunAt so startup genuinely needs to persist a schedule update.
+    await originalUpdate(task.id, { nextRunAt: undefined });
+    let failBatch = true;
+    testbed.store.updateRuntimeBatch = async (...args) => {
+      if (failBatch) {
+        failBatch = false;
+        throw new Error("startup schedule write failed");
+      }
+      return originalBatchUpdate(...args);
+    };
     let failScheduling = true;
     testbed.store.updateRuntime = async (...args) => {
       if (failScheduling) {
@@ -2504,4 +2536,295 @@ test("backward wall-clock jump does not fire early, skip the due time, double-fi
     { taskId: task.id, at: Date.UTC(2026, 0, 5, 9, 0) },
     { taskId: followUp.id, at: Date.UTC(2026, 0, 5, 8, 57) },
   ]);
+});
+
+test("start() with 40 unchanged tasks performs 0 disk writes while arming timers, and rescheduleAll()/resumeWorkspace() batch N changes into 1 atomic write", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-sched-service-batch-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let atomicWrites = 0;
+  const makeRealStore = (counting: boolean) => {
+    const envelopeStore = new DataStore<ScheduleTasksEnvelope>(
+      "schedules.json",
+      defaultScheduleTasksEnvelope(),
+      () => dir,
+      {
+        compact: true,
+        fileMode: 0o600,
+        maxBytes: SCHEDULE_TASKS_MAX_BYTES,
+        preserveCorruptFile: true,
+        normalize: normalizeScheduleTasksEnvelope,
+        isSafe: isSafeScheduleTasksPayload,
+        rejectCorruptWrite: true,
+        rejectUnsafeWrite: true,
+        lastGoodBackup: true,
+        schemaVersion: SCHEDULE_TASKS_SCHEMA_VERSION,
+        getSchemaVersion: extractScheduleTasksVersion,
+        ...(counting
+          ? {
+              afterWritePublish: () => {
+                atomicWrites += 1;
+              },
+            }
+          : {}),
+      },
+    );
+    const taskPersistence = createScheduleTasksPersistenceAdapter(envelopeStore);
+    const runPersistence = new MemoryPersistence<unknown[]>([]);
+    return { envelopeStore, store: createScheduleStore(taskPersistence, runPersistence, Date.now) };
+  };
+
+  const now = Date.now();
+  const baseNext = nextScheduledRun("0 9 * * *", "UTC", new Date(now));
+  const initialUpdatedAt = now - 5_000;
+  const taskCount = 40;
+  const seeded = Array.from({ length: taskCount }, (_, i) => ({
+    id: `svc-task-${String(i).padStart(2, "0")}`,
+    name: `Daily check ${i}`,
+    prompt: `Check status for ${i}.`,
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    mode: "llm" as const,
+    permission: "read-only" as const,
+    workspaceId: "ws-batch",
+    enabled: true,
+    notify: true,
+    nextRunAt: baseNext,
+    createdAt: now - 60_000,
+    updatedAt: initialUpdatedAt,
+  }));
+
+  const seed = makeRealStore(false);
+  await seed.envelopeStore.update((env) => {
+    env.tasks = seeded;
+  });
+
+  const cold = makeRealStore(true);
+  const ran: string[] = [];
+  const service = createScheduleServiceCore({
+    store: cold.store,
+    execution: {
+      run: async (task) => {
+        ran.push(task.id);
+        return {
+          id: `run-${task.id}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  // 1. Cold start() with unchanged nextRunAt: 0 atomic writes, updatedAt preserved, timers armed.
+  atomicWrites = 0;
+  await service.start();
+  assert.equal(atomicWrites, 0, "start() must perform 0 writes when all nextRunAt are unchanged");
+  const afterStart = await cold.store.list();
+  assert.equal(afterStart.length, taskCount);
+  assert.ok(afterStart.every((task) => task.updatedAt === initialUpdatedAt));
+
+  // 2. rescheduleAll() when all 40 tasks' nextRunAt changed: 1 batched atomic write.
+  await service.setGlobalEnabled(false);
+  await cold.envelopeStore.update((env) => {
+    for (const raw of env.tasks as Array<{ nextRunAt?: number }>) {
+      raw.nextRunAt = baseNext + 86_400_000;
+    }
+  });
+  atomicWrites = 0;
+  await service.setGlobalEnabled(true);
+  assert.equal(
+    atomicWrites,
+    1,
+    "rescheduleAll() must persist all 40 changed tasks in 1 batched atomic write",
+  );
+  assert.ok((await cold.store.list()).every((task) => task.nextRunAt === baseNext));
+
+  // 3. resumeWorkspace() when all 40 tasks' nextRunAt changed: 1 batched atomic write.
+  await service.cancelWorkspace("ws-batch");
+  await cold.envelopeStore.update((env) => {
+    for (const raw of env.tasks as Array<{ nextRunAt?: number }>) {
+      raw.nextRunAt = baseNext + 86_400_000;
+    }
+  });
+  atomicWrites = 0;
+  await service.resumeWorkspace("ws-batch");
+  assert.equal(
+    atomicWrites,
+    1,
+    "resumeWorkspace() must persist all 40 changed tasks in 1 batched atomic write",
+  );
+  assert.ok((await cold.store.list()).every((task) => task.nextRunAt === baseNext));
+
+  // 4. Verify .last-good backup holds the post-batch durable state if primary is corrupted.
+  await fs.writeFile(path.join(dir, "schedules.json"), "{corrupt", { mode: 0o600 });
+  const recovered = makeRealStore(false);
+  const loaded = await recovered.store.list();
+  assert.equal(loaded.length, taskCount);
+  assert.ok(loaded.every((task) => task.nextRunAt === baseNext));
+  assert.deepEqual(ran, []);
+});
+
+test("start() preserves overdue catch-up, expires past-deadline tasks, and batches changed tasks in one write", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 10, 0);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const taskPersistence = new MemoryPersistence<unknown[]>([]);
+  let taskUpdates = 0;
+  const origUpdate = taskPersistence.update.bind(taskPersistence);
+  taskPersistence.update = (mutation, isCurrent) => {
+    taskUpdates += 1;
+    return origUpdate(mutation, isCurrent);
+  };
+  const store = createScheduleStore(taskPersistence, new MemoryPersistence<unknown[]>([]));
+  const broadcasts: Array<Record<string, unknown>> = [];
+  const ran: string[] = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task) => {
+        ran.push(task.id);
+        return store.recordRun({
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        });
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: (payload) => void broadcasts.push(payload),
+    warn: () => undefined,
+    error: () => undefined,
+    catchUp: { staggerMs: 0 },
+  });
+  t.after(() => service.stop());
+
+  // 1. Unchanged future task
+  const unchanged = await store.save({
+    name: "Unchanged",
+    mode: "llm",
+    cron: "0 12 * * *",
+    timezone: "UTC",
+    prompt: "Run at noon.",
+  });
+  // 2. Overdue task (1 hour late -> should catch up, NOT overwrite nextRunAt during start())
+  const overdue = await store.save({
+    name: "Overdue",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    prompt: "Missed 9am.",
+  });
+  await store.updateRuntime(overdue.id, { nextRunAt: Date.UTC(2026, 0, 5, 9, 0) });
+  // 3. Stale future nextRunAt (needs recalculation to 11:00 today)
+  const stale = await store.save({
+    name: "Stale",
+    mode: "llm",
+    cron: "0 11 * * *",
+    timezone: "UTC",
+    prompt: "Run at 11am.",
+  });
+  await store.updateRuntime(stale.id, { nextRunAt: Date.UTC(2026, 0, 6, 11, 0) });
+  // 4. Expired cron task with future nextRunAt (nowMs > expiresAt -> disables & broadcasts)
+  const expired = await store.save({
+    name: "Expired",
+    mode: "llm",
+    cron: "0 13 * * *",
+    timezone: "UTC",
+    prompt: "Past expiry.",
+    expiresAt: Date.UTC(2026, 0, 5, 14, 0),
+  });
+  // Advance clock past expired.expiresAt? Keep startMs = 10:00 and set expiresAt via raw draft to 09:30
+  await taskPersistence.update((draft) => {
+    const row = draft.find((entry) => (entry as { id?: string }).id === expired.id) as
+      | { expiresAt?: number }
+      | undefined;
+    if (row) row.expiresAt = Date.UTC(2026, 0, 5, 9, 30);
+  });
+
+  taskUpdates = 0;
+  await service.start();
+  // Wait for overdue catch-up dispatch to complete.
+  for (let i = 0; i < 30; i += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal((await store.get(unchanged.id))?.updatedAt, unchanged.updatedAt);
+  assert.equal((await store.get(stale.id))?.nextRunAt, Date.UTC(2026, 0, 5, 11, 0));
+  const expiredAfter = await store.get(expired.id);
+  assert.equal(expiredAfter?.enabled, false);
+  assert.equal(expiredAfter?.nextRunAt, undefined);
+  assert.equal(expiredAfter?.completedAt, startMs);
+  assert.ok(
+    broadcasts.some((payload) => payload.taskId === expired.id),
+    "expired task must emit a broadcast after batch commit",
+  );
+  assert.deepEqual(ran, [overdue.id], "overdue task must still catch up at startup");
+  // Expected taskPersistence.update calls: 1 for batched start (stale + expired), 1 for overdue claim, 1 for overdue recordRun.
+  assert.equal(taskUpdates, 3);
+
+  // Confirm the 0-write unchanged task is armed identically and fires at its scheduled minute.
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 12, 0));
+  service.resume();
+  for (let i = 0; i < 30; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(
+    ran.includes(unchanged.id),
+    "unchanged task armed without a startup write must still fire on time",
+  );
+});
+
+test("concurrent task deletion and edit mid-start() are not clobbered by the batched startup write", async (t) => {
+  const testbed = harness();
+  t.after(() => testbed.service.stop());
+
+  const first = await addTask(testbed.store);
+  const second = await addTask(testbed.store);
+  const third = await addTask(testbed.store);
+  // Make all three need a nextRunAt update during start().
+  await testbed.store.updateRuntime(first.id, { nextRunAt: first.nextRunAt! + 86_400_000 });
+  await testbed.store.updateRuntime(second.id, { nextRunAt: second.nextRunAt! + 86_400_000 });
+  await testbed.store.updateRuntime(third.id, { nextRunAt: third.nextRunAt! + 86_400_000 });
+
+  const orderedIds = (await testbed.store.list()).map((task) => task.id);
+  const editedId = orderedIds[0]!;
+  const deletedId = orderedIds[1]!;
+  const survivingId = orderedIds[2]!;
+  const expectedSurvivingNext = [first, second, third].find(
+    (task) => task.id === survivingId,
+  )!.nextRunAt;
+
+  const originalGet = testbed.store.get.bind(testbed.store);
+  let mutatedMidStart = false;
+  testbed.store.get = async (id) => {
+    const task = await originalGet(id);
+    if (!mutatedMidStart && id === survivingId) {
+      mutatedMidStart = true;
+      // Both editedId and deletedId are already queued in plannedUpdates; mutate them
+      // before updateRuntimeBatch commits.
+      await testbed.service.pause(editedId);
+      await testbed.service.remove(deletedId);
+    }
+    return task;
+  };
+
+  await testbed.service.start();
+
+  const survivingAfter = await originalGet(survivingId);
+  const editedAfter = await originalGet(editedId);
+  const deletedAfter = await originalGet(deletedId);
+
+  assert.equal(survivingAfter?.enabled, true);
+  assert.equal(survivingAfter?.nextRunAt, expectedSurvivingNext);
+  assert.equal(editedAfter?.enabled, false, "concurrent pause mid-start must not be overwritten");
+  assert.equal(deletedAfter, undefined, "concurrent delete mid-start must not fail start()");
 });

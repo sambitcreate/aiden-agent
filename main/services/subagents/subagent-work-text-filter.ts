@@ -7,6 +7,11 @@ import {
   redactSensitiveNextLineBlocks,
   sanitizeCredentialText,
 } from "../../../renderer/shared/subagent-safe-text.js";
+import {
+  directCredentialPolicyIsUnsafePlainAscii,
+  inspectBoundaryTextSafety,
+  type BoundaryTextSafety,
+} from "../../../renderer/shared/subagent-safe-text-core.js";
 
 export const REDACTED_CREDENTIAL = "[REDACTED CREDENTIAL]";
 const MAX_PARTIAL_BOUNDARY_COMPARISONS = 50_000;
@@ -89,36 +94,58 @@ export function sanitizePartialFindingsForParent(reports: readonly string[]): st
     redactSensitiveNextLineBlocks(entry).split(/\r\n|[\n\r\u2028\u2029]/u),
   );
   const safeReports = rawReports.map((lines) => [...lines]);
-  const earlierReportTails: Array<{ text: string; reportIndex: number; lineIndex: number }> = [];
+  const earlierReportTails: Array<{
+    text: string;
+    reportIndex: number;
+    lineIndex: number;
+    safety: BoundaryTextSafety;
+  }> = [];
+  const precheckedLineUnsafe = new Map<string, boolean>();
   let comparisons = 0;
   let scanLimitReached = false;
   reportScan: for (const [reportIndex, lines] of rawReports.entries()) {
-    for (const [lineIndex, line] of lines.entries()) {
-      for (const tail of earlierReportTails) {
-        // Non-adjacent reports can still carry a key prefix and its value.
-        // Only already-checked lines may reach the parent when this scan cap
-        // is exhausted. The current and later lines remain unclassified.
-        if (++comparisons > MAX_PARTIAL_BOUNDARY_COMPARISONS) {
-          safeReports.length = reportIndex + 1;
-          safeReports[reportIndex]!.length = lineIndex;
-          scanLimitReached = true;
-          break reportScan;
-        }
-        if (containsHighConfidenceSecretIncludingEncodings(tail.text + line)) {
-          safeReports[reportIndex]![lineIndex] = REDACTED_CREDENTIAL;
-          safeReports[tail.reportIndex]![tail.lineIndex] = REDACTED_CREDENTIAL;
-          break;
+    if (earlierReportTails.length > 0) {
+      for (const [lineIndex, line] of lines.entries()) {
+        const lineSafety = inspectBoundaryTextSafety(line);
+        precheckedLineUnsafe.set(line, lineSafety.selfUnsafe);
+        for (const tail of earlierReportTails) {
+          // Non-adjacent reports can still carry a key prefix and its value.
+          // Only already-checked lines may reach the parent when this scan cap
+          // is exhausted. The current and later lines remain unclassified.
+          if (++comparisons > MAX_PARTIAL_BOUNDARY_COMPARISONS) {
+            safeReports.length = reportIndex + 1;
+            safeReports[reportIndex]!.length = lineIndex;
+            scanLimitReached = true;
+            break reportScan;
+          }
+          const combined = tail.text + line;
+          const canSkipEncodingScan =
+            tail.safety.plainAsciiNoPayloads &&
+            lineSafety.plainAsciiNoPayloads &&
+            (!tail.safety.endsWithEncodingOrWs || !lineSafety.startsWithEncodingOrWs) &&
+            !(tail.safety.endsWithMarkupRepeat && lineSafety.startsWithMarkupRepeat);
+          const pairUnsafe = canSkipEncodingScan
+            ? directCredentialPolicyIsUnsafePlainAscii(combined)
+            : containsHighConfidenceSecretIncludingEncodings(combined);
+          if (pairUnsafe) {
+            safeReports[reportIndex]![lineIndex] = REDACTED_CREDENTIAL;
+            safeReports[tail.reportIndex]![tail.lineIndex] = REDACTED_CREDENTIAL;
+            break;
+          }
         }
       }
     }
     let lineIndex = lines.length - 1;
     while (lineIndex >= 0 && !lines[lineIndex]!.trim()) lineIndex -= 1;
-    if (lineIndex >= 0)
+    if (lineIndex >= 0) {
+      const text = lines[lineIndex]!.slice(-128);
       earlierReportTails.push({
-        text: lines[lineIndex]!.slice(-128),
+        text,
         reportIndex,
         lineIndex,
+        safety: inspectBoundaryTextSafety(text),
       });
+    }
   }
   const report = safeReports.map((lines) => lines.join("\n")).join("\n\n");
   const lines = report.split(/\r\n|[\n\r\u2028\u2029]/u);
@@ -130,15 +157,19 @@ export function sanitizePartialFindingsForParent(reports: readonly string[]): st
     // such as the second half of a key or token, is hidden with it, and so is
     // the line after it while it still continues the value.
     const wrappedTail = isWrappedSecretTail(previous, line);
-    safeLines.push(
-      wrappedTail || containsHighConfidenceSecretIncludingEncodings(directSafe)
-        ? REDACTED_CREDENTIAL
-        : directSafe,
-    );
+    const cachedUnsafe = directSafe === line ? precheckedLineUnsafe.get(line) : undefined;
+    const isUnsafe =
+      wrappedTail ||
+      (cachedUnsafe !== undefined
+        ? cachedUnsafe
+        : containsHighConfidenceSecretIncludingEncodings(directSafe));
+    safeLines.push(isUnsafe ? REDACTED_CREDENTIAL : directSafe);
   }
   // A sensitive assignment key can be split across lines or settled messages.
   // Find the shortest unsafe adjacent span so unrelated source-path lines stay.
+  let splitCheckPassed = true;
   if (containsHighConfidenceSecretIncludingEncodings(joinForSplitCheck(safeLines))) {
+    splitCheckPassed = false;
     // A hostile report can consist of thousands of one-character lines. Keep
     // the local span search bounded; the whole-report fallback remains closed.
     if (safeLines.length > 256) return REDACTED_CREDENTIAL;
@@ -163,7 +194,8 @@ export function sanitizePartialFindingsForParent(reports: readonly string[]): st
   // cannot be reconstructed safely; fail closed before the parent sees it.
   if (
     containsHighConfidenceSecretIncludingEncodings(partial) ||
-    containsHighConfidenceSecretIncludingEncodings(joinForSplitCheck(safeLines))
+    (!splitCheckPassed &&
+      containsHighConfidenceSecretIncludingEncodings(joinForSplitCheck(safeLines)))
   )
     return REDACTED_CREDENTIAL;
   return scanLimitReached ? `${partial}\n${PARTIAL_SCAN_LIMIT_NOTICE}`.trim() : partial;

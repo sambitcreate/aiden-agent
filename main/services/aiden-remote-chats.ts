@@ -353,7 +353,12 @@ type InboxSignalField =
 type SafeSummaryRow = Omit<
   AidenRemoteChatSummaryProjection,
   "titlePending" | "activity" | "rowState" | "unread" | "lastRunFailed" | InboxSignalField
-> & { lastAssistantAt?: number; lastAssistantSequence?: number; lastAssistantFailed?: boolean };
+> & {
+  updatedAtMs: number;
+  lastAssistantAt?: number;
+  lastAssistantSequence?: number;
+  lastAssistantFailed?: boolean;
+};
 
 /** Shared, main-owned read markers used for honest unread summaries. */
 export interface AidenRemoteChatReadMarkers {
@@ -388,10 +393,19 @@ export interface AidenRemoteChatRunTimes {
   runStartedAt?: number;
 }
 
+const MAX_DATE_TIME_MS = 8_640_000_000_000_000;
+
+function isValidDateMs(at: number): boolean {
+  return Number.isFinite(at) && Math.abs(Math.trunc(at)) <= MAX_DATE_TIME_MS;
+}
+
+function isValidIsoTime(at: number | undefined): at is number {
+  return at !== undefined && Number.isSafeInteger(at) && at >= 0 && at <= MAX_DATE_TIME_MS;
+}
+
 function isoTime(at: number | undefined): string | undefined {
-  if (at === undefined || !Number.isSafeInteger(at) || at < 0) return undefined;
-  const date = new Date(at);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  if (!isValidIsoTime(at)) return undefined;
+  return new Date(at).toISOString();
 }
 
 /**
@@ -410,50 +424,80 @@ export function inboxSignalFields(
     unread: boolean;
     failed: boolean;
     updatedAt: string;
+    updatedAtMs?: number;
     now: number;
   },
 ): Pick<AidenRemoteChatSummaryProjection, InboxSignalField> {
   const fields: Pick<AidenRemoteChatSummaryProjection, InboxSignalField> = {};
-  const updatedAt = placement ? Date.parse(placement.updatedAt) : Number.NaN;
+  const validAttentionSince = isValidIsoTime(run?.attentionSince) ? run.attentionSince : undefined;
+  const validRunStartedAt = isValidIsoTime(run?.runStartedAt) ? run.runStartedAt : undefined;
+  const validLastAssistantAt = isValidIsoTime(lastAssistantAt) ? lastAssistantAt : undefined;
+  const triageUsable =
+    triage && Number.isSafeInteger(triage.revision) && triage.revision > 0 ? triage : undefined;
+  const validPinnedAt = isValidIsoTime(triageUsable?.pinnedAt) ? triageUsable.pinnedAt : undefined;
+  const validDoneAt = isValidIsoTime(triageUsable?.doneAt) ? triageUsable.doneAt : undefined;
+  const validSnoozedUntil = isValidIsoTime(triageUsable?.snoozedUntil)
+    ? triageUsable.snoozedUntil
+    : undefined;
+
+  const attentionSinceIso =
+    validAttentionSince !== undefined ? new Date(validAttentionSince).toISOString() : undefined;
+  const runStartedAtIso =
+    validRunStartedAt !== undefined ? new Date(validRunStartedAt).toISOString() : undefined;
+  const lastAssistantIso =
+    validLastAssistantAt !== undefined ? new Date(validLastAssistantAt).toISOString() : undefined;
+  const pinnedAtIso =
+    validPinnedAt !== undefined ? new Date(validPinnedAt).toISOString() : undefined;
+  const doneAtIso = validDoneAt !== undefined ? new Date(validDoneAt).toISOString() : undefined;
+  const snoozedUntilIso =
+    validSnoozedUntil !== undefined ? new Date(validSnoozedUntil).toISOString() : undefined;
+
+  const updatedAt = placement
+    ? (placement.updatedAtMs ?? Date.parse(placement.updatedAt))
+    : Number.NaN;
   if (placement && Number.isSafeInteger(updatedAt)) {
     // Only the times this row reports, so the bucket never reads a time the row leaves out.
-    const optional = (key: keyof HostInboxSignals, at: number | undefined) =>
-      isoTime(at) === undefined ? {} : { [key]: at };
-    const triageUsable =
-      triage && Number.isSafeInteger(triage.revision) && triage.revision > 0 ? triage : undefined;
     const signals: HostInboxSignals = {
       rowState: placement.rowState,
       unread: placement.unread,
       failed: placement.failed,
       updatedAt,
-      ...optional("lastAssistantAt", lastAssistantAt),
-      ...optional("attentionSince", run?.attentionSince),
-      ...optional("runStartedAt", run?.runStartedAt),
-      ...optional("pinnedAt", triageUsable?.pinnedAt),
-      ...optional("doneAt", triageUsable?.doneAt),
-      ...optional("snoozedUntil", triageUsable?.snoozedUntil),
     };
+    if (validLastAssistantAt !== undefined) signals.lastAssistantAt = validLastAssistantAt;
+    if (validAttentionSince !== undefined) signals.attentionSince = validAttentionSince;
+    if (validRunStartedAt !== undefined) signals.runStartedAt = validRunStartedAt;
+    if (validPinnedAt !== undefined) signals.pinnedAt = validPinnedAt;
+    if (validDoneAt !== undefined) signals.doneAt = validDoneAt;
+    if (validSnoozedUntil !== undefined) signals.snoozedUntil = validSnoozedUntil;
+
     const { bucket, sortAt } = hostInboxPlacement(signals, placement.now);
-    const inboxSortAt = isoTime(sortAt);
+    let inboxSortAt: string | undefined;
+    if (sortAt === validLastAssistantAt) inboxSortAt = lastAssistantIso;
+    else if (sortAt === validAttentionSince) inboxSortAt = attentionSinceIso;
+    else if (sortAt === validRunStartedAt) inboxSortAt = runStartedAtIso;
+    else if (sortAt === validPinnedAt) inboxSortAt = pinnedAtIso;
+    else if (
+      sortAt === updatedAt &&
+      placement.updatedAtMs !== undefined &&
+      isValidIsoTime(sortAt)
+    ) {
+      inboxSortAt = placement.updatedAt;
+    } else {
+      inboxSortAt = isoTime(sortAt);
+    }
     if (inboxSortAt) {
       fields.inboxBucket = bucket;
       fields.inboxSortAt = inboxSortAt;
     }
   }
-  const attentionSince = isoTime(run?.attentionSince);
-  const runStartedAt = isoTime(run?.runStartedAt);
-  const lastAssistant = isoTime(lastAssistantAt);
-  if (attentionSince) fields.attentionSince = attentionSince;
-  if (runStartedAt) fields.runStartedAt = runStartedAt;
-  if (lastAssistant) fields.lastAssistantAt = lastAssistant;
-  if (triage && Number.isSafeInteger(triage.revision) && triage.revision > 0) {
-    fields.triageRevision = triage.revision;
-    const pinnedAt = isoTime(triage.pinnedAt);
-    const doneAt = isoTime(triage.doneAt);
-    const snoozedUntil = isoTime(triage.snoozedUntil);
-    if (pinnedAt) fields.pinnedAt = pinnedAt;
-    if (doneAt) fields.doneAt = doneAt;
-    if (snoozedUntil) fields.snoozedUntil = snoozedUntil;
+  if (attentionSinceIso) fields.attentionSince = attentionSinceIso;
+  if (runStartedAtIso) fields.runStartedAt = runStartedAtIso;
+  if (lastAssistantIso) fields.lastAssistantAt = lastAssistantIso;
+  if (triageUsable) {
+    fields.triageRevision = triageUsable.revision;
+    if (pinnedAtIso) fields.pinnedAt = pinnedAtIso;
+    if (doneAtIso) fields.doneAt = doneAtIso;
+    if (snoozedUntilIso) fields.snoozedUntil = snoozedUntilIso;
   }
   return fields;
 }
@@ -531,6 +575,7 @@ function boundedString(value: unknown, maximum: number): value is string {
 
 /** Return at most `maximum` Unicode scalars without splitting a surrogate pair. */
 function boundedUnicodeScalarPrefix(value: string, maximum: number): string {
+  if (value.length <= maximum) return value;
   let end = 0;
   let scalars = 0;
   while (end < value.length && scalars < maximum) {
@@ -540,7 +585,7 @@ function boundedUnicodeScalarPrefix(value: string, maximum: number): string {
       leading >= 0xd800 && leading <= 0xdbff && trailing >= 0xdc00 && trailing <= 0xdfff ? 2 : 1;
     scalars += 1;
   }
-  return value.slice(0, end);
+  return end >= value.length ? value : value.slice(0, end);
 }
 
 function safeId(value: string, label: string): string {
@@ -577,6 +622,10 @@ function projectedAttachmentId(value: string): string {
 const UNPARSED_TIMELINE = Symbol("UNPARSED_TIMELINE");
 type MaybeParsedTimeline = GenerationTimeline | undefined | typeof UNPARSED_TIMELINE;
 const MAX_CACHED_CHAT_PROJECTIONS = 64;
+const MAX_CACHED_CHAT_PROJECTION_BYTES = 32 * 1024 * 1024;
+/** Conservative V8 OrderedHashMap overhead for `CachedChatProjection.visibleIndexById`. */
+const VISIBLE_INDEX_MAP_BASE_BYTES = 128;
+const VISIBLE_INDEX_MAP_ENTRY_BYTES = 64;
 const LEGACY_LIST_CHAT_CONCURRENCY = 12;
 
 function resolveMessageTimeline(
@@ -908,7 +957,7 @@ function buildChatRevisionFromItems(
 ): string {
   const hasModelSelection = Boolean(chat.providerId && chat.model);
   const forkedFrom = projectForkLineage(chat, true);
-  const visible = {
+  const visibleHeader = {
     ...(forkedFrom ? { forkedFrom } : {}),
     id: chat.id,
     workspaceId: persistedChatWorkspaceId(chat.workspaceId),
@@ -920,9 +969,19 @@ function buildChatRevisionFromItems(
     ...(projectChatModelSelection(chat).thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
-    messages: revisionItems,
+    messages: [],
   };
-  return `rev_${createHash("sha256").update(JSON.stringify(visible)).digest("base64url")}`;
+  const hash = createHash("sha256");
+  // `messages: []` is always the final property, so removing `]}` produces the
+  // exact JSON byte prefix of `{ ...visibleHeader, messages: revisionItems }`.
+  hash.update(JSON.stringify(visibleHeader).slice(0, -2));
+  for (let index = 0; index < revisionItems.length; index += 1) {
+    if (index > 0) hash.update(",");
+    const serialized = JSON.stringify(revisionItems[index]);
+    hash.update(serialized === undefined ? "null" : serialized);
+  }
+  hash.update("]}");
+  return `rev_${hash.digest("base64url")}`;
 }
 
 function chatRevision(
@@ -1050,6 +1109,87 @@ interface CachedChatProjection {
   panelsHash: string;
   projectedMessages: readonly AidenRemoteMessageProjection[];
   visibleIndexById: ReadonlyMap<string, number>;
+  estimatedBytes: number;
+}
+
+/** Bounded recursive byte estimator for projected JSON fields (timelines, app panels/proposals). */
+function estimateUnknownBytes(value: unknown, depth = 0): number {
+  if (value === null || value === undefined) return 0;
+  const kind = typeof value;
+  if (kind === "string") return (value as string).length * 2;
+  if (kind === "number" || kind === "boolean" || kind === "bigint") return 8;
+  if (kind !== "object") return 0;
+  if (depth >= 12) return 256;
+  if (Array.isArray(value)) {
+    let bytes = 32;
+    for (let i = 0; i < value.length; i += 1) {
+      bytes += estimateUnknownBytes(value[i], depth + 1);
+    }
+    return bytes;
+  }
+  let bytes = 64;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    bytes += key.length * 2 + estimateUnknownBytes(record[key], depth + 1);
+  }
+  return bytes;
+}
+
+/** Fast upper-bound byte estimate for a cached remote chat projection in main-process V8 heap. */
+function estimateCachedChatProjectionBytes(
+  cacheKey: string,
+  revision: string,
+  panelsHash: string,
+  projectedMessages: readonly AidenRemoteMessageProjection[],
+  visibleIndexById: ReadonlyMap<string, number>,
+): number {
+  let bytes =
+    256 +
+    (cacheKey.length + revision.length + panelsHash.length) * 2 +
+    VISIBLE_INDEX_MAP_BASE_BYTES +
+    visibleIndexById.size * VISIBLE_INDEX_MAP_ENTRY_BYTES;
+  for (let i = 0; i < projectedMessages.length; i += 1) {
+    const message = projectedMessages[i]!;
+    bytes += 256 + (message.id.length + message.text.length + message.createdAt.length) * 2;
+    if (message.reasoning) bytes += message.reasoning.length * 2;
+    if (message.attachments) {
+      for (let j = 0; j < message.attachments.length; j += 1) {
+        const attachment = message.attachments[j]!;
+        bytes +=
+          128 +
+          (attachment.id.length +
+            attachment.name.length +
+            attachment.mimeType.length +
+            (attachment.toolCallId?.length ?? 0)) *
+            2;
+      }
+    }
+    if (message.htmlArtifacts) {
+      for (let j = 0; j < message.htmlArtifacts.length; j += 1) {
+        const artifact = message.htmlArtifacts[j]!;
+        bytes += 64 + (artifact.id.length + artifact.title.length) * 2;
+      }
+    }
+    if (message.visuals) {
+      for (let j = 0; j < message.visuals.length; j += 1) {
+        const visual = message.visuals[j]!;
+        bytes +=
+          128 +
+          (visual.id.length +
+            visual.title.length +
+            (visual.fallbackText?.length ?? 0) +
+            (visual.toolCallId?.length ?? 0) +
+            (visual.snapshotAttachmentId?.length ?? 0)) *
+            2;
+      }
+    }
+    if (message.outcome) bytes += 96;
+    if (message.timeline) bytes += estimateUnknownBytes(message.timeline);
+    if (message.appPanels) bytes += estimateUnknownBytes(message.appPanels);
+    if (message.appProposals) bytes += estimateUnknownBytes(message.appProposals);
+  }
+  return bytes;
 }
 
 /** Bump when the projected chat or window wire shape changes without a contract revision bump. */
@@ -1104,16 +1244,73 @@ export function ifNoneMatchSatisfied(header: string | string[] | undefined, etag
     .some((member) => member === "*" || member.replace(/^W\//u, "") === opaque);
 }
 
+interface CachedSummaryEntry {
+  /** Immutable validated static metadata row and the raw `ChatMeta` inputs it came from. */
+  readonly row: SafeSummaryRow;
+  readonly rawWorkspaceId: string | undefined;
+  readonly rawTitle: string;
+  readonly rawCreatedAt: number;
+  readonly rawUpdatedAt: number;
+  readonly rawSummaryRevision: string | undefined;
+  readonly rawLastAssistantAt: number | undefined;
+  readonly rawLastAssistantSequence: number | undefined;
+  readonly rawLastAssistantMessageId: string | undefined;
+  readonly rawLastAssistantFailed: boolean | undefined;
+  readonly hasForkedFrom: boolean;
+  /** Latest frozen wire projection and the exact row + dynamic inputs that produced it. */
+  projectedRow: SafeSummaryRow | undefined;
+  projection: AidenRemoteChatSummaryProjection | undefined;
+  active: boolean;
+  rowState: ChatRowState;
+  unread: boolean;
+  titlePending: boolean;
+  attentionSince: number | undefined;
+  runStartedAt: number | undefined;
+  triageRevision: number | undefined;
+  pinnedAt: number | undefined;
+  doneAt: number | undefined;
+  snoozedUntil: number | undefined;
+  snoozedActive: boolean;
+  lastSeenGeneration: number;
+}
+
+function metaMatchesCachedSummary(meta: Readonly<ChatMeta>, cached: CachedSummaryEntry): boolean {
+  return (
+    meta.owner === undefined &&
+    meta.botId === undefined &&
+    meta.ephemeral !== true &&
+    meta.workspaceId === cached.rawWorkspaceId &&
+    meta.title === cached.rawTitle &&
+    meta.createdAt === cached.rawCreatedAt &&
+    meta.updatedAt === cached.rawUpdatedAt &&
+    meta.summaryRevision === cached.rawSummaryRevision &&
+    meta.lastAssistantAt === cached.rawLastAssistantAt &&
+    meta.lastAssistantSequence === cached.rawLastAssistantSequence &&
+    meta.lastAssistantMessageId === cached.rawLastAssistantMessageId &&
+    meta.lastAssistantFailed === cached.rawLastAssistantFailed &&
+    meta.forkedFrom === undefined &&
+    !cached.hasForkedFrom
+  );
+}
+
 /** Newest first, then by id, exactly as `/chat-summaries` orders them. */
-function safeSummaryRows(metadata: readonly Readonly<ChatMeta>[]): SafeSummaryRow[] {
-  return metadata
-    .map(safeSummaryMetadata)
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-    .sort((left, right) => {
-      const byUpdatedAt = right.updatedAt.localeCompare(left.updatedAt);
-      if (byUpdatedAt !== 0) return byUpdatedAt;
-      return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-    });
+function compareSafeSummaryRows(left: SafeSummaryRow, right: SafeSummaryRow): number {
+  const byUpdatedAt = right.updatedAtMs - left.updatedAtMs;
+  if (byUpdatedAt !== 0) return byUpdatedAt;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/** Fast transcript-free validity predicate matching `safeSummaryMetadata(meta) !== null`. */
+function isSafeSummaryMetadata(meta: Readonly<ChatMeta>): boolean {
+  const workspaceId = persistedChatWorkspaceId(meta.workspaceId);
+  return (
+    chatSurface(meta) === "regular" &&
+    SAFE_ID.test(meta.id) &&
+    SAFE_ID.test(workspaceId) &&
+    isValidDateMs(meta.createdAt) &&
+    isValidDateMs(meta.updatedAt) &&
+    meta.updatedAt >= meta.createdAt
+  );
 }
 
 function safeSummaryMetadata(meta: Readonly<ChatMeta>): SafeSummaryRow | null {
@@ -1122,21 +1319,21 @@ function safeSummaryMetadata(meta: Readonly<ChatMeta>): SafeSummaryRow | null {
     chatSurface(meta) !== "regular" ||
     !SAFE_ID.test(meta.id) ||
     !SAFE_ID.test(workspaceId) ||
-    !Number.isFinite(meta.createdAt) ||
-    !Number.isFinite(meta.updatedAt) ||
-    !Number.isFinite(new Date(meta.createdAt).getTime()) ||
-    !Number.isFinite(new Date(meta.updatedAt).getTime()) ||
+    !isValidDateMs(meta.createdAt) ||
+    !isValidDateMs(meta.updatedAt) ||
     meta.updatedAt < meta.createdAt
   ) {
     return null;
   }
   const forkedFrom = projectForkLineage(meta, false);
+  const updatedAtMs = Math.trunc(meta.updatedAt) || 0;
   return {
     id: meta.id,
     workspaceId,
     title: boundedUnicodeScalarPrefix(meta.title, 1_024),
     createdAt: new Date(meta.createdAt).toISOString(),
-    updatedAt: new Date(meta.updatedAt).toISOString(),
+    updatedAt: new Date(updatedAtMs).toISOString(),
+    updatedAtMs,
     revision: chatSummaryRevision(meta),
     ...(forkedFrom ? { forkedFrom } : {}),
     ...(typeof meta.lastAssistantAt === "number" && Number.isSafeInteger(meta.lastAssistantAt)
@@ -1847,7 +2044,10 @@ export class AidenRemoteChatService {
   private readonly summaryCursorSecret: Buffer;
   private readonly summarySnapshots = new Map<string, AidenRemoteChatSummarySnapshot>();
   private readonly chatCache = new Map<string, CachedChatProjection>();
-  private readonly frozenSummaries = new Map<string, AidenRemoteChatSummaryProjection>();
+  private chatCacheBytes = 0;
+  private readonly summaryEntries = new Map<string, CachedSummaryEntry>();
+  private summaryResolveGeneration = 0;
+  private summaryPassGeneration = 0;
 
   constructor(
     private readonly options: {
@@ -1855,7 +2055,7 @@ export class AidenRemoteChatService {
         ChatApplicationService,
         "list" | "listRegular" | "get" | "create" | "rename" | "moveEmptyToWorkspace" | "remove"
       > &
-        Partial<Pick<ChatApplicationService, "listSummaryMetadata">>;
+        Partial<Pick<ChatApplicationService, "listSummaryMetadata" | "getSummaryMetadata">>;
       chatStore: {
         get(id: string): Promise<Chat | null>;
         /** Evict cached projections when any surface deletes a chat. */
@@ -2136,8 +2336,21 @@ export class AidenRemoteChatService {
       throw new Error("The chat summary cursor secret must contain at least 32 bytes.");
     }
     this.options.chatStore.onChatRemoved?.((chatId) => {
-      this.chatCache.delete(chatId);
+      this.deleteChatCacheEntry(chatId);
+      this.summaryEntries.delete(chatId);
     });
+  }
+
+  private deleteChatCacheEntry(chatId: string): void {
+    const existing = this.chatCache.get(chatId);
+    if (!existing) return;
+    this.chatCache.delete(chatId);
+    this.chatCacheBytes = Math.max(0, this.chatCacheBytes - existing.estimatedBytes);
+  }
+
+  private touchChatCacheEntry(chatId: string, entry: CachedChatProjection): void {
+    this.chatCache.delete(chatId);
+    this.chatCache.set(chatId, entry);
   }
 
   private summaryNow(): number {
@@ -2256,60 +2469,184 @@ export class AidenRemoteChatService {
     return { snapshot, offset: cursor.offset! };
   }
 
+  private resolveSafeSummaryEntry(meta: Readonly<ChatMeta>): CachedSummaryEntry | null {
+    const existing = this.summaryEntries.get(meta.id);
+    if (existing !== undefined && metaMatchesCachedSummary(meta, existing)) {
+      return existing;
+    }
+    const row = safeSummaryMetadata(meta);
+    if (row === null) return null;
+    // Build a new entry instead of mutating `existing.row` in place so any
+    // overlapping `freezeSummaryPage()` pass retains its own immutable metadata
+    // row and sort order.
+    const created: CachedSummaryEntry = {
+      row,
+      rawWorkspaceId: meta.workspaceId,
+      rawTitle: meta.title,
+      rawCreatedAt: meta.createdAt,
+      rawUpdatedAt: meta.updatedAt,
+      rawSummaryRevision: meta.summaryRevision,
+      rawLastAssistantAt: meta.lastAssistantAt,
+      rawLastAssistantSequence: meta.lastAssistantSequence,
+      rawLastAssistantMessageId: meta.lastAssistantMessageId,
+      rawLastAssistantFailed: meta.lastAssistantFailed,
+      hasForkedFrom: meta.forkedFrom !== undefined,
+      projectedRow: undefined,
+      projection: existing?.projection,
+      active: false,
+      rowState: "idle",
+      unread: false,
+      titlePending: false,
+      attentionSince: undefined,
+      runStartedAt: undefined,
+      triageRevision: undefined,
+      pinnedAt: undefined,
+      doneAt: undefined,
+      snoozedUntil: undefined,
+      snoozedActive: false,
+      lastSeenGeneration: 0,
+    };
+    this.summaryEntries.set(meta.id, created);
+    return created;
+  }
+
+  private resolveSafeSummaryEntries(metadata: readonly Readonly<ChatMeta>[]): {
+    entries: CachedSummaryEntry[];
+    resolveGeneration: number;
+  } {
+    const resolveGeneration = ++this.summaryResolveGeneration;
+    const entries: CachedSummaryEntry[] = [];
+    for (let index = 0; index < metadata.length; index += 1) {
+      const entry = this.resolveSafeSummaryEntry(metadata[index]!);
+      if (entry !== null) entries.push(entry);
+    }
+    entries.sort((left, right) => compareSafeSummaryRows(left.row, right.row));
+    return { entries, resolveGeneration };
+  }
+
   private async freezeSummaryPage(
-    summaries: readonly SafeSummaryRow[],
+    entries: readonly CachedSummaryEntry[],
+    resolveGeneration: number,
   ): Promise<AidenRemoteChatSummaryProjection[]> {
     const activity = this.options.activitySnapshot?.();
     const activeChatIds = new Set(activity?.activeChatIds ?? this.options.activeChatIds?.() ?? []);
     const approvalChatIds = new Set(activity?.approvalChatIds ?? []);
     const inputChatIds = new Set(activity?.inputChatIds ?? []);
+    const hasAnyActivity =
+      activeChatIds.size > 0 || approvalChatIds.size > 0 || inputChatIds.size > 0;
     // A marker or triage read failure leaves those fields out rather than failing the list.
     const [markers, triage] = await Promise.all([
       this.options.readMarkers?.snapshot().catch(() => null),
       this.options.triage?.snapshot().catch(() => null),
     ]);
     const now = this.summaryNow();
-    const seenIds = new Set<string>();
-    const rows = summaries.map(
-      ({ lastAssistantAt, lastAssistantSequence, lastAssistantFailed, ...summary }) => {
-        seenIds.add(summary.id);
-        const rowState = chatRowState({
-          active: activeChatIds.has(summary.id),
-          needsApproval: approvalChatIds.has(summary.id),
-          needsInput: inputChatIds.has(summary.id),
-        });
-        const unread = isChatUnread(lastAssistantAt, markers, summary.id, lastAssistantSequence);
-        const next: AidenRemoteChatSummaryProjection = {
-          ...summary,
-          ...(lastAssistantFailed === true ? { lastRunFailed: true as const } : {}),
-          titlePending: this.options.isTitlePending?.(summary.id) === true,
-          activity: activeChatIds.has(summary.id) ? "active" : "idle",
+    const generation = ++this.summaryPassGeneration;
+    const isTitlePendingFn = this.options.isTitlePending;
+    const runTimesFn = this.options.runTimes;
+    const triageChats = triage?.chats;
+    let seenUnique = 0;
+    const rows = new Array<AidenRemoteChatSummaryProjection>(entries.length);
+
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index]!;
+      const row = entry.row;
+      const id = row.id;
+      if (entry.lastSeenGeneration !== generation) {
+        entry.lastSeenGeneration = generation;
+        seenUnique += 1;
+      }
+
+      const active = hasAnyActivity && activeChatIds.has(id);
+      const needsApproval = hasAnyActivity && approvalChatIds.has(id);
+      const needsInput = hasAnyActivity && inputChatIds.has(id);
+      const rowState: ChatRowState =
+        active || needsApproval || needsInput
+          ? chatRowState({ active, needsApproval, needsInput })
+          : "idle";
+      const unread = isChatUnread(row.lastAssistantAt, markers, id, row.lastAssistantSequence);
+      const titlePending = isTitlePendingFn ? isTitlePendingFn(id) === true : false;
+      const run = active && runTimesFn ? runTimesFn(id) : undefined;
+      const attentionSince = run?.attentionSince;
+      const runStartedAt = run?.runStartedAt;
+      const rawTriage = triageChats?.[id];
+      const triageUsable =
+        rawTriage && Number.isSafeInteger(rawTriage.revision) && rawTriage.revision > 0
+          ? rawTriage
+          : undefined;
+      const triageRevision = triageUsable?.revision;
+      const pinnedAt = triageUsable?.pinnedAt;
+      const doneAt = triageUsable?.doneAt;
+      const snoozedUntil = triageUsable?.snoozedUntil;
+      const snoozedActive = isValidIsoTime(snoozedUntil) && snoozedUntil > now;
+
+      if (
+        entry.projection !== undefined &&
+        entry.projectedRow === row &&
+        entry.active === active &&
+        entry.rowState === rowState &&
+        entry.unread === unread &&
+        entry.titlePending === titlePending &&
+        entry.attentionSince === attentionSince &&
+        entry.runStartedAt === runStartedAt &&
+        entry.triageRevision === triageRevision &&
+        entry.pinnedAt === pinnedAt &&
+        entry.doneAt === doneAt &&
+        entry.snoozedUntil === snoozedUntil &&
+        entry.snoozedActive === snoozedActive
+      ) {
+        rows[index] = entry.projection;
+        continue;
+      }
+
+      const {
+        updatedAtMs,
+        lastAssistantAt,
+        lastAssistantSequence: _lastAssistantSequence,
+        lastAssistantFailed,
+        ...summary
+      } = row;
+      const next: AidenRemoteChatSummaryProjection = {
+        ...summary,
+        ...(lastAssistantFailed === true ? { lastRunFailed: true as const } : {}),
+        titlePending,
+        activity: active ? "active" : "idle",
+        rowState,
+        unread,
+        ...inboxSignalFields(lastAssistantAt, run, triageUsable, {
           rowState,
           unread,
-          ...inboxSignalFields(
-            lastAssistantAt,
-            activeChatIds.has(summary.id) ? this.options.runTimes?.(summary.id) : undefined,
-            triage?.chats[summary.id],
-            {
-              rowState,
-              unread,
-              failed: lastAssistantFailed === true,
-              updatedAt: summary.updatedAt,
-              now,
-            },
-          ),
-        };
-        const previous = this.frozenSummaries.get(summary.id);
-        if (previous && summaryProjectionsEqual(previous, next)) {
-          return previous;
+          failed: lastAssistantFailed === true,
+          updatedAt: summary.updatedAt,
+          updatedAtMs,
+          now,
+        }),
+      };
+      const previous = entry.projection;
+      const resolved = previous && summaryProjectionsEqual(previous, next) ? previous : next;
+      entry.projectedRow = row;
+      entry.projection = resolved;
+      entry.active = active;
+      entry.rowState = rowState;
+      entry.unread = unread;
+      entry.titlePending = titlePending;
+      entry.attentionSince = attentionSince;
+      entry.runStartedAt = runStartedAt;
+      entry.triageRevision = triageRevision;
+      entry.pinnedAt = pinnedAt;
+      entry.doneAt = doneAt;
+      entry.snoozedUntil = snoozedUntil;
+      entry.snoozedActive = snoozedActive;
+      rows[index] = resolved;
+    }
+
+    if (
+      this.summaryResolveGeneration === resolveGeneration &&
+      this.summaryEntries.size > seenUnique
+    ) {
+      for (const [id, entry] of this.summaryEntries) {
+        if (entry.lastSeenGeneration !== generation) {
+          this.summaryEntries.delete(id);
         }
-        this.frozenSummaries.set(summary.id, next);
-        return next;
-      },
-    );
-    if (this.frozenSummaries.size > seenIds.size) {
-      for (const id of this.frozenSummaries.keys()) {
-        if (!seenIds.has(id)) this.frozenSummaries.delete(id);
       }
     }
     return rows;
@@ -2485,8 +2822,7 @@ export class AidenRemoteChatService {
     const cacheKey = chatCacheKey(chat);
     const existing = this.chatCache.get(chat.id);
     if (existing && existing.cacheKey === cacheKey) {
-      this.chatCache.delete(chat.id);
-      this.chatCache.set(chat.id, existing);
+      this.touchChatCacheEntry(chat.id, existing);
       return existing;
     }
     let pairs: ProjectedVisibleMessagePair[];
@@ -2513,18 +2849,34 @@ export class AidenRemoteChatService {
     for (let index = 0; index < projectedMessages.length; index += 1) {
       visibleIndexById.set(projectedMessages[index]!.id, index);
     }
+    const estimatedBytes = estimateCachedChatProjectionBytes(
+      cacheKey,
+      revision,
+      panelsHash,
+      projectedMessages,
+      visibleIndexById,
+    );
     const entry: CachedChatProjection = {
       cacheKey,
       revision,
       panelsHash,
       projectedMessages,
       visibleIndexById,
+      estimatedBytes,
     };
-    this.chatCache.delete(chat.id);
+    this.deleteChatCacheEntry(chat.id);
     this.chatCache.set(chat.id, entry);
-    if (this.chatCache.size > MAX_CACHED_CHAT_PROJECTIONS) {
+    this.chatCacheBytes += estimatedBytes;
+    // Always keep at least the single most-recent/active chat cached even if
+    // its projection exceeds the 32 MiB multi-chat budget, while evicting all
+    // older entries until back under budget (or only this entry remains).
+    while (
+      this.chatCache.size > MAX_CACHED_CHAT_PROJECTIONS ||
+      (this.chatCache.size > 1 && this.chatCacheBytes > MAX_CACHED_CHAT_PROJECTION_BYTES)
+    ) {
       const oldestKey = this.chatCache.keys().next().value as string | undefined;
-      if (oldestKey !== undefined) this.chatCache.delete(oldestKey);
+      if (oldestKey === undefined || oldestKey === chat.id) break;
+      this.deleteChatCacheEntry(oldestKey);
     }
     return entry;
   }
@@ -2538,8 +2890,7 @@ export class AidenRemoteChatService {
     const cacheKey = chatCacheKey(chat);
     const existing = this.chatCache.get(chat.id);
     if (existing && existing.cacheKey === cacheKey) {
-      this.chatCache.delete(chat.id);
-      this.chatCache.set(chat.id, existing);
+      this.touchChatCacheEntry(chat.id, existing);
       return existing.revision;
     }
     try {
@@ -2606,7 +2957,10 @@ export class AidenRemoteChatService {
     if (cursor !== undefined) {
       ({ snapshot, offset } = this.decodeSummaryCursor(cursor));
     } else {
-      const summaries = await this.freezeSummaryPage(safeSummaryRows(await listSummaryMetadata()));
+      const { entries, resolveGeneration } = this.resolveSafeSummaryEntries(
+        await listSummaryMetadata(),
+      );
+      const summaries = await this.freezeSummaryPage(entries, resolveGeneration);
       const now = this.summaryNow();
       snapshot = {
         id: randomBytes(18).toString("base64url"),
@@ -2627,12 +2981,10 @@ export class AidenRemoteChatService {
           ...(nextOffset < snapshot.summaries.length ? { nextOffset } : {}),
         };
       } else {
-        const currentIds = new Set(
-          (await listSummaryMetadata())
-            .map(safeSummaryMetadata)
-            .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-            .map((entry) => entry.id),
-        );
+        const currentIds = new Set<string>();
+        for (const meta of await listSummaryMetadata()) {
+          if (isSafeSummaryMetadata(meta)) currentIds.add(meta.id);
+        }
         const summaries: AidenRemoteChatSummaryProjection[] = [];
         let nextOffset = offset;
         while (nextOffset < snapshot.summaries.length && summaries.length < limit) {
@@ -2683,14 +3035,42 @@ export class AidenRemoteChatService {
   }> {
     const listSummaryMetadata = this.requireSummaryMetadata();
     const metadata = await listSummaryMetadata();
+    const resolveGeneration = ++this.summaryResolveGeneration;
+    const entries: CachedSummaryEntry[] = [];
+    const botChatIds = new Set<string>();
+    for (let index = 0; index < metadata.length; index += 1) {
+      const meta = metadata[index]!;
+      if (meta.owner !== undefined) continue;
+      if (meta.botId !== undefined) {
+        if (SAFE_ID.test(meta.id)) botChatIds.add(meta.id);
+        continue;
+      }
+      const entry = this.resolveSafeSummaryEntry(meta);
+      if (entry !== null) entries.push(entry);
+    }
+    entries.sort((left, right) => compareSafeSummaryRows(left.row, right.row));
     return {
-      summaries: await this.freezeSummaryPage(safeSummaryRows(metadata)),
-      botChatIds: new Set(
-        metadata
-          .filter((meta) => chatSurface(meta) === "bot" && SAFE_ID.test(meta.id))
-          .map((meta) => meta.id),
-      ),
+      summaries: await this.freezeSummaryPage(entries, resolveGeneration),
+      botChatIds,
     };
+  }
+
+  /**
+   * Single-chat equivalent of `hostFeedChats()` for push isolation and title
+   * lookup: returns `{ id, title }` iff this chat would appear in the non-Bot
+   * host feed (ordinary regular chat with a safe id, workspace, and timestamps;
+   * never a Bot, assistant, feature-owned, or ephemeral chat), or `null`.
+   * Transcript-free and O(1) when the application provides `getSummaryMetadata`.
+   */
+  async hostFeedChat(chatId: string): Promise<{ id: string; title: string } | null> {
+    if (!SAFE_ID.test(chatId)) return null;
+    const meta = this.options.application.getSummaryMetadata
+      ? await this.options.application.getSummaryMetadata(chatId)
+      : ((await this.requireSummaryMetadata()()).find((entry) => entry.id === chatId) ?? null);
+    if (!meta) return null;
+    const row = safeSummaryMetadata(meta);
+    if (!row) return null;
+    return { id: row.id, title: row.title };
   }
 
   /**
@@ -2701,7 +3081,7 @@ export class AidenRemoteChatService {
   async isListedChat(chatId: string): Promise<boolean> {
     const id = safeId(chatId, "chat");
     const metadata = (await this.options.application.list()).find((entry) => entry.id === id);
-    return metadata !== undefined && safeSummaryMetadata(metadata) !== null;
+    return metadata !== undefined && isSafeSummaryMetadata(metadata);
   }
 
   /**
@@ -3069,7 +3449,7 @@ export class AidenRemoteChatService {
     const updated = await this.options.application.rename(id, title, {
       assertCurrent: (chat) => this.requireChatRevision(revision, chat),
     });
-    this.chatCache.delete(id);
+    this.deleteChatCacheEntry(id);
     this.options.notifyChanged?.(chatId);
     return projectAidenRemoteChat(updated);
   }
@@ -3110,7 +3490,7 @@ export class AidenRemoteChatService {
               await this.options.noWorkspace?.release(left).catch(() => undefined);
             return moved;
           });
-          this.chatCache.delete(chatId);
+          this.deleteChatCacheEntry(chatId);
           this.options.notifyChanged?.(chatId);
           return projectAidenRemoteChat(moved!);
         },
@@ -3240,7 +3620,7 @@ export class AidenRemoteChatService {
               true,
             );
           }
-          this.chatCache.delete(chatId);
+          this.deleteChatCacheEntry(chatId);
           this.options.notifyChanged?.(chatId);
           return { chat: projectAidenRemoteChat(moved), branch: created.branch };
         },
@@ -3649,7 +4029,7 @@ export class AidenRemoteChatService {
       }
       throw error;
     }
-    this.chatCache.delete(chatId);
+    this.deleteChatCacheEntry(chatId);
     this.options.notifyChanged?.(chatId);
     return chat;
   }
@@ -3665,7 +4045,7 @@ export class AidenRemoteChatService {
     await this.options.application.remove(id, {
       assertCurrent: (chat) => this.requireChatRevision(revision, chat),
     });
-    this.chatCache.delete(id);
+    this.deleteChatCacheEntry(id);
     this.options.notifyChanged?.(chatId);
   }
 
@@ -4020,7 +4400,7 @@ export class AidenRemoteChatService {
             });
             appended = true;
             appendedChat = chat;
-            this.chatCache.delete(chatId);
+            this.deleteChatCacheEntry(chatId);
             if (preparedSkill) reportSkillUsed(preparedSkill.provenance);
             // The person wrote in it, so a snoozed chat is back. Never blocks
             // or fails the send; Pin and Done are left alone.
@@ -4077,7 +4457,7 @@ export class AidenRemoteChatService {
               throw new AidenOperationUnknownOutcomeError();
             }
             if (appended && appendedChat) {
-              this.chatCache.delete(chatId);
+              this.deleteChatCacheEntry(chatId);
               this.options.notifyChanged?.(chatId);
               const message = appendedChat.messages.find(
                 (candidate) => candidate.id === messageId,

@@ -1,0 +1,75 @@
+<resources>
+    <!-- Shared -->
+    <string name="settings_parity_retry">Try Again</string>
+
+    <!-- Notifications -->
+    <string name="settings_parity_notifications_title">Notifications</string>
+    <string name="settings_parity_notifications_permission_group">Notifications</string>
+    <string name="settings_parity_notifications_allow">Allow notifications</string>
+    <string name="settings_parity_notifications_status_on">On</string>
+    <string name="settings_parity_notifications_status_off">Off</string>
+    <string name="settings_parity_notifications_turn_on">Turn on notifications</string>
+    <string name="settings_parity_notifications_turn_on_supporting">Allow Aiden On The Go to alert you about chats on this phone.</string>
+    <string name="settings_parity_notifications_open_settings">Open Android notification settings</string>
+    <string name="settings_parity_notifications_open_settings_supporting">Turn on notifications for Aiden On The Go in Android settings.</string>
+    <string name="settings_parity_notifications_permission_footer">Aiden can\'t alert you about chats until notifications are on for this app.</string>
+    <string name="settings_parity_notifications_privacy_group">Privacy</string>
+    <string name="settings_parity_notifications_hide_lock_screen">Hide sensitive details on lock screen</string>
+    <string name="settings_parity_notifications_hide_lock_screen_on">When on, lock screen alerts hide chat titles, prompts, and workspace paths.</string>
+    <string name="settings_parity_notifications_hide_lock_screen_off">Lock screen alerts can show chat titles, prompts, and workspace paths.</string>
+    <string name="settings_parity_notifications_privacy_footer">Message text and replies stay on this phone.</string>
+    <string name="settings_parity_notifications_alerts_group">Alerts</string>
+    <string name="settings_parity_notifications_alerts_approvals">Approvals &amp; Questions</string>
+    <string name="settings_parity_notifications_alerts_approvals_supporting">A run needs your approval or an answer.</string>
+    <string name="settings_parity_notifications_alerts_finished">Finished runs</string>
+    <string name="settings_parity_notifications_alerts_finished_supporting">A response is ready or a run fails.</string>
+    <string name="settings_parity_notifications_alerts_bot_routines">Bot routines</string>
+    <string name="settings_parity_notifications_alerts_bot_routines_supporting">A Bot routine finishes or hands you a step.</string>
+    <string name="settings_parity_notifications_alerts_live_updates">Live Updates</string>
+    <string name="settings_parity_notifications_alerts_live_updates_supporting">Promoted ongoing progress for active runs on Android 16 and later.</string>
+    <string name="settings_parity_notifications_alerts_footer">Alerts come while you\'re away from a chat and the app is still connected to your computer.</string>
+    <string name="settings_parity_notifications_alerts_all_off">All alert categories are off. Aiden won\'t alert you about approvals, finished runs, or Bot routines.</string>
+    <string name="settings_parity_notifications_push_group">Push Alerts (Relay)</string>
+    <string name="settings_parity_notifications_push_switch">Push alerts</string>
+    <string name="settings_parity_notifications_push_supporting_on">On. Sealed alerts are sent through the stateless relay for this paired phone.</string>
+    <string name="settings_parity_notifications_push_supporting_off">Off. Turn on to receive sealed alerts through the stateless relay.</string>
+    <string name="settings_parity_notifications_push_unavailable">Push alerts aren\'t available on this Android build yet. Alerts still appear while Aiden is connected.</string>
+    <string name="settings_parity_notifications_push_footer">Push alerts are opt-in for each paired phone. Alerts are sealed on your computer and sent through a stateless relay that stores nothing; the relay only receives the device token, alert kind, chat, pairing, and sealed payload.</string>
+
+    <!-- Computer transcription -->
+    <string name="settings_parity_mac_transcription_title">Computer Transcription</string>
+    <string name="settings_parity_mac_transcription_group">Computer transcription</string>
+    <string name="settings_parity_mac_transcription_privacy_footer">Audio is sent directly to your paired computer over your encrypted connection, never to third-party servers.</string>
+    <string name="settings_parity_mac_transcription_status">Status</string>
+    <string name="settings_parity_mac_transcription_status_available">Available on connected Mac</string>
+    <string name="settings_parity_mac_transcription_status_offline">Offline</string>
+    <string name="settings_parity_mac_transcription_status_not_supported">Not supported on this Mac</string>
+    <string name="settings_parity_mac_transcription_offline_guidance">Connect to your paired computer to use computer transcription.</string>
+    <string name="settings_parity_mac_transcription_not_supported_guidance">This computer doesn\'t offer speech transcription. Update Aiden Agent or choose On this device.</string>
+    <string name="settings_parity_mac_transcription_loading">Loading computer speech models…</string>
+    <string name="settings_parity_mac_transcription_engine">Engine</string>
+    <string name="settings_parity_mac_transcription_engine_ready">Ready</string>
+    <string name="settings_parity_mac_transcription_engine_unavailable">Unavailable</string>
+    <string name="settings_parity_mac_transcription_models_empty">No speech models are available on your computer.</string>
+    <string name="settings_parity_mac_transcription_model_meta">%1$s · %2$s</string>
+    <string name="settings_parity_mac_transcription_downloading">Downloading… %1$d%%</string>
+    <string name="settings_parity_mac_transcription_installing">Installing…</string>
+    <string name="settings_parity_mac_transcription_selected">Selected</string>
+    <string name="settings_parity_mac_transcription_use">Use</string>
+    <string name="settings_parity_mac_transcription_download">Download</string>
+    <string name="settings_parity_mac_transcription_error_load">Couldn\'t read computer transcription status. Try again.</string>
+    <string name="settings_parity_mac_transcription_error_action">Your computer couldn\'t make that change. Try again.</string>
+
+    <!-- Memory -->
+    <string name="settings_parity_memory_title">Memory</string>
+    <string name="settings_parity_memory_group">Memory</string>
+    <string name="settings_parity_memory_remember">Remember across chats</string>
+    <string name="settings_parity_memory_remember_supporting">Aiden can recall and save facts across chats and workspaces on your paired computer.</string>
+    <string name="settings_parity_memory_footer">Controls recall, saving, and indexing on your paired desktop. Turning it off doesn\'t delete approved facts. Workspace overrides are in each workspace\'s menu.</string>
+    <string name="settings_parity_memory_failure_offline">Connect to your paired computer to change memory.</string>
+    <string name="settings_parity_memory_failure_unsupported">Memory settings are unavailable. Connect to an updated desktop app.</string>
+    <string name="settings_parity_memory_failure_revoked">This computer\'s pairing was revoked. Pair it again to change memory.</string>
+    <string name="settings_parity_memory_failure_save">Couldn\'t change memory. Your previous setting is restored.</string>
+    <string name="settings_parity_memory_failure_conflict">Memory changed on your computer, and the latest setting couldn\'t be read. Try again.</string>
+    <string name="settings_parity_memory_loading">Loading memory settings</string>
+</resources>

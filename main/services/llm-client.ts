@@ -1129,7 +1129,7 @@ const runInputAdmission = createChatRunInputAdmission({
     }
     return updated;
   },
-  readChat: (chatId) => chatStore.get(chatId),
+  readChat: (chatId) => chatStore.getWithImageReferences(chatId),
   // A steer or follow-up is the person writing in the chat, so it ends a
   // snooze, and a chat another chat started is theirs from now on (Phase 5).
   onPersonWrote: (chatId) => {

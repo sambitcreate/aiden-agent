@@ -86,6 +86,7 @@ test("after saving a new override, choosing another unconfigured model starts bl
     saves.push([modelKey, budget]);
   };
   const view = render(<CompactionBudgetSettings overrides={{}} onSave={onSave} {...props} />);
+  fireEvent.click(foldTrigger());
 
   fireEvent.change(modelInput(), { target: { value: "a/x" } });
   fireEvent.change(reserveInput(), { target: { value: "9000" } });
@@ -105,7 +106,8 @@ test("after saving a new override, choosing another unconfigured model starts bl
   assert.equal(recentInput().value, "");
 });
 
-const fold = () => screen.getByText("Model compaction budgets").closest("details")!;
+const foldTrigger = () => screen.getByRole("button", { name: /^Model compaction budgets/u });
+const foldOpen = () => foldTrigger().getAttribute("aria-expanded") === "true";
 const budgets = (overrides: CompactionModelOverrides) => (
   <CompactionBudgetSettings
     overrides={overrides}
@@ -117,33 +119,40 @@ const budgets = (overrides: CompactionModelOverrides) => (
 
 test("with no overrides the form stays folded and the summary says defaults apply", () => {
   mount({});
-  assert.equal(fold().open, false);
+  assert.equal(foldOpen(), false);
   assert.notEqual(screen.queryByText("No overrides · models use automatic defaults"), null);
 });
 
 test("saved overrides open the form, including when they load after the page", () => {
   const view = render(budgets({}));
-  assert.equal(fold().open, false);
+  assert.equal(foldOpen(), false);
   view.rerender(budgets({ "a/x": { reserveTokens: 50000 } }));
-  assert.equal(fold().open, true);
+  assert.equal(foldOpen(), true);
   assert.notEqual(screen.queryByText("1 model has a saved budget"), null);
 });
 
 test("resetting the last override leaves the form open where the person is working", () => {
   const view = render(budgets({ "a/x": { reserveTokens: 50000 } }));
   view.rerender(budgets({}));
-  assert.equal(fold().open, true);
+  assert.equal(foldOpen(), true);
 });
 
 test("a person who closed the form keeps it closed, with what they typed intact", () => {
   const view = render(budgets({}));
-  const toggle = fold().querySelector("summary")!;
+  const toggle = foldTrigger();
+  const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+  assert.equal(panel.hidden, true);
   fireEvent.click(toggle);
-  assert.equal(fold().open, true);
+  assert.equal(foldOpen(), true);
+  assert.equal(panel.hidden, false);
   fireEvent.change(modelInput(), { target: { value: "b/y" } });
   fireEvent.click(toggle);
-  assert.equal(fold().open, false);
+  assert.equal(foldOpen(), false);
+  assert.equal(panel.hidden, true);
   assert.equal(modelInput().value, "b/y");
   view.rerender(budgets({ "a/x": { reserveTokens: 50000 } }));
-  assert.equal(fold().open, false);
+  assert.equal(foldOpen(), false);
+  fireEvent.click(toggle);
+  assert.equal(foldOpen(), true);
+  assert.equal(modelInput().value, "b/y");
 });

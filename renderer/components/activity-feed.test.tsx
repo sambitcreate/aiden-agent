@@ -610,3 +610,187 @@ test("command output panel distinguishes unavailable, finished-empty, and live-e
     view.unmount();
   }
 });
+
+test("clicking file targets and produced-file badges in TrailRow opens the file for read, write, edit, and move steps", () => {
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  render(
+    <ActivityFeed
+      mode="detailed"
+      onOpenFile={(path) => opened.push(path)}
+      onRevealFile={(path) => {
+        revealed.push(path);
+      }}
+      timeline={timeline("completed", [
+        step(0, "read_file", "completed", { target: "renderer/components/activity-feed.tsx" }),
+        step(1, "edit_file", "completed", {
+          target: "main/handlers/workspaces.ts",
+          lineChanges: { additions: 24, deletions: 3 },
+          producedFile: {
+            relativePath: "main/handlers/workspaces.ts",
+            operation: "edited",
+            bytes: 1280,
+          },
+        }),
+        step(2, "write_file", "completed", {
+          target: "renderer/lib/ipc.ts",
+          producedFile: {
+            relativePath: "renderer/lib/ipc.ts",
+            operation: "written",
+            bytes: 640,
+          },
+        }),
+        step(3, "move_file", "completed", { target: "docs/renamed.md" }),
+      ])}
+    />,
+  );
+
+  const readButton = screen.getByRole("button", { name: "renderer/components/activity-feed.tsx" });
+  const editButton = screen.getByRole("button", { name: "main/handlers/workspaces.ts" });
+  const editBadge = screen.getByRole("button", { name: "File edited · workspaces.ts" });
+  const writeButton = screen.getByRole("button", { name: "renderer/lib/ipc.ts" });
+  const writeBadge = screen.getByRole("button", { name: "File written · ipc.ts" });
+  const moveButton = screen.getByRole("button", { name: "docs/renamed.md" });
+  const menuTrigger = screen.getByRole("button", {
+    name: "Actions for main/handlers/workspaces.ts",
+  });
+
+  // Keyboard users can tab to file links, badges, and row menu triggers.
+  for (const control of [
+    readButton,
+    editButton,
+    editBadge,
+    writeButton,
+    writeBadge,
+    moveButton,
+    menuTrigger,
+  ]) {
+    assert.notEqual(control.getAttribute("tabindex"), "-1");
+  }
+
+  fireEvent.click(readButton);
+  fireEvent.click(editButton);
+  fireEvent.click(editBadge);
+  fireEvent.click(writeButton);
+  fireEvent.click(writeBadge);
+  fireEvent.click(moveButton);
+
+  assert.deepEqual(opened, [
+    "renderer/components/activity-feed.tsx",
+    "main/handlers/workspaces.ts",
+    "main/handlers/workspaces.ts",
+    "renderer/lib/ipc.ts",
+    "renderer/lib/ipc.ts",
+    "docs/renamed.md",
+  ]);
+  assert.deepEqual(revealed, []);
+});
+
+test("row action menu exposes Open file and platform-aware reveal action", async () => {
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  render(
+    <ActivityFeed
+      mode="detailed"
+      onOpenFile={(path) => opened.push(path)}
+      onRevealFile={(path) => {
+        revealed.push(path);
+      }}
+      timeline={timeline("completed", [
+        step(0, "edit_file", "completed", {
+          target: "main/handlers/workspaces.ts",
+          producedFile: {
+            relativePath: "main/handlers/workspaces.ts",
+            operation: "edited",
+            bytes: 1280,
+          },
+        }),
+      ])}
+    />,
+  );
+
+  const trigger = screen.getByRole("button", { name: "Actions for main/handlers/workspaces.ts" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+
+  const openItem = await screen.findByRole("menuitem", { name: "Open file" });
+  const revealLabel = /Mac/u.test(navigator.userAgent) ? "Show in Finder" : "Show in folder";
+  assert.ok(screen.getByRole("menuitem", { name: revealLabel }));
+
+  fireEvent.click(openItem);
+  assert.deepEqual(opened, ["main/handlers/workspaces.ts"]);
+
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  const revealItem = await screen.findByRole("menuitem", { name: revealLabel });
+  fireEvent.click(revealItem);
+  assert.deepEqual(revealed, ["main/handlers/workspaces.ts"]);
+});
+
+test("delete_file, unsafe paths, pending steps, and collapsed ticker rows omit interactive file controls", () => {
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  const view = render(
+    <ActivityFeed
+      mode="detailed"
+      onOpenFile={(path) => opened.push(path)}
+      onRevealFile={(path) => {
+        revealed.push(path);
+      }}
+      timeline={timeline("completed", [
+        step(0, "delete_file", "completed", { target: "tmp/scratch.log" }),
+        step(1, "read_file", "completed", { target: "../outside.txt" }),
+        step(2, "read_file", "completed", { target: "/etc/passwd" }),
+        step(3, "edit_file", "pending", { label: "Edit file", target: "src/app.ts" }),
+      ])}
+    />,
+  );
+
+  assert.equal(view.container.querySelectorAll("button").length, 0);
+  assert.match(view.container.textContent ?? "", /Deleted tmp\/scratch\.log/u);
+  view.unmount();
+
+  const tickerView = render(
+    <ActivityFeed
+      mode="standard"
+      onOpenFile={(path) => opened.push(path)}
+      onRevealFile={(path) => {
+        revealed.push(path);
+      }}
+      timeline={timeline("running", [step(0, "read_file", "completed", { target: "src/app.ts" })])}
+    />,
+  );
+
+  const summary = tickerView.container.querySelector("summary");
+  assert.ok(summary);
+  assert.equal(summary.querySelectorAll("button").length, 0);
+  const details = tickerView.container.querySelector("details");
+  assert.equal(details?.getAttribute("data-state"), "closed");
+  fireEvent.click(summary);
+  assert.equal(details?.getAttribute("data-state"), "open");
+  assert.deepEqual(opened, []);
+  assert.deepEqual(revealed, []);
+});
+
+test("ActivityFeed degrades cleanly to open-only controls when onRevealFile is omitted", async () => {
+  const opened: string[] = [];
+  render(
+    <ActivityFeed
+      mode="detailed"
+      onOpenFile={(path) => opened.push(path)}
+      timeline={timeline("completed", [
+        step(0, "read_file", "completed", { target: "package.json" }),
+      ])}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "package.json" }));
+  assert.deepEqual(opened, ["package.json"]);
+
+  const trigger = screen.getByRole("button", { name: "Actions for package.json" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+
+  assert.ok(await screen.findByRole("menuitem", { name: "Open file" }));
+  assert.equal(screen.queryByRole("menuitem", { name: /Show in (Finder|folder)/u }), null);
+});

@@ -294,7 +294,12 @@ function SettingsDeviceRow({
       {state === "inactive" ? <Badge>Inactive</Badge> : null}
       {state === "previous" ? <Badge>Previous</Badge> : null}
       {onRevoke ? (
-        <Button size="small" variant="transparent" onClick={onRevoke}>
+        <Button
+          size="small"
+          variant="transparent"
+          aria-label={`Remove access for ${device.name}`}
+          onClick={onRevoke}
+        >
           Remove access
         </Button>
       ) : null}

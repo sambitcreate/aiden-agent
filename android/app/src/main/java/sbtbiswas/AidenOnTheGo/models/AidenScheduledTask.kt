@@ -57,6 +57,18 @@ data class AidenScheduledTask(
 )
 
 @Serializable
+data class AidenScheduledPreviewRequest(
+    val cron: String,
+    val timezone: String,
+    val count: Int
+)
+
+@Serializable
+data class AidenScheduledPreview(
+    val dates: List<@Serializable(with = InstantIso8601Serializer::class) Instant>
+)
+
+@Serializable
 data class AidenScheduledRunAccepted(
     val taskId: String,
     val runId: String,

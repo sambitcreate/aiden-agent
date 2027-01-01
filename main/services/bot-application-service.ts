@@ -51,7 +51,7 @@ import type {
 import type { BotMutationGate } from "./bot-mutation-gate.js";
 import type { BotStore } from "./bot-store-core.js";
 import type { ChatStore } from "./chat-store-core.js";
-import type { Chat } from "./types.js";
+import type { Chat, ChatMeta } from "./types.js";
 import { selectCanonicalBotChat } from "./bot-canonical-chat.js";
 
 const STAGES = {
@@ -86,7 +86,8 @@ type ChatStorePort = Pick<
   | "clearMessages"
   | "listByBot"
   | "setBotModelSelection"
->;
+> &
+  Partial<Pick<ChatStore, "getMeta" | "getWithImageReferences">>;
 
 type CapabilityStorePort = Pick<
   BotCapabilityStore,
@@ -637,9 +638,17 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
     }
   };
 
+  const readChatMeta = (chatId: string): Promise<ChatMeta | null> =>
+    deps.chatStore.getMeta ? deps.chatStore.getMeta(chatId) : deps.chatStore.get(chatId);
+
+  const readChatWithImageReferences = (chatId: string): Promise<Chat | null> =>
+    deps.chatStore.getWithImageReferences
+      ? deps.chatStore.getWithImageReferences(chatId)
+      : deps.chatStore.get(chatId);
+
   const finishCreateChat = async (operation: BotLifecycleOperation): Promise<void> => {
     const chatId = lifecycleChatId(operation);
-    const chat = await deps.chatStore.get(chatId);
+    const chat = await readChatMeta(chatId);
     if (!chat) {
       if (operation.stage === "chat_committed") {
         throw new Error("A committed Bot chat is missing; recovery stopped safely.");
@@ -672,7 +681,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
 
   const finishCopyChat = async (operation: BotLifecycleOperation): Promise<void> => {
     const { sourceChatId, targetChatId } = copiedChatIds(operation);
-    const target = await deps.chatStore.get(targetChatId);
+    const target = await readChatMeta(targetChatId);
     if (!target) {
       if (operation.stage === "chat_committed") {
         throw new Error("A committed Bot chat copy is missing; recovery stopped safely.");
@@ -709,7 +718,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
     // steps below then find nothing left and only close the operation.
     const chatId = lifecycleChatId(operation);
     let current = operation;
-    const chat = await deps.chatStore.get(chatId);
+    const chat = await readChatMeta(chatId);
     if (chat && chat.botId !== operation.botId) {
       throw new Error("Recovered Bot chat deletion has the wrong owner.");
     }
@@ -794,7 +803,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
     if (!authority) {
       throw new Error("A committed Bot model update has no durable model authority.");
     }
-    const chat = await deps.chatStore.get(chatId);
+    const chat = await readChatMeta(chatId);
     if (!chat || chat.botId !== operation.botId) {
       throw new Error("The Bot model-update chat identity could not be recovered.");
     }
@@ -1160,10 +1169,26 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
     return bot;
   };
 
+  const canonicalChatMetaForBot = async (botId: string): Promise<ChatMeta | null> => {
+    const selected = selectCanonicalBotChat(await deps.chatStore.listByBot(botId));
+    if (!selected) return null;
+    const chat = await readChatMeta(selected.id);
+    if (!chat || chat.botId !== botId) {
+      throw new BotCapabilityUnavailableError("The canonical Bot chat could not be verified.");
+    }
+    const policy = await deps.capabilityStore.getChatPolicy(chat.id);
+    if (policy.botId !== botId || policy.chatId !== chat.id) {
+      throw new BotCapabilityUnavailableError(
+        "The canonical Bot chat access policy could not be verified.",
+      );
+    }
+    return chat;
+  };
+
   const canonicalChatForBot = async (botId: string): Promise<Chat | null> => {
     const selected = selectCanonicalBotChat(await deps.chatStore.listByBot(botId));
     if (!selected) return null;
-    const chat = await deps.chatStore.get(selected.id);
+    const chat = await readChatWithImageReferences(selected.id);
     if (!chat || chat.botId !== botId) {
       throw new BotCapabilityUnavailableError("The canonical Bot chat could not be verified.");
     }
@@ -1187,7 +1212,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
             }
             return deps.capabilityStore.getBotBinding(botId);
           })();
-    const chat = botId === undefined ? undefined : await canonicalChatForBot(botId);
+    const chat = botId === undefined ? undefined : await canonicalChatMetaForBot(botId);
     return deps.catalog.snapshot({
       audienceId,
       botId,
@@ -1285,10 +1310,10 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
         await deps.lifecycleJournal.complete(operationId, "chat_committed");
         return chat;
       } catch (error) {
-        const visible = await deps.chatStore.get(chatId);
+        const visible = await readChatMeta(chatId);
         if (visible) {
           await reconcileVisibleCommit(operation, async () => {
-            const committed = await deps.chatStore.get(chatId);
+            const committed = await readChatMeta(chatId);
             if (
               !committed ||
               committed.botId !== input.botId ||
@@ -1303,7 +1328,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
               throw new Error("The visible Bot chat has the wrong access policy.");
             }
           });
-          return (await deps.chatStore.get(chatId))!;
+          return (await readChatWithImageReferences(chatId))!;
         }
         try {
           await rollbackChatPolicy(operation, chatId);
@@ -1333,7 +1358,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
             leaseAssert();
             guard?.assertCurrent();
           };
-          const currentChat = await canonicalChatForBot(input.botId);
+          const currentChat = await canonicalChatMetaForBot(input.botId);
           const snapshot = await snapshotForAudience(input.audienceId, input.botId, [
             ...(currentChat ? retainedBotProviderForChat(currentChat) : []),
             ...(await retainedVisionProvider(input.botId)),
@@ -1474,7 +1499,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
             } catch {
               await reconcileVisibleCommit(operation, async () => {
                 const authority = await deps.capabilityStore.getBotModelAuthority(input.botId);
-                const chat = await deps.chatStore.get(currentChat!.id);
+                const chat = await readChatMeta(currentChat!.id);
                 if (
                   !authority ||
                   !chat ||
@@ -1668,7 +1693,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
         if (policy.accessMode !== "custom")
           throw new BotAccessRequestStaleError("This Bot's access changed. Ask for access again.");
         await validateFolder(input, input.rootId);
-        const chat = await canonicalChatForBot(input.botId);
+        const chat = await canonicalChatMetaForBot(input.botId);
         const snapshot = await snapshotForAudience(input.audienceId, input.botId, [
           ...(chat ? retainedBotProviderForChat(chat) : []),
           ...(await retainedVisionProvider(input.botId)),
@@ -1913,7 +1938,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
             policy.custom!.fileScopeIds.includes(entry.option.id),
         );
         if (!scope) return false;
-        const chat = await canonicalChatForBot(captured.botId);
+        const chat = await canonicalChatMetaForBot(captured.botId);
         const snapshot = await snapshotForAudience(captured.audienceId, captured.botId, [
           ...(chat ? retainedBotProviderForChat(chat) : []),
           ...(await retainedVisionProvider(captured.botId)),
@@ -2112,7 +2137,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
       return runBotMutation(input.botId, async () => {
         await activeBot(input.botId);
         await deps.managedWorkspace.resolve(input.botId);
-        const source = await deps.chatStore.get(input.sourceChatId);
+        const source = await readChatMeta(input.sourceChatId);
         if (!source || source.botId !== input.botId) {
           throw new Error("This Bot chat is no longer available.");
         }
@@ -2130,11 +2155,11 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
       await ensureOperational();
       return runBotMutation(input.botId, async () => {
         await activeBot(input.botId);
-        const chat = await deps.chatStore.get(input.chatId);
+        const chat = await readChatMeta(input.chatId);
         if (!chat || chat.botId !== input.botId) {
           throw new Error("This Bot chat is no longer available.");
         }
-        if ((await canonicalChatForBot(input.botId))?.id !== chat.id) {
+        if ((await canonicalChatMetaForBot(input.botId))?.id !== chat.id) {
           throw new BotHistoricalChatReadOnlyError();
         }
         throw new BotPersistentChatDeletionError();
@@ -2209,7 +2234,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
       if (!bot) throw new Error("This Bot is no longer available.");
       const authority = await deps.capabilityStore.getBotModelAuthority(botId);
       if (!authority) return undefined;
-      const chat = await canonicalChatForBot(botId);
+      const chat = await canonicalChatMetaForBot(botId);
       if (
         chat &&
         (chat.providerId !== authority.binding.sourceProviderId ||
@@ -2239,11 +2264,11 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
       await ensureOperational();
       return runBotMutation(input.botId, async () => {
         await activeBot(input.botId);
-        const chat = await deps.chatStore.get(input.chatId);
+        const chat = await readChatMeta(input.chatId);
         if (!chat || chat.botId !== input.botId) {
           throw new Error("This Bot chat is no longer available.");
         }
-        if ((await canonicalChatForBot(input.botId))?.id !== chat.id) {
+        if ((await canonicalChatMetaForBot(input.botId))?.id !== chat.id) {
           throw new BotHistoricalChatReadOnlyError();
         }
         return withFreshInventoryLease(async (assertCurrent) => {
@@ -2323,7 +2348,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
         await ensureOperational();
         const [bot, chat] = await Promise.all([
           deps.botStore.get(input.botId),
-          deps.chatStore.get(input.chatId),
+          readChatMeta(input.chatId),
         ]);
         if (!bot || !chat || chat.botId !== input.botId) return false;
         await deps.capabilityStore.assertBotAuthorityMatchesIdentity({
@@ -2342,7 +2367,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
           return false;
         }
         if (input.access === "read") return true;
-        if ((await canonicalChatForBot(input.botId))?.id !== input.chatId) {
+        if ((await canonicalChatMetaForBot(input.botId))?.id !== input.chatId) {
           return false;
         }
 
@@ -2394,7 +2419,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
       await ensureOperational();
       const policy = await deps.capabilityStore.getBotPolicy(input.botId);
       if (policy.accessMode !== "custom") return "already_allowed";
-      const chat = await canonicalChatForBot(input.botId);
+      const chat = await canonicalChatMetaForBot(input.botId);
       const snapshot = await snapshotForAudience(input.audienceId, input.botId, [
         ...(chat ? retainedBotProviderForChat(chat) : []),
         ...(await retainedVisionProvider(input.botId)),

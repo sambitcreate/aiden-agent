@@ -195,7 +195,7 @@ test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, a
 
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const items = Array.from(nav.querySelectorAll<HTMLButtonElement>("[data-roving-item]"));
-  assert.equal(items.length, 13);
+  assert.equal(items.length, 12);
   // Only the active item is in the Tab order.
   const tabbable = items.filter((item) => item.getAttribute("tabindex") !== "-1");
   assert.deepEqual(
@@ -207,10 +207,10 @@ test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, a
   fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
   assert.equal(document.activeElement, items[1]);
   fireEvent.keyDown(items[1]!, { key: "End" });
-  assert.equal(document.activeElement, items[12]);
-  fireEvent.keyDown(items[12]!, { key: "ArrowUp" });
   assert.equal(document.activeElement, items[11]);
-  fireEvent.keyDown(items[11]!, { key: "Home" });
+  fireEvent.keyDown(items[11]!, { key: "ArrowUp" });
+  assert.equal(document.activeElement, items[10]);
+  fireEvent.keyDown(items[10]!, { key: "Home" });
   assert.equal(document.activeElement, items[0]);
 });
 
@@ -633,10 +633,10 @@ test("storage and Connections descriptions use the host noun in the rendered hea
 test("searching for Links opens Preferences with Appearance's description, not the anchor copy", async () => {
   installSettingsIpc();
   await mountSettings("providers");
-  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  const search = screen.getByRole("combobox", { name: "Search settings" });
   fireEvent.change(search, { target: { value: "links" } });
   const nav = screen.getByRole("navigation", { name: "Settings" });
-  fireEvent.click(within(nav).getByRole("button", { name: "Preferences" }));
+  fireEvent.click(within(nav).getByRole("option", { name: "Preferences: Links, Section" }));
   await waitFor(() => {
     const { headings, description } = pageHeading();
     assert.deepEqual(
@@ -650,17 +650,17 @@ test("searching for Links opens Preferences with Appearance's description, not t
 test("sidebar search finds Skills by load and chats and Web Search by reads", async () => {
   installSettingsIpc();
   await mountSettings("providers");
-  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  const search = screen.getByRole("combobox", { name: "Search settings" });
   const nav = screen.getByRole("navigation", { name: "Settings" });
-  for (const [term, expectedRow] of [
-    ["load", "Skills & Connectors"],
-    ["chats", "Skills & Connectors"],
-    ["reads", "Web & Media"],
+  for (const [term, expectedOption] of [
+    ["load", "Skills & Connectors: Skills, Tab"],
+    ["chats", "Skills & Connectors: Skills, Tab"],
+    ["reads", "Web & Media: Web Search, Tab"],
   ] as const) {
     fireEvent.change(search, { target: { value: term } });
     assert.ok(
-      within(nav).getByRole("button", { name: expectedRow }),
-      `searching ${term} keeps ${expectedRow}`,
+      within(nav).getByRole("option", { name: expectedOption }),
+      `searching ${term} keeps ${expectedOption}`,
     );
   }
 });

@@ -3,8 +3,15 @@
 // summary of the work, expandable to the full trail.
 
 import * as React from "react";
-import { ChevronRight, CircleAlert } from "lucide-react";
+import { ChevronRight, CircleAlert, FileText, FolderOpen, MoreHorizontal } from "lucide-react";
 import { Text } from "./ui-core";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui-overlays";
+import { useOptionalEnvironmentActions } from "./environment-panel";
 import { useStickySectionCollapse } from "../lib/sticky-section";
 import {
   activityIssueCount,
@@ -34,6 +41,42 @@ import { usePresence } from "../lib/use-presence";
 
 /** Rows kept in the collapsed ticker. The topmost sits under the fade mask. */
 const TICKER_ROWS = 3;
+const IS_MAC = typeof navigator !== "undefined" && /Mac/u.test(navigator.userAgent);
+const ACTIONABLE_FILE_TOOLS = new Set(["read_file", "write_file", "edit_file", "move_file"]);
+const WINDOWS_ABSOLUTE_PATH = /^[a-zA-Z]:[\\/]/u;
+
+function sanitizeWorkspaceRelativePath(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = value.replace(/\\/gu, "/").trim();
+  if (
+    !cleaned ||
+    cleaned.startsWith("/") ||
+    cleaned.startsWith("~") ||
+    WINDOWS_ABSOLUTE_PATH.test(cleaned)
+  ) {
+    return undefined;
+  }
+  for (let index = 0; index < cleaned.length; index += 1) {
+    const code = cleaned.codePointAt(index) ?? 0;
+    if (code <= 31 || code === 127) return undefined;
+  }
+  const segments = cleaned.split("/").filter((segment) => segment && segment !== ".");
+  if (!segments.length || segments.some((segment) => segment === "..")) return undefined;
+  return segments.join("/");
+}
+
+function actionableFileTarget(step: AgentStep, line: ActivityLine): string | undefined {
+  if (!isToolStep(step) || step.status === "pending") return undefined;
+  if (!ACTIONABLE_FILE_TOOLS.has(step.toolName)) return undefined;
+  if (!step.target || line.object !== step.target) return undefined;
+  return sanitizeWorkspaceRelativePath(step.target);
+}
+
+function actionableProducedFilePath(step: AgentStep): string | undefined {
+  if (!isToolStep(step) || step.status === "pending") return undefined;
+  if (!ACTIONABLE_FILE_TOOLS.has(step.toolName)) return undefined;
+  return sanitizeWorkspaceRelativePath(step.producedFile?.relativePath);
+}
 
 function toneClass(tone: ActivityLine["tone"]): string {
   if (tone === "error") return "text-status-red";
@@ -65,20 +108,56 @@ function LineChanges({ additions, deletions }: { additions: number; deletions: n
   );
 }
 
-function StepLine({ step, stopped }: { step: AgentStep; stopped: boolean }) {
+function StepLine({
+  step,
+  stopped,
+  onOpenFile,
+}: {
+  step: AgentStep;
+  stopped: boolean;
+  onOpenFile?: (path: string) => void;
+}) {
   const line = activityLine(step, { stoppedByUser: stopped });
+  const targetPath = onOpenFile ? actionableFileTarget(step, line) : undefined;
+  const producedPath = onOpenFile ? actionableProducedFilePath(step) : undefined;
   return (
     <>
       <span className={`${toneClass(line.tone)} font-medium`}>{line.verb}</span>
-      {line.object ? <span className="font-normal text-tertiary"> {line.object}</span> : null}
+      {line.object ? (
+        targetPath && onOpenFile ? (
+          <>
+            {" "}
+            <button
+              type="button"
+              onClick={() => onOpenFile(targetPath)}
+              className="inline cursor-pointer rounded-control font-normal text-secondary underline-offset-2 transition-colors hover:text-primary hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+            >
+              {line.object}
+            </button>
+          </>
+        ) : (
+          <span className="font-normal text-tertiary"> {line.object}</span>
+        )
+      ) : null}
       {isToolStep(step) && step.lineChanges ? <LineChanges {...step.lineChanges} /> : null}
       {isToolStep(step) && step.producedFile ? (
-        <span
-          className="ml-2 rounded-control bg-list-hover px-2 py-0.5 text-mini text-secondary"
-          title={step.producedFile.relativePath}
-        >
-          File {step.producedFile.operation} · {step.producedFile.relativePath.split("/").pop()}
-        </span>
+        producedPath && onOpenFile ? (
+          <button
+            type="button"
+            onClick={() => onOpenFile(producedPath)}
+            className="ml-2 inline-flex cursor-pointer items-center rounded-control bg-list-hover px-2 py-0.5 text-mini text-secondary transition-colors hover:bg-fill-tertiary hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+            title={step.producedFile.relativePath}
+          >
+            File {step.producedFile.operation} · {step.producedFile.relativePath.split("/").pop()}
+          </button>
+        ) : (
+          <span
+            className="ml-2 rounded-control bg-list-hover px-2 py-0.5 text-mini text-secondary"
+            title={step.producedFile.relativePath}
+          >
+            File {step.producedFile.operation} · {step.producedFile.relativePath.split("/").pop()}
+          </span>
+        )
       ) : null}
     </>
   );
@@ -203,10 +282,14 @@ const TrailRow = React.memo(function TrailRow({
   step,
   stopped,
   streamId,
+  onOpenFile,
+  onRevealFile,
 }: {
   step: AgentStep;
   stopped: boolean;
   streamId?: string;
+  onOpenFile?: (path: string) => void;
+  onRevealFile?: (path: string) => void | Promise<void>;
 }) {
   const [expanded, setExpanded] = React.useState(false);
   const canInspectOutput = Boolean(
@@ -215,12 +298,19 @@ const TrailRow = React.memo(function TrailRow({
     step.toolName === "run_command" &&
     isValidCommandToolCallId(step.toolCallId),
   );
+  const line = activityLine(step, { stoppedByUser: stopped });
+  const actionPath = actionableProducedFilePath(step) ?? actionableFileTarget(step, line);
+  const hasFileActions = Boolean(actionPath && (onOpenFile || onRevealFile));
 
   return (
     <div
-      className="flex min-h-5 min-w-0 flex-col py-px"
+      className={
+        hasFileActions
+          ? "group/trail-row -mx-1 flex min-h-5 min-w-0 flex-col rounded-control px-1 py-px transition-colors hover:bg-list-hover"
+          : "flex min-h-5 min-w-0 flex-col py-px"
+      }
       role="listitem"
-      data-activity-stage={activityLine(step).stage}
+      data-activity-stage={line.stage}
     >
       <div className="flex min-w-0 items-start gap-1">
         {canInspectOutput ? (
@@ -237,9 +327,40 @@ const TrailRow = React.memo(function TrailRow({
             />
           </button>
         ) : null}
-        <span className="activity-feed-detail-label min-w-0 break-words text-mini text-secondary">
-          <StepLine step={step} stopped={stopped} />
+        <span className="activity-feed-detail-label min-w-0 flex-1 break-words text-mini text-secondary">
+          <StepLine step={step} stopped={stopped} onOpenFile={onOpenFile} />
         </span>
+        {hasFileActions && actionPath ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`Actions for ${actionPath}`}
+                className="mt-0.5 inline-flex shrink-0 items-center justify-center rounded-control p-0.5 text-tertiary opacity-0 transition-opacity hover:bg-list-hover hover:text-primary focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 group-hover/trail-row:opacity-100 group-focus-within/trail-row:opacity-100 data-[state=open]:opacity-100"
+              >
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              {onOpenFile ? (
+                <DropdownMenuItem onSelect={() => onOpenFile(actionPath)}>
+                  <FileText aria-hidden="true" />
+                  Open file
+                </DropdownMenuItem>
+              ) : null}
+              {onRevealFile ? (
+                <DropdownMenuItem
+                  onSelect={() => {
+                    void Promise.resolve(onRevealFile(actionPath)).catch(() => undefined);
+                  }}
+                >
+                  <FolderOpen aria-hidden="true" />
+                  {IS_MAC ? "Show in Finder" : "Show in folder"}
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
       </div>
       {canInspectOutput && expanded && streamId && isToolStep(step) ? (
         <CommandOutputPanel streamId={streamId} toolCallId={step.toolCallId} />
@@ -253,6 +374,8 @@ interface ActivityFeedProps {
   animate?: boolean;
   mode?: WorkDetailsMode;
   retainDetails?: boolean;
+  onOpenFile?: (path: string) => void;
+  onRevealFile?: (path: string) => void | Promise<void>;
 }
 
 function areTimelinesEquivalent(
@@ -283,7 +406,12 @@ export const ActivityFeed = React.memo(
     animate = true,
     mode = "standard",
     retainDetails = false,
+    onOpenFile,
+    onRevealFile,
   }: ActivityFeedProps) {
+    const environmentActions = useOptionalEnvironmentActions();
+    const effectiveOpenFile = onOpenFile ?? environmentActions?.openFile;
+    const effectiveRevealFile = onRevealFile ?? environmentActions?.revealFile;
     // The last timeline stays on screen while the feed animates out.
     const lastTimelineRef = React.useRef(timeline);
     if (timeline) lastTimelineRef.current = timeline;
@@ -442,6 +570,8 @@ export const ActivityFeed = React.memo(
                     step={step}
                     stopped={isStoppedByUser(visible, step)}
                     streamId={visible.generationId}
+                    onOpenFile={effectiveOpenFile}
+                    onRevealFile={effectiveRevealFile}
                   />
                 ))}
               </div>
@@ -475,5 +605,7 @@ export const ActivityFeed = React.memo(
     areTimelinesEquivalent(prev.timeline, next.timeline) &&
     (prev.animate ?? true) === (next.animate ?? true) &&
     (prev.mode ?? "standard") === (next.mode ?? "standard") &&
-    (prev.retainDetails ?? false) === (next.retainDetails ?? false),
+    (prev.retainDetails ?? false) === (next.retainDetails ?? false) &&
+    prev.onOpenFile === next.onOpenFile &&
+    prev.onRevealFile === next.onRevealFile,
 );

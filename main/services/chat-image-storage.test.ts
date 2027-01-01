@@ -105,7 +105,7 @@ test("sweeping keeps referenced, recent and protected images and removes the res
   const old = new Date(Date.now() - 2 * DAY);
   await fs.utimes(staging, old, old);
 
-  const result = await images.sweep(new Set([kept]), {
+  const result = await images.sweep(async () => new Set([kept]), {
     graceMs: DAY,
     isProtected: (sha) => sha === guarded,
   });
@@ -353,7 +353,9 @@ test("storing bytes that are already on disk renews them, so a sweep keeps them"
   const sha = await images.put(PNG_BYTES);
   await ageImageFiles(directory, 2 * DAY);
   await images.put(PNG_BYTES);
-  const { removed, deferred, nextDueInMs } = await images.sweep(new Set(), { graceMs: DAY });
+  const { removed, deferred, nextDueInMs } = await images.sweep(async () => new Set(), {
+    graceMs: DAY,
+  });
   assert.deepEqual({ removed, deferred }, { removed: 0, deferred: 1 });
   assert.ok(nextDueInMs! > DAY - 60_000 && nextDueInMs! <= DAY, "due again about a day from now");
   assert.deepEqual(await imageFiles(directory), [sha]);
@@ -425,7 +427,7 @@ test("a put after a failed sync syncs the existing file again before it succeeds
 
   // A swept image written again starts over: its new file is synced again
   // after another failed sync, not trusted from before.
-  await images.sweep(new Set(), { graceMs: 0 });
+  await images.sweep(async () => new Set(), { graceMs: 0 });
   assert.deepEqual(await imageFiles(directory), []);
   failShard = true;
   await assert.rejects(images.put(PNG_BYTES), /I\/O error/);
@@ -690,4 +692,439 @@ test("writes, metadata mutations and reference reads read zero stored image file
   );
   const exported = projectAidenChatExport(hydrated!);
   assert.equal(exported.chat.messages[0]!.attachments![0]!.data, PNG);
+});
+
+test("lazy image sweep skips resolving referenced hashes when no image is past grace", async (t) => {
+  const directory = await tempDir(t);
+  const images = createChatImageStore(async () => directory);
+  let scans = 0;
+  const resolveEmpty = async () => {
+    scans += 1;
+    return new Set<string>();
+  };
+
+  // Missing images directory: skips scan cleanly.
+  assert.deepEqual(await images.sweep(resolveEmpty, { graceMs: DAY }), {
+    removed: 0,
+    deferred: 0,
+  });
+  assert.equal(scans, 0);
+
+  // Empty images directory: skips scan cleanly.
+  await fs.mkdir(path.join(directory, CHAT_IMAGES_DIRECTORY), { recursive: true });
+  assert.deepEqual(await images.sweep(resolveEmpty, { graceMs: DAY }), {
+    removed: 0,
+    deferred: 0,
+  });
+  assert.equal(scans, 0);
+
+  // Only a young image (< 24h): skips scan and defers for remaining grace.
+  const young = await images.put(Buffer.from("young-image"));
+  const youngResult = await images.sweep(resolveEmpty, { graceMs: DAY });
+  assert.equal(scans, 0);
+  assert.equal(youngResult.removed, 0);
+  assert.equal(youngResult.deferred, 1);
+  assert.ok(
+    youngResult.nextDueInMs! > DAY - 60_000 && youngResult.nextDueInMs! <= DAY,
+    "defers until young image leaves its grace window",
+  );
+  assert.deepEqual(await imageFiles(directory), [young]);
+
+  // Protected old image: still skips scan and defers for graceMs.
+  await ageImageFiles(directory, 2 * DAY);
+  const protectedResult = await images.sweep(resolveEmpty, {
+    graceMs: DAY,
+    isProtected: (sha) => sha === young,
+  });
+  assert.equal(scans, 0);
+  assert.equal(protectedResult.removed, 0);
+  assert.equal(protectedResult.deferred, 1);
+  assert.equal(protectedResult.nextDueInMs, DAY);
+
+  // Only an old staging file and no old images: cleans staging file without scanning.
+  await fs.rm(await images.path(young), { force: true });
+  const staging = path.join(
+    directory,
+    CHAT_IMAGES_DIRECTORY,
+    young.slice(0, 2),
+    `.${young}.${randomUUID()}.tmp`,
+  );
+  await fs.writeFile(staging, "partial");
+  const oldTime = new Date(Date.now() - 2 * DAY);
+  await fs.utimes(staging, oldTime, oldTime);
+  assert.deepEqual(await images.sweep(resolveEmpty, { graceMs: DAY }), {
+    removed: 0,
+    deferred: 0,
+  });
+  assert.equal(scans, 0);
+  assert.deepEqual(await imageFiles(directory), []);
+
+  // Old image + referenced young image: scans once, deletes old image, does not defer referenced young image.
+  await images.put(Buffer.from("old-unused"));
+  const oldKept = await images.put(Buffer.from("old-kept"));
+  await ageImageFiles(directory, 2 * DAY);
+  const youngKept = await images.put(Buffer.from("young-kept"));
+  const mixedResult = await images.sweep(
+    async () => {
+      scans += 1;
+      return new Set([oldKept, youngKept]);
+    },
+    { graceMs: DAY },
+  );
+  assert.equal(scans, 1);
+  assert.deepEqual(mixedResult, { removed: 1, deferred: 0 });
+  assert.deepEqual(await imageFiles(directory), [oldKept, youngKept].sort());
+
+  // Lazy resolver failure (undefined): fails closed and deletes nothing.
+  const oldStaging = path.join(
+    directory,
+    CHAT_IMAGES_DIRECTORY,
+    oldKept.slice(0, 2),
+    `.${oldKept}.${randomUUID()}.tmp`,
+  );
+  await fs.writeFile(oldStaging, "partial");
+  await fs.utimes(oldStaging, oldTime, oldTime);
+  const failedResult = await images.sweep(
+    async () => {
+      scans += 1;
+      return undefined;
+    },
+    { graceMs: DAY },
+  );
+  assert.equal(scans, 2);
+  assert.deepEqual(failedResult, { removed: 0, deferred: 0, incomplete: true });
+  assert.deepEqual(
+    await imageFiles(directory),
+    [oldKept, youngKept, path.basename(oldStaging)].sort(),
+  );
+});
+
+test("sweepUnusedImages skips scanning chats when no images are past grace and fails closed when old images meet an unreadable chat", async (t) => {
+  const directory = await tempDir(t);
+  const imagesDir = path.join(directory, CHAT_IMAGES_DIRECTORY);
+  await fs.mkdir(imagesDir, { recursive: true });
+  const marker = path.join(imagesDir, ".sweep-needed");
+
+  // An unreadable chat file proves whether referencedImageHashes() scanned chats/.
+  const unreadable = path.join(directory, "unreadable-chat.json");
+  await fs.writeFile(unreadable, JSON.stringify({ id: "unreadable-chat", messages: [] }));
+  await fs.chmod(unreadable, 0o000);
+  t.after(async () => {
+    await fs.chmod(unreadable, 0o600).catch(() => undefined);
+  });
+
+  // Skip permission-based assertions only when running as root where mode 000 is still readable.
+  const enforcesPermissions = await fs
+    .readFile(unreadable)
+    .then(() => false)
+    .catch(() => true);
+
+  const store = createChatStore(async () => directory);
+
+  // 1. Zero images: does not scan chats, clears .sweep-needed cleanly.
+  await fs.writeFile(marker, "mark-empty");
+  const emptyRes = await store.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(emptyRes, { removed: 0 });
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+
+  // 2. Only young (<24h) image: does not scan chats, keeps .sweep-needed, returns nextDueInMs.
+  const rawImages = createChatImageStore(async () => directory);
+  const youngSha = await rawImages.put(Buffer.from("fresh-screenshot"));
+  await fs.writeFile(marker, "mark-young");
+  const youngRes = await store.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.equal(youngRes.removed, 0);
+  assert.equal(youngRes.incomplete, undefined);
+  assert.ok(youngRes.nextDueInMs! > DAY - 60_000 && youngRes.nextDueInMs! <= DAY);
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [youngSha]);
+
+  // 3. Once the image is older than 24h, scanning chats hits the unreadable file and fails closed.
+  await ageImageFiles(directory, 2 * DAY);
+  if (enforcesPermissions) {
+    const blockedRes = await store.sweepUnusedImages({ onlyWhenNeeded: true });
+    assert.deepEqual(blockedRes, { removed: 0, incomplete: true });
+    await fs.access(marker);
+    assert.deepEqual(await imageFiles(directory), [youngSha]);
+
+    // Restoring read permission lets the next sweep succeed and clear the marker.
+    await fs.chmod(unreadable, 0o600);
+    const recoveredRes = await store.sweepUnusedImages({ onlyWhenNeeded: true });
+    assert.deepEqual(recoveredRes, { removed: 1 });
+    await assert.rejects(fs.access(marker), { code: "ENOENT" });
+    assert.deepEqual(await imageFiles(directory), []);
+  }
+});
+
+test("referencedImageHashes cache invalidates on chat edits, protects staged and quarantined refs, and fails closed if a cached chat becomes unreadable", async (t) => {
+  const directory = await tempDir(t);
+  const writer = createChatStore(async () => directory);
+  const chatA = await writer.create({});
+  const chatB = await writer.create({});
+  const img1Bytes = Buffer.from("img-one");
+  const img2Bytes = Buffer.from("img-two");
+  const img3Bytes = Buffer.from("img-three");
+  const img4Bytes = Buffer.from("img-four");
+  const orphan1Bytes = Buffer.from("orphan-one");
+  const orphan2Bytes = Buffer.from("orphan-two");
+  const orphan3Bytes = Buffer.from("orphan-three");
+
+  await writer.appendMessage(chatA.id, {
+    role: "user",
+    content: "First",
+    attachments: [image("one", img1Bytes.toString("base64"))],
+  });
+  await writer.appendMessage(chatB.id, {
+    role: "user",
+    content: "Plain text only",
+  });
+
+  const rawImages = createChatImageStore(async () => directory);
+  const img1 = imageSha256(img1Bytes);
+  const img2 = await rawImages.put(img2Bytes);
+  const img3 = await rawImages.put(img3Bytes);
+  const img4 = await rawImages.put(img4Bytes);
+  await rawImages.put(orphan1Bytes);
+
+  // Quarantined corrupt file and staged write file referencing img3 and img4.
+  const quarantined = path.join(directory, `.broken.json.${randomUUID()}.corrupt`);
+  await fs.writeFile(quarantined, `{"corrupt": true, "sha256": "${img3}"`);
+  const staged = path.join(directory, `.staged.json.${randomUUID()}.chat-write.tmp`);
+  await fs.writeFile(staged, `{"sha256":"${img4}"}`);
+
+  await ageImageFiles(directory, 2 * DAY);
+
+  // Sweep 1 (cold): populates the per-file hash cache on this store instance.
+  const sweeper = createChatStore(async () => directory);
+  const firstSweep = await sweeper.sweepUnusedImages();
+  // img2 and orphan1 are unreferenced right now; img1, img3, img4 are referenced.
+  assert.equal(firstSweep.removed, 2);
+  assert.deepEqual(await imageFiles(directory), [img1, img3, img4].sort());
+
+  // Now mutate Chat A (drop img1), mutate Chat B on disk (reference img2 with whitespace around ':'),
+  // and place img2 + orphan2 on disk aged > 24h.
+  await writer.clearMessages(chatA.id);
+  const chatBPath = path.join(directory, `${chatB.id}.json`);
+  const chatBJson = JSON.parse(await fs.readFile(chatBPath, "utf-8"));
+  chatBJson.messages.push({
+    id: "m-ref",
+    role: "user",
+    content: "Reference",
+    createdAt: Date.now(),
+    attachments: [
+      { id: "two", name: "two.png", mimeType: "image/png", kind: "image", size: img2Bytes.length },
+    ],
+  });
+  const rewrittenB = JSON.stringify(chatBJson).replace(
+    '"kind":"image"',
+    `"kind":"image","sha256" : "${img2}"`,
+  );
+  await fs.writeFile(chatBPath, rewrittenB);
+  await rawImages.put(img2Bytes);
+  await rawImages.put(orphan2Bytes);
+  await ageImageFiles(directory, 2 * DAY);
+
+  // Sweep 2 (warm cache on same sweeper): must invalidate Chat A (removing img1) and Chat B (keeping img2).
+  const secondSweep = await sweeper.sweepUnusedImages();
+  assert.equal(secondSweep.removed, 2, "removes now-unreferenced img1 and orphan2");
+  assert.deepEqual(await imageFiles(directory), [img2, img3, img4].sort());
+
+  // Make an already-cached chat unreadable: Sweep 3 must invalidate via mode/ctimeNs and fail closed.
+  await rawImages.put(orphan3Bytes);
+  await ageImageFiles(directory, 2 * DAY);
+  const marker = path.join(directory, CHAT_IMAGES_DIRECTORY, ".sweep-needed");
+  await fs.writeFile(marker, "mark-cached-unreadable");
+  await fs.chmod(chatBPath, 0o000);
+  t.after(async () => {
+    await fs.chmod(chatBPath, 0o600).catch(() => undefined);
+  });
+  const enforcesPermissions = await fs
+    .readFile(chatBPath)
+    .then(() => false)
+    .catch(() => true);
+  if (enforcesPermissions) {
+    const thirdSweep = await sweeper.sweepUnusedImages({ onlyWhenNeeded: true });
+    assert.deepEqual(thirdSweep, { removed: 0, incomplete: true });
+    await fs.access(marker);
+    assert.deepEqual(
+      await imageFiles(directory),
+      [img2, img3, img4, imageSha256(orphan3Bytes)].sort(),
+    );
+  }
+});
+
+test("sweep handles many text-only chats across cold and warm passes accurately", async (t) => {
+  const directory = await tempDir(t);
+  const textPayload = JSON.stringify({
+    id: "bulk",
+    title: "Bulk chat",
+    createdAt: 1700000000000,
+    updatedAt: 1700000000000,
+    messages: [
+      { id: "m1", role: "assistant", content: "x".repeat(4_000), createdAt: 1700000000000 },
+    ],
+  });
+  await Promise.all(
+    Array.from({ length: 120 }, (_, i) =>
+      fs.writeFile(path.join(directory, `bulk-${String(i).padStart(3, "0")}.json`), textPayload),
+    ),
+  );
+  const rawImages = createChatImageStore(async () => directory);
+  const kept = await rawImages.put(Buffer.from("kept-bulk"));
+  await fs.writeFile(
+    path.join(directory, "with-image.json"),
+    JSON.stringify({ id: "with-image", messages: [{ attachments: [{ sha256: kept }] }] }),
+  );
+  await Promise.all(
+    Array.from({ length: 5 }, (_, i) => rawImages.put(Buffer.from(`orphan-bulk-${i}`))),
+  );
+  await ageImageFiles(directory, 2 * DAY);
+
+  const sweeper = createChatStore(async () => directory);
+  // Cold sweep with 5 old orphans + 1 kept old image across 121 chats.
+  assert.deepEqual(await sweeper.sweepUnusedImages(), { removed: 5 });
+  assert.deepEqual(await imageFiles(directory), [kept]);
+
+  // Recreate orphans and run warm sweep on the same store instance.
+  await Promise.all(
+    Array.from({ length: 5 }, (_, i) => rawImages.put(Buffer.from(`orphan-bulk-${i}`))),
+  );
+  await ageImageFiles(directory, 2 * DAY);
+  assert.deepEqual(await sweeper.sweepUnusedImages(), { removed: 5 });
+  assert.deepEqual(await imageFiles(directory), [kept]);
+});
+
+test("sweepUnusedImages fails closed when a chat file from readdir becomes a directory or symlink before lstat", async (t) => {
+  const directory = await tempDir(t);
+  const writer = createChatStore(async () => directory);
+  const chatA = await writer.create({});
+  const chatB = await writer.create({});
+  const imgABytes = Buffer.from("concurrent-dir-img");
+  const imgBBytes = Buffer.from("concurrent-symlink-img");
+  const orphanBytes = Buffer.from("concurrent-orphan-img");
+
+  await writer.appendMessage(chatA.id, {
+    role: "user",
+    content: "Chat A",
+    attachments: [image("a", imgABytes.toString("base64"))],
+  });
+  await writer.appendMessage(chatB.id, {
+    role: "user",
+    content: "Chat B",
+    attachments: [image("b", imgBBytes.toString("base64"))],
+  });
+  const rawImages = createChatImageStore(async () => directory);
+  const imgA = imageSha256(imgABytes);
+  const imgB = imageSha256(imgBBytes);
+  const orphan = await rawImages.put(orphanBytes);
+  await ageImageFiles(directory, 2 * DAY);
+
+  const chatAPath = path.join(directory, `${chatA.id}.json`);
+  const chatBPath = path.join(directory, `${chatB.id}.json`);
+  const chatAContent = await fs.readFile(chatAPath, "utf-8");
+  const chatBContent = await fs.readFile(chatBPath, "utf-8");
+  const marker = path.join(directory, CHAT_IMAGES_DIRECTORY, ".sweep-needed");
+
+  // 1. Concurrent replacement with a directory before lstat must fail closed without removing anything.
+  let replaceChatAWithDir = true;
+  const dirRaceStore = createChatStore(async () => directory, undefined, {
+    lstatChatFile: async (target) => {
+      if (replaceChatAWithDir && target === chatAPath) {
+        replaceChatAWithDir = false;
+        await fs.rm(chatAPath);
+        await fs.mkdir(chatAPath);
+      }
+      return fs.lstat(target, { bigint: true });
+    },
+  });
+  await fs.writeFile(marker, "mark-dir-race");
+  const dirRaceResult = await dirRaceStore.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(dirRaceResult, { removed: 0, incomplete: true });
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [imgA, imgB, orphan].sort());
+
+  // Restore Chat A as a regular file and warm the cache on a fresh store.
+  await fs.rm(chatAPath, { recursive: true });
+  await fs.writeFile(chatAPath, chatAContent);
+
+  let replaceChatBWithSymlink = false;
+  const symlinkTarget = path.join(directory, "..", `symlink-target-${randomUUID()}.json`);
+  await fs.writeFile(symlinkTarget, JSON.stringify({ id: "external", messages: [] }));
+  t.after(async () => {
+    await fs.rm(symlinkTarget, { force: true }).catch(() => undefined);
+  });
+  const symlinkRaceStore = createChatStore(async () => directory, undefined, {
+    lstatChatFile: async (target) => {
+      if (replaceChatBWithSymlink && target === chatBPath) {
+        replaceChatBWithSymlink = false;
+        await fs.rm(chatBPath);
+        await fs.symlink(symlinkTarget, chatBPath);
+      }
+      return fs.lstat(target, { bigint: true });
+    },
+  });
+
+  // Cold sweep warms referencedImageHashCache and cleans the initial orphan.
+  assert.deepEqual(await symlinkRaceStore.sweepUnusedImages(), { removed: 1 });
+  assert.deepEqual(await imageFiles(directory), [imgA, imgB].sort());
+
+  // 2. Concurrent replacement of a cached chat file with a symlink before lstat must fail closed
+  //    and invalidate its cached entry.
+  const orphan2 = await rawImages.put(Buffer.from("concurrent-orphan-2"));
+  await ageImageFiles(directory, 2 * DAY);
+  await fs.writeFile(marker, "mark-symlink-race");
+  replaceChatBWithSymlink = true;
+  const symlinkRaceResult = await symlinkRaceStore.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(symlinkRaceResult, { removed: 0, incomplete: true });
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [imgA, imgB, orphan2].sort());
+
+  // Restore Chat B without its image reference: next sweep must re-read Chat B (not stale cache),
+  // remove both orphan2 and imgB, keep imgA, and clear .sweep-needed.
+  await fs.rm(chatBPath);
+  await fs.writeFile(chatBPath, JSON.stringify({ id: chatB.id, messages: [] }));
+  assert.equal(chatBContent.includes(imgB), true);
+  const recoveryResult = await symlinkRaceStore.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(recoveryResult, { removed: 2 });
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  assert.deepEqual(await imageFiles(directory), [imgA]);
+});
+
+test("sweepUnusedImages defers recent referenced images without scanning chats and clears the marker once past grace", async (t) => {
+  const directory = await tempDir(t);
+  const { chatId } = await chatWithImage(directory);
+  const kept = imageSha256(PNG_BYTES);
+  const marker = path.join(directory, CHAT_IMAGES_DIRECTORY, ".sweep-needed");
+  await fs.writeFile(marker, "mark-recent-referenced");
+
+  let chatStats = 0;
+  const sweeper = createChatStore(async () => directory, undefined, {
+    lstatChatFile: async (target) => {
+      chatStats += 1;
+      return fs.lstat(target, { bigint: true });
+    },
+  });
+
+  // While the referenced image is inside grace, chats are not scanned and the marker stays
+  // with nextDueInMs scheduled for when the image leaves grace.
+  const first = await sweeper.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.equal(chatStats, 0);
+  assert.equal(first.removed, 0);
+  assert.equal(first.incomplete, undefined);
+  assert.ok(first.nextDueInMs! > DAY - 60_000 && first.nextDueInMs! <= DAY);
+  await fs.access(marker);
+  assert.deepEqual(await imageFiles(directory), [kept]);
+
+  // Once the image is past grace, one follow-up sweep scans chats, sees it is still referenced,
+  // deletes nothing, and clears .sweep-needed so subsequent sweeps do no work.
+  await ageImageFiles(directory, 2 * DAY);
+  const second = await sweeper.sweepUnusedImages({ onlyWhenNeeded: true });
+  assert.deepEqual(second, { removed: 0 });
+  assert.ok(chatStats > 0);
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  assert.deepEqual(await imageFiles(directory), [kept]);
+  assert.ok(await sweeper.get(chatId));
+
+  const statsAfterClear = chatStats;
+  assert.deepEqual(await sweeper.sweepUnusedImages({ onlyWhenNeeded: true }), { removed: 0 });
+  assert.equal(chatStats, statsAfterClear);
 });

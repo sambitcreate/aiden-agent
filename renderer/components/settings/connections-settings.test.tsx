@@ -212,15 +212,17 @@ function row(view: PeerHostView, state?: PeerSupervisorState): string {
 
 test("a paired host row offers the action its state calls for", () => {
   const revoked = buttons(row(host(), { kind: "blocked", reason: "auth" }));
-  assert.ok(revoked.includes("Re-pair"));
-  assert.ok(!revoked.includes("Reconnect"));
+  assert.ok(revoked.includes("Re-pair Studio Mac"));
+  assert.ok(!revoked.includes("Reconnect Studio Mac"));
 
   const retrying = buttons(row(host(), { kind: "backoff", attempt: 2, retryAt: NOW + 5_000 }));
-  assert.ok(retrying.includes("Reconnect"));
-  assert.ok(!retrying.includes("Re-pair"));
+  assert.ok(retrying.includes("Reconnect Studio Mac"));
+  assert.ok(!retrying.includes("Re-pair Studio Mac"));
 
   const connected = buttons(row(host(), { kind: "connected", since: NOW }));
-  assert.ok(!connected.includes("Reconnect") && !connected.includes("Re-pair"));
+  assert.ok(
+    !connected.includes("Reconnect Studio Mac") && !connected.includes("Re-pair Studio Mac"),
+  );
   // The switch and the menu are always there.
   assert.ok(connected.includes("Control Studio Mac"));
   assert.ok(connected.includes("More for Studio Mac"));
@@ -232,7 +234,7 @@ test("a turned-off host shows its switch off and offers no reconnect", () => {
     html,
     /role="switch"[^>]*aria-checked="false"[^>]*aria-label="Control Studio Mac"|aria-label="Control Studio Mac"[^>]*aria-checked="false"|aria-checked="false"[^>]*aria-label="Control Studio Mac"/u,
   );
-  assert.ok(!buttons(html).includes("Reconnect"));
+  assert.ok(!buttons(html).includes("Reconnect Studio Mac"));
   assert.match(html, />Off</u);
 });
 

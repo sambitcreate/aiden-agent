@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import test, { type TestContext } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { memoryMetadataForChat } from "./memory-context.js";
 import { MemoryStore, type MemoryScope } from "./memory-store.js";
 import type { Chat } from "./types.js";
@@ -21,6 +23,8 @@ import type { Chat } from "./types.js";
  */
 const DELETE_SOURCE_CHAT_BUDGET_MS = 2;
 const INCREMENTAL_APPEND_BUDGET_MS = 5;
+const LARGE_MESSAGE_METADATA_BUDGET_MS = 2;
+const METADATA_CACHE_RETAINED_HEAP_BUDGET_BYTES = 16 * 1024 * 1024;
 
 const workspace: MemoryScope = { kind: "workspace", id: "workspace-perf" };
 
@@ -159,5 +163,96 @@ test("appending 1 message to a 1,000-message chat over a 4,000-document workspac
   assert.ok(
     medianMs < INCREMENTAL_APPEND_BUDGET_MS,
     `expected 1-message append median < ${INCREMENTAL_APPEND_BUDGET_MS} ms, recorded ${medianMs.toFixed(3)} ms`,
+  );
+});
+
+test("memoryMetadataForChat projects 4 MiB messages under 2 ms median without O(L) prefix allocation", () => {
+  const payload = `${"A".repeat(4 * 1024 * 1024)}🚀end`;
+  const chats: Chat[] = Array.from({ length: 10 }, (_, i) => {
+    const content = `turn-${i}: ${payload}`;
+    // Flatten the ConsString before timing so the measurement reflects flat IPC/JSON strings.
+    void content.charCodeAt(content.length - 1);
+    return {
+      id: `large-4mb-chat-${i}`,
+      title: "Large",
+      workspaceId: workspace.id,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      messages: [{ id: `large-msg-${i}`, role: "user", content, createdAt: 1_000 + i }],
+    };
+  });
+
+  const durations: number[] = [];
+  for (let i = 0; i < chats.length; i += 1) {
+    const start = performance.now();
+    const docs = memoryMetadataForChat(chats[i]!);
+    durations.push(performance.now() - start);
+    assert.equal(docs.length, 1);
+    assert.equal(docs[0]?.text.length, 512);
+    assert.ok(docs[0]?.text.startsWith(`turn-${i}: `));
+  }
+  const medianMs = median(durations);
+  assert.ok(
+    medianMs < LARGE_MESSAGE_METADATA_BUDGET_MS,
+    `expected 4 MiB message projection median < ${LARGE_MESSAGE_METADATA_BUDGET_MS} ms, recorded ${medianMs.toFixed(3)} ms`,
+  );
+});
+
+test("memoryMetadataForChat bounds retained heap across 64 large chats (256 MiB raw content)", () => {
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc") as () => void;
+
+  const makeChat = (chatIdx: number, msgCount: number, charsPerMsg: number): Chat => {
+    const messages: Chat["messages"] = [];
+    for (let i = 0; i < msgCount; i += 1) {
+      const prefix = `Chat ${chatIdx} message ${i} discussing architecture and deployment. `;
+      const filler = `line-${chatIdx}-${i}-0123456789abcdef0123456789abcdef0123456789abcdef\n`;
+      const repeatCount = Math.max(1, Math.ceil((charsPerMsg - prefix.length) / filler.length));
+      const content = (prefix + filler.repeat(repeatCount)).slice(0, charsPerMsg);
+      messages.push({
+        id: `perf-c${chatIdx}-m${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        content,
+        createdAt: 1_700_000_000_000 + chatIdx * 10_000 + i,
+      });
+    }
+    return {
+      id: `perf-heap-chat-${chatIdx}`,
+      title: `Heap Chat ${chatIdx}`,
+      workspaceId: workspace.id,
+      messages,
+      createdAt: 1_700_000_000_000 + chatIdx * 10_000,
+      updatedAt: 1_700_000_000_000 + chatIdx * 10_000 + msgCount,
+    };
+  };
+
+  // Prime JIT and flush earlier test chats out of the cache.
+  for (let i = 0; i < 64; i += 1) {
+    memoryMetadataForChat(makeChat(10_000 + i, 1, 16));
+  }
+  gc();
+  gc();
+  const baselineHeap = process.memoryUsage().heapUsed;
+
+  // 64 chats x 100 messages x 40 KiB = 256 MiB raw content; drop every Chat immediately.
+  for (let c = 0; c < 64; c += 1) {
+    memoryMetadataForChat(makeChat(c, 100, 40 * 1024));
+  }
+  gc();
+  gc();
+  const retainedAfterLargeChats = process.memoryUsage().heapUsed - baselineHeap;
+  assert.ok(
+    retainedAfterLargeChats < METADATA_CACHE_RETAINED_HEAP_BUDGET_BYTES,
+    `expected retained heap delta < ${(METADATA_CACHE_RETAINED_HEAP_BUDGET_BYTES / (1024 * 1024)).toFixed(1)} MiB after 256 MiB of chats, recorded ${(retainedAfterLargeChats / (1024 * 1024)).toFixed(2)} MiB`,
+  );
+
+  // Single chat with 6,000 messages exceeding the 4 MiB cache budget must also stay bounded.
+  memoryMetadataForChat(makeChat(99_999, 6_000, 1_024));
+  gc();
+  gc();
+  const retainedAfterHugeSingleChat = process.memoryUsage().heapUsed - baselineHeap;
+  assert.ok(
+    retainedAfterHugeSingleChat < METADATA_CACHE_RETAINED_HEAP_BUDGET_BYTES,
+    `expected retained heap delta < ${(METADATA_CACHE_RETAINED_HEAP_BUDGET_BYTES / (1024 * 1024)).toFixed(1)} MiB after 6,000-message chat, recorded ${(retainedAfterHugeSingleChat / (1024 * 1024)).toFixed(2)} MiB`,
   );
 });

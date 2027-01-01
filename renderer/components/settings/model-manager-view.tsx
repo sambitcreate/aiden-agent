@@ -137,13 +137,23 @@ function ModelCard({
 
         <div className="flex shrink-0 items-center gap-2">
           {busy === "download" ? (
-            <Button size="small" variant="transparent" onClick={() => onCancel(model.id)}>
+            <Button
+              size="small"
+              variant="transparent"
+              aria-label={`Cancel downloading ${model.name}`}
+              onClick={() => onCancel(model.id)}
+            >
               Cancel
             </Button>
           ) : model.installed ? (
             <>
               {active ? null : (
-                <Button size="small" variant="filled" onClick={() => onActivate(model.id)}>
+                <Button
+                  size="small"
+                  variant="filled"
+                  aria-label={`Use ${model.name}`}
+                  onClick={() => onActivate(model.id)}
+                >
                   Use
                 </Button>
               )}
@@ -163,7 +173,12 @@ function ModelCard({
               </Button>
             </>
           ) : (
-            <Button size="small" variant="filled" onClick={() => onDownload(model.id)}>
+            <Button
+              size="small"
+              variant="filled"
+              aria-label={`Download ${model.name}`}
+              onClick={() => onDownload(model.id)}
+            >
               <Download />
               Download
             </Button>

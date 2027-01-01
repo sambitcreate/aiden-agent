@@ -80,9 +80,6 @@ const DEFAULT_IGNORABLE_CHARACTER = /\p{Default_Ignorable_Code_Point}/gu;
 const LINE_BREAK_CHARACTER = /[\r\n\u2028\u2029]/gu;
 const SENSITIVE_PERCENT_ESCAPE = /%([0-9a-f]{2})/giu;
 const VALID_PERCENT_RUN = /(?:%[0-9a-f]{2})+/giu;
-const BASE64_TOKEN = /(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{8,}={0,2}(?![A-Za-z0-9+/_=-])/gu;
-const LINE_WRAPPED_BASE64_TOKEN =
-  /(?<![A-Za-z0-9+/_=-])(?:[A-Za-z0-9+/_=-]{1,76}[ \t\r\n]+)+[A-Za-z0-9+/_=-]{1,76}(?![A-Za-z0-9+/_=-])/gu;
 const BASE32_TOKEN = /(?<![A-Z2-7=])[A-Z2-7]{16,}={0,6}(?![A-Z2-7=])/giu;
 const BASE32HEX_TOKEN = /(?<![A-V0-9=])[A-V0-9]{16,}={0,6}(?![A-V0-9=])/giu;
 const WHITESPACE_SEPARATED_PERCENT =
@@ -123,14 +120,82 @@ const MARKDOWN_SYNTAX_TRIGGER = /[#>*`~[\]<>\\&$|]/u;
 const MARKDOWN_BLOCK_PREFIX_TRIGGER = /^(?:[-+]|\d{1,9}[.)](?:\s|$))/u;
 export const GFM_WWW_AUTOLINK_TRIGGER = /www\./iu;
 export const REDACTED_MARKER_TRIGGER = /redacted/iu;
-const FATAL_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
-const BASE32_EXPECTED_PADDING: ReadonlyMap<number, number> = new Map([
-  [0, 0],
-  [2, 6],
-  [4, 4],
-  [5, 3],
-  [7, 1],
-]);
+const BASE64_DECODE_TABLE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 26; i += 1) {
+  BASE64_DECODE_TABLE[65 + i] = i;
+  BASE64_DECODE_TABLE[97 + i] = 26 + i;
+}
+for (let i = 0; i < 10; i += 1) {
+  BASE64_DECODE_TABLE[48 + i] = 52 + i;
+}
+BASE64_DECODE_TABLE[43] = 62; // '+'
+BASE64_DECODE_TABLE[45] = 62; // '-' (base64url)
+BASE64_DECODE_TABLE[47] = 63; // '/'
+BASE64_DECODE_TABLE[95] = 63; // '_' (base64url)
+
+const HEX_DECODE_TABLE = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i += 1) HEX_DECODE_TABLE[48 + i] = i;
+for (let i = 0; i < 6; i += 1) {
+  HEX_DECODE_TABLE[65 + i] = 10 + i;
+  HEX_DECODE_TABLE[97 + i] = 10 + i;
+}
+
+const BASE32_STD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const BASE32_HEX_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+
+function buildBase32DecodeTable(alphabet: string): Int8Array {
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < alphabet.length; i += 1) {
+    const upper = alphabet.charCodeAt(i);
+    table[upper] = i;
+    if (upper >= 65 && upper <= 90) table[upper + 32] = i;
+  }
+  return table;
+}
+
+const BASE32_STD_DECODE_TABLE = buildBase32DecodeTable(BASE32_STD_ALPHABET);
+const BASE32_HEX_DECODE_TABLE = buildBase32DecodeTable(BASE32_HEX_ALPHABET);
+const BASE32_EXPECTED_PADDING_TABLE = new Int8Array([0, -1, 6, -1, 4, 3, -1, 1]);
+
+const CHAR_BIT_B64_DATA = 1; // [A-Za-z0-9+/_-]
+const CHAR_BIT_EQ = 2; // '='
+const CHAR_BIT_WRAPPED_WS = 4; // [ \t\r\n]
+const CHAR_BIT_MARKER = 8; // [0-9+=]
+const CHAR_BIT_ALNUM = 16; // [A-Za-z0-9]
+const CHAR_BIT_HEX = 32; // [0-9a-fA-F]
+const CHAR_BIT_B32_STD = 64; // [A-Za-z2-7]
+const CHAR_BIT_B32_HEX = 128; // [0-9A-Va-v]
+const CHAR_CLASS = new Uint8Array(128);
+for (let c = 0; c < 128; c += 1) {
+  let mask = 0;
+  if (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) ||
+    c === 43 ||
+    c === 47 ||
+    c === 95 ||
+    c === 45
+  ) {
+    mask |= CHAR_BIT_B64_DATA;
+  }
+  if (c === 61) mask |= CHAR_BIT_EQ | CHAR_BIT_MARKER;
+  if (c === 32 || c === 9 || c === 13 || c === 10) mask |= CHAR_BIT_WRAPPED_WS;
+  if ((c >= 48 && c <= 57) || c === 43) mask |= CHAR_BIT_MARKER;
+  if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+    mask |= CHAR_BIT_ALNUM;
+  }
+  if ((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) {
+    mask |= CHAR_BIT_HEX;
+  }
+  if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 50 && c <= 55)) {
+    mask |= CHAR_BIT_B32_STD;
+  }
+  if ((c >= 48 && c <= 57) || (c >= 65 && c <= 86) || (c >= 97 && c <= 118)) {
+    mask |= CHAR_BIT_B32_HEX;
+  }
+  CHAR_CLASS[c] = mask;
+}
 const MAX_PERCENT_DECODE_PASSES = 16;
 const MAX_ENCODING_DEPTH = 16;
 const MAX_ENCODING_STEPS = 2_048;
@@ -138,6 +203,7 @@ const MAX_DECODED_CHARACTERS = 128 * 1024;
 const MAX_WRAPPED_ENCODING_CHARACTERS = Math.ceil((MAX_DECODED_CHARACTERS * 8) / 5);
 const MAX_WRAPPED_ENCODING_CANDIDATES = 2_048;
 const MAX_WRAPPED_CANDIDATE_CHARACTERS = MAX_DECODED_CHARACTERS * 4;
+const MAX_WRAPPED_ALIVE_STEPS = 16_384;
 const ASSIGNMENT_CONFUSABLES: Readonly<Record<string, string>> = {
   Α: "A",
   Β: "B",
@@ -651,8 +717,97 @@ export function decodePercentLayers(value: string): { exhausted: boolean; value:
   };
 }
 
+const SENSITIVE_KEY_SKELETON_SET: ReadonlySet<string> = new Set(SENSITIVE_KEY_SKELETONS);
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
+function isAsciiAssignmentKeyStop(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 58 || // :
+    code === 61 || // =
+    code === 44 || // ,
+    code === 59 || // ;
+    code === 123 || // {
+    code === 125 || // }
+    code === 91 || // [
+    code === 93 // ]
+  );
+}
+
+function isAsciiWordOrHyphen(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 || // _
+    code === 45 // -
+  );
+}
+
+function containsObfuscatedAssignmentKeyAscii(value: string): boolean {
+  for (let delimiter = 0; delimiter < value.length; delimiter += 1) {
+    const delimCode = value.charCodeAt(delimiter);
+    if (delimCode !== 61 && delimCode !== 58) continue;
+    let end = delimiter;
+    while (end > 0 && isAsciiWhitespace(value.charCodeAt(end - 1))) end -= 1;
+    let start = end;
+    let length = 0;
+    while (start > 0 && length < 64 && !isAsciiAssignmentKeyStop(value.charCodeAt(start - 1))) {
+      start -= 1;
+      length += 1;
+    }
+    if (length < 2 || (start > 0 && isAsciiWordOrHyphen(value.charCodeAt(start - 1)))) {
+      continue;
+    }
+    let keyStart = start;
+    let keyEnd = end;
+    if (keyEnd - keyStart >= 3) {
+      const first = value.charCodeAt(keyStart);
+      if (
+        (first === 34 || first === 39 || first === 96) &&
+        value.charCodeAt(keyEnd - 1) === first
+      ) {
+        keyStart += 1;
+        keyEnd -= 1;
+      }
+    }
+    // Fast scan: if every character in the key is [A-Za-z0-9_-], skeleton has
+    // no '?' and hasNonAscii is false, so this delimiter can never match.
+    let hasSymbol = false;
+    for (let i = keyStart; i < keyEnd; i += 1) {
+      if (!isAsciiWordOrHyphen(value.charCodeAt(i))) {
+        hasSymbol = true;
+        break;
+      }
+    }
+    if (!hasSymbol) continue;
+    let asciiSignals = 0;
+    let skeleton = "";
+    for (let i = keyStart; i < keyEnd; i += 1) {
+      const c = value.charCodeAt(i);
+      if (c === 95 || c === 45) continue;
+      if (c >= 65 && c <= 90) {
+        asciiSignals += 1;
+        skeleton += String.fromCharCode(c + 32);
+      } else if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+        asciiSignals += 1;
+        skeleton += value[i]!;
+      }
+    }
+    if (asciiSignals >= 2 && SENSITIVE_KEY_SKELETON_SET.has(skeleton)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function containsObfuscatedAssignmentKey(value: string): boolean {
   if (!value.includes("=") && !value.includes(":")) return false;
+  if (!hasNonAscii(value)) return containsObfuscatedAssignmentKeyAscii(value);
   const characters = Array.from(value);
   for (let delimiter = 0; delimiter < characters.length; delimiter += 1) {
     if (characters[delimiter] !== "=" && characters[delimiter] !== ":") continue;
@@ -674,7 +829,9 @@ export function containsObfuscatedAssignmentKey(value: string): boolean {
       rawKey[rawKey.length - 1] === rawKey[0]
         ? rawKey.slice(1, -1)
         : rawKey;
-    const hasNonAscii = Array.from(key).some((character) => (character.codePointAt(0) ?? 0) > 0x7f);
+    const hasNonAsciiKey = Array.from(key).some(
+      (character) => (character.codePointAt(0) ?? 0) > 0x7f,
+    );
 
     let asciiSignals = 0;
     const skeleton = Array.from(key)
@@ -695,84 +852,397 @@ export function containsObfuscatedAssignmentKey(value: string): boolean {
       })
       .join("");
     if (!skeleton.includes("?")) {
-      if (!hasNonAscii) continue;
+      if (!hasNonAsciiKey) continue;
       const comparison = `${skeleton}=placeholder-value`;
       if (sanitizeVariant(comparison, true) !== comparison) return true;
       continue;
     }
-    if (
-      asciiSignals >= 2 &&
-      SENSITIVE_KEY_SKELETONS.some((sensitive) => {
-        return skeleton.includes("?") && skeleton.replace(/\?/gu, "") === sensitive;
-      })
-    ) {
+    if (asciiSignals >= 2 && SENSITIVE_KEY_SKELETON_SET.has(skeleton.replace(/\?/gu, ""))) {
       return true;
     }
   }
   return false;
 }
 
-function decodeBase64Token(token: string): string | undefined {
-  const unpadded = token.replace(/=+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
-  if (unpadded.length % 4 === 1) return undefined;
-  const padded = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, "=");
-  try {
-    const binary = atob(padded);
-    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-    return FATAL_UTF8_DECODER.decode(bytes);
-  } catch {
-    return undefined;
+const UTF8_DECODE_CHUNK_SIZE = 4096;
+let sharedDecodeScratch = new Uint8Array(256);
+
+function getDecodeScratch(minBytes: number): Uint8Array {
+  if (minBytes <= sharedDecodeScratch.length) return sharedDecodeScratch;
+  if (minBytes <= UTF8_DECODE_CHUNK_SIZE) {
+    sharedDecodeScratch = new Uint8Array(Math.max(minBytes, sharedDecodeScratch.length * 2));
+    return sharedDecodeScratch;
   }
+  return new Uint8Array(minBytes);
 }
 
-function decodeHexToken(token: string): string | undefined {
-  const hex = token.startsWith("0x") || token.startsWith("0X") ? token.slice(2) : token;
-  if (hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex)) return undefined;
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let index = 0; index < hex.length; index += 2) {
-    bytes[index / 2] = Number.parseInt(hex.slice(index, index + 2), 16);
+/**
+ * Convert an already-validated UTF-8 byte sequence to a JS string, matching
+ * `new TextDecoder("utf-8", { fatal: true })` (including default leading UTF-8
+ * BOM stripping and UTF-16 surrogate pair encoding for astral scalar values).
+ */
+function decodeValidatedUtf8ToString(
+  bytes: Uint8Array,
+  length: number,
+  hasNonAsciiBytes: boolean,
+): string {
+  if (length === 0) return "";
+  if (!hasNonAsciiBytes) {
+    if (length <= UTF8_DECODE_CHUNK_SIZE) {
+      let out = "";
+      for (let i = 0; i < length; i += 1) out += String.fromCharCode(bytes[i]!);
+      return out;
+    }
+    const parts: string[] = [];
+    for (let offset = 0; offset < length; offset += UTF8_DECODE_CHUNK_SIZE) {
+      const end = Math.min(offset + UTF8_DECODE_CHUNK_SIZE, length);
+      let chunk = "";
+      for (let i = offset; i < end; i += 1) chunk += String.fromCharCode(bytes[i]!);
+      parts.push(chunk);
+    }
+    return parts.join("");
   }
-  try {
-    return FATAL_UTF8_DECODER.decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
-function decodeBase32Token(token: string, alphabet: string): string | undefined {
-  const normalized = token.toUpperCase();
-  const firstPadding = normalized.indexOf("=");
-  const encoded = firstPadding < 0 ? normalized : normalized.slice(0, firstPadding);
-  const padding = firstPadding < 0 ? "" : normalized.slice(firstPadding);
-  if (!/^=*$/u.test(padding)) return undefined;
-  const remainder = encoded.length % 8;
-  const expectedPadding = BASE32_EXPECTED_PADDING.get(remainder);
-  if (expectedPadding === undefined || (padding.length > 0 && padding.length !== expectedPadding)) {
-    return undefined;
-  }
-  if (padding.length > 0 && normalized.length % 8 !== 0) return undefined;
-
-  const bytes: number[] = [];
-  let bits = 0;
-  let bitCount = 0;
-  for (const character of encoded) {
-    const digit = alphabet.indexOf(character);
-    if (digit < 0) return undefined;
-    bits = bits * 32 + digit;
-    bitCount += 5;
-    while (bitCount >= 8) {
-      bitCount -= 8;
-      const divisor = 2 ** bitCount;
-      bytes.push(Math.floor(bits / divisor) & 0xff);
-      bits %= divisor;
+  let i = length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  let out = "";
+  while (i < length) {
+    const b0 = bytes[i]!;
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      i += 1;
+    } else if (b0 <= 0xdf) {
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i + 1]! & 0x3f));
+      i += 2;
+    } else if (b0 <= 0xef) {
+      out += String.fromCharCode(
+        ((b0 & 0x0f) << 12) | ((bytes[i + 1]! & 0x3f) << 6) | (bytes[i + 2]! & 0x3f),
+      );
+      i += 3;
+    } else {
+      const cp =
+        (((b0 & 0x07) << 18) |
+          ((bytes[i + 1]! & 0x3f) << 12) |
+          ((bytes[i + 2]! & 0x3f) << 6) |
+          (bytes[i + 3]! & 0x3f)) -
+        0x10000;
+      out += String.fromCharCode(0xd800 | (cp >> 10), 0xdc00 | (cp & 0x3ff));
+      i += 4;
     }
   }
-  if (bitCount > 0 && bits !== 0) return undefined;
-  try {
-    return FATAL_UTF8_DECODER.decode(Uint8Array.from(bytes));
-  } catch {
+  return out;
+}
+
+/**
+ * Strictly validate and decode UTF-8 bytes without throwing, matching
+ * `new TextDecoder("utf-8", { fatal: true })` (rejecting overlong encodings,
+ * UTF-16 surrogates U+D800-U+DFFF, >U+10FFFF, stray continuations, and
+ * truncated sequences, and stripping one leading UTF-8 BOM).
+ */
+export function decodeStrictUtf8Bytes(
+  bytes: Uint8Array,
+  length = bytes.length,
+): string | undefined {
+  let utf8Needed = 0;
+  let utf8Lower = 0x80;
+  let utf8Upper = 0xbf;
+  let hasNonAsciiBytes = false;
+  for (let i = 0; i < length; i += 1) {
+    const b = bytes[i]!;
+    if (utf8Needed === 0) {
+      if (b >= 0x80) {
+        hasNonAsciiBytes = true;
+        if (b >= 0xc2 && b <= 0xdf) {
+          utf8Needed = 1;
+          utf8Lower = 0x80;
+          utf8Upper = 0xbf;
+        } else if (b >= 0xe0 && b <= 0xef) {
+          utf8Needed = 2;
+          utf8Lower = b === 0xe0 ? 0xa0 : 0x80;
+          utf8Upper = b === 0xed ? 0x9f : 0xbf;
+        } else if (b >= 0xf0 && b <= 0xf4) {
+          utf8Needed = 3;
+          utf8Lower = b === 0xf0 ? 0x90 : 0x80;
+          utf8Upper = b === 0xf4 ? 0x8f : 0xbf;
+        } else {
+          return undefined;
+        }
+      }
+    } else {
+      if (b < utf8Lower || b > utf8Upper) return undefined;
+      utf8Lower = 0x80;
+      utf8Upper = 0xbf;
+      utf8Needed -= 1;
+    }
+  }
+  if (utf8Needed !== 0) return undefined;
+  return decodeValidatedUtf8ToString(bytes, length, hasNonAsciiBytes);
+}
+
+function decodeBase64Range(token: string, start: number, end: number): string | undefined {
+  while (end > start && token.charCodeAt(end - 1) === 61) end -= 1;
+  const len = end - start;
+  if (len === 0) return "";
+  if ((len & 3) === 1) return undefined;
+
+  const bytes = getDecodeScratch((len * 3) >> 2);
+  let outLen = 0;
+  let bits = 0;
+  let bitCount = 0;
+  let utf8Needed = 0;
+  let utf8Lower = 0x80;
+  let utf8Upper = 0xbf;
+  let hasNonAsciiBytes = false;
+
+  for (let i = start; i < end; i += 1) {
+    const code = token.charCodeAt(i);
+    if (code >= 128) return undefined;
+    const digit = BASE64_DECODE_TABLE[code]!;
+    if (digit < 0) return undefined;
+    bits = (bits << 6) | digit;
+    bitCount += 6;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      const b = (bits >>> bitCount) & 0xff;
+      bits &= (1 << bitCount) - 1;
+      if (utf8Needed === 0) {
+        if (b >= 0x80) {
+          hasNonAsciiBytes = true;
+          if (b >= 0xc2 && b <= 0xdf) {
+            utf8Needed = 1;
+            utf8Lower = 0x80;
+            utf8Upper = 0xbf;
+          } else if (b >= 0xe0 && b <= 0xef) {
+            utf8Needed = 2;
+            utf8Lower = b === 0xe0 ? 0xa0 : 0x80;
+            utf8Upper = b === 0xed ? 0x9f : 0xbf;
+          } else if (b >= 0xf0 && b <= 0xf4) {
+            utf8Needed = 3;
+            utf8Lower = b === 0xf0 ? 0x90 : 0x80;
+            utf8Upper = b === 0xf4 ? 0x8f : 0xbf;
+          } else {
+            return undefined;
+          }
+        }
+      } else {
+        if (b < utf8Lower || b > utf8Upper) return undefined;
+        utf8Lower = 0x80;
+        utf8Upper = 0xbf;
+        utf8Needed -= 1;
+      }
+      bytes[outLen++] = b;
+    }
+  }
+  if (utf8Needed !== 0) return undefined;
+  return decodeValidatedUtf8ToString(bytes, outLen, hasNonAsciiBytes);
+}
+
+export function decodeBase64Token(token: string): string | undefined {
+  return decodeBase64Range(token, 0, token.length);
+}
+
+function decodeHexRange(token: string, start: number, end: number): string | undefined {
+  const offset =
+    end - start >= 2 &&
+    token.charCodeAt(start) === 48 &&
+    (token.charCodeAt(start + 1) === 120 || token.charCodeAt(start + 1) === 88)
+      ? start + 2
+      : start;
+  const hexLen = end - offset;
+  if (hexLen === 0 || (hexLen & 1) !== 0) return undefined;
+
+  const bytes = getDecodeScratch(hexLen >> 1);
+  let outLen = 0;
+  let utf8Needed = 0;
+  let utf8Lower = 0x80;
+  let utf8Upper = 0xbf;
+  let hasNonAsciiBytes = false;
+
+  for (let i = offset; i < end; i += 2) {
+    const c0 = token.charCodeAt(i);
+    const c1 = token.charCodeAt(i + 1);
+    if (c0 >= 128 || c1 >= 128) return undefined;
+    const hi = HEX_DECODE_TABLE[c0]!;
+    const lo = HEX_DECODE_TABLE[c1]!;
+    if (hi < 0 || lo < 0) return undefined;
+    const b = (hi << 4) | lo;
+    if (utf8Needed === 0) {
+      if (b >= 0x80) {
+        hasNonAsciiBytes = true;
+        if (b >= 0xc2 && b <= 0xdf) {
+          utf8Needed = 1;
+          utf8Lower = 0x80;
+          utf8Upper = 0xbf;
+        } else if (b >= 0xe0 && b <= 0xef) {
+          utf8Needed = 2;
+          utf8Lower = b === 0xe0 ? 0xa0 : 0x80;
+          utf8Upper = b === 0xed ? 0x9f : 0xbf;
+        } else if (b >= 0xf0 && b <= 0xf4) {
+          utf8Needed = 3;
+          utf8Lower = b === 0xf0 ? 0x90 : 0x80;
+          utf8Upper = b === 0xf4 ? 0x8f : 0xbf;
+        } else {
+          return undefined;
+        }
+      }
+    } else {
+      if (b < utf8Lower || b > utf8Upper) return undefined;
+      utf8Lower = 0x80;
+      utf8Upper = 0xbf;
+      utf8Needed -= 1;
+    }
+    bytes[outLen++] = b;
+  }
+  if (utf8Needed !== 0) return undefined;
+  return decodeValidatedUtf8ToString(bytes, outLen, hasNonAsciiBytes);
+}
+
+export function decodeHexToken(token: string): string | undefined {
+  return decodeHexRange(token, 0, token.length);
+}
+
+function decodeBase32RangeAscii(
+  token: string,
+  start: number,
+  dataEnd: number,
+  padEnd: number,
+  table: Int8Array,
+): string | undefined {
+  const encodedLen = dataEnd - start;
+  const paddingLen = padEnd - dataEnd;
+  const totalLen = padEnd - start;
+  if (paddingLen > 0 && (totalLen & 7) !== 0) return undefined;
+  const expectedPadding = BASE32_EXPECTED_PADDING_TABLE[encodedLen & 7]!;
+  if (expectedPadding < 0 || (paddingLen > 0 && paddingLen !== expectedPadding)) {
     return undefined;
   }
+  if (encodedLen === 0) return "";
+
+  const bytes = getDecodeScratch((encodedLen * 5) >> 3);
+  let outLen = 0;
+  let bits = 0;
+  let bitCount = 0;
+  let utf8Needed = 0;
+  let utf8Lower = 0x80;
+  let utf8Upper = 0xbf;
+  let hasNonAsciiBytes = false;
+
+  for (let i = start; i < dataEnd; i += 1) {
+    const code = token.charCodeAt(i);
+    if (code >= 128) return undefined;
+    const digit = table[code]!;
+    if (digit < 0) return undefined;
+    bits = (bits << 5) | digit;
+    bitCount += 5;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      const b = (bits >>> bitCount) & 0xff;
+      bits &= (1 << bitCount) - 1;
+      if (utf8Needed === 0) {
+        if (b >= 0x80) {
+          hasNonAsciiBytes = true;
+          if (b >= 0xc2 && b <= 0xdf) {
+            utf8Needed = 1;
+            utf8Lower = 0x80;
+            utf8Upper = 0xbf;
+          } else if (b >= 0xe0 && b <= 0xef) {
+            utf8Needed = 2;
+            utf8Lower = b === 0xe0 ? 0xa0 : 0x80;
+            utf8Upper = b === 0xed ? 0x9f : 0xbf;
+          } else if (b >= 0xf0 && b <= 0xf4) {
+            utf8Needed = 3;
+            utf8Lower = b === 0xf0 ? 0x90 : 0x80;
+            utf8Upper = b === 0xf4 ? 0x8f : 0xbf;
+          } else {
+            return undefined;
+          }
+        }
+      } else {
+        if (b < utf8Lower || b > utf8Upper) return undefined;
+        utf8Lower = 0x80;
+        utf8Upper = 0xbf;
+        utf8Needed -= 1;
+      }
+      bytes[outLen++] = b;
+    }
+  }
+  if ((bitCount > 0 && bits !== 0) || utf8Needed !== 0) return undefined;
+  return decodeValidatedUtf8ToString(bytes, outLen, hasNonAsciiBytes);
+}
+
+export function decodeBase32Token(token: string, alphabet: string): string | undefined {
+  const firstPadding = token.indexOf("=");
+  const encodedLen = firstPadding < 0 ? token.length : firstPadding;
+  const paddingLen = token.length - encodedLen;
+  if (paddingLen > 0) {
+    for (let i = encodedLen; i < token.length; i += 1) {
+      if (token.charCodeAt(i) !== 61) return undefined;
+    }
+    if ((token.length & 7) !== 0) return undefined;
+  }
+  const expectedPadding = BASE32_EXPECTED_PADDING_TABLE[encodedLen & 7]!;
+  if (expectedPadding < 0 || (paddingLen > 0 && paddingLen !== expectedPadding)) {
+    return undefined;
+  }
+  if (encodedLen === 0) return "";
+
+  const table =
+    alphabet === BASE32_STD_ALPHABET
+      ? BASE32_STD_DECODE_TABLE
+      : alphabet === BASE32_HEX_ALPHABET
+        ? BASE32_HEX_DECODE_TABLE
+        : undefined;
+  if (table !== undefined && !hasNonAscii(token)) {
+    return decodeBase32RangeAscii(token, 0, encodedLen, token.length, table);
+  }
+  const bytes = getDecodeScratch((encodedLen * 5) >> 3);
+  let outLen = 0;
+  let bits = 0;
+  let bitCount = 0;
+  let utf8Needed = 0;
+  let utf8Lower = 0x80;
+  let utf8Upper = 0xbf;
+  let hasNonAsciiBytes = false;
+
+  for (let i = 0; i < encodedLen; i += 1) {
+    const code = token.charCodeAt(i);
+    const digit =
+      table !== undefined && code < 128 ? table[code]! : alphabet.indexOf(token[i]!.toUpperCase());
+    if (digit < 0) return undefined;
+    bits = (bits << 5) | digit;
+    bitCount += 5;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      const b = (bits >>> bitCount) & 0xff;
+      bits &= (1 << bitCount) - 1;
+      if (utf8Needed === 0) {
+        if (b >= 0x80) {
+          hasNonAsciiBytes = true;
+          if (b >= 0xc2 && b <= 0xdf) {
+            utf8Needed = 1;
+            utf8Lower = 0x80;
+            utf8Upper = 0xbf;
+          } else if (b >= 0xe0 && b <= 0xef) {
+            utf8Needed = 2;
+            utf8Lower = b === 0xe0 ? 0xa0 : 0x80;
+            utf8Upper = b === 0xed ? 0x9f : 0xbf;
+          } else if (b >= 0xf0 && b <= 0xf4) {
+            utf8Needed = 3;
+            utf8Lower = b === 0xf0 ? 0x90 : 0x80;
+            utf8Upper = b === 0xf4 ? 0x8f : 0xbf;
+          } else {
+            return undefined;
+          }
+        }
+      } else {
+        if (b < utf8Lower || b > utf8Upper) return undefined;
+        utf8Lower = 0x80;
+        utf8Upper = 0xbf;
+        utf8Needed -= 1;
+      }
+      bytes[outLen++] = b;
+    }
+  }
+  if ((bitCount > 0 && bits !== 0) || utf8Needed !== 0) return undefined;
+  return decodeValidatedUtf8ToString(bytes, outLen, hasNonAsciiBytes);
 }
 
 /**
@@ -908,6 +1378,9 @@ function sanitizeHttpUrl(url: string): string {
 
 function sanitizePaths(value: string): string {
   const credentialSafe = sanitizeCredentialText(value);
+  if (!credentialSafe.includes("/") && !credentialSafe.includes("\\")) {
+    return credentialSafe === value ? credentialSafe : sanitizeCredentialText(credentialSafe);
+  }
   let placeholderPrefix = "AIDENSAFETEXTPRESERVED";
   while (credentialSafe.includes(placeholderPrefix)) placeholderPrefix += "X";
   const preservedSyntax: string[] = [];
@@ -919,14 +1392,17 @@ function sanitizePaths(value: string): string {
       return placeholder;
     });
   };
-  preserve(HTTP_URL, sanitizeHttpUrl);
+  if (protectedSyntax.includes("://")) preserve(HTTP_URL, sanitizeHttpUrl);
   preserve(CONTEXTUAL_REGEX_LITERAL);
   preserve(NUMERIC_DIVISION);
   preserve(CONTEXTUAL_WEB_ROUTE);
-  preserve(HTML_WEB_ROUTE_ATTRIBUTE);
+  if (protectedSyntax.includes("=")) preserve(HTML_WEB_ROUTE_ATTRIBUTE);
   preserve(HTTP_REQUEST_WEB_ROUTE);
-  preserve(HTML_CLOSING_TAG);
+  if (protectedSyntax.includes("</")) preserve(HTML_CLOSING_TAG);
   const withoutPaths = redactAbsolutePaths(protectedSyntax);
+  if (preservedSyntax.length === 0 && withoutPaths === credentialSafe) {
+    return credentialSafe === value ? credentialSafe : sanitizeCredentialText(credentialSafe);
+  }
   const restoredSyntax = preservedSyntax.reduce(
     (text, value, index) => text.replace(`${placeholderPrefix}${index}END`, value),
     withoutPaths,
@@ -1856,7 +2332,8 @@ export function sanitizeVariant(value: string, includeEnvironment: boolean): str
         ),
       )
     : blockSafe;
-  const pathSafe = sanitizePaths(sanitizePaths(environmentSafe));
+  const firstPathSafe = sanitizePaths(environmentSafe);
+  const pathSafe = firstPathSafe === environmentSafe ? firstPathSafe : sanitizePaths(firstPathSafe);
   return includeEnvironment ? redactWrappedSecretTails(pathSafe) : pathSafe;
 }
 
@@ -1937,51 +2414,670 @@ function directPolicyIsUnsafe(value: string, includeEnvironment: boolean): boole
   );
 }
 
-function wrappedEncodingCompacts(candidate: string): {
-  exhausted: boolean;
-  values: string[];
-} {
-  if (candidate.length < 17 || !WRAPPED_ENCODING_WHITESPACE.test(candidate)) {
-    return { exhausted: false, values: [] };
+/**
+ * True when `value` is pure printable ASCII (allowing `\n`) with no HTML
+ * entities, percent escapes, backslashes, non-line controls, or internal
+ * security markup triggers, so `controlVariants(value)` is provably identity.
+ */
+function isPlainAsciiWithoutSyntaxControls(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c > 0x7f) return false;
+    if (
+      c === 38 || // &
+      c === 37 || // %
+      c === 92 || // \
+      c === 42 || // *
+      c === 96 || // `
+      c === 13 ||
+      // \r
+      c <= 9 ||
+      c === 11 ||
+      c === 12 ||
+      (c >= 14 && c <= 31) ||
+      c === 127
+    ) {
+      return false;
+    }
+    if ((c === 95 || c === 126) && i + 1 < value.length && value.charCodeAt(i + 1) === c) {
+      return false;
+    }
   }
-  const compacts: string[] = [];
+  return true;
+}
+
+interface Utf8ByteStream {
+  alive: boolean;
+  utf8Needed: number;
+  utf8Lower: number;
+  utf8Upper: number;
+  hasNonAscii: boolean;
+  bytes: Uint8Array;
+  len: number;
+}
+
+interface Base64StreamState {
+  utf8: Utf8ByteStream;
+  bits: number;
+  bitCount: number;
+  dataLen: number;
+  sawPad: boolean;
+}
+
+interface HexStreamState {
+  utf8: Utf8ByteStream;
+  pos: number;
+  sawLeadingZero: boolean;
+  hasPending: boolean;
+  pending: number;
+  dataChars: number;
+}
+
+interface Base32StreamState {
+  utf8: Utf8ByteStream;
+  bits: number;
+  bitCount: number;
+  dataLen: number;
+  padLen: number;
+}
+
+function createUtf8ByteStream(): Utf8ByteStream {
+  return {
+    alive: true,
+    utf8Needed: 0,
+    utf8Lower: 0x80,
+    utf8Upper: 0xbf,
+    hasNonAscii: false,
+    bytes: new Uint8Array(128),
+    len: 0,
+  };
+}
+
+function resetUtf8ByteStream(stream: Utf8ByteStream): void {
+  stream.alive = true;
+  stream.utf8Needed = 0;
+  stream.utf8Lower = 0x80;
+  stream.utf8Upper = 0xbf;
+  stream.hasNonAscii = false;
+  stream.len = 0;
+  if (stream.bytes.length > UTF8_DECODE_CHUNK_SIZE) {
+    stream.bytes = new Uint8Array(128);
+  }
+}
+
+function pushUtf8StreamByte(stream: Utf8ByteStream, byte: number): boolean {
+  if (stream.utf8Needed === 0) {
+    if (byte >= 0x80) {
+      stream.hasNonAscii = true;
+      if (byte >= 0xc2 && byte <= 0xdf) {
+        stream.utf8Needed = 1;
+        stream.utf8Lower = 0x80;
+        stream.utf8Upper = 0xbf;
+      } else if (byte >= 0xe0 && byte <= 0xef) {
+        stream.utf8Needed = 2;
+        stream.utf8Lower = byte === 0xe0 ? 0xa0 : 0x80;
+        stream.utf8Upper = byte === 0xed ? 0x9f : 0xbf;
+      } else if (byte >= 0xf0 && byte <= 0xf4) {
+        stream.utf8Needed = 3;
+        stream.utf8Lower = byte === 0xf0 ? 0x90 : 0x80;
+        stream.utf8Upper = byte === 0xf4 ? 0x8f : 0xbf;
+      } else {
+        stream.alive = false;
+        return false;
+      }
+    }
+  } else {
+    if (byte < stream.utf8Lower || byte > stream.utf8Upper) {
+      stream.alive = false;
+      return false;
+    }
+    stream.utf8Lower = 0x80;
+    stream.utf8Upper = 0xbf;
+    stream.utf8Needed -= 1;
+  }
+  const len = stream.len;
+  if (len >= stream.bytes.length) {
+    const next = new Uint8Array(stream.bytes.length * 2);
+    next.set(stream.bytes);
+    stream.bytes = next;
+  }
+  stream.bytes[len] = byte;
+  stream.len = len + 1;
+  return true;
+}
+
+function feedBase64StreamRange(
+  state: Base64StreamState,
+  text: string,
+  start: number,
+  end: number,
+): void {
+  for (let i = start; i < end; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c === 61) {
+      state.sawPad = true;
+      continue;
+    }
+    if (state.sawPad || c >= 128) {
+      state.utf8.alive = false;
+      return;
+    }
+    const digit = BASE64_DECODE_TABLE[c]!;
+    if (digit < 0) {
+      state.utf8.alive = false;
+      return;
+    }
+    state.dataLen += 1;
+    state.bits = (state.bits << 6) | digit;
+    state.bitCount += 6;
+    if (state.bitCount >= 8) {
+      state.bitCount -= 8;
+      const byte = (state.bits >>> state.bitCount) & 0xff;
+      state.bits &= (1 << state.bitCount) - 1;
+      if (!pushUtf8StreamByte(state.utf8, byte)) return;
+    }
+  }
+}
+
+function feedHexStreamRange(state: HexStreamState, text: string, start: number, end: number): void {
+  for (let i = start; i < end; i += 1) {
+    const c = text.charCodeAt(i);
+    if (state.pos === 0 && c === 48) {
+      state.sawLeadingZero = true;
+      state.pending = 0;
+      state.hasPending = true;
+      state.dataChars = 1;
+      state.pos = 1;
+      continue;
+    }
+    if (state.pos === 1 && state.sawLeadingZero && (c === 120 || c === 88)) {
+      state.hasPending = false;
+      state.dataChars = 0;
+      state.pos = 2;
+      continue;
+    }
+    if (c >= 128) {
+      state.utf8.alive = false;
+      return;
+    }
+    const nibble = HEX_DECODE_TABLE[c]!;
+    if (nibble < 0) {
+      state.utf8.alive = false;
+      return;
+    }
+    state.pos += 1;
+    state.dataChars += 1;
+    if (!state.hasPending) {
+      state.pending = nibble;
+      state.hasPending = true;
+    } else {
+      const byte = (state.pending << 4) | nibble;
+      state.hasPending = false;
+      if (!pushUtf8StreamByte(state.utf8, byte)) return;
+    }
+  }
+}
+
+function feedBase32StreamRange(
+  state: Base32StreamState,
+  text: string,
+  start: number,
+  end: number,
+  table: Int8Array,
+): void {
+  for (let i = start; i < end; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c === 61) {
+      state.padLen += 1;
+      continue;
+    }
+    if (state.padLen > 0 || c >= 128) {
+      state.utf8.alive = false;
+      return;
+    }
+    const digit = table[c]!;
+    if (digit < 0) {
+      state.utf8.alive = false;
+      return;
+    }
+    state.dataLen += 1;
+    state.bits = (state.bits << 5) | digit;
+    state.bitCount += 5;
+    if (state.bitCount >= 8) {
+      state.bitCount -= 8;
+      const byte = (state.bits >>> state.bitCount) & 0xff;
+      state.bits &= (1 << state.bitCount) - 1;
+      if (!pushUtf8StreamByte(state.utf8, byte)) return;
+    }
+  }
+}
+
+function tryEmitBase32Stream(state: Base32StreamState): string | undefined {
+  if (!state.utf8.alive || state.utf8.len === 0 || state.utf8.utf8Needed !== 0) return undefined;
+  const expectedPad = BASE32_EXPECTED_PADDING_TABLE[state.dataLen & 7]!;
+  if (expectedPad < 0) return undefined;
+  if (
+    state.padLen > 0 &&
+    (state.padLen !== expectedPad || ((state.dataLen + state.padLen) & 7) !== 0)
+  ) {
+    return undefined;
+  }
+  if (state.bitCount > 0 && state.bits !== 0) return undefined;
+  return decodeValidatedUtf8ToString(state.utf8.bytes, state.utf8.len, state.utf8.hasNonAscii);
+}
+
+const wrappedB64State: Base64StreamState = {
+  utf8: createUtf8ByteStream(),
+  bits: 0,
+  bitCount: 0,
+  dataLen: 0,
+  sawPad: false,
+};
+const wrappedHexState: HexStreamState = {
+  utf8: createUtf8ByteStream(),
+  pos: 0,
+  sawLeadingZero: false,
+  hasPending: false,
+  pending: 0,
+  dataChars: 0,
+};
+const wrappedB32StdState: Base32StreamState = {
+  utf8: createUtf8ByteStream(),
+  bits: 0,
+  bitCount: 0,
+  dataLen: 0,
+  padLen: 0,
+};
+const wrappedB32HexState: Base32StreamState = {
+  utf8: createUtf8ByteStream(),
+  bits: 0,
+  bitCount: 0,
+  dataLen: 0,
+  padLen: 0,
+};
+let wrappedChunkStarts = new Int32Array(64);
+let wrappedChunkEnds = new Int32Array(64);
+let wrappedChunkMarkers = new Uint8Array(64);
+
+function ensureWrappedChunkCapacity(needed: number): void {
+  if (needed <= wrappedChunkStarts.length) return;
+  let nextCap = wrappedChunkStarts.length * 2;
+  while (nextCap < needed) nextCap *= 2;
+  const nextStarts = new Int32Array(nextCap);
+  nextStarts.set(wrappedChunkStarts);
+  wrappedChunkStarts = nextStarts;
+  const nextEnds = new Int32Array(nextCap);
+  nextEnds.set(wrappedChunkEnds);
+  wrappedChunkEnds = nextEnds;
+  const nextMarkers = new Uint8Array(nextCap);
+  nextMarkers.set(wrappedChunkMarkers);
+  wrappedChunkMarkers = nextMarkers;
+}
+
+function decodeWrappedEncodingPayloads(
+  candidate: string,
+  payloads: Array<string | undefined>,
+): boolean {
+  const len = candidate.length;
+  if (len < 17) return false;
+  let seenPayloads: Set<string> | undefined;
+  let candidateCount = 0;
   let candidateCharacters = 0;
+  let aliveSteps = 0;
   let exhausted = false;
-  for (const [token] of candidate.matchAll(LINE_WRAPPED_BASE64_TOKEN)) {
-    const chunks = token.trim().split(/[ \t\r\n]+/u);
-    if (chunks.length < 2) continue;
+
+  const pushUnique = (decoded: string): void => {
+    if (decoded.length === 0) return;
+    if (seenPayloads === undefined) seenPayloads = new Set<string>();
+    if (!seenPayloads.has(decoded)) {
+      seenPayloads.add(decoded);
+      payloads.push(decoded);
+    }
+  };
+
+  let cursor = 0;
+  while (cursor < len) {
+    // Advance to the start of a candidate encoding chunk [A-Za-z0-9+/_=-].
+    const c0 = candidate.charCodeAt(cursor);
+    if (c0 >= 128 || (CHAR_CLASS[c0]! & (CHAR_BIT_B64_DATA | CHAR_BIT_EQ)) === 0) {
+      cursor += 1;
+      continue;
+    }
+
+    // Collect a maximal sequence of 1..76-char encoding chunks separated only by [ \t\r\n]+.
+    let chunkCount = 0;
+    let totalChunkChars = 0;
+    let anyMarker = false;
+
+    while (cursor < len) {
+      const chunkStart = cursor;
+      let hasMarker = false;
+      while (cursor < len) {
+        const c = candidate.charCodeAt(cursor);
+        if (c >= 128) break;
+        const mask = CHAR_CLASS[c]!;
+        if ((mask & (CHAR_BIT_B64_DATA | CHAR_BIT_EQ)) === 0) break;
+        if ((mask & CHAR_BIT_MARKER) !== 0) hasMarker = true;
+        cursor += 1;
+      }
+      const chunkLen = cursor - chunkStart;
+      if (chunkLen === 0 || chunkLen > 76) {
+        // A >76-char run cannot start or end a LINE_WRAPPED_BASE64_TOKEN match.
+        break;
+      }
+      ensureWrappedChunkCapacity(chunkCount + 1);
+      wrappedChunkStarts[chunkCount] = chunkStart;
+      wrappedChunkEnds[chunkCount] = cursor;
+      wrappedChunkMarkers[chunkCount] = hasMarker ? 1 : 0;
+      chunkCount += 1;
+      totalChunkChars += chunkLen;
+      if (hasMarker) anyMarker = true;
+
+      // Check whether one or more [ \t\r\n] characters immediately precede another valid chunk.
+      const wsStart = cursor;
+      while (cursor < len) {
+        const wc = candidate.charCodeAt(cursor);
+        if (wc >= 128 || (CHAR_CLASS[wc]! & CHAR_BIT_WRAPPED_WS) === 0) break;
+        cursor += 1;
+      }
+      if (cursor === wsStart || cursor >= len) break;
+      const nc = candidate.charCodeAt(cursor);
+      if (nc >= 128 || (CHAR_CLASS[nc]! & (CHAR_BIT_B64_DATA | CHAR_BIT_EQ)) === 0) break;
+    }
+
+    if (chunkCount < 2) continue;
+    if (!anyMarker) {
+      if (totalChunkChars > MAX_WRAPPED_ENCODING_CHARACTERS) exhausted = true;
+      continue;
+    }
 
     // Prefixes from grep output and ordinary prose can frame both sides of an
     // encoded payload. Inspect every contiguous chunk range rather than a
-    // bypassable fixed number of edge trims. The explicit count and aggregate
-    // character budgets make hostile long runs fail closed before this search
-    // can become an unbounded quadratic workload.
-    for (let start = 0; start < chunks.length - 1; start += 1) {
-      let compact = chunks[start]!;
-      for (let end = start + 1; end < chunks.length; end += 1) {
-        compact += chunks[end]!;
-        if (compact.length > MAX_WRAPPED_ENCODING_CHARACTERS) {
+    // bypassable fixed number of edge trims. Because Base64, Hex, Base32, and
+    // Base32hex + strict UTF-8 are prefix-monotonic, any encoding whose prefix
+    // already hits an invalid character or invalid UTF-8 byte cannot recover on
+    // subsequent chunks and is pruned immediately.
+    let remainingChars = totalChunkChars;
+    for (let start = 0; start < chunkCount - 1; start += 1) {
+      if (start > 0) {
+        remainingChars -= wrappedChunkEnds[start - 1]! - wrappedChunkStarts[start - 1]!;
+      }
+      const firstStart = wrappedChunkStarts[start]!;
+      const firstEnd = wrappedChunkEnds[start]!;
+
+      resetUtf8ByteStream(wrappedB64State.utf8);
+      wrappedB64State.bits = 0;
+      wrappedB64State.bitCount = 0;
+      wrappedB64State.dataLen = 0;
+      wrappedB64State.sawPad = false;
+
+      resetUtf8ByteStream(wrappedHexState.utf8);
+      wrappedHexState.pos = 0;
+      wrappedHexState.sawLeadingZero = false;
+      wrappedHexState.hasPending = false;
+      wrappedHexState.pending = 0;
+      wrappedHexState.dataChars = 0;
+
+      resetUtf8ByteStream(wrappedB32StdState.utf8);
+      wrappedB32StdState.bits = 0;
+      wrappedB32StdState.bitCount = 0;
+      wrappedB32StdState.dataLen = 0;
+      wrappedB32StdState.padLen = 0;
+
+      resetUtf8ByteStream(wrappedB32HexState.utf8);
+      wrappedB32HexState.bits = 0;
+      wrappedB32HexState.bitCount = 0;
+      wrappedB32HexState.dataLen = 0;
+      wrappedB32HexState.padLen = 0;
+
+      feedBase64StreamRange(wrappedB64State, candidate, firstStart, firstEnd);
+      feedHexStreamRange(wrappedHexState, candidate, firstStart, firstEnd);
+      feedBase32StreamRange(
+        wrappedB32StdState,
+        candidate,
+        firstStart,
+        firstEnd,
+        BASE32_STD_DECODE_TABLE,
+      );
+      feedBase32StreamRange(
+        wrappedB32HexState,
+        candidate,
+        firstStart,
+        firstEnd,
+        BASE32_HEX_DECODE_TABLE,
+      );
+
+      if (
+        !wrappedB64State.utf8.alive &&
+        !wrappedHexState.utf8.alive &&
+        !wrappedB32StdState.utf8.alive &&
+        !wrappedB32HexState.utf8.alive
+      ) {
+        if (remainingChars > MAX_WRAPPED_ENCODING_CHARACTERS) exhausted = true;
+        continue;
+      }
+
+      let compactLen = firstEnd - firstStart;
+      let hasMarker = wrappedChunkMarkers[start] === 1;
+      for (let end = start + 1; end < chunkCount; end += 1) {
+        const cStart = wrappedChunkStarts[end]!;
+        const cEnd = wrappedChunkEnds[end]!;
+        compactLen += cEnd - cStart;
+        if (compactLen > MAX_WRAPPED_ENCODING_CHARACTERS) {
           exhausted = true;
           break;
+        }
+        if (wrappedChunkMarkers[end] === 1) hasMarker = true;
+
+        if (wrappedB64State.utf8.alive) {
+          feedBase64StreamRange(wrappedB64State, candidate, cStart, cEnd);
+        }
+        if (wrappedHexState.utf8.alive) {
+          feedHexStreamRange(wrappedHexState, candidate, cStart, cEnd);
+        }
+        if (wrappedB32StdState.utf8.alive) {
+          feedBase32StreamRange(
+            wrappedB32StdState,
+            candidate,
+            cStart,
+            cEnd,
+            BASE32_STD_DECODE_TABLE,
+          );
+        }
+        if (wrappedB32HexState.utf8.alive) {
+          feedBase32StreamRange(
+            wrappedB32HexState,
+            candidate,
+            cStart,
+            cEnd,
+            BASE32_HEX_DECODE_TABLE,
+          );
+        }
+
+        if (
+          !wrappedB64State.utf8.alive &&
+          !wrappedHexState.utf8.alive &&
+          !wrappedB32StdState.utf8.alive &&
+          !wrappedB32HexState.utf8.alive
+        ) {
+          if (remainingChars > MAX_WRAPPED_ENCODING_CHARACTERS) exhausted = true;
+          break;
+        }
+        // Bound total surviving inner-loop work even when chunks stay alive
+        // without an encoding marker (for example, 40 KB of `A A ... A 2`).
+        if (++aliveSteps > MAX_WRAPPED_ALIVE_STEPS) {
+          return true;
         }
         // Whitespace-separated prose routinely looks like a Base32 payload
         // after its spaces are removed (for example, "and report back").
         // Require the minimum payload size plus an encoding marker before
         // exploring a candidate. Newline-wrapped and framed encodings still
         // pass this gate, while ordinary word sequences remain prose.
-        if (compact.length < 16 || !/[0-9+=]/u.test(compact)) continue;
-        candidateCharacters += compact.length;
+        if (compactLen < 16 || !hasMarker) continue;
+
+        // Charge every surviving candidate (including padding-only or partial
+        // decode attempts that do not emit a non-empty payload, such as 40 KB
+        // of `= = =`) against the fail-closed work budgets.
+        candidateCount += 1;
+        candidateCharacters += compactLen;
         if (
-          compacts.length >= MAX_WRAPPED_ENCODING_CANDIDATES ||
+          candidateCount > MAX_WRAPPED_ENCODING_CANDIDATES ||
           candidateCharacters > MAX_WRAPPED_CANDIDATE_CHARACTERS
         ) {
-          return { exhausted: true, values: Array.from(new Set(compacts)) };
+          return true;
         }
-        compacts.push(compact);
+
+        if (
+          wrappedB64State.utf8.alive &&
+          wrappedB64State.utf8.len > 0 &&
+          (wrappedB64State.dataLen & 3) !== 1 &&
+          wrappedB64State.utf8.utf8Needed === 0
+        ) {
+          pushUnique(
+            decodeValidatedUtf8ToString(
+              wrappedB64State.utf8.bytes,
+              wrappedB64State.utf8.len,
+              wrappedB64State.utf8.hasNonAscii,
+            ),
+          );
+        }
+        if (
+          wrappedHexState.utf8.alive &&
+          wrappedHexState.utf8.len > 0 &&
+          wrappedHexState.dataChars > 0 &&
+          !wrappedHexState.hasPending &&
+          wrappedHexState.utf8.utf8Needed === 0
+        ) {
+          pushUnique(
+            decodeValidatedUtf8ToString(
+              wrappedHexState.utf8.bytes,
+              wrappedHexState.utf8.len,
+              wrappedHexState.utf8.hasNonAscii,
+            ),
+          );
+        }
+        const b32StdDecoded = tryEmitBase32Stream(wrappedB32StdState);
+        if (b32StdDecoded !== undefined) {
+          pushUnique(b32StdDecoded);
+        }
+        const b32HexDecoded = tryEmitBase32Stream(wrappedB32HexState);
+        if (b32HexDecoded !== undefined) {
+          pushUnique(b32HexDecoded);
+        }
       }
     }
   }
-  return { exhausted, values: Array.from(new Set(compacts)) };
+  return exhausted;
+}
+
+function scanSinglePassAsciiEncodedTokens(
+  candidate: string,
+  payloads: Array<string | undefined>,
+): void {
+  const len = candidate.length;
+  // 1. Base64 tokens: (?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{8,}={0,2}(?![A-Za-z0-9+/_=-])
+  let i = 0;
+  while (i < len) {
+    const c = candidate.charCodeAt(i);
+    if (c >= 128 || (CHAR_CLASS[c]! & CHAR_BIT_B64_DATA) === 0) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < len) {
+      const nc = candidate.charCodeAt(i);
+      if (nc >= 128 || (CHAR_CLASS[nc]! & CHAR_BIT_B64_DATA) === 0) break;
+      i += 1;
+    }
+    const dataEnd = i;
+    let padEnd = dataEnd;
+    while (padEnd < len && candidate.charCodeAt(padEnd) === 61) padEnd += 1;
+    const padLen = padEnd - dataEnd;
+    const afterOk =
+      padEnd === len ||
+      candidate.charCodeAt(padEnd) >= 128 ||
+      (CHAR_CLASS[candidate.charCodeAt(padEnd)]! & (CHAR_BIT_B64_DATA | CHAR_BIT_EQ)) === 0;
+    if (dataEnd - start >= 8 && padLen <= 2 && afterOk) {
+      const decoded = decodeBase64Range(candidate, start, dataEnd);
+      if (decoded !== undefined && decoded.length > 0) payloads.push(decoded);
+    }
+    i = padEnd;
+  }
+
+  if (len < 16) return;
+
+  // 2. Hex tokens: (?<![A-Za-z0-9])(?:0x)?[0-9a-f]{16,}(?![A-Za-z0-9])
+  i = 0;
+  while (i < len) {
+    const c = candidate.charCodeAt(i);
+    if (c >= 128 || (CHAR_CLASS[c]! & CHAR_BIT_ALNUM) === 0) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < len) {
+      const nc = candidate.charCodeAt(i);
+      if (nc >= 128 || (CHAR_CLASS[nc]! & CHAR_BIT_ALNUM) === 0) break;
+      i += 1;
+    }
+    if (i - start >= 16) {
+      const hexStart =
+        candidate.charCodeAt(start) === 48 &&
+        (candidate.charCodeAt(start + 1) === 120 || candidate.charCodeAt(start + 1) === 88)
+          ? start + 2
+          : start;
+      if (i - hexStart >= 16 && ((i - hexStart) & 1) === 0) {
+        let allHex = true;
+        for (let k = hexStart; k < i; k += 1) {
+          if ((CHAR_CLASS[candidate.charCodeAt(k)]! & CHAR_BIT_HEX) === 0) {
+            allHex = false;
+            break;
+          }
+        }
+        if (allHex) {
+          const decoded = decodeHexRange(candidate, hexStart, i);
+          if (decoded !== undefined && decoded.length > 0) payloads.push(decoded);
+        }
+      }
+    }
+  }
+
+  // 3. Base32 & Base32hex tokens (pure ASCII path)
+  const scanBase32 = (bit: number, table: Int8Array): void => {
+    let idx = 0;
+    while (idx < len) {
+      const c = candidate.charCodeAt(idx);
+      if (c >= 128 || (CHAR_CLASS[c]! & bit) === 0) {
+        idx += 1;
+        continue;
+      }
+      const prevBad =
+        idx > 0 &&
+        candidate.charCodeAt(idx - 1) < 128 &&
+        (CHAR_CLASS[candidate.charCodeAt(idx - 1)]! & (bit | CHAR_BIT_EQ)) !== 0;
+      const start = idx;
+      while (idx < len) {
+        const nc = candidate.charCodeAt(idx);
+        if (nc >= 128 || (CHAR_CLASS[nc]! & bit) === 0) break;
+        idx += 1;
+      }
+      const dataEnd = idx;
+      let padEnd = dataEnd;
+      while (padEnd < len && candidate.charCodeAt(padEnd) === 61) padEnd += 1;
+      const padLen = padEnd - dataEnd;
+      const afterOk =
+        padEnd === len ||
+        candidate.charCodeAt(padEnd) >= 128 ||
+        (CHAR_CLASS[candidate.charCodeAt(padEnd)]! & (bit | CHAR_BIT_EQ)) === 0;
+      if (!prevBad && dataEnd - start >= 16 && padLen <= 6 && afterOk) {
+        const decoded = decodeBase32RangeAscii(candidate, start, dataEnd, padEnd, table);
+        if (decoded !== undefined && decoded.length > 0) payloads.push(decoded);
+      }
+      idx = padEnd;
+    }
+  };
+  scanBase32(CHAR_BIT_B32_STD, BASE32_STD_DECODE_TABLE);
+  scanBase32(CHAR_BIT_B32_HEX, BASE32_HEX_DECODE_TABLE);
 }
 
 function decodedEncodingPayloads(candidate: string): {
@@ -1989,32 +3085,56 @@ function decodedEncodingPayloads(candidate: string): {
   payloads: string[];
 } {
   const escapeLayer = candidate.includes("\\") ? decodeJavaScriptEscapeLayer(candidate) : undefined;
-  const payloads: Array<string | undefined> = [escapeLayer?.value];
+  const payloads: Array<string | undefined> = [];
+  if (escapeLayer?.value) payloads.push(escapeLayer.value);
+
   if (candidate.length >= 8) {
-    for (const [token] of candidate.matchAll(BASE64_TOKEN)) {
-      payloads.push(decodeBase64Token(token));
+    if (!hasNonAscii(candidate)) {
+      scanSinglePassAsciiEncodedTokens(candidate, payloads);
+    } else {
+      // Base64 regex is strictly ASCII-only, so range scanner is exact even with non-ASCII present.
+      let i = 0;
+      const len = candidate.length;
+      while (i < len) {
+        const c = candidate.charCodeAt(i);
+        if (c >= 128 || (CHAR_CLASS[c]! & CHAR_BIT_B64_DATA) === 0) {
+          i += 1;
+          continue;
+        }
+        const start = i;
+        while (i < len) {
+          const nc = candidate.charCodeAt(i);
+          if (nc >= 128 || (CHAR_CLASS[nc]! & CHAR_BIT_B64_DATA) === 0) break;
+          i += 1;
+        }
+        const dataEnd = i;
+        let padEnd = dataEnd;
+        while (padEnd < len && candidate.charCodeAt(padEnd) === 61) padEnd += 1;
+        const padLen = padEnd - dataEnd;
+        const afterOk =
+          padEnd === len ||
+          candidate.charCodeAt(padEnd) >= 128 ||
+          (CHAR_CLASS[candidate.charCodeAt(padEnd)]! & (CHAR_BIT_B64_DATA | CHAR_BIT_EQ)) === 0;
+        if (dataEnd - start >= 8 && padLen <= 2 && afterOk) {
+          const decoded = decodeBase64Range(candidate, start, dataEnd);
+          if (decoded !== undefined && decoded.length > 0) payloads.push(decoded);
+        }
+        i = padEnd;
+      }
+      if (candidate.length >= 16) {
+        for (const [token] of candidate.matchAll(HEX_TOKEN)) {
+          payloads.push(decodeHexToken(token));
+        }
+        for (const [token] of candidate.matchAll(BASE32_TOKEN)) {
+          payloads.push(decodeBase32Token(token, BASE32_STD_ALPHABET));
+        }
+        for (const [token] of candidate.matchAll(BASE32HEX_TOKEN)) {
+          payloads.push(decodeBase32Token(token, BASE32_HEX_ALPHABET));
+        }
+      }
     }
   }
-  if (candidate.length >= 16) {
-    for (const [token] of candidate.matchAll(HEX_TOKEN)) {
-      payloads.push(decodeHexToken(token));
-    }
-    for (const [token] of candidate.matchAll(BASE32_TOKEN)) {
-      payloads.push(decodeBase32Token(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"));
-    }
-    for (const [token] of candidate.matchAll(BASE32HEX_TOKEN)) {
-      payloads.push(decodeBase32Token(token, "0123456789ABCDEFGHIJKLMNOPQRSTUV"));
-    }
-  }
-  const wrapped = wrappedEncodingCompacts(candidate);
-  for (const compact of wrapped.values) {
-    payloads.push(
-      decodeBase64Token(compact),
-      decodeHexToken(compact),
-      decodeBase32Token(compact, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"),
-      decodeBase32Token(compact, "0123456789ABCDEFGHIJKLMNOPQRSTUV"),
-    );
-  }
+  let exhausted = decodeWrappedEncodingPayloads(candidate, payloads);
   if (escapeLayer?.decodedControl) {
     payloads.push(
       Array.from(escapeLayer.value)
@@ -2022,7 +3142,6 @@ function decodedEncodingPayloads(candidate: string): {
         .join(""),
     );
   }
-  let exhausted = wrapped.exhausted;
   if (candidate.includes("%") && WRAPPED_ENCODING_WHITESPACE.test(candidate)) {
     for (const [token] of candidate.matchAll(WHITESPACE_SEPARATED_PERCENT)) {
       const decoded = decodePercentLayers(token.replace(/[ \t\r\n]+/gu, ""));
@@ -2090,6 +3209,25 @@ export function nonMarkdownPolicyIsUnsafe(value: string, includeEnvironment: boo
 }
 
 /**
+ * Equivalent to `nonMarkdownPolicyIsUnsafe(safe, includeEnvironment)`, skipping
+ * the redundant third `controlVariants` + `sanitizeVariant` pass when the
+ * caller already proved `sanitizeVariant(safe, includeEnvironment) === safe`
+ * and `safe` is pure printable ASCII without syntax/control escapes.
+ */
+export function nonMarkdownPolicyIsUnsafeForSettled(
+  safe: string,
+  includeEnvironment: boolean,
+  alreadyFixedPoint: boolean,
+): boolean {
+  if (!alreadyFixedPoint || !isPlainAsciiWithoutSyntaxControls(safe)) {
+    return nonMarkdownPolicyIsUnsafe(safe, includeEnvironment);
+  }
+  if (containsObfuscatedAssignmentKeyAscii(safe)) return true;
+  const policyIsUnsafe = (candidate: string) => directPolicyIsUnsafe(candidate, includeEnvironment);
+  return encodedPayloadIsUnsafe(safe, policyIsUnsafe);
+}
+
+/**
  * Reject raw or reversibly encoded credentials at model-facing file boundaries
  * without treating ordinary absolute paths as credential material.
  */
@@ -2108,6 +3246,95 @@ export function containsHighConfidenceSecretIncludingEncodingsCore(value: string
   );
 }
 
+export interface BoundaryTextSafety {
+  readonly plainAsciiNoPayloads: boolean;
+  readonly selfUnsafe: boolean;
+  readonly startsWithEncodingOrWs: boolean;
+  readonly endsWithEncodingOrWs: boolean;
+  readonly startsWithMarkupRepeat: boolean;
+  readonly endsWithMarkupRepeat: boolean;
+}
+
+/**
+ * Pre-classify a line or report tail once for cross-report boundary scanning.
+ * When two neighbors are both `plainAsciiNoPayloads` and cannot join across an
+ * encoding/whitespace or repeated-markup boundary, `encodedPayloadIsUnsafe(a + b)`
+ * is provably false and only `directCredentialPolicyIsUnsafePlainAscii(a + b)`
+ * needs to run.
+ */
+export function inspectBoundaryTextSafety(value: string): BoundaryTextSafety {
+  const len = value.length;
+  const first = len > 0 ? value.charCodeAt(0) : -1;
+  const last = len > 0 ? value.charCodeAt(len - 1) : -1;
+  const encodingOrWsMask = CHAR_BIT_B64_DATA | CHAR_BIT_EQ | CHAR_BIT_WRAPPED_WS;
+  const startsWithEncodingOrWs =
+    first >= 0 && first < 128 && (CHAR_CLASS[first]! & encodingOrWsMask) !== 0;
+  const endsWithEncodingOrWs =
+    last >= 0 && last < 128 && (CHAR_CLASS[last]! & encodingOrWsMask) !== 0;
+  const startsWithMarkupRepeat = first === 95 || first === 126;
+  const endsWithMarkupRepeat = last === 95 || last === 126;
+
+  if (!isPlainAsciiWithoutSyntaxControls(value)) {
+    return {
+      plainAsciiNoPayloads: false,
+      selfUnsafe: containsHighConfidenceSecretIncludingEncodingsCore(value),
+      startsWithEncodingOrWs,
+      endsWithEncodingOrWs,
+      startsWithMarkupRepeat,
+      endsWithMarkupRepeat,
+    };
+  }
+  if (containsObfuscatedAssignmentKeyAscii(value) || sanitizeCredentialText(value) !== value) {
+    return {
+      plainAsciiNoPayloads: false,
+      selfUnsafe: true,
+      startsWithEncodingOrWs,
+      endsWithEncodingOrWs,
+      startsWithMarkupRepeat,
+      endsWithMarkupRepeat,
+    };
+  }
+  const decoded = decodedEncodingPayloads(value);
+  if (decoded.exhausted) {
+    return {
+      plainAsciiNoPayloads: false,
+      selfUnsafe: true,
+      startsWithEncodingOrWs,
+      endsWithEncodingOrWs,
+      startsWithMarkupRepeat,
+      endsWithMarkupRepeat,
+    };
+  }
+  if (decoded.payloads.length === 0) {
+    return {
+      plainAsciiNoPayloads: true,
+      selfUnsafe: false,
+      startsWithEncodingOrWs,
+      endsWithEncodingOrWs,
+      startsWithMarkupRepeat,
+      endsWithMarkupRepeat,
+    };
+  }
+  return {
+    plainAsciiNoPayloads: false,
+    selfUnsafe: encodedPayloadIsUnsafe(value, (candidate) =>
+      directPolicyIsUnsafe(candidate, false),
+    ),
+    startsWithEncodingOrWs,
+    endsWithEncodingOrWs,
+    startsWithMarkupRepeat,
+    endsWithMarkupRepeat,
+  };
+}
+
+/**
+ * Direct credential policy check for a string already proven to be plain
+ * printable ASCII without syntax/control escapes.
+ */
+export function directCredentialPolicyIsUnsafePlainAscii(value: string): boolean {
+  return containsObfuscatedAssignmentKeyAscii(value) || sanitizeCredentialText(value) !== value;
+}
+
 export interface SubagentTextSanitization {
   text: string;
   /** True only when the privacy policy generated a replacement. */
@@ -2124,6 +3351,7 @@ const MAX_SANITIZE_PASSES = 3;
  */
 export function settledSanitizeVariant(value: string, includeEnvironment: boolean): string {
   let safe = sanitizeVariant(value, includeEnvironment);
+  if (safe === value) return safe;
   for (let pass = 1; pass < MAX_SANITIZE_PASSES; pass += 1) {
     const next = sanitizeVariant(safe, includeEnvironment);
     if (next === safe) break;

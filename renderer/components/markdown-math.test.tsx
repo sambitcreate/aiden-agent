@@ -28,7 +28,15 @@ test("math renders as typed until KaTeX loads, then as KaTeX markup", async () =
   // Starting the load here makes the mounted messages share it.
   const loading = loadMarkdownMath(async () => {});
 
-  // Mounted messages: only the one that can hold math re-renders on load.
+  // Mounted messages: only messages that can hold math re-render on load, and
+  // split-block rich-link budgets refresh when `$...$` stops being a link.
+  const mathRichBudgetContent = [
+    "$https://github.com/org/repo/pull/999$",
+    ...Array.from(
+      { length: 50 },
+      (_, index) => `PR ${index + 1}: https://github.com/org/repo/pull/${index + 1}`,
+    ),
+  ].join("\n\n");
   const commits = { math: 0, plain: 0 };
   const { container } = render(
     <>
@@ -42,11 +50,30 @@ test("math renders as typed until KaTeX loads, then as KaTeX markup", async () =
           <Markdown content={"A long reply with **no** formulas."} />
         </div>
       </React.Profiler>
+      <div data-message="math-rich-budget">
+        <Markdown content={mathRichBudgetContent} richLinks />
+      </div>
     </>,
   );
   const mountCommits = { ...commits };
 
   assert.ok(!container.querySelector(".katex"), "nothing typesets before KaTeX lands");
+  assert.equal(
+    container.querySelectorAll(
+      '[data-message="math-rich-budget"] [data-rich-link-provider="github"]',
+    ).length,
+    50,
+    "before KaTeX loads, the raw `$url$` block counts toward the 50-link cap",
+  );
+  assert.equal(
+    container
+      .querySelector(
+        '[data-message="math-rich-budget"] a[href="https://github.com/org/repo/pull/50"]',
+      )
+      ?.getAttribute("data-rich-link-provider"),
+    null,
+    "before KaTeX loads, the 51st URL is denied a rich preview",
+  );
   await act(async () => {
     assert.equal(await loading, true);
   });
@@ -56,6 +83,22 @@ test("math renders as typed until KaTeX loads, then as KaTeX markup", async () =
   assert.ok(
     container.querySelector('[data-message="math"] .katex'),
     "the mounted math message typesets once KaTeX lands",
+  );
+  assert.equal(
+    container.querySelectorAll(
+      '[data-message="math-rich-budget"] [data-rich-link-provider="github"]',
+    ).length,
+    50,
+    "after KaTeX loads, the freed slot is granted to the 50th real link instead of dropping to 49",
+  );
+  assert.equal(
+    container
+      .querySelector(
+        '[data-message="math-rich-budget"] a[href="https://github.com/org/repo/pull/50"]',
+      )
+      ?.getAttribute("data-rich-link-provider"),
+    "github",
+    "after KaTeX owns `$url$`, the 50th real link receives its rich preview",
   );
   assert.ok(commits.math > mountCommits.math);
   assert.equal(commits.plain, mountCommits.plain, "a message without math does not re-render");

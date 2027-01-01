@@ -24,28 +24,32 @@ async function target(authority: RemoteAppControlAuthority, chatId: string, pane
       `Allow paired-device chat controls in Aiden Agent on your computer first, in ${settingsPathLabel("appControls")}.`,
       403,
     );
-  const chat = await chatStore.get(chatId);
-  const panel = chat?.messages
-    .flatMap((message) => parseAppControlPanels(message.appPanels) ?? [])
-    .find((panel) => panel.id === panelId);
+  const found = await chatStore.readWithImageReferencesReadOnly(chatId, (chat) => {
+    if (!chat) return null;
+    const panel = chat.messages
+      .flatMap((message) => parseAppControlPanels(message.appPanels) ?? [])
+      .find((entry) => entry.id === panelId);
+    return { botId: chat.botId, workspaceId: chat.workspaceId, panel };
+  });
+  const panel = found?.panel;
   if (
-    !chat ||
-    chat.botId ||
+    !found ||
+    found.botId ||
     !panel ||
-    panel.workspaceId !== chat.workspaceId ||
+    panel.workspaceId !== found.workspaceId ||
     !authority.current()
   )
     throw new AidenRemoteServiceError("not_found", "This settings panel is unavailable.", 404);
   const context = {
     actor: `remote:${authority.deviceId}`,
-    workspaceId: chat.workspaceId,
+    workspaceId: found.workspaceId,
     target: "Paired computer",
     remote: true,
     humanGesture: true,
     isCurrent: authority.current,
     authorize: async () => {
       await authority.authorize();
-      const current = await chatStore.get(chatId);
+      const current = await chatStore.getMeta(chatId);
       if (
         !current ||
         current.botId ||

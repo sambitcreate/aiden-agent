@@ -44,16 +44,16 @@ test("crash capture keeps its sensitivity warning on the row and its retention i
     "analytics:status": () => ({ enabled: false, hasKey: false, envDisabled: false }),
   });
   render(<DiagnosticsSettings />);
-  const summary = (await screen.findByText("Diagnostics")).closest("summary");
-  assert.ok(summary);
-  const details = summary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(details);
-  assert.equal(details.open, false);
+  const trigger = await screen.findByRole("button", { name: /^Diagnostics/u });
+  const disclosure = trigger.closest("[data-state]") as HTMLElement | null;
+  assert.ok(disclosure);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
   await screen.findByText(/2\.0 KB across 1 file · Crash capture off/u);
   // Delete diagnostic data stays outside the fold.
   const deleteButton = screen.getByRole("button", { name: "Delete…" });
-  assert.equal(details.contains(deleteButton), false);
+  assert.equal(disclosure.contains(deleteButton), false);
 
+  fireEvent.click(trigger);
   const row = await screen.findByRole("group", { name: "Crash capture" });
   await screen.findByText(/Off by default\./u);
   assert.match(row.textContent ?? "", /may contain sensitive app or workspace data/u);
@@ -83,8 +83,8 @@ test("Diagnostics opens automatically when crash capture is active or storage in
   });
   render(<DiagnosticsSettings />);
   await screen.findByText(/4\.0 KB across 2 files · Crash capture active/u);
-  const activeDetails = screen.getByText("Diagnostics").closest("details") as HTMLDetailsElement;
-  assert.equal(activeDetails.open, true);
+  const activeTrigger = screen.getByRole("button", { name: /^Diagnostics/u });
+  assert.equal(activeTrigger.getAttribute("aria-expanded"), "true");
   cleanup();
 
   installBotTestIpc({
@@ -95,8 +95,8 @@ test("Diagnostics opens automatically when crash capture is active or storage in
   });
   render(<DiagnosticsSettings />);
   await screen.findByText(/Storage unavailable · Crash capture off/u);
-  const failedDetails = screen.getByText("Diagnostics").closest("details") as HTMLDetailsElement;
-  assert.equal(failedDetails.open, true);
+  const failedTrigger = screen.getByRole("button", { name: /^Diagnostics/u });
+  assert.equal(failedTrigger.getAttribute("aria-expanded"), "true");
 });
 
 test("renderer fault forwarding is main-policy-owned, categorical, and rate-limited", () => {

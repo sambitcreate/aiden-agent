@@ -1978,6 +1978,28 @@ test("fixed attachment bridge preserves OS drop and bounded clipboard flows", as
     args: [clipboard, 1, PRELOAD_MAX_ATTACHMENT_BYTES],
   });
 
+  await bridge.readClipboardImages(clipboard, 1, PRELOAD_MAX_ATTACHMENT_BYTES, false);
+  assert.deepEqual(calls[calls.length - 1], {
+    channel: NATIVE_INVOKE_CHANNELS.attachmentClipboardRead,
+    args: [clipboard, 1, PRELOAD_MAX_ATTACHMENT_BYTES, false],
+  });
+
+  await bridge.readClipboardImages(clipboard, 1, PRELOAD_MAX_ATTACHMENT_BYTES, true);
+  assert.deepEqual(calls[calls.length - 1], {
+    channel: NATIVE_INVOKE_CHANNELS.attachmentClipboardRead,
+    args: [clipboard, 1, PRELOAD_MAX_ATTACHMENT_BYTES, true],
+  });
+
+  await assert.rejects(
+    bridge.readClipboardImages(
+      clipboard,
+      1,
+      PRELOAD_MAX_ATTACHMENT_BYTES,
+      "false" as unknown as boolean,
+    ),
+    /Invalid clipboard image payload/u,
+  );
+
   const maximumImage = new Uint8Array(PRELOAD_MAX_IMAGE_BYTES);
   maximumImage.set(onePixelPng);
   const beforeOversizedClipboard = calls.length;

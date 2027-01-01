@@ -253,6 +253,81 @@ export interface AidenRemoteInboxHintTrackerOptions {
  * Burst notifications are coalesced behind a debounce window and at most one
  * in-flight `hostFeedChats()` read + one pending follow-up pass.
  */
+function jsonEquivalent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+    return false;
+  }
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      if (!jsonEquivalent(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  let leftDefinedKeys = 0;
+  for (const key in leftObj) {
+    if (!Object.prototype.hasOwnProperty.call(leftObj, key)) continue;
+    const leftValue = leftObj[key];
+    if (leftValue === undefined) continue;
+    leftDefinedKeys += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!jsonEquivalent(leftValue, rightObj[key])) return false;
+  }
+  let rightDefinedKeys = 0;
+  for (const key in rightObj) {
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) continue;
+    if (rightObj[key] !== undefined) rightDefinedKeys += 1;
+  }
+  return leftDefinedKeys === rightDefinedKeys;
+}
+
+function summariesEqual(previous: readonly unknown[], next: readonly unknown[]): boolean {
+  if (previous === next) return true;
+  if (previous.length !== next.length) return false;
+  for (let i = 0; i < previous.length; i += 1) {
+    const prevRow = previous[i];
+    const nextRow = next[i];
+    if (prevRow === nextRow) continue;
+    if (!jsonEquivalent(prevRow, nextRow)) return false;
+  }
+  return true;
+}
+
+function hasVisibleNonBotRunChat(
+  summaries: readonly unknown[],
+  botChatIds: ReadonlySet<string>,
+  batchRunChatIds: readonly string[],
+): boolean {
+  let singleCandidate: string | undefined;
+  let candidateSet: Set<string> | undefined;
+  for (let i = 0; i < batchRunChatIds.length; i += 1) {
+    const chatId = batchRunChatIds[i]!;
+    if (botChatIds.has(chatId)) continue;
+    if (singleCandidate === undefined) {
+      singleCandidate = chatId;
+    } else if (candidateSet === undefined) {
+      if (chatId !== singleCandidate) {
+        candidateSet = new Set([singleCandidate, chatId]);
+      }
+    } else {
+      candidateSet.add(chatId);
+    }
+  }
+  if (singleCandidate === undefined) return false;
+  for (let i = 0; i < summaries.length; i += 1) {
+    const row = summaries[i];
+    if (typeof row !== "object" || row === null) continue;
+    const id = (row as { id?: unknown }).id;
+    if (typeof id !== "string") continue;
+    if (candidateSet ? candidateSet.has(id) : id === singleCandidate) return true;
+  }
+  return false;
+}
+
 export function createAidenRemoteInboxHintTracker(
   hints: Pick<AidenRemoteInboxHintService, "notify" | "hasSubscribersFor">,
   chats: AidenRemoteInboxHintChatSource,
@@ -266,7 +341,7 @@ export function createAidenRemoteInboxHintTracker(
   noteRunChanged(chatId: string, removed: boolean): Promise<void>;
 } {
   const debounceMs = Math.max(0, options.debounceMs ?? AIDEN_REMOTE_INBOX_HINT_TRACKER_DEBOUNCE_MS);
-  let lastNonBotSignature: string | undefined;
+  let lastNonBotSummaries: readonly unknown[] | undefined;
   let chatChangeGeneration = 0;
   let pendingSeed = false;
   let pendingChats = false;
@@ -297,27 +372,16 @@ export function createAidenRemoteInboxHintTracker(
       if (!needChats && !needRuns) return;
       const { summaries, botChatIds } = await chats.hostFeedChats();
       if (needChats) {
-        const nextSignature = JSON.stringify(summaries);
         const racedByChatChange = batchChats || chatChangeGeneration !== startChatChangeGeneration;
         const changed =
-          lastNonBotSignature !== undefined
-            ? nextSignature !== lastNonBotSignature
+          lastNonBotSummaries !== undefined
+            ? !summariesEqual(lastNonBotSummaries, summaries)
             : racedByChatChange;
-        lastNonBotSignature = nextSignature;
+        lastNonBotSummaries = summaries.slice();
         if (changed) hints.notify("chats");
       }
-      if (needRuns) {
-        const visibleIds = new Set<string>();
-        for (const row of summaries) {
-          if (typeof row === "object" && row !== null) {
-            const id = (row as { id?: unknown }).id;
-            if (typeof id === "string") visibleIds.add(id);
-          }
-        }
-        const hasVisibleNonBotRun = batchRunChatIds.some(
-          (chatId) => !botChatIds.has(chatId) && visibleIds.has(chatId),
-        );
-        if (hasVisibleNonBotRun) hints.notify("runs");
+      if (needRuns && hasVisibleNonBotRunChat(summaries, botChatIds, batchRunChatIds)) {
+        hints.notify("runs");
       }
     } catch {
       // Transient chat store read failure; the next change or safety poll recovers.

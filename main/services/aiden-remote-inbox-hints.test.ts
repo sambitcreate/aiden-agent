@@ -594,3 +594,117 @@ test("createAidenRemoteInboxHintTracker preserves chat hints when a change races
     );
   }
 });
+
+test("createAidenRemoteInboxHintTracker scales to 5,000 frozen summaries and handles structural equality fallback", async () => {
+  // 1. 5,000 frozen summaries (same object references for unchanged rows, matching hostFeedChats()).
+  {
+    const summaries: Array<{ id: string; title: string; updatedAt: string }> = [];
+    for (let i = 0; i < 5_000; i += 1) {
+      summaries.push({
+        id: `chat-${String(i).padStart(4, "0")}`,
+        title: `Chat ${i}`,
+        updatedAt: "2026-12-04T10:00:00.000Z",
+      });
+    }
+    const botChatIds = new Set(["bot-chat-1"]);
+    const emitted: AidenRemoteInboxHintDomain[] = [];
+    const tracker = createAidenRemoteInboxHintTracker(
+      {
+        notify: (domain) => emitted.push(domain),
+        hasSubscribersFor: () => true,
+      },
+      {
+        hostFeedChats: async () => ({ summaries, botChatIds }),
+      },
+      { debounceMs: 0 },
+    );
+
+    await tracker.seedBaseline();
+    assert.deepEqual(emitted, []);
+
+    // Unchanged 5,000 rows (even when the same array is reused) -> no hint.
+    botChatIds.add("bot-chat-2");
+    await tracker.noteChatsChanged();
+    assert.deepEqual(emitted, []);
+
+    // Mutate only the very last row (replacing the row object in-place in the array).
+    summaries[4_999] = { ...summaries[4_999]!, title: "Updated last chat" };
+    await tracker.noteChatsChanged();
+    assert.deepEqual(emitted, ["chats"]);
+
+    // Run notifications: bot chat suppressed, visible non-bot chat emitted.
+    await tracker.noteRunChanged("bot-chat-1", false);
+    assert.deepEqual(emitted, ["chats"]);
+    await tracker.noteRunChanged("chat-4999", false);
+    assert.deepEqual(emitted, ["chats", "runs"]);
+  }
+
+  // 2. Structural equality fallback with freshly cloned nested objects and explicit undefined fields.
+  {
+    let rows: Array<Record<string, unknown>> = [
+      {
+        id: "chat-1",
+        title: "Forked",
+        forkedFrom: {
+          chatId: "parent",
+          messageId: "m-1",
+          position: "after",
+          at: "2026-01-01T00:00:00.000Z",
+        },
+        pinnedAt: undefined,
+      },
+    ];
+    const emitted: AidenRemoteInboxHintDomain[] = [];
+    const tracker = createAidenRemoteInboxHintTracker(
+      {
+        notify: (domain) => emitted.push(domain),
+        hasSubscribersFor: () => true,
+      },
+      {
+        hostFeedChats: async () => ({
+          summaries: rows.map((row) => structuredClone(row)),
+          botChatIds: new Set(),
+        }),
+      },
+      { debounceMs: 0 },
+    );
+
+    await tracker.seedBaseline();
+    // Same JSON value (with undefined key omitted) -> must NOT emit.
+    rows = [
+      {
+        id: "chat-1",
+        title: "Forked",
+        forkedFrom: {
+          chatId: "parent",
+          messageId: "m-1",
+          position: "after",
+          at: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    ];
+    await tracker.noteChatsChanged();
+    assert.deepEqual(emitted, []);
+
+    // Nested field change -> MUST emit.
+    rows = [
+      {
+        id: "chat-1",
+        title: "Forked",
+        forkedFrom: {
+          chatId: "parent",
+          messageId: "m-1",
+          position: "before",
+          at: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    ];
+    await tracker.noteChatsChanged();
+    assert.deepEqual(emitted, ["chats"]);
+
+    // Adding a row -> MUST emit.
+    rows = [...rows, { id: "chat-2", title: "Second" }];
+    await tracker.noteChatsChanged();
+    assert.deepEqual(emitted, ["chats", "chats"]);
+  }
+});

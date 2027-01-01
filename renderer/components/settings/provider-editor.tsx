@@ -296,6 +296,13 @@ export function ProviderEditor({
       size="large"
       confirmLabel="Save"
       confirmDisabled={saving || testing}
+      confirmDisabledReason={
+        testing
+          ? "Wait for the connection test to finish."
+          : saving
+            ? "Saving provider settings…"
+            : undefined
+      }
       onConfirm={handleSave}
       returnFocus={returnFocus}
     >
