@@ -12385,6 +12385,103 @@ final class AidenChatTests: XCTestCase {
         )
     }
 
+    /// Pins today's answer: Save stays off until the message leaves.
+    @MainActor
+    func testTheGallerySavesOncePerAskAndStaysOffWhileItsMessageIsUp() async {
+        let toast = AidenManualPauses()
+        let saving = AidenManualPauses()
+        let saver = AidenGallerySaver(toastPause: { await toast.pause() })
+        var endings: [AidenGallerySaver.Ending] = []
+        var asked: [String] = []
+
+        let first = saver.save({ asked.append("first"); await saving.pause(); return 1 }, onEnd: { ending, _, _ in endings.append(ending) })
+        await saving.waitForPending(1)
+        XCTAssertTrue(saver.isSaving)
+        XCTAssertNil(saver.toastMessage)
+        XCTAssertNil(saver.save({ asked.append("second"); return 1 }, onEnd: { ending, _, _ in endings.append(ending) }))
+
+        saving.releaseAll()
+        await toast.waitForPending(1)
+        XCTAssertEqual(asked, ["first"])
+        XCTAssertEqual(endings, [.saved])
+        XCTAssertEqual(saver.toastMessage, "Saved to Photos")
+        XCTAssertTrue(saver.isSaving)
+
+        toast.releaseAll()
+        await first?.value
+        XCTAssertNil(saver.toastMessage)
+        XCTAssertFalse(saver.isSaving)
+    }
+
+    @MainActor
+    func testEachGallerySaveEndingSaysHowItWent() async {
+        struct Refused: LocalizedError { var errorDescription: String? { "No room" } }
+        let cases: [(Result<Int, Error>, AidenGallerySaver.Ending?, String?)] = [
+            (.success(3), .saved, "Saved 3 images to Photos"),
+            (.failure(AidenPhotoLibrarySavingError.denied), .denied, AidenPhotoLibrarySavingError.denied.localizedDescription),
+            (.failure(Refused()), .failed, "No room"),
+            (.failure(CancellationError()), nil, nil),
+        ]
+        for (result, ending, message) in cases {
+            let toast = AidenManualPauses()
+            let saver = AidenGallerySaver(toastPause: { await toast.pause() })
+            var endings: [AidenGallerySaver.Ending] = []
+            let save = saver.save({ try result.get() }, onEnd: { ending, _, _ in endings.append(ending) })
+            if ending != nil { await toast.waitForPending(1) }
+            XCTAssertEqual(endings, ending.map { [$0] } ?? [])
+            XCTAssertEqual(saver.toastMessage, message)
+            toast.releaseAll()
+            await save?.value
+            XCTAssertNil(saver.toastMessage)
+            XCTAssertFalse(saver.isSaving)
+        }
+    }
+
+    @MainActor
+    func testAFullSizePageOffScreenDropsItsPictureAndReadsItAgain() async {
+        let loader = AidenFullSizeImageLoader()
+        let picture = UIImage()
+        await loader.load(isActive: true) { picture }
+        XCTAssertIdentical(loader.image, picture)
+
+        await loader.load(isActive: false) { XCTFail("A page off screen read its picture"); return nil }
+        XCTAssertNil(loader.image)
+        XCTAssertFalse(loader.failed)
+
+        await loader.load(isActive: true) { picture }
+        XCTAssertIdentical(loader.image, picture)
+    }
+
+    @MainActor
+    func testAFullSizePictureThatFailedIsReadAgainOnRetry() async {
+        let loader = AidenFullSizeImageLoader()
+        await loader.load(isActive: true) { nil }
+        XCTAssertTrue(loader.failed)
+        XCTAssertNil(loader.image)
+        let attempt = loader.attempt
+
+        loader.retry()
+        XCTAssertNotEqual(loader.attempt, attempt, "The view's task restarts on it")
+        let picture = UIImage()
+        await loader.load(isActive: true) { picture }
+        XCTAssertFalse(loader.failed)
+        XCTAssertIdentical(loader.image, picture)
+    }
+
+    /// The page closed while its picture was on the way.
+    @MainActor
+    func testACancelledFullSizeReadIsNotAFailure() async {
+        let loader = AidenFullSizeImageLoader()
+        let pause = AidenManualPauses()
+        let load = Task { await loader.load(isActive: true) { await pause.pause(); return nil } }
+        await pause.waitForPending(1)
+        load.cancel()
+        pause.releaseAll()
+        await load.value
+        XCTAssertFalse(loader.failed)
+        XCTAssertNil(loader.image)
+    }
+
     func testFullscreenAttachmentGalleryOnlyKeepsTheSelectedPageAndNeighborsActive() {
         XCTAssertTrue(AidenAttachmentGalleryWindow.contains(index: 0, selectedIndex: 0, count: 20))
         XCTAssertTrue(AidenAttachmentGalleryWindow.contains(index: 9, selectedIndex: 10, count: 20))
