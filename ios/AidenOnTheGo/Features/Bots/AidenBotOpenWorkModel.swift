@@ -61,7 +61,8 @@ final class AidenBotOpenWorkModel {
     private(set) var evidenceError: String?
     private(set) var isLoadingEvidence = false
     @ObservationIgnored private var isRestoring = true
-    private var loadGeneration = 0
+    /// The list itself is `snapshot`, which a change's answer also updates.
+    @ObservationIgnored private var listRead = AidenReadPhase<Void>()
     private var evidenceGeneration = 0
 
     var isBusy: Bool { isSending || mutation.isInFlight }
@@ -100,19 +101,22 @@ final class AidenBotOpenWorkModel {
 
     func load() async {
         guard isCurrent() else { return }
-        loadGeneration += 1
-        let generation = loadGeneration
-        isLoading = true
-        defer { if generation == loadGeneration { isLoading = false } }
+        let read = listRead.begin()
+        publishListRead()
+        defer { listRead.cancel(read); publishListRead() }
         do {
             let loaded = try await transport.botOpenWork(botId: botID)
-            guard generation == loadGeneration, isCurrent(), loaded.botId == botID else { return }
+            guard isCurrent(), loaded.botId == botID, listRead.finish(read, ()) else { return }
             apply(loaded)
-            loadError = nil
         } catch {
-            guard generation == loadGeneration, isCurrent() else { return }
-            loadError = "Open work couldn’t be loaded. Connect to your paired computer and try again."
+            guard isCurrent() else { return }
+            listRead.fail(read, "Open work couldn’t be loaded. Connect to your paired computer and try again.")
         }
+    }
+
+    private func publishListRead() {
+        if isLoading != listRead.isLoading { isLoading = listRead.isLoading }
+        if loadError != listRead.failure { loadError = listRead.failure }
     }
 
     private func apply(_ loaded: AidenOpenWorkSnapshot) {
@@ -223,7 +227,9 @@ final class AidenBotOpenWorkModel {
     private func dispatch(_ command: AidenOpenWorkAttempt) async {
         let nonce = command.mutation.mutationId
         isSending = true
-        loadGeneration += 1
+        // A list read sent before the change says nothing about it.
+        listRead.void()
+        publishListRead()
         defer {
             mutation.abandonInFlightIfUnsettled(matching: nonce)
             isSending = false
