@@ -149,7 +149,7 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
                 pending: &s.bots_ui.open_work_pending,
                 loading,
                 failed,
-                busy: s.bots_ui.saving.is_some(),
+                busy: s.bots_ui.saving.is_some() || s.bots_ui.side_panel.awaits(BotPanelPart::OpenWork),
                 edits: (&s.bots_ui.open_work_edits, |app: &mut App| &mut app.bots_ui.open_work_edits),
                 select: select(s),
             };

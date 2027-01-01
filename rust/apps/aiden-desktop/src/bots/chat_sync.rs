@@ -354,6 +354,12 @@ pub(crate) fn sync_voice(app: &mut App) -> bool {
     }
 }
 
+/// The words dictation has heard for the open Bot's composer, which may still change.
+pub(super) fn heard(app: &App) -> &str {
+    let ours = app.bots_ui.voice_bot.is_some() && listening_chat(app) == app.bots_ui.voice_bot;
+    if ours { &app.composer_dictation.live_preview } else { "" }
+}
+
 /// Puts dictated words in the composer of the Bot they were spoken to. Returns whether a Bot's
 /// composer was listening; words for a chat the person has left are dropped.
 pub(crate) fn take_transcript(app: &mut App, words: &str) -> bool {

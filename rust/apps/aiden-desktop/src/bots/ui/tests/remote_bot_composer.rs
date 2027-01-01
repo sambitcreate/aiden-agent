@@ -279,8 +279,18 @@ fn files_pasted_and_dropped_reach_a_paired_macs_bot() {
     std::fs::write(&note, "Lentils and rice").expect("write a note");
     let rect = h.by_key("rb-composer-card").expect("the message box").info.rect;
     let middle = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let sign = |h: &Harness<App>| h.by_key("rb-composer-drop-sign").is_some();
+    h.rt.drag_files(vec![note.clone()], Some(middle));
+    h.advance(16.0);
+    assert!(sign(&h), "the box says that it takes them");
+    h.rt.drag_files_leave();
+    h.advance(16.0);
+    assert!(!sign(&h));
+    h.rt.drag_files(vec![note.clone()], Some(middle));
+    h.advance(16.0);
     h.rt.drop_files(vec![note], Some(middle));
     h.advance(16.0);
+    assert!(!sign(&h), "they are in the box now");
     assert_eq!(attached(&h)[1], ("pantry.txt".to_owned(), "text".to_owned()));
 
     let menu = dir.path().join("menu.pdf");

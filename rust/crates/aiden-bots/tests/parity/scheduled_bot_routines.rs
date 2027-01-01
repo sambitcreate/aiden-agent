@@ -55,9 +55,12 @@ fn utc_ms(y: i32, m: u8, d: u8, h: u8, min: u8, sec: u8) -> i64 {
     time::PrimitiveDateTime::new(date, t).assume_utc().unix_timestamp() * 1_000
 }
 
-fn now_utc_year() -> i32 {
-    let secs = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()) / 1_000;
-    time::OffsetDateTime::from_unix_timestamp(secs).unwrap().year()
+/// The year of the next time it is this hour of this day: a one-off further ahead is refused
+/// (`schedule-store-core.ts:600`), so main's "next year" fails from New Year until that day.
+fn coming_year(month: u8, day: u8, hour: u8) -> i32 {
+    let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+    let year = time::OffsetDateTime::from_unix_timestamp(now / 1_000).unwrap().year();
+    if utc_ms(year, month, day, hour, 0, 0) > now { year } else { year + 1 }
 }
 
 struct Gate {
@@ -465,7 +468,7 @@ fn missed_while_paused(h: &Harness, fires: usize) -> (String, ScheduledTask, Sch
 #[test]
 fn restart_recovers_a_claimed_one_time_fire_before_pi_submission() {
     let h = Harness::new(None, false, false);
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(1, 2, 9);
     let r = h
         .routines
         .create(BotRoutineCreateInput {
@@ -580,7 +583,7 @@ fn the_protected_model_claim_precedes_the_scheduler_receipt_and_survives_sigkill
     };
 
     let store = ScheduleStore::at_dir(root.clone(), None).unwrap();
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(1, 2, 9);
     let task = store
         .save(
             ScheduledTaskSaveInput {
@@ -2100,7 +2103,7 @@ fn wait_for_run(h: &Harness, task_id: &str, run_id: &str) {
 #[test]
 fn a_one_off_routine_runs_once_and_then_switches_itself_off() {
     let h = Harness::new(None, false, false);
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(3, 14, 17);
     let r = h
         .routines
         .create(BotRoutineCreateInput {
@@ -2129,7 +2132,7 @@ fn a_one_off_routine_runs_once_and_then_switches_itself_off() {
 #[test]
 fn a_one_off_fire_skipped_by_a_paused_bot_catches_up_once_after_resume() {
     let h = Harness::new(None, false, false);
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(3, 14, 17);
     let r = h
         .routines
         .create(BotRoutineCreateInput {
@@ -2714,7 +2717,7 @@ fn a_visible_reply_or_a_failure_reaches_the_bots_other_surfaces_once_silence_and
 #[test]
 fn a_wake_up_fires_once_into_its_bots_chat_as_the_bots_own_note_then_leaves_the_routines_list() {
     let h = Harness::new(None, false, false);
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(3, 14, 17);
     let set_at = utc_ms(next_year, 3, 14, 15, 10, 0);
     let wu = h
         .routines
@@ -2755,7 +2758,7 @@ fn a_wake_up_fires_once_into_its_bots_chat_as_the_bots_own_note_then_leaves_the_
 #[test]
 fn a_wake_up_skipped_while_its_bot_was_paused_catches_up_once_after_resume() {
     let h = Harness::new(None, false, false);
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(3, 14, 17);
     let wu = h
         .routines
         .create(BotRoutineCreateInput {
@@ -2798,7 +2801,7 @@ fn a_wake_up_skipped_while_its_bot_was_paused_catches_up_once_after_resume() {
 /// ts: a wake-up marker cannot be added through the routine IPC parser
 #[test]
 fn a_wake_up_marker_cannot_be_added_through_the_routine_ipc_parser() {
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(3, 14, 17);
     assert!(
         parse_bot_routine_create(&json!({
             "botId": "bot-chef",
@@ -2921,7 +2924,7 @@ fn a_routine_skipped_because_its_bot_is_paused_fires_no_routine_hook() {
 #[test]
 fn a_surviving_self_wake_task_cannot_submit_after_its_durable_permission_is_revoked() {
     let h = Harness::new(None, false, false);
-    let next_year = now_utc_year() + 1;
+    let next_year = coming_year(3, 14, 17);
     let wu = h
         .routines
         .create(BotRoutineCreateInput {
@@ -2947,7 +2950,7 @@ fn a_surviving_self_wake_task_cannot_submit_after_its_durable_permission_is_revo
 fn cancelling_a_wake_up_prevents_admission() {
     for timing in ["while permission is pending", "just after permission resolves"] {
         let h = Harness::new(None, false, false);
-        let next_year = now_utc_year() + 1;
+        let next_year = coming_year(3, 14, 17);
         let wu = h
             .routines
             .create(BotRoutineCreateInput {

@@ -279,7 +279,7 @@ pub(in crate::serve_startup) fn open_bot_service(
     let (models, registries, opened) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (resolving, limits, readmits) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (preparing, states, erased) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
-    let (writers, reported) = (Arc::clone(host), Arc::clone(host));
+    let (writers, reported, troubles) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let bots_dir = host.agent_dir.join("bots");
     let known: Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync> = Arc::new(move || {
         let (bot_store, bots_dir) = (Arc::clone(&bot_store), bots_dir.clone());
@@ -313,6 +313,10 @@ pub(in crate::serve_startup) fn open_bot_service(
         spending_refusal: Some(Arc::new(move |bot_id, _| {
             let host = Arc::clone(&limits);
             Box::pin(async move { host.owner()?.spending_refusal(&bot_id, None) })
+        })),
+        problem: Some(Arc::new(move |bot_id| {
+            let bots = troubles.owner().ok()?;
+            Some(bots.authority.application.bot_problem(bot_id)?.message().to_owned())
         })),
         readmit: Some(Arc::new(move |bot_id| {
             let host = Arc::clone(&readmits);
@@ -587,7 +591,13 @@ impl CliBots {
     /// Bot's hooks first (`beforeCompact`, bot-extension.ts:2216-2240).
     fn compaction(self: &Arc<Self>, context_window: f64) -> BotModelCompaction {
         let owner = Arc::downgrade(self);
+        let spender = owner.clone();
         BotModelCompaction {
+            may_ask: Arc::new(move |slot| {
+                let bots = spender.upgrade().ok_or(STOPPING)?;
+                let run = bots.host.routine_run(slot);
+                bots.spending_refusal(slot.bot_id(), run.as_deref())?.map_or(Ok(()), Err)
+            }),
             context_window: if context_window > 0.0 { context_window as usize } else { UNKNOWN_CONTEXT_WINDOW },
             before_compact: Arc::new(move |compaction| {
                 let bots = owner.upgrade();

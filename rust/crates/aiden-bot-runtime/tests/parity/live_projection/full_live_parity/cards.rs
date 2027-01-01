@@ -33,7 +33,7 @@ fn cards_projection(
         max_pending: None,
         max_pending_bytes: None,
         coalesce_window_ms: None,
-        classify_retry_ms: None,
+        classify_retry_ms: Some(5),
         new_epoch: None,
         on_run_settled: None,
         on_error: None,
@@ -45,6 +45,28 @@ fn first_card_status(entries: &[Arc<LiveTranscriptEntry>]) -> Option<BotConnectC
         LiveTranscriptEntry::ConnectCard { card, .. } => Some(card.status),
         _ => None,
     })
+}
+
+#[tokio::test]
+async fn a_card_that_could_not_be_read_is_read_again_in_an_idle_chat() {
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::clone(&lookups);
+    let conversations = HashMap::from([("bot:a", card_conversation("conv:a", "notion"))]);
+    let proj = cards_projection(conversations, move |_| {
+        let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first { Err("The Keychain did not answer.".to_owned()) } else { Ok(BotConnectCardStatus::Connected) }
+        })
+    });
+    let tape = Recorder::new();
+    let sub = proj.subscribe("bot:a", tape.sink()).await.unwrap();
+    tape.start(sub.snapshot.clone());
+    let shown = || tape.view().and_then(|view| first_card_status(&view.entries));
+    assert_eq!(shown(), Some(BotConnectCardStatus::Pending));
+    wait_for(|| shown() == Some(BotConnectCardStatus::Connected), "the card is read again").await;
+    assert_eq!(lookups.load(Ordering::SeqCst), 2);
+    sub.unsubscribe();
+    proj.close(None).await;
 }
 
 /// ts: a pending connect card ignores unchanged streaming frames and updates via refreshConnectCards mid-reply

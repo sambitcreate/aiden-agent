@@ -225,6 +225,10 @@ pub(super) fn session_hooks(deps: SessionHookDeps) -> BotSessionServiceHooks {
                 Ok(())
             })
         }),
+        problem: Some({
+            let deps = Arc::clone(&deps);
+            Arc::new(move |bot_id| Some(deps.app_service.bot_problem(bot_id)?.message().to_owned()))
+        }),
         defer_profile_lock: true,
         idle_compaction: Some(aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION),
         readmit: Some({

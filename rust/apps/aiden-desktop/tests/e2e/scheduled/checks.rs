@@ -275,6 +275,10 @@ fn test_check_asks_only_for_what_its_script_uses() {
     assert!(missing.contains("folder is missing"), "{missing}");
     let gone = test_check(&mut app, reads, None, &["gone"], full).error.expect("a refusal");
     assert!(gone.contains("no longer exists"), "{gone}");
+    // A Read-only task gets no connector, and its script hears so.
+    let test = test_check(&mut app, "await tools.gone_ping({}); return null;", None, &["gone"], read_only);
+    let heard = test.result.unwrap_or_else(|| panic!("{:?}", test.error)).error.unwrap_or_default();
+    assert!(heard.contains("unavailable"), "{heard}");
 }
 
 /// The computer slept through a task's time (its clock moved, its timers did not): once it is back

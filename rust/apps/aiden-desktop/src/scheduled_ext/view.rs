@@ -10,6 +10,7 @@ use aiden_feature_scheduled::host::{ScheduledBotRoutineItem, ScheduledViewHost a
 use aiden_schedule::application::AppTestCodemodeInput;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 use aiden_ui::toast::ToastKind;
+use tokio::task::AbortHandle;
 
 use crate::app::App;
 use crate::schedule_runtime::{ScheduleUiEvent, SchedulerHandle, send};
@@ -130,16 +131,18 @@ fn in_background<T: Send + 'static, F: Future<Output = Result<T, String>> + Send
     app: &mut App,
     work: impl FnOnce(Arc<SchedulerHandle>) -> F,
     land: impl FnOnce(&mut App, Result<T, String>) + Send + 'static,
-) {
+) -> Option<AbortHandle> {
     let Some(scheduler) = app.scheduled.runtime.scheduler.clone() else {
-        return land(app, Err(STARTING.to_owned()));
+        land(app, Err(STARTING.to_owned()));
+        return None;
     };
     let (ui, handle) = (scheduler.ui.clone(), scheduler.handle.clone());
     let work = work(scheduler);
-    handle.spawn(async move {
+    let work = handle.spawn(async move {
         let answer = work.await;
         send(&ui, ScheduleUiEvent::View(Box::new(move |app| land(app, answer))));
     });
+    Some(work.abort_handle())
 }
 
 /// **Test check** (`schedule:testCodemode`): a dry run with the draft's own folder or connectors.
@@ -156,7 +159,7 @@ pub(crate) fn start_codemode_test(app: &mut App, target: CodemodeTarget, run: u6
 /// **Find sources** (`schedule:trigger-connector:find-sources`) over the connections that are open
 /// already (`findTaskConnectorSources`). Each Mail connector answers in its own time.
 pub(crate) fn start_find_sources(app: &mut App, run: u64) {
-    in_background(
+    app.scheduled.finding_sources = in_background(
         app,
         |scheduler| async move { Ok(scheduler.connectors.find_sources().await) },
         move |app, found| {
@@ -178,6 +181,12 @@ pub(crate) fn start_find_sources(app: &mut App, run: u64) {
             app.scheduled_editor_action(EditorAction::SourcesFound { run, result });
         },
     );
+}
+
+pub(crate) fn stop_find_sources(app: &mut App) {
+    if let Some(finding) = app.scheduled.finding_sources.take() {
+        finding.abort();
+    }
 }
 
 /// **Load events** (`schedule:mcpEvents`): what an already-connected server can push.

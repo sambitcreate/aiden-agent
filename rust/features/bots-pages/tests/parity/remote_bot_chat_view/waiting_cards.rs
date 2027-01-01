@@ -71,3 +71,68 @@ fn an_empty_note_does_not_answer_a_hand_off() {
     h.settle();
     assert_eq!(handoff_answers(&h), []);
 }
+
+/// `NeedsYouFocusScope` (renderer/components/bots/needs-you-slot.tsx:145): a quick second Return on a
+/// paired Bot's card sends no half-written message and marks no step done with it.
+#[test]
+fn a_second_return_neither_sends_the_draft_nor_answers_the_next_card() {
+    let waiting = json!({
+        "state": "running", "accessRequest": access("wait-docs", "Documents"), "plan": trip_plan("pending"),
+    });
+    let mut h = mount(cards_host(), &session(waiting));
+    h.update(|s, _| s.view.draft = "And what about".to_owned());
+    h.settle();
+    h.focus("rb-access-once");
+    h.press("Enter");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert_eq!(access_answers(&h).len(), 1);
+    answer(&mut h, |view| view.on_access_answer("wait-docs", Ok(())));
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.focused().as_deref(), Some("rb-plan-card"));
+    assert_eq!(h.state().view.draft, "And what about");
+    assert!(sends(&h).is_empty());
+
+    let mut h = mount(handoff_host(), &running_with_handoff(&bank_handoff()));
+    h.update(|s, _| s.view.draft = "And what about".to_owned());
+    h.settle();
+    h.focus("rb-handoff-take");
+    for _ in 0..3 {
+        h.press("Enter");
+        h.settle();
+    }
+    assert_eq!(handoff_answers(&h), []);
+    assert_eq!(h.state().view.draft, "And what about");
+}
+
+/// A press in the frame in which the plan is revised answers nothing: the person has not read the new one.
+#[test]
+fn a_press_on_a_plan_never_answers_its_new_revision() {
+    let mut h = mount(cards_host(), &session(json!({ "state": "running", "plan": trip_plan("pending") })));
+    let revision = h.state().view.plan().expect("the plan").revision;
+    let approve = |revision: u32| RemoteBotChatAction::AnswerPlan {
+        plan_id: "plan-1".to_owned(),
+        revision: Some(revision),
+        decision: "approve".to_owned(),
+    };
+    let mut revised = trip_plan("pending");
+    revised["steps"][0]["text"] = json!("Find flights and pay for them");
+    emit(&mut h, "plan", json!({ "plan": revised }));
+    let answered = |h: &Harness<RemoteHarness>| {
+        picked(h, |effect| matches!(effect, RemoteBotChatEffect::RespondPlan { .. }).then_some(())).len()
+    };
+    let press = |h: &mut Harness<RemoteHarness>, action: RemoteBotChatAction| {
+        h.update(|s, _| {
+            let effects = s.view.handle_action(action);
+            s.take(effects);
+        });
+        h.settle();
+    };
+    press(&mut h, approve(revision));
+    assert_eq!(answered(&h), 0);
+    let revision = h.state().view.plan().expect("the plan").revision;
+    press(&mut h, approve(revision));
+    assert_eq!(answered(&h), 1);
+}

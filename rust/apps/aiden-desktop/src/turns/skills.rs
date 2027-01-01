@@ -34,6 +34,8 @@ use aiden_skills::{
 use aiden_slash::catalog::SkillCatalogEntry as SlashSkillCatalogEntry;
 use aiden_slash::core::SelectedSkillInvocation;
 
+use crate::app_proposals::Window;
+
 /// The skills that come with the app (`listBuiltin` of `skill-registry-main.ts`).
 fn builtin_skills(design_mode: bool) -> Vec<SkillRegistryCandidate> {
     let skill = |id: &str, name: &str, description: &str, instructions: &str| {
@@ -180,12 +182,14 @@ pub fn catalog_for_workspace(app: &crate::app::App, workspace_id: &str) -> Vec<S
     let known = skills.known_catalog(workspace_id);
     if known.stale {
         let (reader, workspace_id) = (Arc::clone(skills), workspace_id.to_owned());
-        // A window that was told nothing new draws again all the same: the answer is there now.
+        let window = Window::new(app.services.ui.clone());
         let read = move || {
-            reader.read_again(&workspace_id);
-            Ok(())
+            // An idle window stays as it is when the folders hold what it already shows.
+            if reader.read_again(&workspace_id) {
+                window.post(|_| {});
+            }
         };
-        drop(app.run_apart(read, |_, _| {}));
+        drop(std::thread::Builder::new().name("aiden-skills-read".into()).spawn(read));
     }
     known
         .entries

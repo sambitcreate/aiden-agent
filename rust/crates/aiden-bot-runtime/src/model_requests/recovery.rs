@@ -28,7 +28,13 @@ pub struct BotModelCompaction {
     /// Asked before a summary. `Err`: this Bot may not ask its model for one now, and the request that
     /// follows says why.
     pub before_compact: BotBeforeCompactHook,
+    /// Asked before each request for a summary, of which a long conversation needs several. `Err`: the
+    /// Bot may not spend more, so the conversation stays as it is and the request that follows says why.
+    pub may_ask: BotMayAsk,
 }
+
+/// See [`BotModelCompaction::may_ask`].
+pub type BotMayAsk = Arc<dyn Fn(&SessionSlot) -> Result<(), String> + Send + Sync>;
 
 impl BotModelCompaction {
     fn limits(&self) -> Option<Limits> {
@@ -112,7 +118,8 @@ async fn shorten(
             let mut text: Option<String> = None;
             for piece in transcript_pieces(conversation, &entries, room) {
                 let request = summary_request(&piece, text.as_deref());
-                let answer = ask_for_summary(slot, runtime, conversation, request, &signal).await;
+                let answer = ask_for_summary(slot, runtime, compaction, conversation, request, &signal).await;
+                let Some(answer) = answer.transpose() else { return Ok(false) };
                 let summary = answer.and_then(|message| summary_text(&message));
                 text = Some(summary.map_err(|error| format!("Compaction failed: {error}"))?);
             }
@@ -123,14 +130,16 @@ async fn shorten(
     save_summary(conversation, reason, &Summary { first_kept, text, outside_content }).map(|()| true)
 }
 
-/// One summary request, sent again after a passing failure (`compaction.js:138-143`).
+/// One summary request, sent again after a passing failure (`compaction.js:138-143`). `None`: the Bot
+/// may not ask for it any more.
 async fn ask_for_summary(
     slot: &SessionSlot,
     runtime: &BotModelRuntime,
+    compaction: &BotModelCompaction,
     conversation: &DurableConversation,
     request: String,
     signal: &BotSignal,
-) -> Result<AssistantMessage, String> {
+) -> Result<Option<AssistantMessage>, String> {
     let request = DurableModelRequest {
         conversation_id: conversation.id().to_owned(),
         model: conversation.model(),
@@ -140,8 +149,13 @@ async fn ask_for_summary(
     };
     let mut retries = 0;
     loop {
+        if (compaction.may_ask)(slot).is_err() {
+            return Ok(None);
+        }
         let message = runtime.stream.generate(slot, &runtime.model, request.clone(), signal.clone()).await?;
-        let Some(wait) = wait_before_retry(&MODEL_CALL_RETRY_POLICY, &message, retries) else { return Ok(message) };
+        let Some(wait) = wait_before_retry(&MODEL_CALL_RETRY_POLICY, &message, retries) else {
+            return Ok(Some(message));
+        };
         retries += 1;
         tokio::time::sleep(wait).await;
     }

@@ -32,6 +32,11 @@ pub(super) struct DesktopConnectorPorts {
     pub(super) calendar: TaskCalendar,
 }
 
+const MAIL_NOT_OPEN: &str =
+    "The Mail connector isn't connected now. Reconnect it in Settings → Skills & Connectors → Connectors.";
+/// main: imcp-mail-host.ts:205
+const MAIL_INCOMPLETE: &str = "The Mail mailbox list was incomplete.";
+
 impl DesktopConnectorPorts {
     fn details(&self) -> Vec<ToolMcpServerDetails> {
         mcp_details_for(&self.mcp)
@@ -47,12 +52,14 @@ impl DesktopConnectorPorts {
     }
 
     /// The mailboxes this open iMCP connection lists: `(mailbox, account)` pairs.
-    fn mailboxes(&self, server_id: &str) -> Result<Vec<(String, String)>, String> {
-        let value = self.call(server_id, "mail_mailboxes_list", None)?;
-        let rows = value
-            .get("itemListElement")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "The connector returned an unexpected result.".to_owned())?;
+    fn mailboxes(&self, server_id: &str) -> Result<Vec<(String, String)>, ConnectorDiscoveryError> {
+        let refused = |why: &str| ConnectorDiscoveryError::Refused(BotConnectorWatchError(why.to_owned()));
+        if !self.mcp.has_existing_connector(server_id) {
+            return Err(refused(MAIL_NOT_OPEN));
+        }
+        // A transport's own words may hold what the server sent, so they are not shown.
+        let value = self.call(server_id, "mail_mailboxes_list", None).map_err(|_| ConnectorDiscoveryError::Other)?;
+        let rows = value.get("itemListElement").and_then(Value::as_array).ok_or_else(|| refused(MAIL_INCOMPLETE))?;
         let mut out = Vec::new();
         for row in rows {
             let Some(mailbox) = row.get("@id").and_then(Value::as_str) else { continue };
@@ -118,8 +125,7 @@ impl TaskConnectorPorts for DesktopConnectorPorts {
                     let (ports, server_id) = (ports.clone(), server.server.id.clone());
                     tokio::task::spawn_blocking(move || ports.mailboxes(&server_id)).await
                 };
-                // Not the connector layer's own message (no open connection, or a transport error).
-                let mailboxes = listed.ok().and_then(Result::ok).ok_or(ConnectorDiscoveryError::Other)?;
+                let mailboxes = listed.unwrap_or(Err(ConnectorDiscoveryError::Other))?;
                 Ok(mailboxes.iter().map(|(mailbox, account)| ports.binding(&server, mailbox, account)).collect())
             }
         };

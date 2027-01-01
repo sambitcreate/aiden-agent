@@ -241,7 +241,7 @@ impl ExecutionInner {
         error: BotExecutionError,
         signal: &BotSignal,
     ) -> Result<(), String> {
-        self.block_and_wait(slot, conversation, None, &empty_claim(slot.bot_id()), error, signal).await
+        self.block_and_wait(slot, conversation, None, &empty_claim(slot), error, signal).await
     }
 
     /// The configured budgets, smaller for a window that cannot hold them.

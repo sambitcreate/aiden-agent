@@ -1613,6 +1613,21 @@ impl BotRoutineExecutor {
 
     /// Run a scheduled Bot routine (`executor.run`).
     pub fn run(&self, task: &ScheduledTask, options: BotRoutineRunOptions) -> Result<ScheduledRun, String> {
+        self.run_fire(task, options, false)
+    }
+
+    /// [`Self::run`] for an event that is sent for the first time: a routine's own file that can't be read
+    /// can't have it either, so it does not hold the run up.
+    pub fn run_new_event(&self, task: &ScheduledTask, options: BotRoutineRunOptions) -> Result<ScheduledRun, String> {
+        self.run_fire(task, options, true)
+    }
+
+    fn run_fire(
+        &self,
+        task: &ScheduledTask,
+        options: BotRoutineRunOptions,
+        never_sent: bool,
+    ) -> Result<ScheduledRun, String> {
         let Some(ref bot_id) = task.bot_id else {
             return Err("This scheduled task is not a Bot routine.".into());
         };
@@ -1694,7 +1709,7 @@ impl BotRoutineExecutor {
             if existing_submission_id.is_some() {
                 session = main;
             } else if recovering || catching_up {
-                match filed::look_up(ports.as_ref(), bot_id, &request_id, &trigger)? {
+                match filed::look_up(ports.as_ref(), bot_id, &request_id, &trigger, never_sent)? {
                     FiledRun::Nowhere => {}
                     FiledRun::Running { submission_id } => existing_submission_id = Some(submission_id),
                     FiledRun::Ended(outcome) => return Ok(*outcome),

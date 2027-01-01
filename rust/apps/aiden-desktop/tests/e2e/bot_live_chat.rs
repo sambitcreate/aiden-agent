@@ -19,6 +19,7 @@ mod long_chats;
 mod look;
 mod message_box;
 pub(crate) mod outside_content;
+mod own_folder;
 mod own_routine;
 pub(crate) mod pause_and_stop;
 mod peer_dismiss;

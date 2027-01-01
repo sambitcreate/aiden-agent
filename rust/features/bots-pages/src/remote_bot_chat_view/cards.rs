@@ -19,6 +19,9 @@ use crate::look::asks::{
 use crate::look::{FaceView, quiet_note, words};
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotApproval, RemoteBotHandoff};
 
+/// Where the card on show stands.
+pub(super) const SLOT: &str = "rb-needs-you-slot";
+
 const PLAN_KEYS: PlanKeys =
     PlanKeys { card: "rb-plan-card", steps: "rb-plan-steps", items: "rb-plan-items", error: "rb-plan-error" };
 const ACTIVE_PLAN_KEYS: PlanKeys = PlanKeys { card: "rb-active-plan", ..PLAN_KEYS };
@@ -54,7 +57,8 @@ pub(super) fn needs_you<S: 'static>(
             _ => None,
         }
     });
-    let card = card.zip(current).map(|(card, current)| crate::needs_you_card("rb-needs-you-slot", &current, card));
+    let card =
+        card.zip(current).map(|(card, current)| crate::needs_you_card(SLOT, &current, state.needs_you_busy(), card));
     let slot = card.or_else(|| {
         let (status, _) = state.approval_status.as_ref()?;
         let line = words(status.clone(), t.small, p.text2).min_w(0.0).wrap();
@@ -110,7 +114,9 @@ fn handoff_card<S: 'static>(
             if page.is_some() {
                 take = take.icon(&lucide::EXTERNAL_LINK);
             }
-            actions.push(take.build(p, t));
+            // "I'm done" takes this button's place: the keyboard goes to the card, not on to the message box,
+            // where a second Return would mark the step done.
+            actions.push(take.build(p, t).focus_return(crate::needs_you_card_key(SLOT)));
         } else if handoff.open_url.is_some() {
             let again = RemoteBotChatAction::OpenHandoffAgain;
             let again = act("rb-handoff-open-again", "Open again", Variant::Transparent, again);
@@ -251,7 +257,14 @@ fn plan_card<S: 'static>(
     };
     let busy = state.plan_busy(&plan.plan_id);
     let answer = |decision: &str| {
-        press(cb, RemoteBotChatAction::AnswerPlan { plan_id: plan.plan_id.clone(), decision: decision.to_owned() })
+        press(
+            cb,
+            RemoteBotChatAction::AnswerPlan {
+                plan_id: plan.plan_id.clone(),
+                revision: Some(plan.revision),
+                decision: decision.to_owned(),
+            },
+        )
     };
     let deny = Button::<S>::new("rb-plan-deny", "Deny").disabled(busy).on_press(answer("not_now"));
     let allow = Button::<S>::new("rb-plan-approve", "Allow once").disabled(busy).on_press(answer("approve"));
@@ -277,7 +290,8 @@ pub(super) fn active_plan<S: 'static>(
     let eyebrow = plan.expires_at.map_or("Approved".to_owned(), |at| {
         format!("Approved · ends in {} min", ((at - state.now_ms).max(0) + 59_999) / 60_000)
     });
-    let stop = RemoteBotChatAction::AnswerPlan { plan_id: plan.plan_id.clone(), decision: "stop".to_owned() };
+    let stop =
+        RemoteBotChatAction::AnswerPlan { plan_id: plan.plan_id.clone(), revision: None, decision: "stop".to_owned() };
     let busy = state.plan_busy(&plan.plan_id);
     let stop = act("rb-plan-stop", "Stop plan", Variant::Filled, busy, cb, stop, p, t);
     let label = format!("{}’s approved plan", state.bot_name);

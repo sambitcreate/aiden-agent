@@ -24,6 +24,7 @@ use crate::pi_session::{CallPlace, Outcome, ResumePoint, ToolOutcome};
 mod answers;
 mod compacting;
 mod identity;
+mod shown_output;
 mod sqlite_memory;
 mod storage;
 mod submissions;
@@ -31,6 +32,7 @@ mod weak;
 
 use answers::Concluded;
 pub use answers::{ANSWER_HOOK_INPUT_KEY, AfterTurnHook, AnswerHook, TurnAnswer};
+pub(crate) use shown_output::ShownOutput;
 
 pub use storage::SqliteDurableStorage;
 pub(crate) use weak::{WeakDurableConversation, WeakDurableRegistry, WeakToolExecute};
@@ -386,11 +388,19 @@ impl ToolExecutionApi {
         if chunk.is_empty() {
             return;
         }
-        {
+        let due = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(slot) = live.tools.iter_mut().rev().find(|t| t.call_id == self.call_id) {
-                slot.output.push_str(chunk);
-            }
+            let slot = live.tools.iter_mut().rev().find(|t| t.call_id == self.call_id);
+            slot.and_then(|slot| {
+                slot.output.push(chunk);
+                slot.output.due(now_ms())
+            })
+        };
+        if let Some(shown) = due
+            && let Err(error) = self.storage.save_output(&self.conversation_id, self.task_id, &shown)
+        {
+            // The call goes on: only a crash would lose what it showed.
+            eprintln!("aiden-bot-runtime: what a tool call shows was not saved: {error}");
         }
         let _ = self.notifier.send(());
     }
@@ -809,7 +819,7 @@ pub(crate) struct LiveToolSlot {
     pub call_id: String,
     pub tool_name: String,
     pub status: String,
-    pub output: String,
+    pub output: ShownOutput,
     pub details: Option<Value>,
 }
 
@@ -838,8 +848,8 @@ impl LiveState {
                 m.insert("toolName".to_owned(), Value::String(t.tool_name.clone()));
                 m.insert("name".to_owned(), Value::String(t.tool_name.clone()));
                 m.insert("status".to_owned(), Value::String(t.status.clone()));
-                if !t.output.is_empty() {
-                    m.insert("output".to_owned(), Value::String(t.output.clone()));
+                if !t.output.text.is_empty() {
+                    m.insert("output".to_owned(), Value::String(t.output.text.clone()));
                 }
                 if let Some(ref d) = t.details {
                     m.insert("details".to_owned(), d.clone());
@@ -1957,7 +1967,7 @@ impl DurableConversation {
             call_id: call.id.clone(),
             tool_name: call.name.clone(),
             status: "running".to_owned(),
-            output: String::new(),
+            output: ShownOutput::default(),
             details: None,
         });
         let _ = self.inner.notifier.send(());
@@ -1970,6 +1980,9 @@ impl DurableConversation {
             self.run_single_tool(call, state.task, args, signal.clone()).await
         };
         if signal.aborted() {
+            if let Some(shown) = ShownOutput::of_call(&self.inner.live, &call.id) {
+                self.inner.storage.save_output(&self.inner.id, state.task, &shown)?;
+            }
             return Ok(None);
         }
         let blocked = matches!(result, Err(ToolCallError::Blocked(_)));

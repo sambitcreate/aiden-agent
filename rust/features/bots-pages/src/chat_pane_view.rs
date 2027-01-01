@@ -9,6 +9,7 @@ pub(crate) mod rows;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use aiden_bots::application_service::BotStartProblem;
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::notice_card::NoticeTone;
@@ -36,6 +37,9 @@ pub(crate) use asks::plan_progress;
 use asks::{access_card, approval_card, handoff_card, plan_card};
 use cards::{callout, held_settings_card, interrupted_card, paused, saved_resume_callout, usage_limit_card};
 use rows::Rows;
+
+/// Where the card on show stands.
+const SLOT: &str = "needs-you-slot";
 
 type Cb<S> = crate::ActionCallback<S, BotChatPaneAction>;
 
@@ -445,6 +449,13 @@ fn status_card<S: 'static>(
         Some(BotStatusKind::SavedResume) => Some(saved_resume_callout(state, on_action, p, t)),
         Some(BotStatusKind::Interrupted) => Some(interrupted_card(state, &session, on_action, p, t)),
         Some(BotStatusKind::ModelError) => match &session {
+            BotSessionState::ModelError { message } if message == BotStartProblem::Folder.message() => {
+                let label = format!("{} can’t find its folder", state.bot_name);
+                let icon = (&lucide::CIRCLE_ALERT, NoticeTone::Red);
+                let body = lines([(message.clone(), p.text2)], t);
+                let card = note_card("bcp-folder-error", label.clone(), icon, label, Some(body), Vec::new(), p, t);
+                Some(card.role("alert"))
+            }
             BotSessionState::ModelError { message } => {
                 let label = format!("{} can’t reach its AI model", state.bot_name);
                 let providers = BotChatPaneAction::OpenProviders;
@@ -520,12 +531,12 @@ fn needs_you<S: 'static>(
         } else {
             None
         };
-        card.map(|card| crate::needs_you_card("needs-you-slot", &current, card))
+        card.map(|card| crate::needs_you_card(SLOT, &current, state.needs_you_busy(), card))
     } else {
         state.approval_status.as_ref().map(|status| {
             let line = text(status.label().to_owned(), t.small, p.text2).min_w(0.0).wrap();
             let line = row().key("bcp-approval-status").role("status").w_full().justify_center().child(line);
-            col().key("needs-you-slot").w_full().child(line)
+            col().key(SLOT).w_full().child(line)
         })
     };
     out.extend(crate::needs_you_banner_stack("bot-composer-banner-stack", slot, p, t));

@@ -16,6 +16,7 @@ pub mod inventory_ports;
 pub mod inventory_support;
 pub mod keychain_anchor;
 pub mod linux_desktop_bus_environment;
+mod model_identity;
 pub mod secret_service_anchor;
 pub mod shared;
 pub mod state_checkpoint;

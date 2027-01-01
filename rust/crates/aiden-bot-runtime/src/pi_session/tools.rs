@@ -9,7 +9,9 @@ use super::docs::{checkpoint, task, task_status};
 use super::runs::Run;
 use super::{ROOT, TOOL_TASK, id_of, ids_of, text, unreadable};
 use crate::bot_execution::BOT_EXECUTION_DOC_KIND;
-use crate::durable_harness::{DurableError, TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolReplay, map_sqlite_err};
+use crate::durable_harness::{
+    DurableError, ShownOutput, TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolReplay, map_sqlite_err,
+};
 
 const TOOL_VERSION: i64 = 4;
 /// Memos of the calls a running tool makes itself, on that tool's task.
@@ -221,6 +223,20 @@ impl Commit<'_> {
             self.put_live(conversation, live)?;
         }
         Ok(())
+    }
+
+    /// Put what a running call has shown so far where Pi keeps it. A call made inside another has no
+    /// such place.
+    pub(crate) fn save_output(&mut self, conversation: i64, id: u64, shown: &ShownOutput) -> Result<(), DurableError> {
+        let mut live = self.live(conversation)?;
+        let Ok(id) = i64::try_from(id) else { return Ok(()) };
+        let Some(slot) = slots(&mut live).iter_mut().find(|slot| slot_task(slot) == Some(id)) else { return Ok(()) };
+        slot["output"] = json!(shown.text);
+        if shown.dropped_bytes > 0 {
+            slot["droppedBytes"] = json!(shown.dropped_bytes);
+            slot["droppedLines"] = json!(shown.dropped_lines);
+        }
+        self.put_live(conversation, live)
     }
 
     /// Save a call's result and end its task.

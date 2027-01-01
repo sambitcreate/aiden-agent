@@ -316,15 +316,14 @@ async fn an_uncertain_provider_cost_asks_at_once_and_is_never_retried() {
 async fn a_blocked_routine_run_still_alerts_the_person_nobody_is_in_its_chat_to_see_it() {
     let h = Harness::setup(vec![], None);
     let routine = sample_claim("claim-2", Some("routine-1"));
+    // Main tries it again first and names the card after the run (`bot-execution-issues.ts`), because its
+    // routines run in the Bot's one chat. Here the run is over, and the routine's next good run answers it.
     h.issues.blocked("bot-1", &routine, "Model not ready", BotExecutionBlockKind::Unavailable, None).await.unwrap();
-    for _ in 0..BOT_EXECUTION_RETRY_DELAYS_MS.len() {
-        h.fire().await;
-    }
     assert_eq!(
         *h.raised.lock().unwrap(),
         vec![RaisedCard {
-            dedupe_key: "execution:claim-2".to_owned(),
-            title: "Review this run before resuming".to_owned(),
+            dedupe_key: "execution:routine:routine-1".to_owned(),
+            title: "A routine could not run".to_owned(),
             quiet: false,
         }]
     );

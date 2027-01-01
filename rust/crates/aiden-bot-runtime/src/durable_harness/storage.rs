@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use super::{
     DurableAgentConfig, DurableError, DurableModelRef, DurableTaskRecord, EntryPage, EntryRecord, EntryScanOrder,
-    RESET_ENTRY_KIND, SubmissionRecord, SubmitInput, ToolReplay, WATCH_WINDOW_SIZE, identity, lock, map_sqlite_err,
-    user_message,
+    RESET_ENTRY_KIND, ShownOutput, SubmissionRecord, SubmitInput, ToolReplay, WATCH_WINDOW_SIZE, identity, lock,
+    map_sqlite_err, user_message,
 };
 use crate::pi_session::{
     self, CallPlace, Commit, EntryDraft, Head, Names, Outcome, ResumePoint, ToolCallState, ToolOutcome,
@@ -425,6 +425,17 @@ impl SqliteDurableStorage {
     ) -> Result<(), DurableError> {
         let known = self.known(conversation_id)?;
         self.write(|commit| commit.begin_tool(known, task, arguments, replay))
+    }
+
+    /// Save what a running call has shown so far.
+    pub(super) fn save_output(
+        &self,
+        conversation_id: &str,
+        task: u64,
+        shown: &ShownOutput,
+    ) -> Result<(), DurableError> {
+        let known = self.known(conversation_id)?;
+        self.write(|commit| commit.save_output(known, task, shown))
     }
 
     /// Save a tool call's result.

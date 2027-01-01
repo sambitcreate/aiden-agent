@@ -263,7 +263,6 @@ pub struct ScheduledEditorState {
     pub advanced_open: bool,
     pub connector_sources: Option<ConnectorSourceList>,
     pub connector_error: Option<String>,
-    /// Find sources is at work.
     /// The Find sources under way.
     pub finding_sources: Option<u64>,
     pub scripts: Vec<String>,
@@ -1288,6 +1287,14 @@ pub fn find_sources<H: ScheduledViewHost + ?Sized>(h: &mut H) {
     ed.finding_sources = Some(run);
     ed.connector_error = None;
     h.scheduled_start_find_connector_sources(run);
+}
+
+/// Stops Find sources: an answer that is on its way is dropped, and what was found before stays.
+pub fn stop_finding_sources<H: ScheduledViewHost + ?Sized>(h: &mut H) {
+    let Some(ed) = h.scheduled_view_state_mut().editor.as_mut() else { return };
+    if ed.finding_sources.take().is_some() {
+        h.scheduled_stop_find_connector_sources();
+    }
 }
 
 /// Load events: what the chosen MCP server says it can push.

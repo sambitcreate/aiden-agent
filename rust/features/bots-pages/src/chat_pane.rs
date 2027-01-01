@@ -22,6 +22,7 @@ use crate::approvals::{
     group_bot_approval_prompts,
 };
 use crate::chat_pause::BotSessionState;
+use crate::question_draft::BotQuestionDraft;
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::transcript_rows::{BotChatActivityLevel, BotQueuedMessage, BotTranscriptRowOptions, bot_transcript_rows};
 use crate::turns::BotTranscriptEntry;
@@ -889,12 +890,19 @@ pub enum BotChatPaneAction {
     },
     AnswerPlan {
         plan_id: String,
+        /// The plan as it stood on the card: a press on it never answers a plan that changed meanwhile.
+        /// None for Stop, which ends the plan however it stands.
+        revision: Option<u32>,
         decision: String,
     },
     SelectQuestionOption {
         label: String,
     },
     ToggleQuestionCustom,
+    /// Shows one of several questions: a press on its tab.
+    ShowQuestion {
+        index: usize,
+    },
     SubmitQuestion,
     /// Goes on without an answer to the question on show.
     SkipQuestion,
@@ -1313,14 +1321,7 @@ pub struct BotChatPaneState {
     pub pending_handoff_answers: HashMap<String, (String, Option<String>)>,
     /// The wait the answers below belong to.
     pub question_wait_id: Option<String>,
-    /// The question on show, when the Bot asked several.
-    pub question_index: usize,
-    pub question_answers: Vec<BotQuestionAnswer>,
-    pub question_choice: Option<String>,
-    /// Chosen labels while the question takes several.
-    pub question_selected: Vec<String>,
-    pub question_custom_open: bool,
-    pub question_custom: String,
+    pub question_draft: BotQuestionDraft,
     pub question_answering: bool,
     pub question_settled: bool,
     pub needs_you_choice: Option<String>,
@@ -1436,12 +1437,7 @@ impl Default for BotChatPaneState {
             handoff_note_in_flight: false,
             pending_handoff_answers: HashMap::new(),
             question_wait_id: None,
-            question_index: 0,
-            question_answers: Vec::new(),
-            question_choice: None,
-            question_selected: Vec::new(),
-            question_custom_open: false,
-            question_custom: String::new(),
+            question_draft: BotQuestionDraft::default(),
             question_answering: false,
             question_settled: false,
             needs_you_choice: None,
@@ -2439,6 +2435,16 @@ impl BotChatPaneState {
         self.handoff_open_in_flight || self.handoff_answer_in_flight || self.handoff_note_in_flight
     }
 
+    /// Whether an answer to one of the waiting cards is on its way: their buttons are off then.
+    pub(crate) fn needs_you_busy(&self) -> bool {
+        self.handoff_actions_busy()
+            || !self.answering_approval_waits.is_empty()
+            || self.access_busy.is_some()
+            || self.plan_busy.is_some()
+            || !self.cards_busy.is_empty()
+            || self.resume_sending
+    }
+
     // ---- Retry failed turn ----------------------------------------------------------------
 
     pub fn retry_failed(&mut self, failed_id: &str) -> Result<Option<BotChatEffect>, String> {
@@ -3002,53 +3008,22 @@ impl BotChatPaneState {
 
     fn reset_question(&mut self) {
         self.question_settled = false;
-        self.question_index = 0;
-        self.question_answers.clear();
-        self.clear_question_choice();
-    }
-
-    fn clear_question_choice(&mut self) {
-        self.question_choice = None;
-        self.question_selected.clear();
-        self.question_custom_open = false;
-        self.question_custom.clear();
+        self.question_draft =
+            self.question().map(|asked| BotQuestionDraft::for_questions(&asked.questions)).unwrap_or_default();
     }
 
     /// Answers belong to one wait: another question never starts with this one's choice or words.
     fn sync_question(&mut self) {
         let wait_id = self.question().map(|question| question.wait_id.clone());
         if wait_id != self.question_wait_id {
-            if self.question_wait_id.is_some() {
-                self.reset_question();
-            }
+            self.reset_question();
             self.question_wait_id = wait_id;
         }
     }
 
     /// The question on show.
     pub fn current_question(&self) -> Option<&BotAskQuestion> {
-        self.question().and_then(|question| question.questions.get(self.question_index))
-    }
-
-    /// The answer Submit would give the question on show.
-    pub fn question_answer(&self) -> Option<BotQuestionAnswer> {
-        let question = self.current_question()?;
-        let answer = |kind: &str, answer: String, selected: Vec<String>| BotQuestionAnswer {
-            question_index: self.question_index,
-            kind: kind.to_owned(),
-            answer,
-            selected,
-        };
-        if self.question_custom_open {
-            let text = self.question_custom.trim();
-            return (!text.is_empty()).then(|| answer("custom", text.to_owned(), Vec::new()));
-        }
-        if question.multi_select {
-            let labels = question.options.iter().map(|option| option.label.clone());
-            let selected: Vec<String> = labels.filter(|label| self.question_selected.contains(label)).collect();
-            return (!selected.is_empty()).then(|| answer("multi", String::new(), selected));
-        }
-        self.question_choice.clone().map(|choice| answer("option", choice, Vec::new()))
+        self.question().and_then(|question| question.questions.get(self.question_draft.index))
     }
 
     pub fn on_connection_result(&mut self, result: Result<(), String>) {
@@ -3315,35 +3290,25 @@ impl BotChatPaneState {
                 self.access_busy = Some(wait_id.clone());
                 effects.push(BotChatEffect::AnswerAccess { bot_id: self.bot_id.clone(), wait_id, choice });
             }
-            BotChatPaneAction::AnswerPlan { plan_id, decision } => {
-                if self.plan_busy.as_deref() == Some(plan_id.as_str()) {
+            BotChatPaneAction::AnswerPlan { plan_id, revision, decision } => {
+                let changed = self.plan().is_none_or(|plan| {
+                    plan.plan_id != plan_id || revision.is_some_and(|revision| plan.revision != revision)
+                });
+                if changed || self.plan_busy.as_deref() == Some(plan_id.as_str()) {
                     return effects;
                 }
                 self.plan_busy = Some(plan_id.clone());
                 effects.push(BotChatEffect::RespondPlan { bot_id: self.bot_id.clone(), plan_id, decision });
             }
             BotChatPaneAction::SelectQuestionOption { label } => {
-                // Picking an answer drops the one being typed (`selectOption`, `toggleMulti`).
-                self.question_custom_open = false;
-                self.question_custom.clear();
-                if self.current_question().is_some_and(|question| question.multi_select) {
-                    if self.question_selected.contains(&label) {
-                        self.question_selected.retain(|chosen| *chosen != label);
-                    } else {
-                        self.question_selected.push(label);
-                    }
-                } else {
-                    self.question_choice = Some(label);
+                if let Some(question) = self.current_question().cloned().filter(|_| !self.question_answering) {
+                    self.question_draft.choose(&question, label);
                 }
             }
-            BotChatPaneAction::ToggleQuestionCustom => {
-                self.question_custom_open = !self.question_custom_open;
-            }
-            BotChatPaneAction::SubmitQuestion => {
-                let answer = self.question_answer();
-                effects.extend(answer.and_then(|answer| self.answer_question(Some(answer))));
-            }
-            BotChatPaneAction::SkipQuestion => effects.extend(self.answer_question(None)),
+            BotChatPaneAction::ToggleQuestionCustom => self.question_draft.toggle_custom(),
+            BotChatPaneAction::ShowQuestion { index } => self.show_question(index),
+            BotChatPaneAction::SubmitQuestion => effects.extend(self.answer_question(false)),
+            BotChatPaneAction::SkipQuestion => effects.extend(self.answer_question(true)),
             BotChatPaneAction::CloseQuestion => effects.extend(self.close_question()),
             BotChatPaneAction::NeedsYouNext => {
                 let ordered = self.slot_keys();
@@ -3596,8 +3561,8 @@ impl BotChatPaneState {
         if edits.composer.text != self.draft {
             edits.composer.replace_text(self.draft.as_str());
         }
-        if edits.question_custom.text != self.question_custom {
-            edits.question_custom.replace_text(self.question_custom.as_str());
+        if edits.question_custom.text != self.question_draft.text() {
+            edits.question_custom.replace_text(self.question_draft.text());
         }
     }
 

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use aiden_bot_runtime::bot_linked_work::LinkedWorkEvidenceKind;
-use aiden_bot_runtime::bot_session_service::{BotActiveRoutine, BotStopOutcome};
+use aiden_bot_runtime::bot_session_service::{BotActiveRoutine, BotStopOutcome, SEND_STOPPED};
 use aiden_bot_runtime::harness_host::{
     BOT_ROUTINES_DIR, BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, create_bot_harness_host,
 };
@@ -192,6 +192,25 @@ async fn a_persons_stop_ends_one_routine_and_not_the_other() {
     service.shutdown().await.unwrap();
 }
 
+/// rust-only: a run that is stopped before its model is asked reports what stopped it. Main leaves it
+/// interrupted, and its card says why (`executionBlocked`, bot-session-main.ts).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_routine_reports_what_stopped_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::UntilAborted);
+    let faux = Script::new(vec![call_tool("hold", "hold")]);
+    let service = Setup::new(&faux).tools(vec![hold.tool.clone()]).open(profile.path());
+    let slot = SessionSlot::of(BOT, Some("r-1"));
+    let run = service.send(BOT, routine_input("r-1", "Read the notes.", "routine:r-1:1")).await.unwrap();
+    wait_for("the run", async || hold.executions().len() == 1).await;
+    service.suspend_for_execution(&slot, "This Bot's access changed.").await.unwrap();
+    let BotReplyOutcome::Failed { detail, .. } = reply_in(&service, &slot, &run.submission_id).await else {
+        panic!("a blocked run failed");
+    };
+    assert_eq!(detail.as_deref(), Some("This Bot's access changed."));
+    service.shutdown().await.unwrap();
+}
+
 /// rust-only: a run for one routine never goes into another's conversation
 /// (`The routine harness target does not match origin.`, bot-session-service.ts)
 #[tokio::test]
@@ -312,35 +331,57 @@ async fn a_pause_ends_the_routines_that_run() {
     service.shutdown().await.unwrap();
 }
 
-/// A routine's message on its way to its Bot as the person pauses it never starts a run beside the pause.
+/// A routine's message that is about to be handed over as the person pauses its Bot starts no run
+/// beside the pause.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_routine_message_on_its_way_never_runs_beside_a_pause() {
     let profile = tempfile::tempdir().unwrap();
     let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::UntilAborted);
     let faux = Script::new(vec![say("No mail."), call_tool("hold", "hold")]);
-    let service = Setup::new(&faux).tools(vec![hold.tool.clone()]).open(profile.path());
+    // The last step before the message is handed over. It keeps its thread, so a stop that comes
+    // meanwhile finds the message past every wait it could end.
+    let (reached, at_the_end) = std::sync::mpsc::channel::<()>();
+    let (go_on, may_go_on) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new((false, may_go_on)));
+    let mut setup = Setup::new(&faux).tools(vec![hold.tool.clone()]);
+    setup.hooks.prepare_tools = Some({
+        let gate = Arc::clone(&gate);
+        Arc::new(move |_, _| {
+            let (gate, reached) = (Arc::clone(&gate), reached.clone());
+            Box::pin(async move {
+                let gate = gate.lock().unwrap();
+                if gate.0 {
+                    reached.send(()).unwrap();
+                    gate.1.recv().unwrap();
+                }
+                Ok(())
+            })
+        })
+    });
+    let service = setup.open(profile.path());
     let slot = SessionSlot::of(BOT, Some("r-1"));
     let first = service.send(BOT, routine_input("r-1", "Check the mail.", "routine:r-1:1")).await.unwrap();
     assert_eq!(reply_in(&service, &slot, &first.submission_id).await, completed("No mail."));
 
-    // Its file is busy, so the message waits at the very end of its way.
-    let file = Connection::open(routine_dir(profile.path(), BOT, "r-1").join(BOT_SESSION_FILE)).unwrap();
-    file.execute_batch("BEGIN IMMEDIATE").unwrap();
+    gate.lock().unwrap().0 = true;
     let sending = tokio::spawn({
         let service = service.clone();
         async move { service.send(BOT, routine_input("r-1", "Check the mail.", "routine:r-1:2")).await }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::task::spawn_blocking(move || at_the_end.recv_timeout(Duration::from_secs(10))).await.unwrap().unwrap();
     let pausing = tokio::spawn({
         let service = service.clone();
         async move { service.pause(BOT, BotPauseOrigin::Mac).await }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    file.execute_batch("COMMIT").unwrap();
-    let _ = sending.await.unwrap();
+    // The pause is recorded, and has looked for what runs unless it waits for the message.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(service.pause_store().get(BOT).unwrap().is_some());
+    go_on.send(()).unwrap();
+    let sent = sending.await.unwrap();
     pausing.await.unwrap().unwrap();
-    let state = service.routine_state_in(&slot).await.unwrap();
-    assert!(!matches!(state, BotSessionState::Running { .. }), "{state:?}");
+    assert_eq!(sent.unwrap_err(), SEND_STOPPED);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(hold.executions(), Vec::<String>::new());
     service.shutdown().await.unwrap();
 }
 

@@ -115,6 +115,12 @@ fn classify_distinguishes_definite_unbilled_rejections_from_ambiguous_failures()
         ("ETIMEDOUT", C::Timeout, false),
         ("fetch failed", C::Network, false),
         ("something odd", C::Unknown, false),
+        // Not in main, where these pause the Bot for spending instead of shortening its chat.
+        ("413", C::ContextWindow, true),
+        ("413: {}", C::ContextWindow, true),
+        ("OpenAI API error (413): 413 status code (no body)", C::ContextWindow, true),
+        ("prompt is too long: 213462 tokens > 200000 maximum", C::ContextWindow, true),
+        ("port 4130 closed the stream", C::Unknown, false),
     ];
     for (error, category, free) in cases {
         let found = classify_bot_provider_error(&failure(error));

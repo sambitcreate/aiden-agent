@@ -6,11 +6,11 @@ use std::rc::Rc;
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, Tx, col, edit_access, row, text_input};
 
-use super::{Cb, press, text};
+use super::{Cb, SLOT, press, text};
 use crate::chat_pane::{BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText};
 use crate::composer_busy::{box_is_empty, queue_button};
 use crate::composer_extras::{BotComposerExtras, approval_key};
-use crate::look::question::{QuestionCard, QuestionStep, question_card};
+use crate::look::question::{QuestionCard, QuestionStep, custom_answer, question_card};
 use crate::look::{
     ComposerShell, attach_button, attachment_chip, attachment_strip, composer_shell, send_button, stop_button,
     stop_row, voice_button,
@@ -32,44 +32,28 @@ pub(super) fn question<S: 'static>(
     t: &Type,
 ) -> Option<El> {
     let (pending, asked) = (state.question()?, state.current_question()?);
-    let custom = state.question_custom_open.then(|| {
-        let cb_text = on_text.clone();
-        text_input(&edits.question_custom, t.regular)
-            .key("bcp-question-custom")
-            .label(format!("Custom answer for {}", asked.question))
-            .placeholder("Type your answer".to_owned(), p.text2)
-            .color(p.text)
-            .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).question_custom))
-            .on_input_change(move |s: &mut S, _tx| {
-                let value = edits_access(s).question_custom.text.clone();
-                cb_text(s, BotPaneText::QuestionCustom(value));
-            })
-    });
     let (cb_choose, cb_step) = (on_action.clone(), on_action.clone());
+    let step: crate::ActionCallback<S, QuestionStep> = Rc::new(move |s: &mut S, step| {
+        let action = match step {
+            QuestionStep::ToggleCustom => BotChatPaneAction::ToggleQuestionCustom,
+            QuestionStep::Show(index) => BotChatPaneAction::ShowQuestion { index },
+            QuestionStep::Submit => BotChatPaneAction::SubmitQuestion,
+            QuestionStep::Skip => BotChatPaneAction::SkipQuestion,
+            QuestionStep::Close => BotChatPaneAction::CloseQuestion,
+        };
+        cb_step(s, action);
+    });
+    let custom = (state.question_draft.custom_open)
+        .then(|| custom_answer("bcp", asked, edits, edits_access, on_text, &step, p, t));
     let card = QuestionCard {
         prefix: "bcp",
         questions: &pending.questions,
-        index: state.question_index,
-        chosen: Box::new(|label: &str| {
-            if asked.multi_select {
-                state.question_selected.iter().any(|chosen| chosen == label)
-            } else {
-                state.question_choice.as_deref() == Some(label)
-            }
-        }),
+        slot: SLOT,
+        draft: &state.question_draft,
         custom,
         answering: state.question_answering,
-        can_submit: state.question_answer().is_some(),
         choose: Rc::new(move |s: &mut S, label| cb_choose(s, BotChatPaneAction::SelectQuestionOption { label })),
-        step: Rc::new(move |s: &mut S, step| {
-            let action = match step {
-                QuestionStep::ToggleCustom => BotChatPaneAction::ToggleQuestionCustom,
-                QuestionStep::Submit => BotChatPaneAction::SubmitQuestion,
-                QuestionStep::Skip => BotChatPaneAction::SkipQuestion,
-                QuestionStep::Close => BotChatPaneAction::CloseQuestion,
-            };
-            cb_step(s, action);
-        }),
+        step,
     };
     let card = question_card(card, p, t)?;
     let stop = stop_row("bcp-question-stop", press(on_action, BotChatPaneAction::Stop), p, t);
@@ -112,9 +96,13 @@ pub(super) fn message_box<S: 'static>(
     let (cb_text, cb_enter) = (on_text.clone(), on_action.clone());
     let (cb_escape, cb_shortcut) = (on_action.clone(), on_action.clone());
     // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
-    let on_keys = state.approval_on_keys();
+    let on_keys = state.approval_on_keys().filter(|_| composer.heard.is_empty());
     let escape_stops = state.escape_stops();
-    let input = text_input(&edits.composer, t.regular)
+    let hearing = composer.hearing(&edits.composer);
+    let (readiness, previewing) = (blocked, hearing.is_some());
+    let blocked = blocked || previewing;
+    let input = text_input(hearing.as_ref().unwrap_or(&edits.composer), t.regular)
+        .read_only(previewing)
         .key("bcp-composer")
         .role("textbox")
         .label(placeholder.clone())
@@ -135,7 +123,7 @@ pub(super) fn message_box<S: 'static>(
     let input = composer.send_on_keys(input, move |s: &mut S| &mut edits_access(s).composer, changed, send);
     let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
         // Heard before the field, which would give up the keyboard on Escape.
-        if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
+        if ev.key == Key::Escape && escape_stops && !previewing && box_is_empty(&edits_access(s).composer) {
             cb_escape(s, BotChatPaneAction::Stop);
             return true;
         }
@@ -171,7 +159,7 @@ pub(super) fn message_box<S: 'static>(
             trailing.push(send);
         }
     }
-    let status = state.composer_readiness_message().filter(|_| blocked).map(|message| {
+    let status = state.composer_readiness_message().filter(|_| readiness).map(|message| {
         row().key("bcp-composer-readiness").role("status").child(text(message, t.small, p.text2).min_w(0.0).wrap())
     });
     let shell = ComposerShell {
@@ -181,5 +169,6 @@ pub(super) fn message_box<S: 'static>(
         leading: vec![attach],
         trailing,
     };
-    composer_shell(composer.mount_card(col().key("bcp-composer-card")), "bcp-composer-actions", shell, p)
+    let card = composer_shell(composer.mount_card(col().key("bcp-composer-card")), "bcp-composer-actions", shell, p);
+    composer.drop_sign("bcp-composer-drop-sign", card, p, t)
 }

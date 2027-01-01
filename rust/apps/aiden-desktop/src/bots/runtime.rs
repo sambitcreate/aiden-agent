@@ -64,7 +64,8 @@ use aiden_bot_runtime::bot_compaction::{DurableMemoryConversation, durable_to_me
 use aiden_bot_runtime::bot_computer_handoff::BotComputerHandoffOpener;
 use aiden_bot_runtime::bot_execution::{
     BotBeforeCompact, BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService,
-    BotExecutionServiceOptions, BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
+    BotExecutionServiceOptions, BotSubagentReplyClocks, bot_execution_runtime, carry_bot_execution_runtime,
+    create_bot_execution_service,
 };
 use aiden_bot_runtime::bot_execution_scope::{bot_execution_scope, bot_execution_slot};
 use aiden_bot_runtime::bot_extension::{
@@ -1371,6 +1372,7 @@ impl DesktopBotRuntime {
             clock: Arc::clone(&clock),
             connection_dismissals: Arc::clone(&connection_dismissals),
             dispatches,
+            routine_models: Arc::clone(&routine_models),
         };
         let services = DesktopBotServices::new(&tool_ctx);
         tool_ctx_slot.set((tool_ctx.clone(), Arc::clone(&services)));
@@ -1456,7 +1458,7 @@ impl DesktopBotRuntime {
                         // Reading saved keys and sign-ins can block.
                         tokio::task::spawn_blocking(move || cards.live_status(&bot_id, &card))
                             .await
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| error.to_string())?
                     }) as LiveBoxFuture<_>
                 }))
             },
@@ -1836,7 +1838,7 @@ async fn steer_compaction(steering: BotCompactionSteering, compaction: BotBefore
     let stop = CancelSignal::new();
     let work = stop.clone();
     let turn = compaction.signal.clone();
-    let steered = tokio::task::spawn_blocking(move || {
+    let steered = tokio::task::spawn_blocking(carry_bot_execution_runtime(move || {
         let entries: Vec<_> = compaction.entries.iter().map(durable_to_memory_entry).collect();
         let messages = entries.iter().filter_map(|entry| entry.model.as_ref()).flatten().cloned().collect();
         let conversation = compaction.conversation.map(DurableMemoryConversation);
@@ -1853,7 +1855,7 @@ async fn steer_compaction(steering: BotCompactionSteering, compaction: BotBefore
         };
         let context = CompactionContext { abort_signal: Some(work) };
         steering(compaction.slot.bot_id(), &steered, &offer, &context).ok().flatten().map(|steered| steered.summary)
-    });
+    }));
     let stopped = async {
         match turn {
             Some(turn) => turn.cancelled().await,

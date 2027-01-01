@@ -48,6 +48,7 @@ use aiden_bot_runtime::bot_execution_issues::{
     BotExecutionIssues, BotExecutionPendingDispatchPort, create_bot_execution_issues,
 };
 use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
+use aiden_bot_runtime::bot_execution_spending::{bot_execution_spending_owner, to_limits_spending_owner};
 use aiden_bot_runtime::bot_file_candidates::{BotFileCandidateInput, bot_file_candidates};
 use aiden_bot_runtime::bot_handoff_notifications::BotHandoffNotification;
 use aiden_bot_runtime::bot_handoff_notifications::{
@@ -92,6 +93,7 @@ use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::live_projection::{BotLiveRunObservation, SessionBotLiveProjection};
 use aiden_bot_runtime::tool_adapter::{AdaptOptions, AdaptedAgentTool, adapt_aiden_tool};
+use aiden_bot_runtime::tools::command_output::BotCommandOutput;
 use aiden_bot_runtime::tools::host::message_bot_offer_candidate;
 use aiden_bot_runtime::tools::{BotLiveApproval, arguments_to_serde};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
@@ -153,7 +155,7 @@ use aiden_bots::plans::{
     create_bot_plan_lifecycle,
 };
 use aiden_bots::proactive::{BotWaitStore, BotWaitStoreOptions, RoutineNoUpdateTracker};
-use aiden_bots::routine_models::SpendingDispatchOwner;
+use aiden_bots::routine_models::{BotRoutineModelService, SpendingDispatchOwner};
 use aiden_bots::routine_notes::routine_notes_tool_declaration;
 use aiden_bots::routine_proposals::ProposalSuggestionBudgetPort;
 use aiden_bots::routine_proposals::{
@@ -305,6 +307,8 @@ pub struct DesktopBotToolContext {
     pub state_changes: BotStateChanges,
     /// Whose turn it is to ask a model on a Bot's budget, shared with its replies.
     pub dispatches: Arc<BotDispatchCoordinator>,
+    /// The claims and saved answers of replies.
+    pub routine_models: Arc<BotRoutineModelService>,
 }
 
 /// What Bot tools need from the app's launch environment.
@@ -744,6 +748,15 @@ impl JudgeStreams for PiJudgeStreams {
     }
 }
 
+/// Who pays for memory work: inside a reply that reply, so that its run's own limit and the Bot that asked
+/// for it count too (`admitMemoryWork`, bot-session-main.ts:567-584); otherwise the Bot.
+fn memory_work_owner(bot_id: &str) -> SpendingOwner {
+    bot_execution_runtime().filter(|runtime| runtime.claim().bot_id == bot_id).map_or_else(
+        || SpendingOwner::bot(bot_id),
+        |runtime| to_limits_spending_owner(&bot_execution_spending_owner(runtime.claim())),
+    )
+}
+
 /// The real memory-work admission over the Bot's current authority and model.
 pub(super) fn admit_memory_work(
     ctx: &DesktopBotToolContext,
@@ -776,6 +789,8 @@ pub(super) fn admit_memory_work(
         model: Arc::new(super::learning::DesktopMemoryModel {
             pi_runtime: Arc::clone(&ctx.pi_runtime),
             dispatches: Arc::clone(&ctx.dispatches),
+            routine_models: Arc::clone(&ctx.routine_models),
+            owner: memory_work_owner(bot_id),
             bot_id: bot_id.to_owned(),
             provider_id,
             model_id,
@@ -1729,6 +1744,10 @@ fn bot_may_browse(app: &BotApplicationService, authority: &BotRuntimeAuthorityRe
 }
 
 /// `hasOAuthTokens`: a saved sign-in for this exact connector address.
+pub(super) fn connector_sign_in_unreadable(manager: &McpManager, server: &aiden_mcp::server::McpServer) -> bool {
+    manager.oauth().is_some_and(|oauth| oauth.store().get(&server.id, &|| true).is_err())
+}
+
 pub(super) fn connector_signed_in(
     manager: &McpManager,
     server: &aiden_mcp::server::McpServer,
@@ -3892,12 +3911,14 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 canonical: None,
                 birthtime: None,
             };
-            let options = CodingToolsOptions::new(env.child_env.clone(), Arc::clone(&self.ctx.clock));
+            let printed = BotCommandOutput::default();
+            let mut options = CodingToolsOptions::new(env.child_env.clone(), Arc::clone(&self.ctx.clock));
+            options.on_command_output = Some(printed.observer());
             let pinned =
                 build_pinned_coding_tools(PathBuf::from(&authority.working_directory), options, Some(&identity))
                     .map_err(|e| e.to_string())?;
             if let Some(shell) = pinned.into_iter().find(|tool| tool.name == "run_command") {
-                tools.push(BotToolCandidate::new(Arc::new(SpecTool(shell)), None));
+                tools.push(printed.candidate(shell));
             }
         }
 
@@ -4824,6 +4845,7 @@ pub(super) mod tests {
             state_changes: BotStateChanges::default(),
             connection_dismissals: Arc::clone(&runtime.connection_dismissals),
             dispatches: Arc::clone(&runtime.tool_ctx.dispatches),
+            routine_models: Arc::clone(&runtime.tool_ctx.routine_models),
         }
     }
 

@@ -740,6 +740,21 @@ fn a_success_resolves_the_routines_open_cards() {
     assert_eq!(g.resolved_issues, vec![(format!("routine_failed:{id}"), "fixed".into())]);
 }
 
+/// rust-only: the card of a run that was stopped before its model was asked goes with the next good run.
+#[test]
+fn a_success_resolves_the_card_of_a_blocked_run() {
+    let h = RecoveryHarness::new(None);
+    let id = h.create_routine("Briefing", "Brief me.", false);
+    let key = format!("execution:routine:{id}");
+    let card =
+        OpenIssue { title: "A routine could not run".into(), body: String::new(), kind: "preflight_failed".into() };
+    h.st.lock().unwrap().open_issues.insert(key.clone(), card);
+    h.fire(&id, T - 86_400_000);
+    let g = h.st.lock().unwrap();
+    assert!(g.open_issues.is_empty());
+    assert_eq!(g.resolved_issues, vec![(key, "fixed".into())]);
+}
+
 /// ts: a one-time routine's temporary failure still retries while disabled
 #[test]
 fn a_one_time_routines_temporary_failure_still_retries_while_disabled() {

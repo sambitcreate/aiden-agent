@@ -50,6 +50,8 @@ impl DesktopBotHealthDeps {
 
 impl BotHealthCheckDeps for DesktopBotHealthDeps {
     fn session_state(&self, bot_id: &str) -> Result<String, String> {
+        // What was wrong when Bots started may be put right by now.
+        drop(self.0.app_service.check_bot_problem(bot_id));
         let (sessions, bot_id) = (self.0.sessions.clone(), bot_id.to_owned());
         let state = super::peers::run_sync(async move { sessions.state(&bot_id).await });
         Ok(state.map_or("unavailable", |state| session_state_name(&state)).to_owned())

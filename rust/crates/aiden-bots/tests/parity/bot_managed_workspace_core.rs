@@ -652,7 +652,8 @@ fn resolve_in_a_50_bot_fleet_inspects_only_the_target_bot_while_full_audits_insp
 
     inspected.lock().unwrap().clear();
     assert_eq!(service.provision("bot-25", None).unwrap(), provisioned[24]);
-    assert_eq!(inspected.lock().unwrap().len(), 50);
+    // Main looks at all 50 (`bot-managed-workspace-core.ts:544`), so one missing home stops every Bot.
+    assert_eq!(inspected.lock().unwrap().len(), 1);
 
     inspected.lock().unwrap().clear();
     assert_eq!(service.list_bindings().unwrap().len(), 50);
@@ -665,6 +666,33 @@ fn resolve_in_a_50_bot_fleet_inspects_only_the_target_bot_while_full_audits_insp
     fs::remove_dir_all(&provisioned[5].home_path).unwrap();
     fs::remove_dir_all(&provisioned[35].home_path).unwrap();
     assert!(service.audit().unwrap_err().to_string().contains("incomplete and requires reconciliation"));
+}
+
+#[test]
+fn a_missing_home_is_named_and_stops_no_new_one() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("bot-private");
+    let service = create_bot_managed_workspace_service(
+        FileBotManagedWorkspaceStorageOptions {
+            root: Box::new(move || root.clone()),
+            sync_directory: Some(Box::new(|_| Ok(()))),
+        },
+        None,
+        None,
+    );
+    let lost = service.provision("bot-lost", None).unwrap();
+    service.provision("bot-kept", None).unwrap();
+    fs::remove_dir_all(&lost.home_path).unwrap();
+
+    service.provision("bot-new", None).unwrap();
+    let homes = service.inspect_homes().unwrap();
+    let broken: Vec<_> =
+        homes.iter().filter(|(_, problem)| problem.is_some()).map(|(home, _)| home.bot_id.as_str()).collect();
+    assert_eq!((homes.len(), broken), (3, vec!["bot-lost"]));
+
+    // The Bot can still be deleted.
+    assert!(service.delete_home("bot-lost").unwrap());
+    service.audit().unwrap();
 }
 
 struct Gate {

@@ -14,7 +14,7 @@ use aiden_bots::application_service::{
     AppInventoryLeasePort, AppLegacyTranscriptWipePort, AppLifecycleJournalPort, AppManagedWorkspacePort,
     AppMigrationSealPort, AppModelAuthority, AppRetainedProvider, ApprovedFolderRoot, BOT_FOLDER_GRANT_DRIFT_MESSAGE,
     BotAllowedFolderEntry, BotApplicationDeps, BotApplicationError, BotApplicationService, BotFolderApprovalReceipt,
-    CreateBotApplicationInput, CreateBotChatInput, UpdateBotAccessInput,
+    BotStartProblem, CreateBotApplicationInput, CreateBotChatInput, InspectedHome, UpdateBotAccessInput,
 };
 use aiden_bots::capability::shared::{
     BotCapabilityCatalog, BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption,
@@ -49,6 +49,9 @@ use aiden_bots::types::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+mod lost_lease;
+mod startup;
 
 const WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CATALOG_REVISION: &str = "catalog:1";
@@ -130,6 +133,8 @@ struct FixtureState {
     fail_journal_once_after: Option<(String, BotLifecycleStage)>,
     fail_pending_read_after_event: Option<String>,
     catalog_revision_plan: VecDeque<String>,
+    catalog_refused: bool,
+    missing_folders: HashSet<String>,
     last_planned_revision: String,
     connections: Vec<(String, String, bool)>, // (id, sourceId, available)
     inventory_invalidation_plan: VecDeque<bool>,
@@ -189,6 +194,8 @@ impl FixtureState {
             fail_journal_once_after: None,
             fail_pending_read_after_event: None,
             catalog_revision_plan: VecDeque::new(),
+            catalog_refused: false,
+            missing_folders: HashSet::new(),
             last_planned_revision: CATALOG_REVISION.into(),
             connections: Vec::new(),
             inventory_invalidation_plan: VecDeque::new(),
@@ -851,6 +858,9 @@ impl AppCatalogPort for MockPorts {
         let mut g = self.st.lock().unwrap();
         g.catalog_targets.push(bot_id.map(str::to_owned));
         g.catalog_retained_providers.push(retained_providers.to_vec());
+        if g.catalog_refused {
+            return Err("The skill key can't be read.".into());
+        }
         Ok(g.build_catalog(false))
     }
     fn bind_custom(
@@ -959,7 +969,7 @@ impl AppManagedWorkspacePort for MockPorts {
     }
     fn resolve(&self, bot_id: &str) -> Result<BotManagedWorkspaceResolution, BotApplicationError> {
         let g = self.st.lock().unwrap();
-        let b = g.homes.get(bot_id).ok_or("missing home")?;
+        let b = g.homes.get(bot_id).filter(|_| !g.missing_folders.contains(bot_id)).ok_or("missing home")?;
         if b.bot_id != bot_id {
             return Err("corrupt home".into());
         }
@@ -977,6 +987,10 @@ impl AppManagedWorkspacePort for MockPorts {
     fn audit(&self) -> Result<(), BotApplicationError> {
         self.st.lock().unwrap().events.push("home:audit".into());
         Ok(())
+    }
+    fn inspect_homes(&self) -> Result<Vec<InspectedHome>, BotApplicationError> {
+        let homes = self.list_bindings()?;
+        Ok(homes.into_iter().map(|home| (home.clone(), self.resolve(&home.bot_id).err())).collect())
     }
     fn rollback_provision(&self, res: &BotManagedWorkspaceReservation) -> Result<(), BotApplicationError> {
         let mut g = self.st.lock().unwrap();
@@ -2983,7 +2997,11 @@ fn sealed_policy_or_managed_home_loss_blocks_instead_of_reminting_full_authority
     app.st.lock().unwrap().policies.insert("bot:legacy".into(), p);
     app.st.lock().unwrap().homes.clear();
     let svc2 = AppFixture::build_service(&app.ports, false, false, None, None, None, None, None, None);
-    assert!(svc2.initialize().unwrap_err().to_string().contains("managed-home storage is missing"));
+    // Nor is a folder: main stops them all (`bot-application-service.ts:1053`), here each says so.
+    assert_eq!(svc2.list().unwrap().len(), 2);
+    assert_eq!(svc2.bot_problem("bot:legacy"), Some(BotStartProblem::Folder));
+    assert_eq!(svc2.bot_problem("bot:kept"), Some(BotStartProblem::Folder));
+    assert!(app.st.lock().unwrap().homes.is_empty(), "no folder is made again");
 }
 
 /// ts: Bot delete erases photo, browser, home, access and chats, then the record last
@@ -4855,46 +4873,4 @@ fn bot_count_metadata_cannot_move_an_earlier_action_to_a_new_analytics_sender() 
         std::thread::yield_now();
     }
     assert!(current.lock().unwrap().is_empty());
-}
-
-/// rust-only: a lost inventory lease found inside the real store's commit stays a lost lease, so the save is retried
-#[test]
-fn a_lost_lease_inside_the_stores_commit_stays_a_lost_lease() {
-    use aiden_bots::application_service::BotCapabilityStoreAppPort;
-    use aiden_bots::capability::store::{BotCapabilityStore, BotCapabilityStoreOptions};
-
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().to_path_buf();
-    let store = Arc::new(BotCapabilityStore::new(BotCapabilityStoreOptions::new(move || dir.clone())));
-    store.initialize().unwrap();
-    let port = BotCapabilityStoreAppPort::new(store);
-    let catalog = AppFixture::new(vec![], false, false).st.lock().unwrap().build_catalog(false).catalog;
-    let access = |model: Option<&str>| AppBotAccessUpdate {
-        access_mode: "full".into(),
-        catalog_revision: catalog.revision.clone(),
-        confirmed_foreground: Some(true),
-        web_search_enabled: None,
-        provider_id: model.map(|_| catalog.providers[0].id.clone()),
-        model_id: model.map(str::to_owned),
-        custom: None,
-        vision_model: None,
-    };
-    let calls = AtomicUsize::new(0);
-    let lost = || {
-        calls.fetch_add(1, Ordering::SeqCst);
-        Err(BotApplicationError::InventoryLeaseInvalid("The inventory changed.".into()))
-    };
-    let refused = port.create_bot_policy("bot:ada", &catalog, &access(None), None, None, &lost).unwrap_err();
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "the store runs the fence: {refused:?}");
-    assert!(matches!(refused, BotApplicationError::InventoryLeaseInvalid(_)), "{refused:?}");
-    assert!(port.get_bot_policy("bot:ada").is_err(), "nothing was saved");
-
-    // Without a snapshot a chosen model cannot be bound, so it is refused, never dropped.
-    let unbound = port
-        .create_bot_policy("bot:ada", &catalog, &access(Some(&catalog.providers[0].models[0].id)), None, None, &|| {
-            Ok(())
-        })
-        .unwrap_err();
-    assert!(matches!(unbound, BotApplicationError::CapabilityUnavailable(_)), "{unbound:?}");
-    assert!(port.get_bot_policy("bot:ada").is_err());
 }

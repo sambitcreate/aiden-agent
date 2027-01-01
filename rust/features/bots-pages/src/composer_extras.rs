@@ -4,7 +4,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aiden_kernel::composer_keys::{ComposerKeyAction, ComposerKeys, ComposerPress, insert_newline};
+use aiden_ui::components::shell::drop_to_attach;
+use aiden_ui::{Pal, Type};
 use rune::{El, InputCause, Key, KeyEvent, TextEdit, Tx};
+
+use crate::chat_pane::append_dictated;
 
 /// Composer key hook run before the composer's own keys; `true` means it consumed the key.
 pub type ComposerKeyPreview<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
@@ -66,6 +70,13 @@ pub struct BotComposerExtras<S> {
     pub active_option: Option<(String, String)>,
     /// Takes pasted and dropped files; without it a paste is plain text only.
     pub on_files: Option<IncomingFiles<S>>,
+    /// Told when files are dragged over the composer, and when they leave it.
+    pub on_drag_over: Option<crate::ActionCallback<S, bool>>,
+    /// Files are over the composer now: the card says that they can be dropped.
+    pub dragged_over: bool,
+    /// What dictation has heard so far: shown after the draft, which takes the words once they are
+    /// final (`composer.tsx:1462-1470`).
+    pub heard: String,
     /// Small pictures of the attached files, in their order; `None` for one that is no picture.
     pub thumbnails: Vec<Option<rune::Image>>,
     /// The keys that send and break the line, as the person set them.
@@ -81,6 +92,9 @@ impl<S> Default for BotComposerExtras<S> {
             on_width: None,
             active_option: None,
             on_files: None,
+            on_drag_over: None,
+            dragged_over: false,
+            heard: String::new(),
             thumbnails: Vec::new(),
             keys: ComposerKeys::default(),
         }
@@ -88,6 +102,19 @@ impl<S> Default for BotComposerExtras<S> {
 }
 
 impl<S: 'static> BotComposerExtras<S> {
+    /// The message box while dictation still changes its last words: nobody can edit or send those
+    /// (`composer.tsx:4324-4330`, `:1710`).
+    pub(crate) fn hearing(&self, edit: &TextEdit) -> Option<TextEdit> {
+        if self.heard.is_empty() {
+            return None;
+        }
+        let mut shown = edit.clone();
+        let mut words = edit.text.clone();
+        append_dictated(&mut words, &self.heard);
+        shown.replace_text(words.as_str());
+        Some(shown)
+    }
+
     /// Puts the person's keys on the message box: either send key runs `send`, and `changed` hears a
     /// line break as it hears typing.
     pub(crate) fn send_on_keys(
@@ -99,12 +126,15 @@ impl<S: 'static> BotComposerExtras<S> {
     ) -> El {
         let changed = Rc::new(changed);
         let typed = Rc::clone(&changed);
+        let hearing = !self.heard.is_empty();
         let run = Rc::new(move |s: &mut S, press: ComposerPress| {
             match press {
                 ComposerPress::Pass => return false,
                 ComposerPress::Unclaimed | ComposerPress::Repeat => {}
                 // A Bot takes one kind of follow-up, so both send keys do the same.
                 ComposerPress::Act(ComposerKeyAction::Submit | ComposerKeyAction::SubmitAlternate) => send(s),
+                // Words still being heard stand after the draft: nothing is typed into it meanwhile.
+                ComposerPress::Act(ComposerKeyAction::Newline) if hearing => {}
                 ComposerPress::Act(ComposerKeyAction::Newline) => {
                     insert_newline(edit(s));
                     changed(s, Some(InputCause::LineBreak));
@@ -155,15 +185,28 @@ impl<S: 'static> BotComposerExtras<S> {
 
     /// Puts the hooks on the composer's card: it reports its width and takes dropped files.
     pub(crate) fn mount_card(&self, card: El) -> El {
+        let over = self.on_drag_over.clone();
         let card = match self.on_files.clone() {
             Some(on_files) => card.on_drop_files(move |s: &mut S, paths: &[PathBuf], _tx: &mut Tx| {
+                if let Some(over) = &over {
+                    over(s, false);
+                }
                 on_files(s, BotIncomingFiles::Dropped(paths));
             }),
+            None => card,
+        };
+        let card = match self.on_drag_over.clone() {
+            Some(over) => card.on_drop_hover(move |s: &mut S, inside: bool, _tx: &mut Tx| over(s, inside)),
             None => card,
         };
         match self.on_width.clone() {
             Some(on_width) => card.on_layout(move |s: &mut S, rect: [f32; 4]| on_width(s, rect[2])),
             None => card,
         }
+    }
+
+    /// The sign over the whole card while files are dragged over it (`composer.tsx:4116-4128`).
+    pub(crate) fn drop_sign(&self, key: &'static str, card: El, p: &Pal, t: &Type) -> El {
+        if self.dragged_over { card.child(drop_to_attach(key, p, t)) } else { card }
     }
 }

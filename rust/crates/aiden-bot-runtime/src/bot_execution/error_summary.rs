@@ -3,6 +3,7 @@
 //! (`main/services/bot-runtime/bot-error-summary.ts`).
 
 use aiden_bots::issues::BOT_ISSUE_LIMIT_BODY_CHARS;
+use aiden_compaction::is_context_overflow;
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason};
 use aiden_shared::js::{is_js_whitespace, trim};
 use aiden_shared::provider_failure::{
@@ -196,6 +197,11 @@ pub fn classify_bot_provider_error(message: &AssistantMessage) -> BotProviderErr
         ProviderFailureCategory::ServiceUnavailable => BotProviderErrorCategory::ServiceUnavailable,
         ProviderFailureCategory::Network => BotProviderErrorCategory::Network,
         ProviderFailureCategory::Interrupted => BotProviderErrorCategory::Interrupted,
+        // Many providers name no window: a bare `413`, or "prompt is too long". Shortening the chat
+        // reads them the same way, and they ran no model.
+        ProviderFailureCategory::Unknown if is_context_overflow(message, None) => {
+            BotProviderErrorCategory::ContextWindow
+        }
         ProviderFailureCategory::ContextManagement
         | ProviderFailureCategory::OutputLimit
         | ProviderFailureCategory::Unknown => BotProviderErrorCategory::Unknown,

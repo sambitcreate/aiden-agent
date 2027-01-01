@@ -5,15 +5,18 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use aiden_icons::lucide;
 use aiden_shell_core::split::DividerKey;
 pub use aiden_shell_core::split::{SidebarLimits, SplitEffect, SplitEvent, SplitState};
-use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Orientation, Phase, ScrollSpec, Tx, col, el, row};
+use aiden_theme::generated::RADII;
+use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Orientation, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::focus::RING_REACH;
 use crate::layers::{LayerKind, LayerSlot, LayerStack};
 use crate::motion::Motion;
-use crate::pal::Pal;
+use crate::pal::{Pal, Tone};
 use crate::shape::ShapeExt;
+use crate::typo::Type;
 
 /// Below this window width the sidebar overlays the page.
 pub const COMPACT_BREAKPOINT: f32 = aiden_shell_core::split::COMPACT_VIEWPORT_WIDTH;
@@ -372,4 +375,18 @@ pub fn sidebar_list_item<S: 'static>(
     }
     // React doesn't dim a disabled row; it only stops taking presses.
     if disabled { item.disabled(true) } else { item.on_press(press).press_on_return() }
+}
+
+/// The sign over a message box while files are dragged over it (`composer.tsx:4116-4128`): the
+/// popover's colour covers the draft, and the accent's 8% tint sits over that.
+pub fn drop_to_attach(key: &'static str, p: &Pal, t: &Type) -> El {
+    let whole = |el: El| el.absolute(0.0, 0.0).w_full().h_full().squircle(RADII.composer);
+    whole(row().key(key).a11y_hidden())
+        .items_center()
+        .justify_center()
+        .gap(8.0)
+        .fill(p.popover)
+        .child(whole(el()).fill(p.status(Tone::Accent).surface))
+        .child(icon(&lucide::PAPERCLIP, 16.0).color(p.accent_text))
+        .child(text("Drop to attach").font(t.small_strong).color(p.accent_text))
 }
