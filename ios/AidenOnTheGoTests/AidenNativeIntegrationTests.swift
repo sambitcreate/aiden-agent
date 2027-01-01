@@ -1515,6 +1515,47 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertTrue(over)
     }
 
+    /// The system lists a summary as up, with its older rows, for a moment after
+    /// it was ended. What happens then must not carry its runs into the Mac's
+    /// next summary, where nothing would ever finish them.
+    @MainActor
+    func testTheNextSummaryLeavesOutRunsFromOneThatJustEnded() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        for late in ["left the app", "older status", "reply"] {
+            let mac = "summary-next-\(UUID().uuidString)"
+            let manager = AidenRemoteLiveActivityManager(preferences: { AidenNotificationPreferences() })
+            for stream in ["s1", "s2"] {
+                await manager.start(instanceID: mac, chatID: stream, title: stream, streamID: stream, machineName: "Mac")
+            }
+            let first = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
+            for stream in ["s1", "s2"] {
+                await manager.finish(instanceID: mac, streamID: stream, status: .complete, message: "Response complete")
+            }
+            switch late {
+            case "left the app": await manager.markAllStale()
+            case "older status": await manager.updateStatus(instanceID: mac, streamID: "s2", state: .running)
+            default: await manager.questionAnswered(instanceID: mac, chatID: "s2", landed: true)
+            }
+            let over = await eventually("the first summary to end") {
+                first.activityState != .active && first.activityState != .stale
+            }
+            XCTAssertTrue(over, late)
+
+            for stream in ["s3", "s4"] {
+                await manager.start(instanceID: mac, chatID: stream, title: stream, streamID: stream, machineName: "Mac")
+            }
+            let next = try XCTUnwrap(Activity<AidenRunsSummaryActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac && $0.id != first.id
+            })
+            XCTAssertEqual(next.content.state.rows.map(\.streamID).sorted(), ["s3", "s4"], late)
+            await manager.endAll(forInstanceID: mac)
+        }
+    }
+
     /// Turning off Reply text on Lock Screen takes it off with the card's next
     /// update, whatever that is.
     @MainActor

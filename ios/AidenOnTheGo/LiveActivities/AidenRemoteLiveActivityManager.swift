@@ -260,6 +260,9 @@ final class AidenRemoteLiveActivityManager {
     private var machine = AidenRunCardMachine()
     private var throttleByActivityID: [String: AidenLatestValueThrottle<ContentState>] = [:]
     private var summaryThrottleByID: [String: AidenLatestValueThrottle<SummaryState>] = [:]
+    /// The system lists a summary as up, with its older rows, for a moment
+    /// after it was ended. Those rows are not runs to take over.
+    private var endedSummaryIDs: Set<String> = []
 
     /// Whether any run is still going on any Mac, merged into a summary or not.
     var hasLiveRuns: Bool { !machine.live.isEmpty }
@@ -467,7 +470,7 @@ final class AidenRemoteLiveActivityManager {
         for activity in systemActivities where isLive(activity) {
             await change(activity, .wentStale)
         }
-        for summary in systemSummaries where isLive(summary) {
+        for summary in systemSummaries where isUp(summary) {
             rehydrateRows(from: summary)
             await run(send(.summaryWentStale(instanceID: summary.attributes.instanceID)), summary: summary)
         }
@@ -537,7 +540,7 @@ final class AidenRemoteLiveActivityManager {
                 await change(activity, .wentStale)
             }
         }
-        for summary in systemSummaries where summary.attributes.instanceID == instanceID && isLive(summary) {
+        for summary in systemSummaries where summary.attributes.instanceID == instanceID && isUp(summary) {
             guard isCurrent() else { return }
             // A summary from an older pairing of the machine.
             guard Self.isSamePairing(summary.attributes.deviceID, deviceID) else {
@@ -593,7 +596,11 @@ final class AidenRemoteLiveActivityManager {
     // MARK: Summary card
 
     private func summary(for instanceID: String) -> SummaryActivity? {
-        systemSummaries.first { $0.attributes.instanceID == instanceID && isLive($0) }
+        systemSummaries.first { $0.attributes.instanceID == instanceID && isUp($0) }
+    }
+
+    private func isUp(_ summary: SummaryActivity) -> Bool {
+        isLive(summary) && !endedSummaryIDs.contains(summary.id)
     }
 
     /// Requests the Mac's summary (or updates the one there), then ends the
@@ -691,6 +698,7 @@ final class AidenRemoteLiveActivityManager {
         state: SummaryState,
         dismissalPolicy: ActivityUIDismissalPolicy
     ) async {
+        endedSummaryIDs.insert(summary.id)
         summaryThrottleByID.removeValue(forKey: summary.id)?.cancel()
         await summary.end(summaryContent(state), dismissalPolicy: dismissalPolicy)
     }
