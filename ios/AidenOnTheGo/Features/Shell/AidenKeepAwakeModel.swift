@@ -109,7 +109,11 @@ struct AidenKeepAwakeMachine: Equatable, Sendable {
             state = .loading(token)
             return []
         // The row stays as it is until the read says otherwise.
-        case (.unavailable, .readBegan), (.ready, .readBegan), (.saving, .readBegan):
+        case (.unavailable, .readBegan), (.ready, .readBegan):
+            return []
+        // The computer may answer it before it takes the save.
+        case (.saving, .readBegan(let token)):
+            fence = token
             return []
 
         case (.unread, .foundSavedCopy(let token, let status)), (.loading, .foundSavedCopy(let token, let status)),

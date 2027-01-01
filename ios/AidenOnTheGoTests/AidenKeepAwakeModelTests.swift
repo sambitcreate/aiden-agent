@@ -13,6 +13,8 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
     private var dropsAnswers = false
     private var holdsWrites = false
     private var holdsReads = false
+    /// A held read answers with what the computer held when it was asked.
+    private var readsAhead = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
     init(supported: Bool = true, enabled: Bool, revision: String = "r1") {
@@ -24,13 +26,15 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
         readFailure: Error? = nil,
         dropsAnswers: Bool = false,
         holds: Bool = false,
-        holdsReads: Bool = false
+        holdsReads: Bool = false,
+        readsAhead: Bool = false
     ) {
         self.writeFailure = writeFailure
         self.readFailure = readFailure
         self.dropsAnswers = dropsAnswers
         holdsWrites = holds
         self.holdsReads = holdsReads
+        self.readsAhead = readsAhead
     }
 
     /// Someone changed it on the computer itself.
@@ -48,13 +52,16 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
         waiting.forEach { $0.resume() }
     }
 
+    func releaseFirst() { held.removeFirst().resume() }
+
     func keepAwake() async throws -> AidenKeepAwakeStatus {
         reads += 1
+        let asked = stored
         if holdsReads {
             await withCheckedContinuation { held.append($0) }
         }
         if let readFailure { throw readFailure }
-        return stored
+        return readsAhead ? asked : stored
     }
 
     func updateKeepAwake(revision: String, enabled: Bool) async throws -> AidenKeepAwakeStatus {
@@ -78,8 +85,8 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         return model
     }
 
-    private func waitForHeldCall(on computer: FakeKeepAwakeComputer) async {
-        for _ in 0..<200 where await computer.heldCount == 0 {
+    private func waitForHeldCall(on computer: FakeKeepAwakeComputer, count: Int = 1) async {
+        for _ in 0..<200 where await computer.heldCount < count {
             await Task.yield()
         }
     }
@@ -431,6 +438,26 @@ final class AidenKeepAwakeModelTests: XCTestCase {
 
         XCTAssertEqual(model.isOn, true)
         XCTAssertTrue(model.showsRow)
+    }
+
+    /// A read asked for while a save is out may have been answered before it.
+    func testAReadBegunDuringASaveNeverPutsTheOldSettingBack() async {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(holds: true, holdsReads: true, readsAhead: true)
+        let save = model.setEnabled(true, transport: computer)
+        await waitForHeldCall(on: computer)
+        let read = Task { await model.load(computerId: "mac-a", transport: computer) }
+        await waitForHeldCall(on: computer, count: 2)
+
+        await computer.releaseFirst()
+        await save?.value
+        XCTAssertEqual(model.isOn, true)
+        await computer.release()
+        await read.value
+
+        XCTAssertEqual(model.isOn, true, "The switch went back to what it was before the save")
+        XCTAssertEqual(model.status?.revision, "r2")
     }
 
     /// A load can be reading its saved copy back when the page moves on.
