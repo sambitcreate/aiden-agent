@@ -20,12 +20,30 @@ struct AidenHorizontalPan: UIGestureRecognizerRepresentable {
     final class Recognizer: UIPanGestureRecognizer {
         var onPress: ((_ isDown: Bool) -> Void)?
         private var isDown = false
+        private var lastMoved: TimeInterval = 0
+        private var stoodStill: TimeInterval = 0
+
+        /// Sideways speed as the finger left. UIKit keeps the last one it saw,
+        /// so a finger that stopped before lifting still has one.
+        var releaseVelocityX: CGFloat {
+            AidenHorizontalPan.releaseVelocity(velocity(in: view).x, stoodStill: stoodStill)
+        }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesBegan(touches, with: event)
             guard !isDown else { return }
             isDown = true
             onPress?(true)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            lastMoved = event.timestamp
+            super.touchesMoved(touches, with: event)
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            stoodStill = event.timestamp - lastMoved
+            super.touchesEnded(touches, with: event)
         }
 
         override func reset() {
@@ -57,6 +75,10 @@ struct AidenHorizontalPan: UIGestureRecognizerRepresentable {
         abs(velocity.x) > abs(velocity.y)
     }
 
+    nonisolated static func releaseVelocity(_ velocity: CGFloat, stoodStill: TimeInterval) -> CGFloat {
+        stoodStill > 0.1 ? 0 : velocity
+    }
+
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
         Coordinator(converter: converter)
     }
@@ -86,7 +108,7 @@ struct AidenHorizontalPan: UIGestureRecognizerRepresentable {
         case .began, .changed:
             onChanged(context.converter.location(in: space), velocityX)
         case .ended:
-            onEnded(velocityX)
+            onEnded(recognizer.releaseVelocityX)
         case .cancelled, .failed:
             onCancelled()
         default:
