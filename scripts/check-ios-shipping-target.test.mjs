@@ -180,6 +180,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Shell/AidenHomeView.swift",
   "AidenOnTheGo/Features/Shell/AidenNewChatComposerModel.swift",
   "AidenOnTheGo/Features/Shell/AidenNewChatFocusMachine.swift",
+  "AidenOnTheGo/Features/Shell/AidenNewChatAgent.swift",
   "AidenOnTheGo/Features/Shell/AidenNewChatDraftMachine.swift",
   "AidenOnTheGo/Features/Shell/AidenNewChatSendMachine.swift",
   "AidenOnTheGo/Features/Shell/AidenNewChatAimMachine.swift",

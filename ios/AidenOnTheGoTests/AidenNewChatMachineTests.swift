@@ -251,5 +251,33 @@ final class AidenNewChatMachineTests: XCTestCase {
         XCTAssertEqual(machine.state, .resting)
         XCTAssertEqual(AidenMachineTrace.take(from: Focus.self).count, 3)
     }
+
+    // MARK: The model a new chat starts on
+
+    func testAModelListCountsOnlyForTheComputerShown() {
+        typealias Agent = AidenNewChatAgentMachine
+        let moves: [(from: [Agent.Event], event: Agent.Event, to: Agent.State, effects: [Agent.Effect])] = [
+            ([], .looked(at: nil), .hidden, []),
+            ([], .looked(at: "a"), .reading(machine: "a"), [.read("a")]),
+            ([.looked(at: "a")], .looked(at: "a"), .reading(machine: "a"), []),
+            ([.looked(at: "a")], .looked(at: "b"), .reading(machine: "b"), [.read("b")]),
+            ([.looked(at: "a")], .looked(at: nil), .hidden, [.stop]),
+            ([.looked(at: "a")], .read(machine: "a", offersModels: true), .known(machine: "a"), []),
+            ([.looked(at: "a")], .read(machine: "a", offersModels: false), .hidden, []),
+            ([.looked(at: "a"), .looked(at: "b")], .read(machine: "a", offersModels: true), .reading(machine: "b"), []),
+            ([.looked(at: "a"), .looked(at: nil)], .read(machine: "a", offersModels: true), .hidden, []),
+            ([.looked(at: "a"), .read(machine: "a", offersModels: true)], .looked(at: "a"), .known(machine: "a"), [.read("a")]),
+            ([.looked(at: "a"), .read(machine: "a", offersModels: true)], .looked(at: "b"), .reading(machine: "b"), [.read("b")]),
+            ([.looked(at: "a"), .read(machine: "a", offersModels: true)], .looked(at: nil), .hidden, [.stop]),
+            ([.looked(at: "a"), .read(machine: "a", offersModels: true)], .read(machine: "a", offersModels: false), .hidden, []),
+        ]
+        for (from, event, to, effects) in moves {
+            var machine = Agent()
+            for event in from { _ = machine.handle(event) }
+            let start = machine.state
+            XCTAssertEqual(machine.handle(event), effects, "\(event) from \(start)")
+            XCTAssertEqual(machine.state, to, "\(event) from \(start)")
+        }
+    }
 }
 #endif

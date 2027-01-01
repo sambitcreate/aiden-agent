@@ -1150,6 +1150,12 @@ final class AidenChatViewModel {
         startProgressObservation(initialSnapshotLoaded: true)
     }
 
+    /// The model list alone, for a composer whose chat isn't made yet.
+    func loadModelsBeforeChat() async {
+        guard let context = liveOwner else { return }
+        await refreshModelCatalog(context: context)
+    }
+
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
         // A new read holds Home's queued send until it lands or genuinely fails.
         // Only this read, still current and not cancelled, may release it: a
