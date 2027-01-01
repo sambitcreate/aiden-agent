@@ -156,3 +156,46 @@ fn a_swapped_project_folder_and_a_full_table_give_no_text_away() {
     let error = rejected(full.read_by_path("device-1", "w", "notes.md"));
     assert_eq!((error.code(), error.as_service_error().status), (Some(ErrorCode::HandleCapacity), 429));
 }
+
+/// rust-only (main answers 409 for the list and for the file, `assertRoot`): a project whose folder is
+/// reached through a link, or is one, lists, opens and saves its files. Nothing leads out of the folder
+/// behind the link, and an id does not follow a link that leads elsewhere now.
+#[test]
+fn a_project_behind_a_link_opens_its_files_and_never_leads_out_of_its_folder() {
+    let fixture = Fixture::new();
+    fixture.write("project/notes.md", "mine\n");
+    fixture.write("other/project/notes.md", "not mine\n");
+    fixture.write("secret.txt", "secret\n");
+    std::os::unix::fs::symlink(fixture.path("secret.txt"), fixture.path("project/escape.txt")).unwrap();
+    std::os::unix::fs::symlink(&fixture.root, fixture.path("parent")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("project"), fixture.path("itself")).unwrap();
+    let rows =
+        vec![workspace_row("below", &fixture.path("parent/project")), workspace_row("itself", &fixture.path("itself"))];
+    let Service { service, .. } = service(&fixture, rows);
+
+    let mut ids = Vec::new();
+    for workspace in ["below", "itself"] {
+        let listed = service.list("device-1", workspace).expect(workspace);
+        let entries = listed.get("entries").and_then(Value::as_array).unwrap();
+        let notes = entries.iter().find(|entry| field(entry, "displayPath") == "notes.md").expect("notes.md is listed");
+        let read = service.read("device-1", workspace, field(notes, "id")).expect("the listed file");
+        assert_eq!(field(&read, "content"), "mine\n");
+
+        let document = service.read_by_path("device-1", workspace, "notes.md").expect(workspace);
+        assert_eq!(field(&document, "content"), "mine\n");
+        let save = aiden_json::json!({ "content": "mine\n", "expectedVersion": field(&document, "version") });
+        let saved = service.write("device-1", workspace, field(&document, "id"), &save).expect("a save");
+        ids.push(field(&saved, "id").to_owned());
+
+        for refused in ["escape.txt", "../secret.txt"] {
+            let error = rejected(service.read_by_path("device-1", workspace, refused));
+            assert_eq!(error.as_service_error().status, 409, "{refused}");
+        }
+    }
+
+    std::fs::remove_file(fixture.path("parent")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("other"), fixture.path("parent")).unwrap();
+    rejected(service.read("device-1", "below", &ids[0]));
+    let kept = service.read("device-1", "itself", &ids[1]).expect("its link did not move");
+    assert_eq!(field(&kept, "content"), "mine\n");
+}

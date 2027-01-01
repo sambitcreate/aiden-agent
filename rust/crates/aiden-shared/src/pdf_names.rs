@@ -36,9 +36,15 @@ pub fn remember_pdf_name(base64: &str, name: &str) {
 /// The name of the PDF with these bytes, or `document.pdf`.
 #[must_use]
 pub fn pdf_name(base64: &str) -> String {
+    known_pdf_name(base64).unwrap_or_else(|| UNNAMED.to_owned())
+}
+
+/// The name of the PDF with these bytes, if it was seen.
+#[must_use]
+pub fn known_pdf_name(base64: &str) -> Option<String> {
     let key = key(base64);
     let names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    names.iter().find(|(known, _)| *known == key).map_or_else(|| UNNAMED.to_owned(), |(_, name)| name.clone())
+    names.iter().find(|(known, _)| *known == key).map(|(_, name)| name.clone())
 }
 
 #[cfg(test)]

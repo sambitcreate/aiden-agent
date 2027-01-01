@@ -19,6 +19,7 @@ fn stall() -> PeerHostEventLoopStall {
         duration_ms: 6_200.0,
         load_average: Some(11.2),
         cpu_count: 8,
+        clock_ahead_ms: 0,
     }
 }
 
@@ -206,5 +207,44 @@ async fn a_pause_in_the_answer_about_grants_is_kept_for_that_connection() {
     assert_connected(&harness.status(HOST).state);
     assert_eq!(harness.status(HOST).last_event_loop_stall, Some(stall()));
     assert_eq!(harness.registry.take_event_loop_stall(HOST), None);
+    harness.close();
+}
+
+/// rust-only: the time a computer says it has when it is back tells how its pause's time is to be read,
+/// for both ways a pause is told.
+#[tokio::test]
+async fn a_pause_carries_how_far_the_other_clock_is_ahead() {
+    const AHEAD: i64 = 3 * 3_600_000;
+    let answers = |host: &FakeHost, capabilities: &'static [&'static str]| {
+        host.set_server(Arc::new(move || {
+            let theirs = aiden_remote_proto::time::iso_millis(crate::support::now_ms() + AHEAD);
+            Box::pin(async move {
+                Ok(json!({
+                    "protocolVersion": 1, "instanceId": HOST, "capabilities": capabilities, "features": FEATURES,
+                    "serverTime": theirs,
+                }))
+            })
+        }));
+    };
+    let ahead = |harness: &Harness| harness.status(HOST).last_event_loop_stall.expect("the pause").clock_ahead_ms;
+
+    let asked = FakeHost::new(HOST, "Freeze Lab");
+    health(&asked, Some(stall_json()));
+    let harness = in_backoff(&asked).await;
+    answers(&asked, CAPABILITIES);
+    next_attempt(&harness).await;
+    assert!((ahead(&harness) - AHEAD).abs() < 60_000, "{}", ahead(&harness));
+    harness.close();
+
+    let told = FakeHost::new(HOST, "Freeze Lab");
+    answers(&told, &["chat:read", "chat:write", "host:events", "runs:observe"]);
+    let harness = Harness::new(
+        vec![Arc::clone(&told)],
+        None,
+        Some(Arc::new(|host: Arc<FakeHost>, _: &PeerTrust| Arc::new(NegotiatingClient(host.client())) as _)),
+    );
+    harness.manager.when_ready().await;
+    settle().await;
+    assert!((ahead(&harness) - AHEAD).abs() < 60_000, "{}", ahead(&harness));
     harness.close();
 }

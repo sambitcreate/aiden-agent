@@ -14,6 +14,7 @@ use rune::{KeyEvent, Tx};
 use crate::app::App;
 use crate::hosts::slash_commands;
 
+pub(crate) mod approval_keys;
 mod conversation;
 pub(crate) mod focus_areas;
 pub(crate) mod pages;

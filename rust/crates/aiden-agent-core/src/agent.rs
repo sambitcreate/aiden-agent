@@ -98,6 +98,7 @@ pub fn unknown_model() -> Model {
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         prompt_cache: None,
+        input_limits: None,
     }
 }
 

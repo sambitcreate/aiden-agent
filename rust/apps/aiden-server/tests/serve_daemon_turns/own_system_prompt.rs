@@ -54,7 +54,10 @@ async fn the_persons_system_prompt_files_reach_chats_and_scheduled_tasks() {
     let chat = ask_in_chat(&f, "added").await;
     assert!(chat.starts_with("You are a coding assistant in Aiden.") && chat.contains(added), "{chat}");
     let task = run_task(&f).await;
-    assert!(task.starts_with(&format!("You are Aiden executing a scheduled task.{added}Global rule")), "{task}");
+    // The model and the folder stand between them, as in a chat (scheduled-inference.ts:180-210).
+    let around = format!("<cwd>\n{}\n</cwd>\n\nGlobal rule", f.ws_dir.display());
+    assert!(task.contains("\n\n<model>\nYou are powered by the model ") && task.contains(&around), "{task}");
+    assert!(task.starts_with(&format!("You are Aiden executing a scheduled task.{added}<model>")), "{task}");
 
     std::fs::write(f.agent_dir.join("SYSTEM.md"), "Answer in rhymes.").unwrap();
     for prompt in [ask_in_chat(&f, "replaced").await, run_task(&f).await] {

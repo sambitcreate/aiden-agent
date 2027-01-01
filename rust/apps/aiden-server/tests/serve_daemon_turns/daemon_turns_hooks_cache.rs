@@ -19,10 +19,10 @@ use aiden_server::daemon_turns::{
 };
 
 use super::support::{
-    BeginTurnOpts, DaemonFixture, FixtureOptions, anthropic_call_tool, anthropic_reply, anthropic_reply_at_context,
-    assert_session_released, assistant_messages, begin_turn, cache_ttls, call_tool, count_cache_markers,
-    expected_hook_context_text, hang_after, large_prompt_reply, reply, reply_at_context, tool_result_seen, wait_until,
-    without_cache_markers,
+    BeginTurnOpts, DaemonFixture, FixtureOptions, WarmingClock, anthropic_call_tool, anthropic_reply,
+    anthropic_reply_at_context, assert_session_released, assistant_messages, begin_turn, cache_ttls, call_tool,
+    count_cache_markers, expected_hook_context_text, hang_after, large_prompt_reply, reply, reply_at_context,
+    tool_result_seen, wait_until, without_cache_markers,
 };
 
 fn command_hook(command: &str, matcher: Option<&str>) -> Value {
@@ -392,12 +392,13 @@ async fn an_anthropic_chat_with_always_on_memory_caches_the_system_prompt_before
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aiden_serve_keeps_a_chats_cache_warm_mid_reply_only_when_the_profile_turns_warming_on() {
     async fn run_case(profile: Option<Value>, usage_source: &str, expect_warm: bool) -> (usize, Option<Value>, usize) {
+        let clock = WarmingClock::stopped();
         let f = DaemonFixture::new(FixtureOptions {
             model_patch: Some(json!({
                 "promptCache": { "short": 300 },
                 "cost": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75 }
             })),
-            warming_delay_override: Some(Duration::from_millis(40)),
+            warming_clock: Some(clock.clone()),
             ..Default::default()
         })
         .await;
@@ -436,11 +437,12 @@ async fn aiden_serve_keeps_a_chats_cache_warm_mid_reply_only_when_the_profile_tu
         .unwrap();
         let _ = owner.next("chat:delta").await;
         let armed = f.daemon.streaming_warmers_armed("warming");
-        // Wait for the real background streaming warmer timer to fire (or confirm silence).
+        // Nobody waits for the time of a refresh when none is armed.
+        clock.pass(1);
         if expect_warm {
             f.server.wait_for_requests(3).await;
         } else {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
         }
         let bodies = f.server.request_bodies();
         let seen = bodies.len();
@@ -587,35 +589,40 @@ async fn aiden_serve_asks_for_the_hour_long_cache_only_on_an_attended_chat_whose
 async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle_limits() {
     assert!(get_cache_warming_delay_ms(300_000).is_some());
     let make_warming = |profile: Value| async move {
+        let clock = WarmingClock::stopped();
         let f = DaemonFixture::new(FixtureOptions {
             model_patch: Some(json!({
                 "promptCache": { "short": 300 },
                 "cost": { "input": 15, "output": 75, "cacheRead": 1.5, "cacheWrite": 18.75 }
             })),
-            warming_delay_override: Some(Duration::from_millis(50)),
+            warming_clock: Some(clock.clone()),
             ..Default::default()
         })
         .await;
         atomic_json(&f.dir.join("aiden.json"), &profile).unwrap();
-        f
+        (f, clock)
     };
+    /// Until the chat's warmer is gone, however many refreshes it still wanted to send.
+    async fn warming_ended(f: &DaemonFixture, chat_id: &str) {
+        let ended = async {
+            while f.daemon.is_keeping_chat_warm(chat_id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), ended).await.expect("the chat is still kept warm");
+    }
 
     // 1. at most three one-token refreshes driven by the real background timer, then none
     {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         f.server.push_step(large_prompt_reply("First"));
         let _ = begin_turn(&f.daemon, &f.workspace, &f.provider_id, "idle", BeginTurnOpts::default()).await.unwrap();
         f.daemon.wait_for_chat_idle("idle").await;
         assert!(f.daemon.is_keeping_chat_warm("idle"));
         let start = f.server.request_count();
-        f.server.wait_for_requests(start + 3).await;
-        // Wait for the 3rd refresh to complete and the background loop to exit.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while f.daemon.is_keeping_chat_warm("idle") && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-        // Waiting past a 4th interval must send nothing more.
-        tokio::time::sleep(Duration::from_millis(160)).await;
+        // Time for a fourth, which must not go out.
+        clock.pass(4);
+        warming_ended(&f, "idle").await;
         let bodies = f.server.request_bodies();
         let refreshes = &bodies[start..];
         assert_eq!(refreshes.len(), 3);
@@ -624,13 +631,22 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
             assert_eq!(max_tok, Some(1.0));
             assert_eq!(r.get("messages"), bodies[0].get("messages"));
         }
-        assert!(!f.daemon.is_keeping_chat_warm("idle"));
+        // `recordUsage(stateDir, "cache-warm", message)` (daemon-chats.ts:972-975): each was paid for.
+        let ledger = std::fs::read_to_string(f.dir.join("usage.json")).unwrap();
+        let ledger = aiden_json::parse(&ledger).unwrap();
+        let buckets = ledger.get("buckets").and_then(Value::as_array).unwrap();
+        let warmed: f64 = buckets
+            .iter()
+            .filter(|bucket| bucket.get("source").and_then(Value::as_str) == Some("cache-warm"))
+            .filter_map(|bucket| bucket.get("requests")?.as_f64())
+            .sum();
+        assert_eq!(warmed, 3.0, "{buckets:?}");
         f.daemon.stop().await;
     }
 
     // 2. a new message on the chat ends warming with no refresh
     {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         f.server.push_step(large_prompt_reply("First"));
         let _ = begin_turn(&f.daemon, &f.workspace, &f.provider_id, "written", BeginTurnOpts::default()).await.unwrap();
         f.daemon.wait_for_chat_idle("written").await;
@@ -640,15 +656,15 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
             .chat_store
             .append_message("written", &json!({ "role": "user", "content": "One more thing" }), AppendMeta::default())
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(140)).await;
+        clock.pass(1);
+        warming_ended(&f, "written").await;
         assert_eq!(f.server.request_count(), before);
-        assert!(!f.daemon.is_keeping_chat_warm("written"));
         f.daemon.stop().await;
     }
 
     // 3. a new turn ends the last reply's warming
     {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         f.server.push_step(large_prompt_reply("First"));
         f.server.push_step(reply("Second"));
         let _ = begin_turn(
@@ -673,15 +689,15 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
         .unwrap();
         f.daemon.wait_for_chat_idle("again").await;
         assert_eq!(f.daemon.idle_warmers_armed("again"), 0);
-        tokio::time::sleep(Duration::from_millis(140)).await;
-        assert!(!f.daemon.is_keeping_chat_warm("again"));
+        clock.pass(1);
+        tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(f.server.request_count(), 2);
         f.daemon.stop().await;
     }
 
     // 4. changing the chat's model ends warming with no refresh
     {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         f.server.push_step(large_prompt_reply("First"));
         let _ =
             begin_turn(&f.daemon, &f.workspace, &f.provider_id, "switched", BeginTurnOpts::default()).await.unwrap();
@@ -689,15 +705,15 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
         assert_eq!(f.daemon.idle_warmers_armed("switched"), 1);
         let before = f.server.request_count();
         f.daemon.chat_store.set_chat_model_selection("switched", "cli-test", "another-model", None, None).unwrap();
-        tokio::time::sleep(Duration::from_millis(140)).await;
+        clock.pass(1);
+        warming_ended(&f, "switched").await;
         assert_eq!(f.server.request_count(), before);
-        assert!(!f.daemon.is_keeping_chat_warm("switched"));
         f.daemon.stop().await;
     }
 
     // 5. deleting the chat ends warming with no refresh
     {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         f.server.push_step(large_prompt_reply("First"));
         let _ = begin_turn(&f.daemon, &f.workspace, &f.provider_id, "deleted", BeginTurnOpts::default()).await.unwrap();
         f.daemon.wait_for_chat_idle("deleted").await;
@@ -705,14 +721,15 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
         let before = f.server.request_count();
         f.daemon.forget_memory_facts_told("deleted");
         assert!(!f.daemon.is_keeping_chat_warm("deleted"));
-        tokio::time::sleep(Duration::from_millis(140)).await;
+        clock.pass(1);
+        tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(f.server.request_count(), before);
         f.daemon.stop().await;
     }
 
     // 6 & 7. told fact still approved keeps warming; turning memory off ends warming with no refresh
     for (memory_enabled, expected) in [(true, 3usize), (false, 0usize)] {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         let fact = "Keeps bees on the roof";
         f.server.push_step(call_tool("remember_fact", json!({ "fact": fact, "alwaysOn": true })));
         f.server.push_step(reply("Saved."));
@@ -756,25 +773,16 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
         )
         .unwrap();
         let start = f.server.request_count();
-        if expected > 0 {
-            f.server.wait_for_requests(start + expected).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            while f.daemon.is_keeping_chat_warm("told") && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(15)).await;
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(140)).await;
-        }
+        clock.pass(4);
+        warming_ended(&f, "told").await;
         let bodies = f.server.request_bodies();
         assert_eq!(bodies[start..].len(), expected);
-        assert!(!f.daemon.is_keeping_chat_warm("told"));
         f.daemon.stop().await;
     }
 
     // 8. revoking the device whose turn it was ends warming
     {
-        let f = make_warming(json!({ "cacheWarmingEnabled": true })).await;
+        let (f, _clock) = make_warming(json!({ "cacheWarmingEnabled": true })).await;
         f.server.push_step(large_prompt_reply("First"));
         let prefix = remote_device_document_prefix("phone").unwrap();
         let _ = begin_turn(
@@ -801,7 +809,7 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
     for (profile, src) in
         [(json!({ "cacheWarmingEnabled": false }), "chat"), (json!({ "cacheWarmingEnabled": true }), "scheduled")]
     {
-        let f = make_warming(profile).await;
+        let (f, _clock) = make_warming(profile).await;
         f.server.push_step(large_prompt_reply("First"));
         let _ = begin_turn(
             &f.daemon,

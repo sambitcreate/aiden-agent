@@ -255,6 +255,7 @@ fn base_model(id: &str, name: &str, thinking_level_map: Option<aiden_json::Objec
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         prompt_cache: None,
+        input_limits: None,
     }
 }
 

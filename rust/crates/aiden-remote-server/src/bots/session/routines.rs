@@ -36,6 +36,30 @@ fn routine_schedule_from_value(value: &SjValue) -> HostResult<BotRoutineSchedule
     serde_json::from_value(value.clone()).map_err(|_| HostError::msg("Invalid routine schedule."))
 }
 
+/// Puts a failed turn that can be sent again behind the reports that came after it: the phones offer Retry
+/// only for the last entry of a chat. `reports` are the places of the entries that answer nobody.
+pub(super) fn failed_turn_last(entries: &mut Vec<Value>, reports: &[usize]) {
+    let Some(last_turn) = (0..entries.len()).rev().find(|place| !reports.contains(place)) else { return };
+    if can_be_sent_again(&entries[last_turn]) {
+        let failed = entries.remove(last_turn);
+        entries.push(failed);
+    }
+}
+
+fn can_be_sent_again(entry: &Value) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("failed_turn") && entry.get("retryText").is_some()
+}
+
+/// Whether something new came in front of a failed turn that is `known`: a phone adds a single entry at the
+/// end, so it needs the whole list.
+pub(super) fn came_before_the_failed_turn(entries: &[Value], known: impl Fn(&str) -> bool) -> bool {
+    let known = |entry: &Value| entry.get("id").and_then(Value::as_str).is_some_and(&known);
+    match entries {
+        [.., before, last] => can_be_sent_again(last) && known(last) && !known(before),
+        _ => false,
+    }
+}
+
 /// Runs store work off the async threads.
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> HostResult<T> {
     tokio::task::spawn_blocking(work).await.map_err(|error| HostError::msg(error.to_string()))

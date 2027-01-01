@@ -5,11 +5,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use aiden_agent_core::{CancelSignal, ToolUpdates};
-use aiden_approvals::coordinator::AbortSignal;
 use aiden_chats::store::{AppendMeta, ChatStore, CopyVisibleHistory};
 use aiden_core::EnvSnapshot;
 use aiden_extensions::rpiv_todo::{
@@ -19,8 +18,7 @@ use aiden_hooks::{HookDispatcher as _, HookEvent, HookOrigin, HookProposalInput,
 use aiden_server::daemon_turns::{
     DaemonChats, DaemonChatsOptions, DaemonGenerationRun, DaemonStoragePort, DaemonTurnOwner, DaemonTurnOwnerClient,
     DaemonTurnStartParams, GenerationWatchdog, ScheduledInferenceTask, WatchdogExpiry, cli_workspace_coding_tools,
-    cli_workspace_coding_tools_with_precheck, create_daemon_chat, daemon_write_targets_protected_config,
-    run_scheduled_inference_with_authority,
+    create_daemon_chat, daemon_write_targets_protected_config, run_scheduled_inference_with_authority,
 };
 use aiden_server::serve_lifetime::pid_alive;
 use aiden_server::serve_parity::sessions_usage_cache::SessionManager;
@@ -33,6 +31,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::serve_parity::file_look_ups::{stop_when_it_hangs, tools_that_look_up};
 use crate::serve_parity::support::{
     LoopbackServer, https_remote_raw_request, https_remote_request, openai_sse_text, openai_sse_tool_call, temp_dir,
     write_models_json_for,
@@ -1880,71 +1879,22 @@ async fn an_active_daemon_model_stream_completes_beyond_the_former_five_minute_w
 /// ts: CLI credential prechecks preserve cancellation while a filesystem lookup is pending
 #[tokio::test]
 async fn cli_credential_prechecks_preserve_cancellation_while_a_filesystem_lookup_is_pending() {
-    let _tmp = temp_dir();
-    let dir = _tmp.path().to_path_buf();
-    let ws = dir.join("ws");
-    fs::create_dir_all(ws.join("src")).unwrap();
-    fs::write(ws.join("note.txt"), "Visible note").unwrap();
-
-    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let tmp = temp_dir();
     for (name, params) in [
         ("read_file", json!({ "path": "note.txt" })),
         ("list_dir", json!({ "path": "src" })),
         ("grep", json!({ "path": "src", "pattern": "note" })),
     ] {
-        let entered = Arc::new(Notify::new());
-        let done_pair = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let ent = Arc::clone(&entered);
-        let pair_hook = Arc::clone(&done_pair);
-
-        let tools = cli_workspace_coding_tools_with_precheck(
-            &ws,
-            None,
-            true,
-            &env,
-            Some(Arc::new(move |_p, signal| {
-                ent.notify_one();
-                let listener_id = signal.map(|sig| {
-                    let pair_cb = Arc::clone(&pair_hook);
-                    sig.add_listener(move || {
-                        let (lock, cv) = &*pair_cb;
-                        if let Ok(mut guard) = lock.lock() {
-                            *guard = true;
-                            cv.notify_all();
-                        }
-                    })
-                });
-                let (lock, cv) = &*pair_hook;
-                let mut guard = lock.lock().unwrap();
-                while !*guard && !signal.is_some_and(AbortSignal::aborted) {
-                    guard = cv.wait(guard).unwrap();
-                }
-                if let (Some(sig), Some(id)) = (signal, listener_id) {
-                    sig.remove_listener(id);
-                }
-                if signal.is_some_and(AbortSignal::aborted) {
-                    return Err("review cancelled".to_owned());
-                }
-                Ok(())
-            })),
-        )
-        .unwrap();
-        let tool = tools.into_iter().find(|t| t.name == name).unwrap();
-        let abort_signal = AbortSignal::new();
-        let abort_c = abort_signal.clone();
-        let aj = aiden_json::parse(&params.to_string()).unwrap();
-        let task = tokio::task::spawn_blocking(move || {
-            let call = SpecToolCall::new("call-precheck-cancel", aj);
-            tool.call(&call, Some(&abort_c))
-        });
-        entered.notified().await;
-        abort_signal.abort();
-        let err = task.await.unwrap().unwrap_err();
-        {
-            let (lock, cv) = &*done_pair;
-            *lock.lock().unwrap() = true;
-            cv.notify_all();
-        }
-        assert!(err.message.contains("review cancelled"), "{name}: {}", err.message);
+        // A folder each: a look-up that hangs keeps back the others of its folder.
+        let folder = tmp.path().join(name);
+        fs::create_dir_all(folder.join("src")).unwrap();
+        fs::write(folder.join("note.txt"), "Visible note").unwrap();
+        let (entered, held) = (Arc::new(Notify::new()), Arc::new(Barrier::new(2)));
+        let tools = tools_that_look_up(&folder, &entered, &held);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), stop_when_it_hangs(&tools, name, &params, &entered));
+        // The look-up is still held.
+        let stopped = stopped.await.expect(name).unwrap_err();
+        assert!(stopped.aborted, "{name}: {}", stopped.message);
+        held.wait();
     }
 }

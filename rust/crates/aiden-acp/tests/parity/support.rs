@@ -78,6 +78,7 @@ pub fn fake_model(id: &str, name: &str, reasoning: bool) -> Model {
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         prompt_cache: None,
+        input_limits: None,
     }
 }
 

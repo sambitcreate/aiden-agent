@@ -486,20 +486,20 @@ impl AidenRemoteFileService {
         self.root_identity(workspace, folder_path).map_err(|error| error.map(HandleResource::File))
     }
 
-    /// `assertRoot`: the folder the workspace names, which must still be the one it was opened as.
+    /// `assertRoot`: the folder the workspace names, which must still lead to the one it was opened
+    /// as. Deviation: main refuses a project that is reached through a link, for the list and for a
+    /// file. `folder_path` is where the link leads, and everything below is confined to that.
     fn root_identity(&self, workspace: &Object, folder_path: &str) -> Result<ManagedWorktreeRootIdentity, HandleError> {
         let configured =
             workspace.get("folderPath").and_then(Value::as_str).ok_or(HandleError(HandleCode::RootPolicyChanged))?;
-        let configured = fixed_alias_path(configured);
         let changed = || HandleError(HandleCode::FilesystemIdentityChanged);
-        if configured != folder_path {
-            return Err(changed());
-        }
-        let configured_stat = self.filesystem.lstat(Path::new(&configured)).map_err(|_| changed())?;
+        let leads_to = self.filesystem.realpath(Path::new(configured)).map_err(|_| changed())?;
+        let named = self.filesystem.lstat(Path::new(folder_path)).map_err(|_| changed())?;
         let current = self.filesystem.stat(Path::new(folder_path)).map_err(|_| changed())?;
-        if !configured_stat.is_directory
-            || configured_stat.device != current.device
-            || configured_stat.inode != current.inode
+        if leads_to != Path::new(folder_path)
+            || !named.is_directory
+            || named.device != current.device
+            || named.inode != current.inode
         {
             return Err(changed());
         }
@@ -1175,15 +1175,6 @@ impl AidenRemoteFileService {
             }
         })
     }
-}
-
-fn fixed_alias_path(value: &str) -> String {
-    for prefix in ["/tmp", "/var", "/etc"] {
-        if value == prefix || value.starts_with(&format!("{prefix}/")) {
-            return format!("/private{value}");
-        }
-    }
-    value.to_owned()
 }
 
 fn map_confined_read_error(_error: &aiden_worktrees::file_io::ManagedWorktreeFileIoError) -> HostError {

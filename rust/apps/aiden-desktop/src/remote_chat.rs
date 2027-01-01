@@ -1473,8 +1473,7 @@ pub fn view(
         ..handlers()
     };
     let dock = remote_chat_dock_with_cause::<App>(pane, cause, Some(composer_slot), handlers, &p, &t);
-    // `keyboardShortcuts`: ⌘↩ and ⌘⌫ answer the card here as in a chat of this computer.
-    let footer = aiden_feature_approvals::approval_keys(app, frame.dock.wrap(dock));
+    let footer = frame.dock.wrap(dock);
     let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: Some(header), footer: Some(footer), lead };
     Some(
         col().key(aiden_feature_peers::remote_chat_view::REMOTE_CHAT_VIEW_KEY).w_full().h_full().min_h(0.0).child(

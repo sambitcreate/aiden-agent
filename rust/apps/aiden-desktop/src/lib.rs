@@ -177,6 +177,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         return true;
     }
     bots::approval_keys::handle_key(s, ev, tx)
+        || commands::approval_keys::handle_key(s, ev, tx)
         || menu::on_key(s, ev, tx)
         || commands::dispatch_key(s, ev, tx)
         || type_to_compose::handle_key(s, ev, tx)

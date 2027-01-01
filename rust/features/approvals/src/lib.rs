@@ -21,6 +21,7 @@ mod reply;
 pub mod schedule;
 pub mod subagent;
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 
 use aiden_approvals::card_model::{ApprovalCardSource, CardPreview, CommandReading};
@@ -31,8 +32,8 @@ use aiden_shared::tool_approval_scope::{ToolApprovalScope, rememberable_approval
 
 pub use aiden_approvals::card_model::ApprovalStatus;
 pub use card::{
-    APPROVAL_ARRIVAL_MS, CARD_KEY, approval_keys, approval_meta, approval_status_text, approval_status_text_with_live,
-    remember_scope_hint, reveal, status_line, view, view_with,
+    APPROVAL_ARRIVAL_MS, CARD_KEY, answer_with_key, approval_keys, approval_meta, approval_status_text,
+    approval_status_text_with_live, remember_scope_hint, reveal, status_line, view, view_with,
 };
 pub use computer_use_access::{
     COMPUTER_USE_ALWAYS_ALLOW_HINT, COMPUTER_USE_RESTART_NOTE, ComputerUseHostKind, ComputerUseReadinessState,
@@ -121,6 +122,8 @@ pub const APPROVAL_STATUS_LINE_MS: i64 = 4_000;
 pub struct CardUi {
     /// The approval these choices belong to.
     pub approval_id: String,
+    /// The card was drawn since this approval took its place, so a shortcut is meant for it.
+    pub(crate) drawn: Cell<bool>,
     /// The command well shows the exact command instead of the plain words.
     pub show_command: bool,
     /// The well was flipped by the person (only then does it animate).
@@ -327,10 +330,12 @@ impl ApprovalsState {
         }
     }
 
-    /// Clears any answered status line immediately (e.g. when changing chats).
+    /// Clears any answered status line immediately (e.g. when changing chats). A card that comes back
+    /// takes its shortcuts once it is drawn again.
     pub fn clear_answered(&mut self) {
         self.answered = None;
         self.ui.answered_until_ms = None;
+        self.ui.drawn.set(false);
     }
 
     /// Clears expired arrival tint and answered status lines; returns the soonest remaining ms

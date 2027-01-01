@@ -3094,6 +3094,7 @@ pub fn project_bot_session_entries_detailed(
             output.push(projected);
         }
     }
+    routines::failed_turn_last(&mut output, &no_reply);
     (output, shared_images)
 }
 
@@ -4270,6 +4271,7 @@ impl BotLiveProjector {
                 .collect();
             let rewritten_now = kept.len() != previous.len()
                 || kept.iter().zip(order.iter()).any(|(k, o)| k != o)
+                || routines::came_before_the_failed_turn(&next, |id| previous_by_id.contains_key(id))
                 || (snapshot_changes
                     && next.iter().any(|entry| {
                         let Some(id) = entry.get("id").and_then(Value::as_str) else { return false };

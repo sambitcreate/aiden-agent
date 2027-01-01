@@ -151,6 +151,10 @@ impl SseCursor for EventCursor {
     fn close(&mut self, finished: bool) {
         EventCursor::close(self, finished);
     }
+
+    fn is_closed(&self) -> bool {
+        EventCursor::is_closed(self)
+    }
 }
 
 impl Default for SseTiming {
@@ -272,6 +276,7 @@ struct PumpState {
 async fn pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state: PumpState) {
     let mut heartbeat =
         tokio::time::interval_at(tokio::time::Instant::now() + state.timing.heartbeat, state.timing.heartbeat);
+    let mut queued = VecDeque::<String>::new();
     let outcome = loop {
         // Stop pulling while the client is blocked; past the drain timeout, or once the cursor gave it
         // up (a phone over its limit), it is dropped.
@@ -285,34 +290,24 @@ async fn pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state
             tokio::select! {
                 biased;
                 reserved = &mut drained => break reserved.ok().and_then(Result::ok),
-                () = state.shutdown.cancelled() => break None,
+                // What was read before the stop is still sent.
+                () = state.shutdown.cancelled(), if queued.is_empty() => break None,
                 // A stream that is over still has its last frames to send.
                 changed = cursor.changed(), if may_change => may_change = changed,
             }
         };
         let Some(permit) = reserved else { break Step::Abort };
+        if let Some(frame) = queued.pop_front() {
+            permit.send(Chunk::Frame(Bytes::from(frame)));
+            continue;
+        }
         let step = match cursor.pull() {
             Pull::Frames(frames) => {
-                let mut frames = frames.into_iter();
-                if let Some(first) = frames.next() {
+                queued.extend(frames);
+                if let Some(first) = queued.pop_front() {
                     permit.send(Chunk::Frame(Bytes::from(first)));
                 }
-                let mut step = Step::Continue;
-                for frame in frames {
-                    match tokio::time::timeout(
-                        state.timing.drain_timeout,
-                        sender.send(Chunk::Frame(Bytes::from(frame))),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        _ => {
-                            step = Step::Abort;
-                            break;
-                        }
-                    }
-                }
-                step
+                Step::Continue
             }
             Pull::Wait => {
                 drop(permit);
@@ -634,5 +629,55 @@ mod tests {
         })
         .await
         .expect("its place is free");
+    }
+
+    /// A paired computer that is removed while it reads a run's events too slowly is let go at once.
+    #[tokio::test]
+    async fn the_run_stream_of_a_removed_device_ends_while_it_still_blocks() {
+        use aiden_json::Value;
+        use aiden_remote_host::HostResult;
+        use aiden_remote_host::host_runs::{
+            AskOutcome, HostRunControls, HostRunOptions, HostRunOrigin, HostRunRegistry, HostRunService,
+            HostRunServiceOptions, InputAdmission, RunDevice,
+        };
+        use aiden_remote_host::util::BoxFut;
+        let registry = Arc::new(HostRunRegistry::new(HostRunOptions::new(Arc::new(|| 0.0))));
+        registry.begin("run-1", "chat-1", HostRunOrigin::Renderer);
+        for step in 0..3 * CHANNEL_FRAMES {
+            registry.publish("run-1", "chat:status", &aiden_json::json!({ "phase": format!("step-{step}") }));
+        }
+        let service = HostRunService::new(HostRunServiceOptions {
+            registry,
+            controls: HostRunControls {
+                cancel: Arc::new(|_: &str| false),
+                approve: Arc::new(|_: &str, _: &str, _: &str, _: bool, _| false),
+                answer: Arc::new(|_: &str, _: &str, _: &str, _: &Value| AskOutcome::Rejected),
+                admit_input: Arc::new(|_: &str, _: &str, _, _: &str| {
+                    Box::pin(async { Ok(InputAdmission::default()) }) as BoxFut<'static, HostResult<InputAdmission>>
+                }),
+            },
+            now: Arc::new(|| 0.0),
+            idempotency_ttl_ms: 600_000.0,
+        });
+        let device = |id: &str| RunDevice { id: id.to_owned(), capabilities: Vec::new(), device_type: None };
+        let open = |id: &str| {
+            let cursor = service.open_run_events(&device(id), "run-1", 0.0, None, false).unwrap();
+            let timing = SseTiming::default();
+            let reply = crate::run_events::open_run_sse(cursor, "epoch".to_owned(), timing, CancellationToken::new());
+            let ReplyBody::Sse(body) = reply.body else { panic!("expected ReplyBody::Sse") };
+            body
+        };
+        let (removed, other) = (open("removed"), open("other"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!removed.abort.load(Ordering::SeqCst));
+        service.revoke_device("removed");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !removed.abort.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("its stream is over");
+        assert!(!other.abort.load(Ordering::SeqCst));
     }
 }

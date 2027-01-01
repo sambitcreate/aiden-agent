@@ -93,29 +93,48 @@ fn opens_multiline_block(line: &str) -> i64 {
     if trimmed.ends_with(['{', '[']) || trimmed.starts_with(['{', '[']) { delimiter_delta(trimmed).max(0) } else { 0 }
 }
 
-/// The first or last line of a private key: PEM, PGP or PuTTY's own format.
-fn key_marker(kind: &'static str, putty: &'static str) -> Option<Regex> {
-    Regex::new(&format!(r"(?i)----[- ]{kind} (?:[^-\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----|{putty}")).ok()
+/// How a private key ends: with its own END line (PEM, PGP), or with the last line of a PuTTY file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyKind {
+    Pem,
+    Putty,
 }
 
-fn has_key_end(text: &str) -> bool {
-    static END: LazyLock<Option<Regex>> = LazyLock::new(|| key_marker("END", r"\bPrivate-MAC:"));
-    END.as_ref().is_some_and(|end| end.is_match(text))
+/// The key that is open behind `text`: its kind, and where its first line starts and ends if that is in `text`.
+/// `open` is the key that is open in front of it. Only its own END line ends a PEM key, so a PuTTY file inside a
+/// damaged one ends nothing.
+fn key_behind(text: &str, open: Option<KeyKind>) -> Option<(KeyKind, Option<std::ops::Range<usize>>)> {
+    static MARKER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let pem = |kind| format!(r"----[- ]{kind} (?:[^-\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----");
+        let (begin, end) = (pem("BEGIN"), pem("END"));
+        Regex::new(&format!(r"(?i)({begin})|({end})|(PuTTY-User-Key-File-\d:)|(\bPrivate-MAC:)")).ok()
+    });
+    let mut open = open.map(|kind| (kind, None));
+    let mut from = 0;
+    while let Some(found) = MARKER.as_ref().and_then(|marker| marker.captures_at(text, from)) {
+        let range = found.get_match().range();
+        from = range.end;
+        let in_pem = matches!(open, Some((KeyKind::Pem, _)));
+        if found.get(1).is_some() {
+            open = Some((KeyKind::Pem, Some(range)));
+        } else if found.get(2).is_some() {
+            open = None;
+        } else if in_pem {
+            // Whatever a PEM key holds, only its end line ends it.
+        } else if found.get(4).is_some() {
+            open = None;
+        } else if !is_putty_sentence(&text[range.end..]) {
+            from = text[range.end..].find('\n').map_or(text.len(), |end| range.end + end);
+            open = Some((KeyKind::Putty, Some(range.start..from)));
+        }
+    }
+    open
 }
 
-/// Whether a private key ends in this line and no other one begins behind it: a key file may have no line end.
-fn ends_private_key(line: &str) -> bool {
-    has_key_end(line) && open_private_key(line).is_none()
-}
-
-/// The text around the last private key that starts in `text` and does not end in it.
-fn open_private_key(text: &str) -> Option<(&str, &str)> {
-    static BEGIN: LazyLock<Option<Regex>> = LazyLock::new(|| key_marker("BEGIN", r"PuTTY-User-Key-File-\d:[^\n]*"));
-    let is_key =
-        |begin: &regex::Match<'_>| !begin.as_str().split_once(':').is_some_and(|(_, after)| is_putty_sentence(after));
-    let begin = BEGIN.as_ref()?.find_iter(text).filter(is_key).last()?;
-    let (before, after) = (&text[..begin.start()], &text[begin.end()..]);
-    (!has_key_end(after)).then_some((before, after))
+/// The kind of the last private key that starts in `text` and does not end in it, and the text around its first line.
+fn open_private_key(text: &str) -> Option<(KeyKind, &str, &str)> {
+    let (kind, begin) = key_behind(text, None)?;
+    begin.map(|begin| (kind, &text[..begin.start], &text[begin.end..]))
 }
 
 /// Whether the line after this first line of a key has to show that it is one: a log line may name the
@@ -184,6 +203,8 @@ pub struct StderrDiagnosticFramer {
     partial: String,
     block: Record,
     pem: Record,
+    /// The private key that is open, in `pem` or in the text that is dropped.
+    key: Option<KeyKind>,
     /// The open private key began in the middle of a line, so its next line decides if it is one.
     pem_unsure: bool,
     discarding_pem: bool,
@@ -204,6 +225,7 @@ impl StderrDiagnosticFramer {
             partial: String::new(),
             block: Record::default(),
             pem: Record::default(),
+            key: None,
             pem_unsure: false,
             discarding_pem: false,
             discarding_line: false,
@@ -240,6 +262,13 @@ impl StderrDiagnosticFramer {
         }
     }
 
+    /// Whether the open private key ends in this line and no other one begins behind it: a key file may have no
+    /// line end.
+    fn ends_private_key(&mut self, line: &str) -> bool {
+        self.key = key_behind(line, self.key).map(|(kind, _)| kind);
+        self.key.is_none()
+    }
+
     /// Emit the trailing incomplete line and any open block. Called when the stream ends.
     pub fn flush(&mut self) {
         let tail = self.decoder.finish();
@@ -250,17 +279,19 @@ impl StderrDiagnosticFramer {
         }
         self.emit_pem();
         self.discarding_pem = false;
+        self.key = None;
         self.emit_block();
     }
 
     fn handle_line(&mut self, raw: &str) {
         let line = strip_ansi(raw);
         if self.discarding_pem {
-            self.discarding_pem = !ends_private_key(&line);
+            self.discarding_pem = !self.ends_private_key(&line);
         } else if self.pem.open {
-            let ends = ends_private_key(&line);
+            let ends = self.ends_private_key(&line);
             if std::mem::take(&mut self.pem_unsure) && !ends && !is_key_material(&line) {
                 // Prose that only mentioned the marker.
+                self.key = None;
                 self.emit_pem();
                 self.start_record(line);
             } else if self.pem.fits(&line, self.max_buffer_bytes) {
@@ -284,7 +315,7 @@ impl StderrDiagnosticFramer {
             } else {
                 self.cut_block();
                 if self.discarding_pem {
-                    self.discarding_pem = !ends_private_key(&line);
+                    self.discarding_pem = !self.ends_private_key(&line);
                 } else {
                     self.start_record(line);
                 }
@@ -310,9 +341,10 @@ impl StderrDiagnosticFramer {
         if depth > 0 && fits {
             self.block.depth = depth;
             self.block.push(line);
-        } else if let Some((before, after)) = open_private_key(&line.text)
+        } else if let Some((kind, before, after)) = open_private_key(&line.text)
             && (before.trim().is_empty() || after.trim().is_empty())
         {
+            self.key = Some(kind);
             if fits {
                 self.pem_unsure = key_is_unsure(before, &line.text);
                 self.pem.push(line);
@@ -328,11 +360,7 @@ impl StderrDiagnosticFramer {
     /// The dropped rest of a line can still start or end a private key.
     fn scan_discarded_line(&mut self) {
         let line = strip_ansi(&self.partial);
-        if open_private_key(&line).is_some() {
-            self.discarding_pem = true;
-        } else if ends_private_key(&line) {
-            self.discarding_pem = false;
-        }
+        self.discarding_pem = !self.ends_private_key(&line);
         self.keep_partial_tail();
     }
 
@@ -360,7 +388,7 @@ impl StderrDiagnosticFramer {
             if self.discarding_pem {
                 return;
             }
-            self.discarding_pem = open_private_key(&line).is_some();
+            self.discarding_pem = !self.ends_private_key(&line);
             // The rest of the line is dropped, also when it holds the value of the last name.
             let line = self.read(line, Place { complete: false, cut: true, ..Place::WHOLE });
             self.emit(line, true);
@@ -380,7 +408,9 @@ impl StderrDiagnosticFramer {
     /// End a block that outgrew the bound. A private key open in it goes on in the next lines.
     fn cut_block(&mut self) {
         let record = std::mem::take(&mut self.block);
-        self.discarding_pem |= open_private_key(&record.text).is_some();
+        if let Some((kind, ..)) = open_private_key(&record.text) {
+            (self.key, self.discarding_pem) = (Some(kind), true);
+        }
         self.emit(record, true);
     }
 
@@ -478,6 +508,14 @@ mod tests {
                 let shown = records(&text, max).join("\n");
                 assert!(!shown.contains(secret) && shown.ends_with("host: a"), "{text}: {shown}");
             }
+        }
+        // A key without its end goes on behind a whole PuTTY key: only its own end line ends it.
+        let damaged = format!("{pem}abcd\n{ppk}abcd{ppk_end}\nCookie: a\n{{\"role\": \"{secret}\"}}\n{secret}");
+        for max in [DEFAULT_STDERR_MAX_BUFFER_BYTES, 256] {
+            let shown = records(&damaged, max).join("\n");
+            assert!(!shown.contains(secret), "{shown}");
+            let shown = records(&format!("{damaged}{pem_end}\nhost: a"), max).join("\n");
+            assert!(!shown.contains(secret) && shown.ends_with("host: a"), "{shown}");
         }
         // A value longer than the buffer is dropped, and what follows is still read.
         for text in [

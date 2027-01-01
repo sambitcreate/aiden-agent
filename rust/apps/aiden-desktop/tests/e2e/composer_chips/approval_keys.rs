@@ -22,6 +22,10 @@ fn launched_asking() -> AppHarness {
 
 /// A command that waits for the person's answer, with nothing typed.
 fn waiting_command(app: &mut AppHarness) {
+    waiting_command_for(app, "Make the file");
+}
+
+fn waiting_command_for(app: &mut AppHarness, prompt: &str) {
     app.h.update(|s, _| {
         s.services.settings.set(&json!({ "approvalMode": "ask" })).expect("save Ask");
         s.reload_settings();
@@ -33,17 +37,18 @@ fn waiting_command(app: &mut AppHarness) {
         ScriptedCall { name: "run_command".to_owned(), arguments: arguments.as_object().expect("arguments").clone() };
     app.provider
         .enqueue_tool_scenario(ToolScenario {
-            prompt: "Make the file".to_owned(),
+            prompt: prompt.to_owned(),
             calls: vec![call],
             final_text: "It was refused.".to_owned(),
         })
         .expect("script the call");
-    app.send("Make the file");
+    app.send(prompt);
     app.wait_until("the card", |a| a.button("Allow once").is_some());
     app.h.focus(COMPOSER_INPUT_KEY);
 }
 
 /// Presses `key` in the message box, and checks that the card still waits.
+#[track_caller]
 fn leaves_the_card(app: &mut AppHarness, key: &str) {
     app.press(key);
     app.pump();
@@ -154,4 +159,56 @@ fn the_approval_keys_stay_off_for_a_file_an_element_a_mention_and_a_skill() {
     }
     app.press(DENY);
     app.wait_for_reply("It was refused.");
+}
+
+/// rust-only (`useApprovalShortcuts` listens on the window, `approvalShortcutTargetIsFree`,
+/// renderer/lib/approval-shortcuts.ts:67-79): the keys answer the card from the whole window, but never
+/// from another text field, under a menu or a dialog, or while the message box holds words
+#[test]
+fn the_approval_keys_answer_a_chat_from_the_whole_window() {
+    const HEADER_BUTTON: &str = "environment-toggle";
+    let mut app = launched_asking();
+    answered(&mut app, "Plan the retries");
+    waiting_command(&mut app);
+
+    app.press("mod+f");
+    app.pump();
+    app.type_text("retries");
+    leaves_the_card(&mut app, DENY);
+    leaves_the_card(&mut app, ALLOW);
+    app.press("Escape");
+    app.pump();
+
+    app.fill(COMPOSER_INPUT_KEY, "And the docs");
+    app.h.focus(HEADER_BUTTON);
+    leaves_the_card(&mut app, DENY);
+    app.fill(COMPOSER_INPUT_KEY, "");
+    app.pump();
+
+    // A menu of the page and a dialog of the window, whatever has the keyboard.
+    app.h.update(|s, _| s.models_ui.popover.open = true);
+    app.pump();
+    app.h.focus(HEADER_BUTTON);
+    leaves_the_card(&mut app, ALLOW);
+    app.h.update(|s, _| s.models_ui.popover.open = false);
+    app.h.update(|s, tx| s.open_shortcuts_dialog(tx));
+    app.wait_until("the shortcuts", |a| a.state().shortcuts_dialog.is_some());
+    app.h.update(|_, tx| tx.blur());
+    leaves_the_card(&mut app, ALLOW);
+    app.h.update(|s, tx| s.close_shortcuts_dialog(tx));
+    app.pump();
+    assert!(app.state().approvals.pending.is_some());
+
+    app.h.focus(HEADER_BUTTON);
+    assert!(app.h.focused().is_some_and(|key| key.contains(HEADER_BUTTON)));
+    app.press(DENY);
+    app.wait_for_reply("It was refused.");
+    assert!(!app.workspace_dir().join("allowed.txt").exists());
+
+    waiting_command_for(&mut app, "Make it now");
+    app.h.update(|_, tx| tx.blur());
+    app.pump();
+    assert_eq!(app.h.focused(), None);
+    app.press(ALLOW);
+    app.wait_until("the file", |a| a.workspace_dir().join("allowed.txt").exists());
 }

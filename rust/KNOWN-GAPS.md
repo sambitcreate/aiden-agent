@@ -216,25 +216,14 @@ Each is short, and Electron does the same work beside its window.
 
 ## Phones, paired computers and Remote Access
 
-- A project behind a linked folder answers 409 for a linked file, and the phone does not list the folder instead (as in Electron). `crates/aiden-remote-host/src/files/by_path.rs`
-- A routine's report after a failed turn takes away Retry on the phone; sending the words again works. `crates/aiden-remote-server/src/bots/session.rs`
-- Phones may show a Bot as idle a moment before its last answer. `crates/aiden-remote-server/src/bots/session.rs`
-- Each Bot's state is read one after another for the first list. `S/serve_startup/bot/signals.rs`
 - Phones don't hear that a computer had frozen; they show a plain connection error. `crates/aiden-remote-server`
-- A paired computer whose clock runs ahead shows its pause as recent for too long (as in Electron). `crates/aiden-peer/src/hosts/freeze_notice.rs`
 - The read-aloud service wakes every 30 s while Remote Access is on. `D/remote_access.rs`
 - A quit cuts an answer of the Bot computer viewer or the device proxy at once. `crates/aiden-bot-computers/src/viewer_hub.rs`
 
 ## `aiden serve` and the `aiden` commands
 
-- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter), and drops input limits. `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
-- An exported PDF is named `document.pdf` (as in Electron). `S/serve_parity/sessions_usage_cache/transfer.rs`
+- Concentrate is not offered; `aiden catalog refresh` does not fetch the lists that belong to an account (Radius, OpenRouter). `S/daemon_turns/model_lists.rs`, `crates/aiden-providers/src/pi_remote_catalog.rs`
 - A Bot's summary is written while you wait. `S/serve_startup/bot`
-- A reply that starts in the moment a workspace's access changes is not refused. `S/host.rs`
-- A stopped run's attempt to reach a connector goes on in the background to its own limit. `S/daemon_turns.rs`
-- A stuck read in a chat holds up no other chat's limit, but nothing fences it either. `S/daemon_turns.rs`
-- A phone's Resume while a connector is away reads "access changed" instead of the connector's name. `S/serve_startup/bot/sessions.rs`
-- Two Aidens on one profile: a phone's message to a Bot the other one holds gets a plain error. `S/serve_startup/bot/turns.rs`
 - A connector sign-in shared with the npm version was never tested in both directions. `S/serve_parity.rs`
 - There is no command that packages the server: its catalog and viewer files have to lie beside it (`README.md`). `crates/aiden-providers/src/bundled_catalog.rs`
 
@@ -243,7 +232,6 @@ Each is short, and Electron does the same work beside its window.
 - Some ordinary words and names behind a credential's name are masked though Electron shows them, and whole lines of escaped text become `[REDACTED ENCODED TEXT]` in helper reports. `crates/aiden-shared/src/credential`, `crates/aiden-subagents/src/safe_text.rs`
 - Command output loses the `;` or `,` behind a masked type at the end of a line. `crates/aiden-shared/src/command_output/redaction.rs`
 - One line of 1 MB made of key headers takes seconds. `crates/aiden-shared/src/credential/extra.rs`
-- In damaged text (a key block without an end followed by another one) one later line can stay readable. `crates/aiden-shared/src/stderr_diagnostics.rs`
 
 ## Kept in the background: nobody sees it
 

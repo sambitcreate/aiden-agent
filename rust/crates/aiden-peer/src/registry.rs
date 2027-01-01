@@ -434,6 +434,8 @@ struct RegistryState {
     negotiated: HashSet<String>,
     /// `lastEventLoopStalls`.
     event_loop_stalls: HashMap<String, PeerHostEventLoopStall>,
+    /// How far each computer's clock was ahead of this one's when it last said its time.
+    clocks_ahead: HashMap<String, i64>,
     listeners: Vec<ChangeListener>,
     next_listener_id: u64,
     state_override: Option<StateOverrideFn>,
@@ -456,6 +458,7 @@ impl RegistryState {
             next_token_id: 1,
             negotiated: HashSet::new(),
             event_loop_stalls: HashMap::new(),
+            clocks_ahead: HashMap::new(),
             listeners: Vec::new(),
             next_listener_id: 1,
             state_override: None,
@@ -480,6 +483,7 @@ impl RegistryState {
         self.clear_verification(id);
         self.negotiated.remove(id);
         self.event_loop_stalls.remove(id);
+        self.clocks_ahead.remove(id);
         *self.epochs.entry(id.to_owned()).or_insert(0) += 1;
         if let Some(list) = self.active.remove(id) {
             for (_, token) in list {
@@ -1019,6 +1023,7 @@ impl PeerHostRegistry {
                 Some(false),
             )));
         }
+        self.note_clock(&host.id, server);
         let PeerServerGrants { capabilities, features, advertised } = peer_server_grants(server)?;
         self.refresh_grants(&host.id, capabilities.clone(), features.clone(), current.clone()).await?;
         if features.iter().any(|f| f == "peer-routes-v1")

@@ -13,7 +13,7 @@ use aiden_approvals::classifier_approval::{
     ClassifierApprovalDetails, ClassifierApprovalState, classifier_approval_state,
 };
 use aiden_composer_core::keys::{
-    ApprovalShortcut, approval_aria_key_shortcut, approval_shortcut_for_key, approval_shortcut_label,
+    ApprovalShortcut, ShortcutTarget, approval_aria_key_shortcut, approval_shortcut_for_key, approval_shortcut_label,
     approval_shortcut_target_is_free,
 };
 use aiden_icons::lucide;
@@ -181,36 +181,45 @@ pub fn reveal<H: ApprovalsHost>(h: &mut H, tx: &mut Tx) {
 /// Wraps the chat footer (card and message box) so ⌘↩ allows once and ⌘⌫ denies, only while
 /// the card takes the keys, nothing is being decided, and the focused element is free
 /// (`approvalShortcutTargetIsFree`).
-pub fn approval_keys<H: ApprovalsHost + 'static>(host: &H, content: El) -> El {
-    let Some(shown) = host.approvals().pending.as_ref().map(|pending| pending.approval_id.clone()) else {
-        return content;
-    };
-    content.on_key_preview(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(h, &shown, ev, tx))
+pub fn approval_keys<H: ApprovalsHost + 'static>(content: El) -> El {
+    content.on_key_preview(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(h, ev, tx))
 }
 
-fn handle_key<H: ApprovalsHost>(h: &mut H, shown: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let target = h.shortcut_target(tx.focused());
+    answer_with_key(h, ev, target, tx)
+}
+
+/// Answers the card when `ev` is one of its two keys and `target`, what the keyboard is on, is free
+/// (`approvalShortcutTargetIsFree`). Whether it did. An approval that was not drawn yet is not answered:
+/// the key was meant for the one before it.
+pub fn answer_with_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, mut target: ShortcutTarget, tx: &mut Tx) -> bool {
     if !matches!(ev.key, Key::Enter | Key::Backspace) {
         return false;
     }
     let state = h.approvals();
     let Some(pending) = &state.pending else { return false };
-    if !state.keyboard_shortcuts || state.reply.is_deciding() || host_blocks_shortcuts(h, pending) {
+    if !state.ui.drawn.get()
+        || !state.keyboard_shortcuts
+        || state.reply.is_deciding()
+        || host_blocks_shortcuts(h, pending)
+    {
         return false;
     }
+    let shown = pending.approval_id.clone();
     let can_allow = pending.can_allow;
     let platform = h.platform();
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, platform);
     let Some(shortcut) = approval_shortcut_for_key(&dom.shortcut(), platform) else { return false };
-    let mut target = h.shortcut_target(tx.focused());
     target.overlay_open |= state.ui.menu_open;
     let drafts = h.message_drafts();
     if !approval_shortcut_target_is_free(target, drafts.iter().map(String::as_str)) {
         return false;
     }
     match shortcut {
-        ApprovalShortcut::Allow if can_allow => decide(h, shown, Decision::Allow, None),
+        ApprovalShortcut::Allow if can_allow => decide(h, &shown, Decision::Allow, None),
         ApprovalShortcut::Allow => return false,
-        ApprovalShortcut::Deny => decide(h, shown, Decision::Deny, None),
+        ApprovalShortcut::Deny => decide(h, &shown, Decision::Deny, None),
     }
     true
 }
@@ -264,7 +273,10 @@ pub fn view_with<H: ApprovalsHost + 'static>(host: &H, p: &Pal, t: &Type) -> El 
     let state = host.approvals();
     match (&state.pending, state.answered) {
         // Approvals are the user's: Aiden Live can never press Allow, Always allow or their menu.
-        (Some(pending), _) => card(host, pending, p, t).data(ApprovalLiveGuard("you")),
+        (Some(pending), _) => {
+            state.ui.drawn.set(true);
+            card(host, pending, p, t).data(ApprovalLiveGuard("you"))
+        }
         (None, Some(status)) => status_line(status, p, t),
         (None, None) => el(),
     }

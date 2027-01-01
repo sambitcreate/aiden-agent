@@ -2419,7 +2419,7 @@ impl HostRunCursor {
             return RunPull::Abort;
         }
         if *self.close.borrow() {
-            self.close_now();
+            self.close();
             return RunPull::Abort;
         }
         if self.ended_sent {
@@ -2430,12 +2430,11 @@ impl HostRunCursor {
             Err(_) => return RunPull::Abort,
         };
         let mut frames = Vec::new();
-        if let HostRunRead::SnapshotRequired { summary, next_sequence, .. } = &read {
+        if let HostRunRead::SnapshotRequired { next_sequence, .. } = &read {
             let gap = host_run_gap_snapshot_event(&read, self.projection);
             let frame = sse_frame(&gap);
             if frame.len() <= MAX_SSE_FRAME_BYTES {
                 self.after = next_sequence - 1.0;
-                let _ = summary;
                 return RunPull::Frames(vec![frame]);
             }
             // A large prompt plus optional content can exceed the frame budget: fall back to the
@@ -2472,12 +2471,13 @@ impl HostRunCursor {
         }
     }
 
-    /// Closes the cursor, releasing its slot.
-    pub fn close(&mut self) {
-        self.close_now();
+    /// Whether the cursor was closed, or its device was removed.
+    pub fn is_closed(&self) -> bool {
+        self.closed || *self.close.borrow()
     }
 
-    fn close_now(&mut self) {
+    /// Closes the cursor, releasing its slot.
+    pub fn close(&mut self) {
         if self.closed {
             return;
         }
@@ -2488,7 +2488,7 @@ impl HostRunCursor {
 
 impl Drop for HostRunCursor {
     fn drop(&mut self) {
-        self.close_now();
+        self.close();
     }
 }
 

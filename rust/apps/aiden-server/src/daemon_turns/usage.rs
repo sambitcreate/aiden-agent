@@ -1,8 +1,8 @@
 //! `<agentDir>/usage.json` (`packages/cli/src/usage-ledger.ts`).
 
-use std::collections::VecDeque;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use aiden_core::{Clock, SystemClock};
 use aiden_extensions::advisor::MAX_ADVISOR_ATTEMPTS;
@@ -38,7 +38,9 @@ pub(super) fn usage_record_for(source: &str, message: &AssistantMessage) -> Usag
     let has_cost = tokens.is_some() || message.usage.cost.total > 0.0;
     let status = match message.stop_reason {
         StopReason::Aborted => UsageRequestStatus::Cancelled,
-        StopReason::Error | StopReason::Length => UsageRequestStatus::Failed,
+        StopReason::Error => UsageRequestStatus::Failed,
+        // A cache refresh asks for one token, so this is how a good one ends.
+        StopReason::Length if source != "cache-warm" => UsageRequestStatus::Failed,
         _ => UsageRequestStatus::Completed,
     };
     UsageRequestRecord {
@@ -162,16 +164,22 @@ fn commit(
     records: &[UsageRequestRecord],
     attempt: Option<String>,
 ) -> Result<(), Failed> {
-    // `tails`: writers in this process wait for each other. Only another process is refused.
-    static WRITER: Mutex<()> = Mutex::new(());
     if records.is_empty() {
         return Ok(());
     }
-    let _writer = lock(&WRITER);
+    let writers = writers_of(agent_dir);
+    let _writer = lock(&writers);
     let lease = acquire_lease(&agent_dir.join("usage-writer"))?;
     let written = write(file, records, attempt);
     lease.release().ok();
     written
+}
+
+/// `tails`: this process's writers of one profile wait for each other; only another process is
+/// refused. A chat of one profile never waits for the disk of another.
+fn writers_of(agent_dir: &Path) -> Arc<Mutex<()>> {
+    static WRITERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+    Arc::clone(lock(&WRITERS).entry(agent_dir.to_path_buf()).or_default())
 }
 
 /// `applyUsageRecords`: one read and one write.

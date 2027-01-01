@@ -48,10 +48,7 @@ fn covered(app: &App) -> bool {
     let bots = &app.bots_ui;
     let pane = &bots.chat_pane;
     crate::type_to_compose::overlay_or_drawer_open(app)
-        || app.transcript_ui.link_opener.pending.is_some()
-        || app.transcript_ui.link_prompt.is_some()
-        || app.transcript_ui.link_opener.menu.is_some()
-        || app.transcript_ui.mcp_apps.expanded.is_some()
+        || crate::commands::approval_keys::transcript_layer_open(app)
         || bots.create_menu_open
         || bots.create_dialog_open
         || bots.create.templates_open
@@ -74,13 +71,9 @@ fn covered(app: &App) -> bool {
         })
 }
 
-/// A terminal, a device or the screen of a Bot's computer takes every key (`isReservedTypingSurface`,
-/// `bot-computer-tab.tsx:266`), and so does the page in the Bot's browser: main's window never hears
-/// what is pressed in it.
+/// The surfaces every page has, and the screen of a Bot's computer (`bot-computer-tab.tsx:266`).
 fn types_elsewhere(tx: &Tx) -> bool {
-    tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY)
-        || tx.focus_within(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY)
-        || tx.focus_within(aiden_feature_devices::DEVICE_MINI_PLAYER_KEY)
+    crate::commands::approval_keys::types_elsewhere(tx)
         || tx.focused().is_some_and(|key| key.contains(aiden_feature_bots_pages::computer_tab::SCREEN_KEY_PREFIX))
 }
 

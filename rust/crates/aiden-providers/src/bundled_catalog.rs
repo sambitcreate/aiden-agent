@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use aiden_json::{Object, Value};
 
-use crate::catalog::{ModelCatalog, is_non_chat_description, model_catalog_loader};
+use crate::catalog::{ModelCatalog, is_non_chat_description, pack_row, packed_model_catalog, validate_packed_row};
 
 const FILE: &str = "model-capabilities.json";
 /// `MAX_MODELS_DEV_SNAPSHOT_BYTES`.
@@ -49,46 +49,58 @@ fn installed_file(program_folder: &Path) -> Option<PathBuf> {
     places.iter().map(|place| program_folder.join(place).join(FILE)).find(|file| file.exists())
 }
 
-fn read(path: &Path) -> Result<Value, String> {
+fn read(path: &Path) -> Result<ModelCatalog, String> {
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let file = std::fs::File::open(path).map_err(|error| at(&error))?;
-    let is_file = file.metadata().map_err(|error| at(&error))?.is_file();
-    let mut bytes = Vec::new();
+    let metadata = file.metadata().map_err(|error| at(&error))?;
+    let is_file = metadata.is_file();
+    // As large as the file, not the next doubling after it.
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len().min(MAX_BYTES)).unwrap_or_default() + 1);
     if is_file {
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|error| at(&error))?;
     }
     if !is_file || bytes.len() as u64 > MAX_BYTES {
         return Err(at(&"not a file of a usable size"));
     }
-    aiden_json::parse_bytes_keeping(&bytes, &mut keep_what_is_read).map_err(|error| at(&error))
+    let mut damaged = None;
+    let list = aiden_json::parse_bytes_keeping(&bytes, &mut |depth, object| {
+        keep_what_is_read(depth, object, &mut damaged);
+    });
+    let list = list.map_err(|error| at(&error))?;
+    damaged.map_or_else(|| packed_model_catalog(list), Err).map_err(|error| at(&error))
 }
 
-/// Takes the rest out of each provider and each model as soon as it is read: the whole list in memory is
-/// ten times its file.
-fn keep_what_is_read(depth: usize, object: &mut Object) {
+/// Takes the rest out of each provider and each model as soon as it is read, and keeps a model as text:
+/// the whole list in memory is ten times its file.
+fn keep_what_is_read(depth: usize, object: &mut Object, damaged: &mut Option<String>) {
     match depth {
         PROVIDER_DEPTH => object.retain(|name, _| name == "models"),
         MODEL_DEPTH => {
             object.retain(|name, value| {
                 KEPT.contains(&name) || (name == "description" && value.as_str().is_none_or(is_non_chat_description))
             });
-            object.shrink_to_fit();
+            let row = Value::Object(std::mem::take(object));
+            if let Err(error) = validate_packed_row(&row) {
+                damaged.get_or_insert(error);
+            }
+            *object = pack_row(&row);
         }
         _ => {}
     }
 }
 
 /// The catalog in `path`. A file that is missing or damaged gives an empty one and calls `report`.
-fn load(path: PathBuf, report: impl Fn(&str) + Send + Sync + 'static) -> Arc<ModelCatalog> {
-    let catalog = model_catalog_loader(move || read(&path), report)();
-    catalog.prepare();
-    catalog
+fn load(path: &Path, report: impl FnOnce(&str)) -> Arc<ModelCatalog> {
+    Arc::new(read(path).unwrap_or_else(|error| {
+        report(&error);
+        ModelCatalog::new()
+    }))
 }
 
 /// The shipped list. The first caller reads it (about a tenth of a second); callers that come
 /// meanwhile wait for it. The window uses [`shipped_catalog_if_ready`].
 pub fn shipped_catalog() -> Arc<ModelCatalog> {
-    let read = || load(shipped_file(), |error| eprintln!("aiden: the shipped model list could not be read: {error}"));
+    let read = || load(&shipped_file(), |error| eprintln!("aiden: the shipped model list could not be read: {error}"));
     Arc::clone(SHIPPED.get_or_init(read))
 }
 
@@ -131,7 +143,7 @@ mod tests {
     fn counted(path: PathBuf) -> (Arc<ModelCatalog>, usize) {
         let reports = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&reports);
-        let catalog = load(path, move |_| {
+        let catalog = load(&path, move |_| {
             count.fetch_add(1, Ordering::SeqCst);
         });
         (catalog, reports.load(Ordering::SeqCst))
@@ -159,6 +171,8 @@ mod tests {
         let whole = parse_model_catalog(&whole).unwrap();
         let shipped = shipped_catalog();
         assert_eq!(shipped.len(), whole.len());
+        let bytes = shipped.packed_bytes().unwrap();
+        assert!(bytes < 4 * 1024 * 1024, "the list takes {bytes} bytes");
         for (provider_id, provider) in whole.iter() {
             let source = CatalogProvider::new(provider_id, "https://example.com");
             for model_id in provider.get("models").and_then(Value::as_object).unwrap().keys() {

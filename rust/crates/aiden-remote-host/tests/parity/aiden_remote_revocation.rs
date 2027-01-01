@@ -86,7 +86,12 @@ async fn runtime_revocation_is_durable_cleans_device_resources_retries_persisten
     };
 
     fail_stream_save.store(true, Ordering::SeqCst);
+    // An open reader knows it at once, also while its client reads too slowly to be asked for more.
+    let read = |device: &str, stream: &str| streams.open_events(device, stream, 0, false).unwrap();
+    let readers = [read(&device_a.device.id, "stream-a"), read(&device_b.device.id, "stream-b")];
+    assert!(readers.iter().all(|reader| !reader.is_closed()));
     let error = revoke_runtime_device(&resources, &device_a.device.id).await.unwrap_err();
+    assert_eq!(readers.map(|reader| reader.is_closed()), [true, false]);
     assert!(error.to_string().contains("stream disk unavailable"));
     assert!(state.registry.authenticate(&device_a.credential).await.unwrap().unwrap().revoked);
     assert!(!state.registry.authenticate(&device_b.credential).await.unwrap().unwrap().revoked);

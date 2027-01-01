@@ -827,6 +827,11 @@ impl EventCursor {
         self.version.changed().await.is_ok()
     }
 
+    /// Whether the cursor was closed, or its device or stream was removed.
+    pub fn is_closed(&self) -> bool {
+        self.closed || lock(&self.shared).streams.get(&self.stream_id).is_none_or(|stream| stream.revoked)
+    }
+
     /// Closes the cursor; `finished` evicts an over-budget stream after delivery.
     pub fn close(&mut self, finished: bool) {
         if self.closed {

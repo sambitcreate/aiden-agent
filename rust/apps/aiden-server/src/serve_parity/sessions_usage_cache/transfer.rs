@@ -13,10 +13,10 @@ use aiden_agent_runtime::journal::{JournalSession, upgrade_old_pi_v4_file};
 use aiden_agent_runtime::session::SessionPort as _;
 use aiden_approvals::js_date::parse_js_date;
 use aiden_chat_orchestration::parse::append::{ParsedAttachment, ParsedAttachmentKind, parse_attachments};
-use aiden_chats::export::write_aiden_chat_export;
+use aiden_chats::export::{safe_export_file_name, write_aiden_chat_export};
 use aiden_chats::message_fields::safe_stored_attachments;
 use aiden_shared::attachment_contract::PDF_MIME_TYPE;
-use aiden_shared::pdf_names::{pdf_name, remember_pdf_name};
+use aiden_shared::pdf_names::{known_pdf_name, remember_pdf_name};
 use serde_json::{Map, Value, json};
 
 use super::super::{aj_to_sj, iso_utc, now_ms, sj_to_aj};
@@ -65,12 +65,18 @@ fn assistant_attachments(manager: &SessionManager) -> HashMap<&str, Vec<Value>> 
     found
 }
 
-fn image_attachment(part: &Value) -> Option<Value> {
+/// A picture or a PDF of a message. The session keeps no file names (main calls each one `Image`): a
+/// PDF whose name this program does not know gets `chat_pdf`'s.
+fn file_attachment(part: &Value, chat_pdf: &mut impl FnMut() -> String) -> Option<Value> {
     let data = text(part, "data").filter(|_| text(part, "type") == Some("image"))?;
     let characters = data.trim_end_matches('=').len();
     let mime_type = part.get("mimeType");
     let is_pdf = mime_type.and_then(Value::as_str) == Some(PDF_MIME_TYPE);
-    let (kind, name) = if is_pdf { ("document", pdf_name(data)) } else { ("image", "Image".to_owned()) };
+    let (kind, name) = if is_pdf {
+        ("document", known_pdf_name(data).unwrap_or_else(chat_pdf))
+    } else {
+        ("image", "Image".to_owned())
+    };
     Some(json!({
         "id": uuid::Uuid::new_v4().to_string(),
         "kind": kind,
@@ -83,6 +89,15 @@ fn image_attachment(part: &Value) -> Option<Value> {
 
 /// The current branch as a chat (`sessionChat`).
 fn session_chat(manager: &SessionManager) -> Value {
+    let title = manager.get_session_name();
+    let mut pdfs = 0;
+    // The chat's name; the second one of a chat says so. Both phone apps show the name as it is, and
+    // the iPhone app takes none with a slash or a control character.
+    let mut chat_pdf = || {
+        pdfs += 1;
+        let extension = if pdfs == 1 { ".pdf".to_owned() } else { format!(" ({pdfs}).pdf") };
+        safe_export_file_name(title.as_deref().unwrap_or("document"), Some("document"), Some(&extension))
+    };
     let stored = assistant_attachments(manager);
     let mut chat = Map::new();
     let mut messages: Vec<Value> = Vec::new();
@@ -92,7 +107,7 @@ fn session_chat(manager: &SessionManager) -> Value {
         let id = text(entry, "id").unwrap_or_default();
         let content = message.get("content").unwrap_or(&Value::Null);
         let mut attachments: Vec<Value> =
-            content.as_array().into_iter().flatten().filter_map(image_attachment).collect();
+            content.as_array().into_iter().flatten().filter_map(|part| file_attachment(part, &mut chat_pdf)).collect();
         let mut exported = json!({
             "id": id,
             "role": role,
@@ -118,7 +133,7 @@ fn session_chat(manager: &SessionManager) -> Value {
     let created = json!(manager.created_at().unwrap_or_else(now_ms));
     let updated = messages.last().and_then(|message| message.get("createdAt")).unwrap_or(&created).clone();
     chat.insert("id".to_owned(), json!(manager.id()));
-    chat.insert("title".to_owned(), json!(manager.get_session_name().as_deref().unwrap_or("New agent")));
+    chat.insert("title".to_owned(), json!(title.as_deref().unwrap_or("New agent")));
     chat.insert("createdAt".to_owned(), created);
     chat.insert("updatedAt".to_owned(), updated);
     chat.insert("messages".to_owned(), Value::Array(messages));

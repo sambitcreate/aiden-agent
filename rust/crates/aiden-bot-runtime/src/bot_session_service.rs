@@ -154,8 +154,12 @@ impl BotSessionFailure {
         Self { reason: Some(reason), message: message.into(), authority: None }
     }
 
+    /// An error of the storage or the program. That another Aiden has the Bots is known by its words, as
+    /// the errors between here and the profile's lock are text.
     pub fn plain(error: impl std::fmt::Display) -> Self {
-        Self { reason: None, message: error.to_string(), authority: None }
+        let message = error.to_string();
+        let reason = (message == BOTS_HELD_ELSEWHERE_MESSAGE).then_some(BotSessionErrorReason::Unavailable);
+        Self { reason, message, authority: None }
     }
 }
 
@@ -457,6 +461,10 @@ pub struct BotSessionServiceHooks {
     pub problem: Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     /// The refusal to show when this Bot's month, or the routine run it serves, is over its spending limit.
     pub spending_refusal: Option<BotSpendingRefusal>,
+    /// Wait, at Resume, for what the interrupted turn needs, before its access is checked and the Resume is
+    /// recorded. The Bot's lane is held, as in main (bot-session-service.ts:1183-1185, 1819): a Stop ends the
+    /// wait, and the turn does not go on.
+    pub connect_to_resume: Option<Arc<dyn Fn(String) -> BoxFuture<Result<(), BotSessionFailure>> + Send + Sync>>,
     /// Check, at Resume, that the Bot may still do the interrupted work. `Err` names why not
     /// (`access_changed` or `bot_missing`), and nothing runs.
     pub readmit: Option<Arc<dyn Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync>>,

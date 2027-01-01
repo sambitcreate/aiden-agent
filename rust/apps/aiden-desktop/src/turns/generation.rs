@@ -365,6 +365,7 @@ pub fn build_model(list: &ShippedModels, provider: &Provider, model_id: &str) ->
             sampling_params: None,
             sampling_params_by_thinking_level: None,
             prompt_cache: None,
+            input_limits: None,
         };
     }
     if provider.is_builtin == Some(true)

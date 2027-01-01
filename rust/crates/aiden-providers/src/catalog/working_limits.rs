@@ -97,6 +97,7 @@ pub(super) fn cap(
         return false;
     }
     let bundled = find_raw_for_provider(catalog, &provider.id, model_id);
+    let bundled = bundled.as_deref();
     let input = positive_integer(limit_of(bundled, "input"));
     let working = provider_working_context_cap(&provider.id, model_id, bundled);
     let Some(most) = [input, working].into_iter().flatten().reduce(f64::min) else { return false };

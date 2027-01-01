@@ -14,8 +14,8 @@ use aiden_bot_runtime::bot_extension::{
     install_bot_extension_runtime,
 };
 use aiden_bot_runtime::bot_session_service::{
-    BotModelFailure, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions, BotSessionState,
-    bot_session_deletion_pending, create_bot_session_service_with_hooks, require_bot_protected_roots,
+    BotModelFailure, BotSessionFailure, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions,
+    BotSessionState, bot_session_deletion_pending, create_bot_session_service_with_hooks, require_bot_protected_roots,
 };
 use aiden_bot_runtime::durable_harness::{
     DurableConversation, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry,
@@ -279,7 +279,8 @@ pub(in crate::serve_startup) fn open_bot_service(
     let (models, registries, opened) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (resolving, limits, readmits) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (preparing, states, erased) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
-    let (writers, reported, troubles) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
+    let (writers, reported) = (Arc::clone(host), Arc::clone(host));
+    let (connecting, troubles) = (Arc::clone(host), Arc::clone(host));
     let bots_dir = host.agent_dir.join("bots");
     let known: Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync> = Arc::new(move || {
         let (bot_store, bots_dir) = (Arc::clone(&bot_store), bots_dir.clone());
@@ -313,6 +314,10 @@ pub(in crate::serve_startup) fn open_bot_service(
         spending_refusal: Some(Arc::new(move |bot_id, _| {
             let host = Arc::clone(&limits);
             Box::pin(async move { host.owner()?.spending_refusal(&bot_id, None) })
+        })),
+        connect_to_resume: Some(Arc::new(move |bot_id| {
+            let host = Arc::clone(&connecting);
+            Box::pin(async move { host.owner().map_err(BotSessionFailure::plain)?.connect_to_resume(&bot_id).await })
         })),
         problem: Some(Arc::new(move |bot_id| {
             let bots = troubles.owner().ok()?;

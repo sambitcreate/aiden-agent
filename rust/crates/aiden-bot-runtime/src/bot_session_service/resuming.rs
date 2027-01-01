@@ -17,15 +17,21 @@ impl ServiceInner {
         conversation: &DurableConversation,
         interrupted: Option<&str>,
     ) -> Result<bool, BotSessionFailure> {
-        let (Some(execution), Some(submission_id)) = (self.hooks.execution.clone(), interrupted) else {
-            return Ok(true);
-        };
+        let Some(submission_id) = interrupted else { return Ok(true) };
         // The Resume itself is refused then.
         if self.assert_not_paused(bot_id).is_err() {
             return Ok(true);
         }
         let stop = self.stops_sending(&SessionSlot::main(bot_id), None);
-        let ready = execution.prepare_to_resume(bot_id, conversation, submission_id, stop.clone());
+        let ready = async {
+            if let Some(connect) = &self.hooks.connect_to_resume {
+                connect(bot_id.to_owned()).await?;
+            }
+            match self.hooks.execution.clone() {
+                Some(execution) => execution.prepare_to_resume(bot_id, conversation, submission_id, stop.clone()).await,
+                None => Ok(()),
+            }
+        };
         let ready = unless_stopped(&stop, ready).await;
         if stop.aborted() { Ok(false) } else { ready.map(|()| true) }
     }

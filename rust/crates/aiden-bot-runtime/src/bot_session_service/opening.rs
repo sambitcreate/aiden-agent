@@ -73,4 +73,10 @@ impl BotSessionService {
     pub fn has_sessions(&self) -> bool {
         self.inner.initialized.load(Ordering::SeqCst) && self.inner.host.has_profile()
     }
+
+    /// Whether another Aiden has the Bots now. Their state here says nothing then: a turn the other one runs
+    /// reads as idle.
+    pub fn is_held_elsewhere(&self) -> bool {
+        !self.inner.is_shut_down() && !self.inner.host.has_profile()
+    }
 }

@@ -48,6 +48,10 @@ pub trait PeerManagerRegistry: Send + Sync {
     fn take_event_loop_stall(&self, _id: &str) -> Option<PeerHostEventLoopStall> {
         None
     }
+    /// How far a host's clock is ahead of this one's, as far as it told.
+    fn clock_ahead_ms(&self, _id: &str) -> i64 {
+        0
+    }
     /// Whether this registry supports non-disruptive `probe`.
     fn has_probe(&self) -> bool {
         false
@@ -109,6 +113,10 @@ impl PeerManagerRegistry for PeerHostRegistry {
 
     fn take_event_loop_stall(&self, id: &str) -> Option<PeerHostEventLoopStall> {
         PeerHostRegistry::take_event_loop_stall(self, id)
+    }
+
+    fn clock_ahead_ms(&self, id: &str) -> i64 {
+        PeerHostRegistry::clock_ahead_ms(self, id)
     }
 
     fn has_probe(&self) -> bool {

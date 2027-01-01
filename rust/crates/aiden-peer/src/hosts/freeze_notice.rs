@@ -41,6 +41,8 @@ pub fn peer_host_freeze_notice(
 ) -> Option<PeerHostFreezeNotice> {
     let stall = stall.filter(|stall| stall.duration_ms >= PEER_HOST_FREEZE_NOTICE_MIN_MS)?;
     let detected_at = parse_iso_ms(&stall.detected_at)?;
+    // Both times on that computer's clock. Main compares its time with ours.
+    let now_ms = now_ms.saturating_add(stall.clock_ahead_ms);
     if now_ms.saturating_sub(detected_at) > PEER_HOST_FREEZE_NOTICE_WINDOW_MS {
         return None;
     }

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
+use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
 use aiden_remote_host::state::DeviceType;
 use aiden_remote_proto::Capability;
@@ -172,6 +173,38 @@ async fn closing_a_workspace_stops_its_reply_and_its_task_first() {
     let (status, again) = serving.run_task(&phone, &task, "run-0000000000000002").await;
     assert_eq!(status, 202, "{}", aiden_json::to_string(&again));
     wait_until("the task to run again", || async { provider.requests().len() }, |now| *now > before).await;
+    serving.host.stop().await;
+}
+
+/// `workspaceMutationGate.isChanging` (`llm-client.ts:6995`): while a workspace's access changes no
+/// reply starts in it, and the change and the reply ask the same gate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_starts_while_the_access_changes_is_refused() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let provider = fake_provider();
+    let project = Project::answered_by(Some(&provider.base_url()));
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let chat = json!({ "workspaceId": WORKSPACE_ID, "providerId": LM_STUDIO_PROVIDER_ID, "modelId": E2E_MODEL_ID });
+    let (status, chat) = serving.change(&phone, "/chats", "chat-000000000001", &chat).await;
+    assert_eq!(status, 201, "{}", aiden_json::to_string(&chat));
+    let turns = format!("/chats/{}/turns", text(&chat, &["id"]));
+
+    let changing = serving.host.chats.workspace_changes.begin(WORKSPACE_ID).unwrap();
+    let refused = serving.workspace(&project, &["access", WORKSPACE_ID, "none"]).await.unwrap_err();
+    assert_eq!(refused, "The workspace is already changing.");
+    let (status, turn) = serving.change(&phone, &turns, "turn-000000000001", &json!({ "text": "Too soon" })).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&turn));
+    let stream = serving.get(&phone, &format!("/streams/{}", text(&turn, &["streamId"]))).await;
+    assert_eq!(text(&stream, &["state"]), "error", "{}", aiden_json::to_string(&stream));
+    assert_eq!(provider.requests().len(), 0);
+
+    // Nothing stays held: the next message is answered.
+    drop(changing);
+    provider.enqueue_streamed_reply("Now").unwrap().push("One");
+    let (status, turn) = serving.change(&phone, &turns, "turn-000000000002", &json!({ "text": "Now" })).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&turn));
+    asked(&provider, &["Now"]).await;
     serving.host.stop().await;
 }
 

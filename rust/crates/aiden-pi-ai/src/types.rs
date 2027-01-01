@@ -397,6 +397,10 @@ pub struct Model {
     /// read by [`crate::prompt_cache_lifetimes::prompt_cache_ttl_ms`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache: Option<crate::prompt_cache_lifetimes::PromptCacheConfig>,
+    /// `inputLimits`: how large a request and its images may be. No request here reads it; the npm version
+    /// does, from the lists that both keep in `models-store.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_limits: Option<Object>,
 }
 
 impl Model {

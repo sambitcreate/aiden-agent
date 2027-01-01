@@ -167,6 +167,10 @@ pub struct PeerHostEventLoopStall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_average: Option<f64>,
     pub cpu_count: u64,
+    /// How far that computer's clock, which `detected_at` is read from, is ahead of this one's.
+    /// Negative: it is behind.
+    #[serde(default)]
+    pub clock_ahead_ms: i64,
 }
 
 impl Eq for PeerHostEventLoopStall {}

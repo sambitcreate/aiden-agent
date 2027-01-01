@@ -2459,6 +2459,21 @@ impl aiden_feature_subagents::detail::SubagentDetailHost for App {
     }
 }
 
+/// The waiting card is the one the helper's chat shows: its own first approval.
+fn helper_shows_the_card(s: &App, model: &helper_chat::ExpandedHelperChatModel) -> bool {
+    model.own_approvals.first().is_some_and(|first| {
+        s.approvals.pending.as_ref().is_some_and(|pending| pending.approval_id == first.approval_id)
+    })
+}
+
+/// The expanded helper's chat stands in the chat's place without the card that waits.
+pub(crate) fn expanded_helper_hides_the_card(s: &App) -> bool {
+    let store = &s.subagents_ui.helper_store;
+    store.expanded_run_id().is_some()
+        && helper_chat::expanded_helper_chat_model(store.state(), &s.open_chat_subagent_views())
+            .is_some_and(|model| !helper_shows_the_card(s, &model))
+}
+
 /// `ExpandedHelperChatView`: the expanded helper chat filling the main chat pane (the main
 /// transcript and composer are hidden).
 pub fn expanded_helper_chat(s: &App) -> Option<El> {
@@ -2469,11 +2484,7 @@ pub fn expanded_helper_chat(s: &App) -> Option<El> {
     let markdown = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
     let f = snapshot_fields(&model.run);
     // The first own approval is answered in place with the main chat's card.
-    let card = model
-        .own_approvals
-        .first()
-        .filter(|first| s.approvals.pending.as_ref().is_some_and(|pending| pending.approval_id == first.approval_id))
-        .map(|_| aiden_feature_approvals::approval_keys(s, aiden_feature_approvals::view_with(s, &p, &t)));
+    let card = helper_shows_the_card(s, &model).then(|| aiden_feature_approvals::view_with(s, &p, &t));
     let approval = model.own_approvals.first().and_then(|_| helper_approval_props(s, &model.run, card));
     let context_usage = s.subagents_ui.context_usage.for_chat(Some(f.chat_id));
     let context_usage = active_subagent_context_usage(&[(f.run_id, f.state)], &context_usage).get(f.run_id).copied();

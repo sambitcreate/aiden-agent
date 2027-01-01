@@ -1,7 +1,7 @@
 //! The Bots' conversations for paired phones: what they show, and what a phone may ask of them
 //! (`botSessions` in packages/cli/src/remote-bots.ts:252-271).
 
-use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput};
+use aiden_bot_runtime::bot_session_service::{BOTS_HELD_ELSEWHERE_MESSAGE, BotInputAttachment, BotSendInput};
 use aiden_bots::routine_notifications::{BotNotificationFeed, BotNotificationFeedDeps};
 use aiden_remote_server::bots::service::AidenRemoteBotService;
 use aiden_remote_server::bots::session::{
@@ -12,8 +12,28 @@ use aiden_remote_server::bots::session::{
 
 use super::super::*;
 use super::presets::ServePresets;
+use super::turns::{BotSendError, HELD_ELSEWHERE};
 
 type Asked<T> = BoxFut<'static, Result<T, BotSessionError>>;
+
+/// Why a Bot does not take what a phone asks of it.
+fn phone_refusal(refused: BotSendError) -> BotSessionError {
+    match refused.reason {
+        // `aiden bots` has words of its own for these.
+        Some(reason @ ("paused_by_person" | "needs_model" | "bot_busy" | "bot_paused")) => BotSessionError::new(reason),
+        reason => BotSessionError::with_message(reason.unwrap_or_default(), refused.message),
+    }
+}
+
+/// `asked`, with what to do when another Aiden has the Bots.
+fn told_plainly<T: Send + 'static>(asked: Asked<T>) -> Asked<T> {
+    Box::pin(async move {
+        asked.await.map_err(|refused| {
+            let elsewhere = refused.message == BOTS_HELD_ELSEWHERE_MESSAGE;
+            if elsewhere { BotSessionError::with_message(refused.reason, HELD_ELSEWHERE) } else { refused }
+        })
+    })
+}
 
 /// The Bots' conversations, with what this server does around a request: a message waiting from an
 /// earlier run is answered first, and the Bot's old chats stop with it.
@@ -27,7 +47,7 @@ impl ServeSessionRuntime {
     fn then_go_on<T: Send + 'static>(&self, bot_id: String, ask: Asked<T>) -> Asked<T> {
         let bots = Arc::clone(&self.bots);
         Box::pin(async move {
-            let done = ask.await?;
+            let done = told_plainly(ask).await?;
             bots.answer_queued(&bot_id).await;
             bots.bot_changed(&bot_id);
             Ok(done)
@@ -38,7 +58,7 @@ impl ServeSessionRuntime {
     fn then_stop_old_chats(&self, bot_id: String, ask: Asked<BotSessionState>) -> Asked<BotSessionState> {
         let bots = Arc::clone(&self.bots);
         Box::pin(async move {
-            let done = ask.await?;
+            let done = told_plainly(ask).await?;
             bots.stop_old_chats(&bot_id).await;
             bots.bot_changed(&bot_id);
             Ok(done)
@@ -60,19 +80,17 @@ impl AidenRemoteBotSessionRuntime for ServeSessionRuntime {
                 attachments: images.collect(),
                 ..BotSendInput::new(input.text)
             };
-            let sent = bots.accept(&bot_id, message).await.map_err(|refused| match refused.reason {
-                // `aiden bots` has words of its own for these.
-                Some(reason @ ("paused_by_person" | "needs_model" | "bot_busy" | "bot_paused")) => {
-                    BotSessionError::new(reason)
-                }
-                reason => BotSessionError::with_message(reason.unwrap_or_default(), refused.message),
-            })?;
+            let sent = bots.accept(&bot_id, message).await.map_err(phone_refusal)?;
             Ok(RuntimeSendResult { submission_id: sent.submission_id, deduped: sent.deduped })
         })
     }
 
     fn resume(&self, bot_id: String, request_id: String, options: RuntimeResumeOptions) -> Asked<BotSessionState> {
-        self.service.resume(bot_id, request_id, options)
+        let (bots, service) = (Arc::clone(&self.bots), Arc::clone(&self.service));
+        Box::pin(async move {
+            bots.may_resume(&bot_id).map_err(phone_refusal)?;
+            told_plainly(service.resume(bot_id, request_id, options)).await
+        })
     }
 
     fn dismiss(&self, bot_id: String, request_id: String) -> Asked<BotSessionState> {
@@ -81,7 +99,16 @@ impl AidenRemoteBotSessionRuntime for ServeSessionRuntime {
     }
 
     fn stop(&self, bot_id: String) -> Asked<BotSessionState> {
-        self.then_stop_old_chats(bot_id.clone(), self.service.stop(bot_id))
+        let (bots, service) = (Arc::clone(&self.bots), Arc::clone(&self.service));
+        let asked_bot = bot_id.clone();
+        let stopped = Box::pin(async move {
+            // It would answer that the Bot does nothing.
+            if bots.bot_service.is_held_elsewhere() {
+                return Err(BotSessionError::with_message("unavailable", HELD_ELSEWHERE));
+            }
+            service.stop(asked_bot).await
+        });
+        self.then_stop_old_chats(bot_id, stopped)
     }
 
     fn pause(&self, bot_id: String, by: String) -> Asked<BotSessionState> {
@@ -93,19 +120,19 @@ impl AidenRemoteBotSessionRuntime for ServeSessionRuntime {
     }
 
     fn state(&self, bot_id: String) -> Asked<BotSessionState> {
-        self.service.state(bot_id)
+        told_plainly(self.service.state(bot_id))
     }
 
     fn conversation(&self, bot_id: String) -> Asked<Arc<dyn RuntimeConversation>> {
-        self.service.conversation(bot_id)
+        told_plainly(self.service.conversation(bot_id))
     }
 
     fn quiet_inputs(&self, bot_id: String, submission_ids: Vec<String>) -> Asked<HashMap<String, bool>> {
-        self.service.quiet_inputs(bot_id, submission_ids)
+        told_plainly(self.service.quiet_inputs(bot_id, submission_ids))
     }
 
     fn placed_submissions(&self, bot_id: String) -> Asked<HashMap<String, String>> {
-        self.service.placed_submissions(bot_id)
+        told_plainly(self.service.placed_submissions(bot_id))
     }
 
     fn withdraw(&self, bot_id: String, submission_id: String, person_only: bool) -> Asked<String> {
