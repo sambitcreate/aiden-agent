@@ -774,10 +774,10 @@ final class AidenSuggestionLoadMachineTests: XCTestCase {
     private func machines() -> [(Machine.State, Machine)] {
         let paths: [[Machine.Event]] = [
             [],
-            [.wanted(token)],
-            [.wanted(token), .paletteClosed],
-            [.wanted(token), .failed(token)],
-            [.wanted(token), .landed(token)],
+            [.wanted(token, workspaceId: "a")],
+            [.wanted(token, workspaceId: "a"), .paletteClosed],
+            [.wanted(token, workspaceId: "a"), .failed(token)],
+            [.wanted(token, workspaceId: "a"), .landed(token)],
         ]
         let states: [Machine.State] = [
             .due, .reading(token, closedSince: false), .reading(token, closedSince: true), .failed, .loaded,
@@ -793,9 +793,23 @@ final class AidenSuggestionLoadMachineTests: XCTestCase {
     func testOnlyADueSourceIsRead() {
         for (state, start) in machines() {
             var machine = start
-            let effects = machine.handle(.wanted(other))
+            let effects = machine.handle(.wanted(other, workspaceId: "a"))
             XCTAssertEqual(effects, state == .due ? [.read(other)] : [], "\(state)")
             XCTAssertEqual(machine.state, state == .due ? .reading(other, closedSince: false) : state)
+        }
+    }
+
+    func testAnotherWorkspaceStartsOverAndDropsTheReadThatWasOut() {
+        for (state, start) in machines() {
+            var machine = start
+            XCTAssertEqual(machine.handle(.wanted(other, workspaceId: "b")), [.read(other)], "\(state)")
+            let moved = machine
+            XCTAssertEqual(machine.state, .reading(other, closedSince: false))
+            machine.handle(.landed(token))
+            machine.handle(.failed(token))
+            XCTAssertEqual(machine, moved, "\(state)")
+            machine.handle(.landed(other))
+            XCTAssertEqual(machine.handle(.wanted(token, workspaceId: "b")), [], "\(state)")
         }
     }
 

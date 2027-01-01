@@ -40,6 +40,15 @@ extension AidenChatViewModel {
         }
     }
 
+    /// Empty once the chat has moved to another workspace, until that one is read.
+    var skillCatalog: [AidenRemoteSkillCatalogEntry] {
+        loadedSkills?.workspaceId == chat.workspaceId ? loadedSkills?.entries ?? [] : []
+    }
+
+    var mentionFiles: [AidenWorkspaceFileEntry] {
+        loadedMentionFiles?.workspaceId == chat.workspaceId ? loadedMentionFiles?.entries ?? [] : []
+    }
+
     var composerSuggestions: [AidenComposerSuggestion] {
         guard let query = composerSuggestionQuery else { return [] }
         switch query.kind {
@@ -101,7 +110,7 @@ extension AidenChatViewModel {
 
     /// Lazy per-open fetch: a trigger kind appearing for the first time kicks
     /// off its bounded read. Failures may retry on the next palette open; a
-    /// completed read is reused for the chat's lifetime.
+    /// completed read is reused for as long as the chat stays in its workspace.
     func prefetchComposerSuggestionData() {
         switch composerSuggestionQuery?.kind {
         case .skill:
@@ -118,7 +127,9 @@ extension AidenChatViewModel {
 
     private func ensureSuggestions(_ source: AidenSuggestionSource) {
         guard let context = liveOwner else { return }
-        for effect in suggestionLoads[source, default: .init()].handle(.wanted(UUID())) {
+        // The agents are the chat's own, wherever it works.
+        let workspaceId = source == .agents ? nil : chat.workspaceId
+        for effect in suggestionLoads[source, default: .init()].handle(.wanted(UUID(), workspaceId: workspaceId)) {
             switch effect {
             case .read(let token):
                 suggestionReads[source, default: .init()].start(token) { [weak self] in
@@ -136,19 +147,20 @@ extension AidenChatViewModel {
         defer { suggestionReads[source]?.finish(token) }
         do {
             let client = try coordinator.remoteClient(for: context)
+            let workspaceId = chat.workspaceId
             let publish: () -> Void
             switch source {
             case .skills:
                 let catalog = try await client.chatSkills(chatId: chat.id)
-                publish = { self.skillCatalog = catalog.skills }
+                publish = { self.loadedSkills = (workspaceId, catalog.skills) }
             case .agents:
                 let roster = try await client.agentRoster(chatId: chat.id)
                 publish = { self.mentionAgents = roster.isAvailable ? roster.agents : [] }
             case .files:
                 let index = chat.isBotChat
                     ? try await client.botConversationFiles(chatId: chat.id)
-                    : try await client.workspaceFiles(workspaceId: chat.workspaceId)
-                publish = { self.mentionFiles = index.entries }
+                    : try await client.workspaceFiles(workspaceId: workspaceId)
+                publish = { self.loadedMentionFiles = (workspaceId, index.entries) }
             }
             if coordinator.isLive(context), suggestionLoads[source]?.isReading(token) == true {
                 publish()

@@ -805,7 +805,8 @@ enum AidenSuggestionSource: CaseIterable, Sendable {
 }
 
 /// One source's read: made once, when the palette first wants it. After a
-/// failure it waits until the palette has closed and opens again.
+/// failure it waits until the palette has closed and opens again. A chat that
+/// moved to another workspace starts over.
 struct AidenSuggestionLoadMachine: Equatable, Sendable {
     enum State: Equatable, Sendable {
         case due
@@ -817,7 +818,7 @@ struct AidenSuggestionLoadMachine: Equatable, Sendable {
     }
 
     enum Event: Equatable, Sendable {
-        case wanted(UUID)
+        case wanted(UUID, workspaceId: String?)
         case paletteClosed
         case landed(UUID)
         case failed(UUID)
@@ -828,6 +829,7 @@ struct AidenSuggestionLoadMachine: Equatable, Sendable {
     }
 
     private(set) var state: State = .due
+    private var workspaceId: String?
 
     func isReading(_ token: UUID) -> Bool {
         if case .reading(token, _) = state { return true }
@@ -837,8 +839,9 @@ struct AidenSuggestionLoadMachine: Equatable, Sendable {
     @discardableResult
     mutating func handle(_ event: Event) -> [Effect] {
         switch event {
-        case .wanted(let token):
-            guard state == .due else { return [] }
+        case .wanted(let token, let workspaceId):
+            guard state == .due || workspaceId != self.workspaceId else { return [] }
+            self.workspaceId = workspaceId
             state = .reading(token, closedSince: false)
             return [.read(token)]
         case .paletteClosed:

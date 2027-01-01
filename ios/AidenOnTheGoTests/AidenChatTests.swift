@@ -21206,4 +21206,47 @@ extension AidenChatTests {
         XCTAssertEqual(mac.times("files"), 2)
         model.setAllowsMutations(false)
     }
+
+    @MainActor
+    func testAChatThatMovedToAnotherWorkspaceSuggestsThatWorkspacesFilesAndSkills() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        let model = try await suggestionsModel(mac)
+        for (trigger, name) in [("@", "main.swift"), ("/", "review")] {
+            model.draft = trigger
+            try await waitUntil { self.suggestedNames(model) == [name] }
+            model.draft = ""
+        }
+
+        mac.worktree.moveElsewhere()
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.chat.workspaceId, AidenNewWorktreeMacFixture.worktreeWorkspaceId)
+        model.draft = "@"
+        XCTAssertEqual(suggestedNames(model), [], "These files are in the workspace the chat left")
+        try await waitUntil { self.suggestedNames(model) == ["worktree.swift"] }
+        model.draft = "/"
+        try await waitUntil { mac.times("skills") == 2 && self.suggestedNames(model) == ["review"] }
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testFilesOfTheWorkspaceTheChatLeftAreDroppedWhenTheyArriveLate() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        let model = try await suggestionsModel(mac)
+        let held = expectation(description: "the old workspace's files are being read")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/files") { held.fulfill() }
+        model.draft = "@"
+        await fulfillment(of: [held], timeout: 5)
+
+        mac.worktree.moveElsewhere()
+        await model.load(observeProgress: false)
+        model.draft = "@w"
+        try await waitUntil { mac.times("files") == 2 }
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        try await Task.sleep(for: .milliseconds(200))
+        model.draft = "@"
+        XCTAssertEqual(suggestedNames(model), ["worktree.swift"])
+        model.setAllowsMutations(false)
+    }
 }

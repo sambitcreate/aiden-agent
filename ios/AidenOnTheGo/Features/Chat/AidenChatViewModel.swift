@@ -2961,10 +2961,11 @@ final class AidenChatViewModel {
         return value
     }
 
-    var skillCatalog: [AidenRemoteSkillCatalogEntry] = []
+    /// What was read, and the workspace it is about.
+    var loadedSkills: (workspaceId: String, entries: [AidenRemoteSkillCatalogEntry])?
     var selectedSkill: AidenRemoteSkillCatalogEntry?
     var mentionAgents: [AidenRemoteChatAgent]?
-    var mentionFiles: [AidenWorkspaceFileEntry] = []
+    var loadedMentionFiles: (workspaceId: String, entries: [AidenWorkspaceFileEntry])?
     @ObservationIgnored var suggestionLoads: [AidenSuggestionSource: AidenSuggestionLoadMachine] = [:]
     @ObservationIgnored var suggestionReads: [AidenSuggestionSource: AidenTaskSlot<UUID>] = [:]
 
