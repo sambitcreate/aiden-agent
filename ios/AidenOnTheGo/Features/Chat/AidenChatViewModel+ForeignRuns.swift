@@ -491,7 +491,7 @@ extension AidenChatViewModel {
                 idempotencyKey: idempotencyKey
             )
             guard coordinator.isLive(context) else { return }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
+            coordinator.haptics.play(.soft, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
         } catch let error where aidenIsCancellation(error) {
             foreignRunObserver.answerUnconfirmed(question.id)
             return

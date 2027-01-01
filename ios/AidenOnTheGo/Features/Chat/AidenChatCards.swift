@@ -352,10 +352,7 @@ private struct AidenScheduleApprovalDetails: View {
 struct AidenQuestionCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var headerGlyphSize: CGFloat = 15
-    @ScaledMetric(relativeTo: .subheadline) private var headerBadgeSize: CGFloat = 32
-    @ScaledMetric(relativeTo: .callout) private var choiceGlyphSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .callout) private var choiceGlyphWidth: CGFloat = 20
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
 
     /// The workspace chat whose run the card can stop.
     var model: AidenChatViewModel? = nil
@@ -366,6 +363,7 @@ struct AidenQuestionCard: View {
     let onSubmit: (AidenQuestionRespondRequest) -> Void
 
     @State private var draft: AidenQuestionComposerDraft
+    @State private var slideForward = true
 
     init(
         model: AidenChatViewModel? = nil,
@@ -406,125 +404,147 @@ struct AidenQuestionCard: View {
         )
     }
 
+    private var questionTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let insertionOffset: CGFloat = slideForward ? 16 : -16
+        return .asymmetric(
+            insertion: .offset(x: insertionOffset).combined(with: .opacity),
+            removal: .offset(x: -insertionOffset).combined(with: .opacity)
+        )
+    }
+
+    private func move(to index: Int) {
+        guard index != draft.activeIndex else { return }
+        slideForward = index > draft.activeIndex
+        withAidenMotion(.change, reduceMotion: reduceMotion) {
+            draft.move(to: index, questions: prompt.questions)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "questionmark.bubble")
-                            .font(.system(size: min(headerGlyphSize, 24), weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                            .frame(width: min(headerBadgeSize, 52), height: min(headerBadgeSize, 52))
-                            .background(palette.accent.opacity(0.12), in: Circle())
-                            .accessibilityHidden(true)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Aiden needs your input")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.foreground)
-
-                            Text(hint)
-                                .font(.caption)
-                                .foregroundStyle(palette.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        if let stopButton {
-                            stopButton
-                        } else if let stop {
-                            // The card greys out while an answer is on its way. The run
-                            // can still be stopped, so Stop answers only to itself.
-                            AidenComposerStopButton(label: stop.label, isEnabled: stop.isEnabled, action: stop.action)
-                                .environment(\.isEnabled, true)
-                        }
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(Array(prompt.questions.enumerated()), id: \.offset) { index, question in
-                                Button { draft.move(to: index, questions: prompt.questions) } label: {
-                                    Text("\(index + 1). \(question.header)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(index == draft.activeIndex ? palette.foreground : palette.secondary)
-                                        .padding(.horizontal, 12)
-                                        .frame(minHeight: 44)
-                                        .background(index == draft.activeIndex ? palette.canvas : .clear,
-                                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                    if prompt.questions.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: AidenSpacing.xs) {
+                                ForEach(Array(prompt.questions.enumerated()), id: \.offset) { index, question in
+                                    Button { move(to: index) } label: {
+                                        Text("\(index + 1). \(question.header)")
+                                            .aidenType(.footnote)
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(index == draft.activeIndex ? palette.foreground : palette.secondary)
+                                            .padding(.horizontal, AidenSpacing.m)
+                                            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                                            .background(
+                                                index == draft.activeIndex ? palette.softFill : .clear,
+                                                in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(index == draft.activeIndex ? .isSelected : [])
+                                    .accessibilityLabel("Question \(index + 1) of \(prompt.questions.count), \(question.header)")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(index == draft.activeIndex ? .isSelected : [])
-                                .accessibilityLabel("Question \(index + 1) of \(prompt.questions.count), \(question.header)")
                             }
                         }
                     }
+
                     ForEach(Array(prompt.questions.enumerated()).filter { $0.offset == draft.activeIndex }, id: \.offset) { index, question in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 6) {
-                                Text(question.header)
-                                    .font(.caption2.weight(.semibold))
+                        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                            HStack(alignment: .top, spacing: AidenSpacing.s) {
+                                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                                    Text(question.question)
+                                        .aidenType(.rowTitle)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(palette.foreground)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityAddTraits(.isHeader)
+
+                                    HStack(spacing: AidenSpacing.xs) {
+                                        Text(question.header)
+                                        if question.multiSelect {
+                                            Text("· Select all that apply")
+                                        }
+                                    }
+                                    .aidenType(.footnote)
                                     .foregroundStyle(palette.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(palette.canvas, in: Capsule())
-                                if question.multiSelect {
-                                    Text("Select all that apply")
-                                        .font(.caption2)
+                                    .accessibilityHidden(!question.multiSelect)
+
+                                    Text(hint)
+                                        .aidenType(.footnote)
                                         .foregroundStyle(palette.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                if let stopButton {
+                                    stopButton
+                                } else if let stop {
+                                    // The card greys out while an answer is on its way. The run
+                                    // can still be stopped, so Stop answers only to itself.
+                                    AidenComposerStopButton(label: stop.label, isEnabled: stop.isEnabled, action: stop.action)
+                                        .environment(\.isEnabled, true)
                                 }
                             }
-                            .accessibilityHidden(true)
-
-                            Text(question.question)
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(palette.foreground)
-                                .fixedSize(horizontal: false, vertical: true)
 
                             ForEach(question.options, id: \.label) { option in
                                 let selected = draft.selections[index]?.contains(option.label) == true
                                 let label = AidenQuestionAnswerDraft.recommendedLabel(option.label)
+                                let detailText: String = {
+                                    if label.recommended {
+                                        return option.description.isEmpty
+                                            ? String(localized: "Recommended")
+                                            : String(localized: "Recommended · \(option.description)")
+                                    }
+                                    return option.description
+                                }()
                                 Button {
-                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                                    let before = draft.selections
+                                    withAidenMotion(.fade, reduceMotion: reduceMotion) {
                                         draft.toggle(option.label, questions: prompt.questions)
                                     }
+                                    if draft.selections != before {
+                                        haptics?.play(.selection)
+                                    }
                                 } label: {
-                                    HStack(alignment: .top, spacing: 10) {
-                                        Image(systemName: question.multiSelect
-                                              ? (selected ? "checkmark.square.fill" : "square")
-                                              : (selected ? "checkmark.circle.fill" : "circle"))
-                                            .font(.system(size: min(choiceGlyphSize, 28)))
-                                            .foregroundStyle(selected ? palette.accent : palette.secondary)
-                                            .frame(width: min(choiceGlyphWidth, 34))
-                                            .accessibilityHidden(true)
+                                    HStack(alignment: .center, spacing: AidenSpacing.m) {
+                                        if question.multiSelect {
+                                            Image(systemName: selected ? "checkmark.square.fill" : "square")
+                                                .aidenType(.rowTitle)
+                                                .foregroundStyle(selected ? palette.foreground : palette.secondary)
+                                                .accessibilityHidden(true)
+                                        }
                                         VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text(label.text)
-                                                    .font(.callout)
-                                                    .foregroundStyle(palette.foreground)
-                                                if label.recommended {
-                                                    Text("Recommended")
-                                                        .font(.caption2.weight(.semibold))
-                                                        .foregroundStyle(palette.accent)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(palette.accent.opacity(0.12), in: Capsule())
-                                                }
+                                            Text(label.text)
+                                                .aidenType(.rowTitle)
+                                                .fontWeight(selected ? .semibold : .regular)
+                                                .foregroundStyle(palette.foreground)
+                                            if !detailText.isEmpty {
+                                                Text(detailText)
+                                                    .aidenType(.footnote)
+                                                    .foregroundStyle(palette.secondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
                                             }
-                                            Text(option.description)
-                                                .font(.caption)
-                                                .foregroundStyle(palette.secondary)
-                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                         Spacer(minLength: 0)
+                                        if !question.multiSelect {
+                                            Image(systemName: "checkmark")
+                                                .aidenType(.control)
+                                                .fontWeight(.semibold)
+                                                .foregroundStyle(palette.foreground)
+                                                .opacity(selected ? 1 : 0)
+                                                .accessibilityHidden(true)
+                                        }
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .contentShape(Rectangle())
+                                    .padding(.horizontal, AidenSpacing.m)
+                                    .padding(.vertical, AidenSpacing.s)
+                                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                                    .background(
+                                        selected ? palette.softFill : palette.canvas,
+                                        in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
-                                .background(
-                                    selected ? palette.accent.opacity(0.10) : palette.canvas,
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                )
                                 .accessibilityLabel(label.recommended
                                     ? String(localized: "\(label.text), recommended")
                                     : label.text)
@@ -537,130 +557,85 @@ struct AidenQuestionCard: View {
 
                             if draft.customOpen.contains(index) {
                                 TextField(
-                                    String(localized: "Type your answer"),
+                                    String(localized: "Type your own answer"),
                                     text: binding(for: index),
                                     axis: .vertical
                                 )
-                                    .font(.callout)
+                                    .aidenType(.control)
                                     .lineLimit(1...4)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .padding(.horizontal, AidenSpacing.m)
+                                    .padding(.vertical, AidenSpacing.s)
+                                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                                    .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
                                     .accessibilityLabel(String(localized: "Custom answer"))
                                     .accessibilityHint(String(localized: "Overrides the selected options for this question"))
                             } else {
                                 Button {
                                     draft.customOpen.insert(index)
                                 } label: {
-                                    Label("Type something.", systemImage: "text.cursor")
-                                        .font(.caption.weight(.medium))
+                                    Text("Type your own answer")
+                                        .aidenType(.control)
                                         .foregroundStyle(palette.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 8)
+                                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                                        .padding(.horizontal, AidenSpacing.m)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityHint(String(localized: "Shows a field for a custom answer"))
                             }
                         }
+                        .id(index)
+                        .transition(questionTransition)
                         .accessibilityElement(children: .contain)
                     }
                 }
-                .padding(12)
+                .padding(AidenSpacing.m)
             }
             .scrollBounceBehavior(.basedOnSize)
-            // Skip and Submit sit under the scroll area, so a long question never
-            // pushes them out of the card.
+            // Skip and Send answer sit under the scroll area, so a long question
+            // never pushes them out of the card.
             actions
                 .padding(.horizontal, AidenSpacing.m)
-                .padding(.bottom, AidenSpacing.m)
+                .padding(.vertical, AidenSpacing.s)
         }
         .frame(maxHeight: 360)
         .aidenComposerGlass()
-        .shadow(color: palette.foreground.opacity(0.08), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Aiden needs your input"))
+        .accessibilityIdentifier("aiden.question-card")
     }
 
     @ViewBuilder
     private var actions: some View {
         if !prompt.canRespond {
             Label("This paired device cannot respond to prompts.", systemImage: "lock.fill")
-                .font(.caption)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
         } else {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-
-                Button {
+            let isLast = draft.activeIndex >= prompt.questions.count - 1
+            HStack(spacing: AidenSpacing.s) {
+                Button("Skip") {
                     onSubmit(AidenQuestionRespondRequest(cancelled: true, answers: []))
-                } label: {
-                    Text("Skip")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.foreground)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .aidenApprovalActionGlass()
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, 5)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
                 .accessibilityHint(String(localized: "Dismisses the prompt without answers"))
 
-                Button {
-                    if draft.activeIndex < prompt.questions.count - 1 {
-                        draft.move(to: draft.activeIndex + 1, questions: prompt.questions)
+                Button(isLast ? "Send answer" : "Next") {
+                    if !isLast {
+                        move(to: draft.activeIndex + 1)
                     } else {
                         onSubmit(AidenQuestionRespondRequest(cancelled: false, answers: answers))
                     }
-                } label: {
-                    Text(draft.activeIndex < prompt.questions.count - 1 ? "Next" : "Submit")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.onFillAccent)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .aidenApprovalActionGlass(tint: palette.fillAccent)
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, 5)
-                .disabled(draft.activeIndex == prompt.questions.count - 1 && answers.isEmpty)
-                .opacity(draft.activeIndex == prompt.questions.count - 1 && answers.isEmpty ? 0.5 : 1)
-                .accessibilityHint(draft.activeIndex < prompt.questions.count - 1
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                .disabled(isLast && answers.isEmpty)
+                .accessibilityHint(!isLast
                     ? String(localized: "Moves to the next question and keeps your answers")
                     : answers.isEmpty
                     ? String(localized: "Select an option or type an answer first")
                     : String(localized: "Sends your answers to your computer"))
             }
         }
-    }
-}
-
-struct AidenApprovalActionGlassModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.aidenPalette) private var palette
-
-    let tint: Color?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if !reduceTransparency {
-            if let tint {
-                content.glassEffect(.regular.tint(tint).interactive(), in: Capsule())
-            } else {
-                content.glassEffect(.regular.interactive(), in: Capsule())
-            }
-        } else if let tint {
-            content.background(tint, in: Capsule())
-        } else {
-            content
-                .background(palette.canvas, in: Capsule())
-                .overlay(Capsule().stroke(palette.foreground.opacity(0.14), lineWidth: 0.5))
-        }
-    }
-}
-
-extension View {
-    func aidenApprovalActionGlass(tint: Color? = nil) -> some View {
-        modifier(AidenApprovalActionGlassModifier(tint: tint))
     }
 }
 

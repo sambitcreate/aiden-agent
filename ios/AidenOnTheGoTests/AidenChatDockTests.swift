@@ -963,13 +963,13 @@ final class AidenChatDockTests: XCTestCase {
         defer { close(window) }
 
         XCTAssertTrue(runMainLoop(until: {
-            element("Aiden needs your input", in: window) != nil
+            element("Which one should Aiden use?", in: window) != nil
                 && element("Skip", in: window) != nil
-                && element("Submit", in: window) != nil
+                && element("Send answer", in: window) != nil
         }))
-        // The card's top is the header's less the card's 12-point inset.
-        let cardTop = try XCTUnwrap(element("Aiden needs your input", in: window)).accessibilityFrame.minY - 12
-        for label in ["Skip", "Submit"] {
+        // The card's top is the leading question text less the card's 12-point top inset.
+        let cardTop = try XCTUnwrap(element("Which one should Aiden use?", in: window)).accessibilityFrame.minY - AidenSpacing.m
+        for label in ["Skip", "Send answer"] {
             let frame = try XCTUnwrap(element(label, in: window)).accessibilityFrame
             XCTAssertLessThanOrEqual(frame.maxY, cardTop + 360 + 1, "\(label) is below the card's 360-point height")
         }

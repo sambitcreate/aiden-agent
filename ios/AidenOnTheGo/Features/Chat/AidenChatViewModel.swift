@@ -3200,7 +3200,7 @@ final class AidenChatViewModel {
                 }
                 return
             }
-            coordinator.haptics.play(.selection, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
+            coordinator.haptics.play(.soft, scope: hapticScope, dedupeKey: "question-response:\(question.id)")
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
             guard coordinator.isLive(context), activeStreamID == streamID,
