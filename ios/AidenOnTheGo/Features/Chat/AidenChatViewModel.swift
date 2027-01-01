@@ -3333,6 +3333,9 @@ final class AidenChatViewModel {
               let approval = pendingApproval, approval.id == approvalID else { return }
         guard approval.expiresAt > Date() else {
             pendingApproval = nil
+            if let streamID = activeStreamID, let context = liveOwner {
+                await restorePendingApproval(streamID: streamID, context: context)
+            }
             return
         }
         if activeStreamID == nil, foreignRun != nil {

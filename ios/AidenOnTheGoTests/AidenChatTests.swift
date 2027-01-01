@@ -20466,4 +20466,31 @@ extension AidenChatTests {
         try await waitForCondition("the run to end") { !model.isObservingForeignRun }
         XCTAssertNil(model.approvalAnsweredButton)
     }
+
+    /// The phone's clock says the approval ran out. The card goes, and so does
+    /// "needs approval": the phone asks the Mac where the run stands.
+    @MainActor
+    func testTappingAnExpiredApprovalAsksTheMacWhereTheRunStands() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-expired-approval-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root); AidenChatProgressLifecycleURLProtocol.reset() }
+        let cache = AidenChatCache(root: root)
+        let model = try await makeProgressLifecycleModel(mode: .controls, cache: cache, responseOverride: { request in
+            guard request.url?.path.hasSuffix("/streams/stream-control/approval") == true else { return nil }
+            let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(6))
+            return (200, "application/json", Data("""
+            {"approval":{"approvalId":"approval-current","streamId":"stream-control","chatId":"chat-progress-lifecycle","summary":"Review","toolCallId":"tool-control","toolName":"read_file","expiresAt":"\(expiry)","canAllow":true}}
+            """.utf8))
+        })
+        try await cache.saveActiveStream(.init(deviceId: "device-progress-lifecycle", streamId: "stream-control", turnId: "turn-control", lastSequence: 0), instanceId: "instance-progress-lifecycle", chatId: model.chat.id, chatWriteToken: cache.reserveChatWrite())
+        await model.load(observeProgress: false)
+        let approval = try XCTUnwrap(model.pendingApproval)
+        XCTAssertEqual(model.streamState, .waitingForApproval)
+        try await Task.sleep(for: .seconds(max(0, approval.expiresAt.timeIntervalSinceNow) + 0.2))
+
+        await model.respondToApproval(.allow, approvalID: "approval-current")
+
+        XCTAssertNil(model.pendingApproval)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.controlWriteCount, 0)
+        XCTAssertEqual(model.streamState, .reconciling, "The run says it waits for an approval the phone no longer shows")
+    }
 }
