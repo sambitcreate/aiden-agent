@@ -152,7 +152,7 @@ struct AidenBotRoutinesMachine: Equatable, Sendable {
     }
 
     private func outdated(_ reading: Reading?) -> Reading? {
-        reading
+        reading.map { Reading(token: $0.token, isOutdated: true) }
     }
 
     private mutating func read() -> Effect {

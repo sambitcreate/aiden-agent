@@ -200,7 +200,59 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "It changed.")
     }
 
+    func testAListReadFromBeforeASwitchDoesNotPutItBack() async throws {
+        let model = makeRoutines()
+        answerRoutines([routine("brief")])
+        await model.load()
+        responder.reply(instanceId: "studio", method: "PATCH", path: "\(routines)/brief", status: 200) { _, _ in
+            self.json(self.routine("brief", revision: 2, enabled: false))
+        }
+        let release = responder.hold(instanceId: "studio", path: routines)
+        let older = json(["routines": [routine("brief")]])
+        let newer = json(["routines": [routine("brief", revision: 2, enabled: false)]])
+        let first = Flag()
+        responder.reply(instanceId: "studio", path: routines, status: 200) { _ in first.setOnce() ? older : newer }
+        let reads = asked("GET \(routines)")
+        let load = Task { await model.load() }
+        try await waitUntil("the list to be read again") { self.asked("GET \(self.routines)") == reads + 1 }
+
+        let sending = try XCTUnwrap(model.setEnabled(try XCTUnwrap(model.routines.first), false))
+        let sent = await sending.value
+        XCTAssertTrue(sent)
+        release()
+        await load.value
+
+        let shown = try XCTUnwrap(model.routines.first)
+        XCTAssertFalse(model.isOn(shown), "the switch went back by itself")
+        XCTAssertEqual(shown.revision, "revision_2")
+    }
+
+    func testAListReadFromBeforeASaveDoesNotUndoIt() async throws {
+        let model = makeRoutines()
+        answerRoutines([routine("brief")])
+        await model.load()
+        let older = json(["routines": [routine("brief")]])
+        let newer = json(["routines": [routine("brief", revision: 2), routine("review")]])
+        let first = Flag()
+        responder.reply(instanceId: "studio", path: routines, status: 200) { _ in first.setOnce() ? older : newer }
+        let release = responder.hold(instanceId: "studio", path: routines)
+        let reads = asked("GET \(routines)")
+        let load = Task { await model.load() }
+        try await waitUntil("the list to be read again") { self.asked("GET \(self.routines)") == reads + 1 }
+        model.apply(.saved(try decodedRoutine("review")))
+        release()
+        await load.value
+        XCTAssertEqual(model.routines.map(\.id), ["brief", "review"])
+    }
+
     // MARK: Fixtures
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isSet = false
+        /// True the first time.
+        func setOnce() -> Bool { lock.withLock { defer { isSet = true }; return !isSet } }
+    }
 
     private final class Recorder<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()

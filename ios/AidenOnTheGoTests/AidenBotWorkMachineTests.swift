@@ -176,6 +176,22 @@ final class AidenBotRoutinesMachineTests: XCTestCase {
         ])
     }
 
+    func testAChangeMakesTheReadBeforeItStale() {
+        let changes: [Machine] = [
+            loaded.after(.asked, .flipped(id: "brief", on: false), .flipSaved(id: "brief", off)),
+            loaded.after(.asked, .saved(off)),
+        ]
+        for change in changes {
+            var machine = change
+            XCTAssertEqual(machine.handle(.loaded(2, [brief])), [.read(3)], "it is asked for again instead")
+            XCTAssertEqual(machine.routines, [off])
+            XCTAssertEqual(machine.after(.loaded(3, [off, routine("review")])).routines.count, 2)
+        }
+        var deleted = loaded.after(.asked, .deleted(id: "brief"))
+        XCTAssertEqual(deleted.handle(.loaded(2, [brief])), [.read(3)])
+        XCTAssertEqual(deleted.routines, [])
+    }
+
     func testASwitchShowsAtOnceOnePerRoutineAndGoesBackWhenRefused() {
         var machine = loaded
         XCTAssertEqual(machine.handle(.flipped(id: "brief", on: false)), [.send(brief, on: false)])
