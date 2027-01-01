@@ -78,22 +78,19 @@ final class AidenBotHatchTests: XCTestCase {
 
     func testWhatItCanUseIsWhatTheRecommendedAccessTurnsOn() throws {
         let catalog = try catalog(full)
-        let items = AidenBotHatchCopy.canUseItems(catalog)
+        let items = AidenBotHatchCopy.canUse(catalog)
         let access = try XCTUnwrap(AidenBotCustomAccessDraft(catalog: catalog))
         let ids = Set(items.map(\.id))
         XCTAssertTrue(access.connectionIDs.isSubset(of: ids), "every connection a new Bot gets is listed")
         XCTAssertTrue(access.otherCapabilityIDs.isSubset(of: ids))
         XCTAssertTrue(access.skillIDs.isSubset(of: ids))
         XCTAssertEqual(items.map(\.title), ["Calendar", "Web", "Files", "Terminal", "Research brief"])
-        XCTAssertEqual(items.first?.symbol, "calendar")
-        XCTAssertEqual(items.first(where: { $0.title == "Web" })?.symbol, "globe")
-        XCTAssertTrue(items.allSatisfy { $0.access == .allowed })
         XCTAssertEqual(Set(items.map(\.id)).count, items.count, "ids are unique, for the card's ForEach")
     }
 
     func testUnavailableToolsAndSwitchedOffSkillsAreLeftOut() throws {
         let catalog = try catalog(sparse)
-        let items = AidenBotHatchCopy.canUseItems(catalog)
+        let items = AidenBotHatchCopy.canUse(catalog)
         let access = try XCTUnwrap(AidenBotCustomAccessDraft(catalog: catalog))
         XCTAssertEqual(items.map(\.title), ["Mail"], "only what this computer offers, and no skills while they are off")
         XCTAssertFalse(access.shellEnabled, "no terminal is listed because none is given")

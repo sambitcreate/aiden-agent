@@ -277,6 +277,18 @@ final class AidenUnifiedInboxStore {
         )
     }
 
+    /// Whether a machine the Bots tab lists under `filter` has yet to say which
+    /// Bots it has.
+    var isWaitingForBots: Bool {
+        roster.tabMachines.contains { label in
+            switch filter {
+            case .all: break
+            case .machine(let instanceId): guard label.instanceId == instanceId else { return false }
+            }
+            return snapshots[label.instanceId]?.isWaitingForBots ?? true
+        }
+    }
+
     /// The Workspaces tab under `filter`: each listed machine's workspaces by
     /// name, less those archived on this device, in the strip's order. A machine
     /// hidden from the Inbox is listed too. Archived lists only those archived.
@@ -507,6 +519,8 @@ final class AidenUnifiedInboxStore {
                 supportsTriage: connection.server?.supportsChatTriage == true
                     && connection.installation.hasNegotiatedAccess(to: .chatWrite),
                 bots: Self.readsBots(connection) ? machine?.bots ?? [] : [],
+                isWaitingForBots: Self.readsBots(connection) && machine?.hasAnsweredForBots == false
+                    && (connection.connectionState == .connected || connection.connectionState == .connecting),
                 loadState: machine?.model.chatListLoadState ?? .unresolved,
                 pagination: machine?.model.paginationState ?? .idle,
                 hasMoreChats: machine?.model.nextChatCursor != nil,
@@ -560,7 +574,8 @@ final class AidenUnifiedInboxStore {
                 fetchedAt: reading.machine?.fetchedAt,
                 supportsReadState: reading.supportsReadState,
                 supportsTriage: reading.supportsTriage,
-                bots: reading.bots
+                bots: reading.bots,
+                isWaitingForBots: reading.isWaitingForBots
             )
         }
         if latest != snapshots { snapshots = latest }
@@ -1035,6 +1050,11 @@ final class AidenUnifiedInboxStore {
             return .failed(error)
         } catch {
             // The chats are read, so this poll did its job.
+            guard machines[connection.instanceId] === machine else { return .abandoned }
+        }
+        if !machine.hasAnsweredForBots {
+            machine.hasAnsweredForBots = true
+            settle()
         }
         return .loaded
     }
@@ -1383,6 +1403,8 @@ private final class Machine {
     /// Read with each poll; the poll's `settle()` brings them to the Inbox.
     var bots: [AidenBotSummary] = []
     var botsETag: String?
+    /// The first read of its Bots has landed or failed.
+    var hasAnsweredForBots = false
 
     init(lease: Lease, model: AidenHomeModel) {
         self.lease = lease
@@ -1447,6 +1469,7 @@ private struct MachineReading {
     let supportsReadState: Bool
     let supportsTriage: Bool
     let bots: [AidenBotSummary]
+    let isWaitingForBots: Bool
     let loadState: AidenHomeModel.ChatListLoadState
     let pagination: AidenHomeModel.PaginationState
     let hasMoreChats: Bool

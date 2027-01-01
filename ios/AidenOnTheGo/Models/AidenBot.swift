@@ -516,17 +516,17 @@ struct AidenBotList: Codable, Equatable, Sendable {
 
 struct AidenBotDetail: Codable, Equatable, Identifiable, Sendable {
     let id: String
-    let name: String
-    let purpose: String
-    let instructions: String
-    let avatar: AidenBotAvatarView
+    private(set) var name: String
+    private(set) var purpose: String
+    private(set) var instructions: String
+    private(set) var avatar: AidenBotAvatarView
     let health: AidenBotHealth
     let access: AidenBotAccessView
     let modelSelection: AidenBotModelSelection?
     let visionModelSelection: AidenBotModelSelection?
     /// Revision 30 (`bot:activity`): the Bot's Chat activity choice.
-    let chatActivity: AidenBotChatActivity?
-    let botMessaging: AidenBotMessaging?
+    private(set) var chatActivity: AidenBotChatActivity?
+    private(set) var botMessaging: AidenBotMessaging?
     let createdAt: Date
     let updatedAt: Date
     let revision: String
@@ -604,6 +604,19 @@ struct AidenBotDetail: Codable, Equatable, Identifiable, Sendable {
         ) else {
             throw AidenBotContractError.invalidCombination("bot timestamps")
         }
+    }
+
+    /// This Bot as `patch` leaves it, to show before the Mac has saved it. It
+    /// keeps the revision it was read at.
+    func applying(_ patch: AidenBotIdentityPatch) -> AidenBotDetail {
+        var next = self
+        if let name = patch.name { next.name = name }
+        if let purpose = patch.purpose { next.purpose = purpose }
+        if let instructions = patch.instructions { next.instructions = instructions }
+        if let semantic = patch.avatar { next.avatar = AidenBotAvatarView(semantic: semantic, asset: avatar.asset) }
+        if let chatActivity = patch.chatActivity { next.chatActivity = chatActivity }
+        if let messaging = patch.botMessaging { next.botMessaging = botMessaging.map(messaging.applying) }
+        return next
     }
 }
 

@@ -130,7 +130,7 @@ When the paired Mac offers it (contract revision 68, `bot:needs-you`), a Bot tha
 
 ## Bot messaging on the phone
 
-With a host offering revision 59 and `bot:peers`, iPhone and Android can manage a Bot’s routing description and named pair approvals from **Profile → Bot peers**. Pair metadata needs Bot read access; exchange content and source/result evidence also need chat read access. Changes and Stop need Bot write access. Each recipient keeps its own rules and access. The phone retains the exact request after a lost reply; a pending Stop offers acknowledgement status rather than claiming cancellation. Intermediate exchange rows stay quiet, and the initiating Bot’s final update uses the existing notification feed. See [Bot peers](bot-peers.md).
+With a host offering revision 59 and `bot:peers`, iPhone and Android can manage a Bot’s routing description and named pair approvals from **Profile → Bot peers** (**Other Bots** on iPhone). Pair metadata needs Bot read access; exchange content and source/result evidence also need chat read access. Changes and Stop need Bot write access. Each recipient keeps its own rules and access. The phone retains the exact request after a lost reply; a pending Stop offers acknowledgement status rather than claiming cancellation. Intermediate exchange rows stay quiet, and the initiating Bot’s final update uses the existing notification feed. See [Bot peers](bot-peers.md).
 
 ## Messages Aiden Live sent
 

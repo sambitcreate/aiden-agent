@@ -1777,7 +1777,7 @@ final class AidenAppShellTests: XCTestCase {
 
         await model.load(coordinator: coordinator)
 
-        XCTAssertEqual(model.state, .noChat(name: "Scout", canStart: true))
+        XCTAssertEqual(model.state, .noChat(name: "Scout", start: .ready))
         XCTAssertFalse(responder.requests(instanceId: "studio").contains { $0.hasPrefix("POST") })
     }
 
@@ -1794,6 +1794,18 @@ final class AidenAppShellTests: XCTestCase {
             XCTAssertNotNil(coordinator.connectionIssue, "\(code)")
             XCTAssertEqual(coordinator.presentedError != nil, alerts, "\(code)")
         }
+    }
+
+    /// The connection can call a request off while the page still waits for it.
+    func testABotRouteWhoseReadIsDroppedSaysSoInsteadOfLoadingForever() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = try await olderBotMachine(responder: responder)
+        responder.fail(instanceId: "studio", path: "/bot-conversations", code: .cancelled)
+        let model = botRouteModel(id("bot_scout"))
+
+        await model.load(coordinator: coordinator)
+
+        guard case .unavailable = model.state else { return XCTFail("\(model.state)") }
     }
 
     func testAnOfflineBotRouteWithNothingSavedExplainsItself() async throws {

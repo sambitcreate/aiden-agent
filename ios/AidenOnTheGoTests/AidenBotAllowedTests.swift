@@ -130,6 +130,64 @@ extension AidenBotAllowedTests {
         XCTAssertEqual(model.entries,before); XCTAssertNil(model.removing)
         model.invalidate(); XCTAssertNil(model.countSummary)
     }
+
+    private func model(_ transport: AllowedTransport) -> AidenBotAllowedModel {
+        AidenBotAllowedModel(botID: transport.first.botId, transport: transport)
+    }
+    private func transport() throws -> AllowedTransport {
+        AllowedTransport(first: try page("list"), next: try page("nextPage"), removed: try page("afterRemove"), removedNext: try page("afterRemoveNextPage"))
+    }
+    func testAFailedReloadKeepsTheListAndTheNextLoadTakesTheErrorAway() async throws {
+        let transport = try transport()
+        let model = model(transport)
+        await model.load()
+        transport.firstFailure = URLError(.networkConnectionLost)
+        await model.load()
+        XCTAssertEqual(model.entries.count, 3)
+        XCTAssertEqual(model.countSummary, "3")
+        XCTAssertNotNil(model.error)
+        XCTAssertFalse(model.isLoading)
+        await model.load()
+        XCTAssertNil(model.error)
+    }
+    func testRemoveIsIgnoredWithNothingListedOrForAnUnknownEntry() async throws {
+        let transport = try transport()
+        let model = model(transport)
+        await model.remove("entry")
+        await model.load()
+        await model.remove("not there")
+        XCTAssertFalse(transport.didRemove)
+        XCTAssertNil(model.removing)
+        XCTAssertNil(model.error)
+    }
+    func testAFailedFirstLoadDoesNotAlsoSayItIsLoading() async throws {
+        let transport = try transport()
+        transport.firstFailure = URLError(.networkConnectionLost)
+        let model = model(transport)
+        XCTAssertTrue(model.isWaitingForFirstList)
+        await model.load()
+        XCTAssertNotNil(model.error)
+        XCTAssertFalse(model.isWaitingForFirstList, "the page says it failed, and nothing is loading")
+        await model.load()
+        XCTAssertFalse(model.isWaitingForFirstList)
+        XCTAssertEqual(model.entries.count, 3)
+    }
+    func testALoadThatWasCalledOffIsOver() async throws {
+        let transport = try transport()
+        let entered = expectation(description: "page entered")
+        let gate = AllowedGate(entered: entered)
+        let model = model(transport)
+        await model.load()
+        transport.firstGate = gate
+        let refresh = Task { await model.load() }
+        await fulfillment(of: [entered], timeout: 2)
+        refresh.cancel()
+        await gate.release()
+        await refresh.value
+        XCTAssertFalse(model.isLoading, "nothing is loading, so Remove works")
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.entries.count, 3)
+    }
 }
 private actor AllowedGate {
     let entered: XCTestExpectation
@@ -141,10 +199,17 @@ private actor AllowedGate {
 private final class AllowedTransport: AidenBotAllowedTransport, @unchecked Sendable {
     var first: AidenBotAllowedList; let next: AidenBotAllowedList; let removed: AidenBotAllowedList; let removedNext: AidenBotAllowedList
     var pageGate: AllowedGate?
+    var firstGate: AllowedGate?
+    var firstFailure: Error?
     var pageFailure: Error?
     var cursors:[String?] = []; var didRemove = false; var removeFailure: Error?; var gate: AllowedGate?
     init(first:AidenBotAllowedList,next:AidenBotAllowedList,removed:AidenBotAllowedList,removedNext:AidenBotAllowedList) { self.first=first; self.next=next; self.removed=removed; self.removedNext=removedNext }
-    func botAllowed(botId:String,cursor:String?) async throws -> AidenBotAllowedList { cursors.append(cursor); let result = cursor == nil ? first : (didRemove ? removedNext : next); if cursor != nil { await pageGate?.wait(); if let error = pageFailure { pageFailure = nil; throw error } }; return result }
+    func botAllowed(botId:String,cursor:String?) async throws -> AidenBotAllowedList { cursors.append(cursor)
+        if cursor == nil {
+            if let gate = firstGate { firstGate = nil; await gate.wait() }
+            if let error = firstFailure { firstFailure = nil; throw error }
+        }
+        let result = cursor == nil ? first : (didRemove ? removedNext : next); if cursor != nil { await pageGate?.wait(); if let error = pageFailure { pageFailure = nil; throw error } }; return result }
     func removeBotAllowed(botId:String,entryId:String) async throws -> AidenBotAllowedList {
         await gate?.wait()
         if let error=removeFailure { removeFailure=nil; throw error }; didRemove=true; return removed

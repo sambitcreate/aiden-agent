@@ -34,7 +34,7 @@ struct AidenBotSessionIdentity: Equatable {
 
     /// The same pairing and grants, whatever the connection is doing. Bot pages
     /// start over when this changes; a connection coming up only re-reads (R15).
-    struct Pairing: Equatable, Hashable {
+    struct Pairing: Equatable, Hashable, Sendable {
         let instanceID: String?
         let deviceID: String?
         let capabilityRevision: String

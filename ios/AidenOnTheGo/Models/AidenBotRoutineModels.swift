@@ -137,6 +137,8 @@ struct AidenRoutineModelCatalog: Codable, Equatable, Sendable {
         guard let (provider, model) = option(choice) else { return false }
         return provider.available && model.available && model.thinkingLevels.contains(choice.thinkingLevel)
     }
+    /// The model alone, where a row has no room for its service.
+    func modelLabel(_ choice: AidenRoutineModelChoice) -> String { option(choice)?.1.label ?? "Unavailable saved model" }
     func label(_ choice: AidenRoutineModelChoice) -> String {
         guard let (provider, model) = option(choice) else { return "Unavailable saved model" }
         return "\(provider.label) · \(model.label)"

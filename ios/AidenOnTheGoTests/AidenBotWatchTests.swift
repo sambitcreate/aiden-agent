@@ -828,7 +828,7 @@ final class AidenBotWatchTests: XCTestCase {
         for run in [{ await model.testSaved(watch) }, { await model.run(watch) }] {
             await host.holdRead(); let job = Task { await run() }
             while await host.heldRead == nil { await Task.yield() }
-            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.isLoading); XCTAssertNotNil(model.message)
+            XCTAssertTrue(model.isBusy); XCTAssertTrue(model.isLoading)
             await host.releaseRead(try list()); await job.value
             XCTAssertFalse(model.isBusy); XCTAssertFalse(model.isLoading)
         }
@@ -913,10 +913,86 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertTrue(actions.isEmpty)
     }
 
+    func testAWatchOnlyLookedAtLeavesNoDraftBehind() async throws {
+        let (model, _) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        XCTAssertTrue(model.open(watch)); model.leave()
+        XCTAssertNil(model.draft)
+        XCTAssertTrue(model.open(watch)); model.draft?.prompt = "Typed words"; model.leave()
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+        model.discardDraft(); model.begin(); model.leave()
+        XCTAssertNil(model.draft, "An empty new watch is not a draft")
+    }
+
+    func testOpeningAWatchNeverThrowsAwayAKeptDraft() async throws {
+        let (model, _) = try await setup()
+        let watch = try decode(AidenBotWatch.self, watchObject())
+        let other = try decode(AidenBotWatch.self, watchObject(["id": UUID().uuidString.lowercased(), "name": "Other"]))
+        XCTAssertTrue(model.open(watch)); model.draft?.prompt = "Typed words"; model.leave()
+
+        XCTAssertFalse(model.open(other))
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+        XCTAssertEqual(model.baseline?.id, watch.id)
+        XCTAssertNotNil(model.message, "It says why the other watch didn't open")
+
+        XCTAssertTrue(model.open(watch), "The same watch opens where it was left")
+        XCTAssertEqual(model.draft?.prompt, "Typed words")
+    }
+
+    func testANewWatchDraftCountsEveryEditedSettingAsAChange() async throws {
+        let (model, _) = try await setup()
+        let edits: [(String, (inout AidenBotWatchDraft) -> Void)] = [
+            ("interval", { $0.everyMinutes = 60 }),
+            ("unreadOnly", { $0.unreadOnly = true }),
+            ("templateID", { $0.templateID = .calendarUpcoming }),
+            ("lookAheadMinutes", { $0.lookAheadMinutes = 120 }),
+            ("timezone", { $0.timezone = $0.timezone == "UTC" ? "America/New_York" : "UTC" }),
+        ]
+        for (label, mutate) in edits {
+            model.begin()
+            XCTAssertFalse(model.hasChanges, "Fresh draft should start unchanged (\(label))")
+            mutate(&model.draft!)
+            XCTAssertTrue(model.hasChanges, "Changing \(label) must count as a change")
+            model.leave()
+            XCTAssertNotNil(model.draft, "Back must keep a draft whose \(label) changed")
+            model.discardDraft()
+        }
+    }
+
+    func testOpenReturnsFalseWhileBusyOrUncertainWithAnUnchangedDraft() async throws {
+        let (model, host) = try await setup()
+        let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin()
+        XCTAssertFalse(model.hasChanges)
+        await host.holdDiscovery()
+        let job = Task { await model.discover() }
+        while await host.heldDiscovery == nil { await Task.yield() }
+        XCTAssertTrue(model.isBusy)
+        XCTAssertFalse(model.open(watch), "open must refuse while busy instead of reusing the unchanged draft")
+        XCTAssertNil(model.baseline)
+        await host.releaseDiscovery(try sources())
+        await job.value
+
+        model.begin()
+        XCTAssertFalse(model.hasChanges)
+        await host.setAction(.failure(URLError(.timedOut)))
+        await model.setEnabled(watch, false)
+        XCTAssertTrue(model.uncertain)
+        XCTAssertFalse(model.open(watch), "open must refuse while uncertain instead of reusing the unchanged draft")
+        XCTAssertNil(model.baseline)
+    }
+
+    func testAChangeThatWorkedIsNoAlertAndAProblemIs() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        let paused = watchObject(["revision": "2", "enabled": false])
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false)
+        XCTAssertNil(model.message); XCTAssertEqual(model.confirmation?.words, "Watch paused."); XCTAssertEqual(model.confirmation?.haptic, .soft)
+    }
+
     func testNativeEditorMountsWithAccessibleFieldsAndKeepsDraftAcrossReconnectState() async throws {
         let (model, _) = try await setup()
         model.begin(); model.draft?.name = "Preserved name"
-        let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model))
+        let controller = UIHostingController(rootView: AidenBotWatchEditorView(model: model, botName: "Scout"))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller; window.makeKeyAndVisible()
         controller.view.layoutIfNeeded()

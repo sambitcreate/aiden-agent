@@ -6,6 +6,8 @@ struct AidenBotsHomeMachines {
     let roster: AidenMachineRoster
     let filter: Binding<AidenMachineFilter>
     let sections: [AidenMachineSection<AidenMachineBotRow>]
+    /// One of them has yet to say which Bots it has.
+    let isLoading: Bool
     let onOpen: (AidenMachineBotRow) -> Void
 }
 
@@ -42,6 +44,7 @@ struct AidenBotsTabView: View {
             roster: store.roster,
             filter: Binding(get: { store.filter }, set: { store.filter = $0 }),
             sections: store.botSections(),
+            isLoading: store.isWaitingForBots,
             onOpen: { row in
                 onOpenBot(row.id, row.bot)
                 open(row.id)
@@ -55,11 +58,13 @@ struct AidenBotsTabView: View {
             AidenNoComputersEmptyView(surface: .bots, onAddComputer: onAddComputer)
                 .navigationTitle("Bots")
         } else if machines == nil, let explanation = availability.tabExplanation {
-            ContentUnavailableView(
-                "Bots unavailable",
-                image: AidenChromeSymbols.botsSlash,
-                description: Text(explanation)
-            )
+            AidenPlainNotice("Bots unavailable", message: explanation) {
+                if availability.isFixedOnAComputer {
+                    Button("Open Computers") { navigation.open(.machines) }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                }
+            }
+            .frame(maxHeight: .infinity)
             .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("Bots")
         } else {
@@ -107,6 +112,16 @@ struct AidenBotsTabView: View {
     private var selectedBot: AidenHostObjectID? {
         guard case .bot(let id)? = selection else { return nil }
         return id
+    }
+}
+
+extension AidenBotsAvailability {
+    /// What's missing is on a paired computer: an update, or its OK.
+    var isFixedOnAComputer: Bool {
+        switch self {
+        case .unsupported, .notGranted: true
+        case .available, .mobileDisabled: false
+        }
     }
 }
 
@@ -182,21 +197,10 @@ final class AidenBotChatStarter {
 /// it.
 @MainActor @Observable
 final class AidenBotRouteModel {
-    enum State: Equatable {
-        case loading
-        /// The Bot's one durable chat, which loads itself.
-        case session
-        /// A machine from before durable sessions: the Bot's newest chat.
-        case chat(AidenChat, allowsMutations: Bool)
-        /// A machine from before durable sessions, and the Bot has no chat yet.
-        /// `canStart` says whether its machine can make one now.
-        case noChat(name: String, canStart: Bool)
-        case unavailable(String)
-    }
-
     let id: AidenHostObjectID
-    private(set) var state = State.loading
-    private(set) var isStarting = false
+    private(set) var state = AidenBotRouteMachine.State.loading
+    /// `state` is this machine's, written only when it changes.
+    @ObservationIgnored private var machine = AidenBotRouteMachine()
     @ObservationIgnored private let chatCache: AidenChatCache
     @ObservationIgnored private let botCache: AidenBotCache
     @ObservationIgnored private let starter: AidenBotChatStarter
@@ -223,41 +227,58 @@ final class AidenBotRouteModel {
 
     static let machineGoneMessage = String(localized: "This computer is no longer paired. Pair it again to open this Bot.")
 
-    func accept(_ chat: AidenChat) {
-        guard case .chat(let current, let allowsMutations) = state, current.id == chat.id else { return }
-        state = .chat(chat, allowsMutations: allowsMutations)
+    func accept(_ chat: AidenChat) { send(.chatChanged(chat)) }
+
+    @discardableResult
+    private func send(_ event: AidenBotRouteMachine.Event) -> [AidenBotRouteMachine.Effect] {
+        let effects = machine.handle(event)
+        if state != machine.state { state = machine.state }
+        return effects
+    }
+
+    private func run(_ effects: [AidenBotRouteMachine.Effect], coordinator: AidenRemoteCoordinator) async {
+        for effect in effects {
+            switch effect {
+            case .read(let token):
+                await read(token, coordinator: coordinator)
+            case .start:
+                let context = Self.chatOwner(for: id, coordinator: coordinator)
+                let hasStarted = if let context {
+                    await starter.start(botID: id.objectId, coordinator: coordinator, context: context)
+                } else { false }
+                await run(send(hasStarted ? .started : .startFailed), coordinator: coordinator)
+            }
+        }
     }
 
     /// Makes the Bot's first chat on its own machine, then opens it. A link
     /// never does this on the person's behalf; only the button on `.noChat` does.
     func startChat(coordinator: AidenRemoteCoordinator) async {
-        guard case .noChat(_, true) = state, !isStarting,
-              let context = try? coordinator.ownerContext(for: id.instanceId) else { return }
-        isStarting = true
-        defer { isStarting = false }
-        guard await starter.start(botID: id.objectId, coordinator: coordinator, context: context) else { return }
-        state = .loading
-        await load(coordinator: coordinator)
+        await run(send(.startAsked), coordinator: coordinator)
     }
 
     func load(coordinator: AidenRemoteCoordinator) async {
+        await run(send(.asked), coordinator: coordinator)
+    }
+
+    private func read(_ token: AidenBotRouteMachine.Token, coordinator: AidenRemoteCoordinator) async {
         guard let connection = Self.connection(for: id, coordinator: coordinator) else {
-            state = .unavailable(Self.machineGoneMessage)
+            send(.foundNothing(token, Self.machineGoneMessage))
             return
         }
         let availability = AidenBotsAvailability.resolve(connection.installation)
         if let explanation = availability.tabExplanation {
-            state = .unavailable(explanation)
+            send(.foundNothing(token, explanation))
             return
         }
         if case .durableSession = AidenBotChatRoute.resolve(
             botID: id.objectId,
             hostFeatures: coordinator.knownServerFeatures(of: id.instanceId)
         ) {
-            state = .session
+            send(.foundSession(token))
             return
         }
-        await loadChat(canWrite: availability.canWrite, over: connection, coordinator: coordinator)
+        await readChat(token, canWrite: availability.canWrite, over: connection, coordinator: coordinator)
     }
 
     private func savedChat() async -> AidenChat? {
@@ -273,7 +294,8 @@ final class AidenBotRouteModel {
         )
     }
 
-    private func loadChat(
+    private func readChat(
+        _ token: AidenBotRouteMachine.Token,
         canWrite: Bool,
         over connection: AidenHostConnection,
         coordinator: AidenRemoteCoordinator
@@ -286,7 +308,7 @@ final class AidenBotRouteModel {
             guard coordinator.holds(context) else { return }
             chat = saved
             // Saved words show at once; only a live check grants sending.
-            state = .chat(saved, allowsMutations: false)
+            send(.foundChat(token, saved, allowsMutations: false))
         }
         switch connection.connectionState {
         case .connected:
@@ -295,7 +317,7 @@ final class AidenBotRouteModel {
             return
         case .offline, .needsPairing:
             if chat == nil {
-                state = .unavailable(String(localized: "Reconnect to \(connection.installation.name) to open this Bot chat."))
+                send(.foundNothing(token, String(localized: "Reconnect to \(connection.installation.name) to open this Bot chat.")))
             }
             return
         }
@@ -312,10 +334,11 @@ final class AidenBotRouteModel {
                     // route offers to, on the Bot's own machine.
                     let bot = try await client.bot(id: id.objectId)
                     guard coordinator.holds(context) else { return }
-                    state = .noChat(
+                    send(.foundNoChat(
+                        token,
                         name: bot.name,
                         canStart: canWrite && bot.health == .ready && connection.installation.canWriteBots
-                    )
+                    ))
                     return
                 }
                 let fetched = try await client.chat(id: chatID)
@@ -327,27 +350,27 @@ final class AidenBotRouteModel {
                         coordinator: coordinator,
                         cache: chatCache
                       ) else {
-                    state = .unavailable(String(localized: "That Bot chat is no longer available."))
+                    send(.foundNothing(token, String(localized: "That Bot chat is no longer available.")))
                     return
                 }
                 chat = admitted
-                state = .chat(admitted, allowsMutations: false)
+                send(.foundChat(token, admitted, allowsMutations: false))
             }
             let bot = try await client.bot(id: id.objectId)
             guard coordinator.holds(context), let chat else { return }
-            state = .chat(chat, allowsMutations: aidenBotChatAllowsMutations(canWrite: canWrite, botHealth: bot.health))
-        } catch where aidenIsCancellation(error) {
-            return
+            send(.foundChat(token, chat, allowsMutations: aidenBotChatAllowsMutations(canWrite: canWrite, botHealth: bot.health)))
         } catch {
+            // The page went away. A request the connection dropped is a failure like any other.
+            if error is CancellationError || Task.isCancelled { return }
             if await coordinator.handleCredentialRevocation(error, context: context) {
-                state = .unavailable(Self.machineGoneMessage)
+                send(.foundNothing(token, Self.machineGoneMessage))
                 return
             }
             guard coordinator.holds(context) else { return }
             if chat != nil {
                 coordinator.presentedError = String(localized: "Couldn’t refresh this Bot chat. Showing the saved conversation.")
             } else {
-                state = .unavailable(error.localizedDescription)
+                send(.foundNothing(token, error.localizedDescription))
             }
         }
     }
@@ -434,21 +457,21 @@ struct AidenBotRouteView: View {
                     )
                     .background(palette.canvas.ignoresSafeArea())
                 }
-            case .noChat(let name, let canStart):
+            case .noChat(let name, let start):
                 ContentUnavailableView {
                     Label("No chat yet", systemImage: "bubble.left.and.bubble.right")
                 } description: {
-                    Text(canStart
+                    Text(start != .blocked
                         ? String(localized: "Start a chat with \(name).")
                         : String(localized: "\(name) has no chat yet, and its computer can’t start one right now."))
                 } actions: {
-                    if canStart {
+                    if start != .blocked {
                         Button("Start chat") {
                             Task { await model.startChat(coordinator: coordinator) }
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
-                        .disabled(model.isStarting)
+                        .disabled(start == .starting)
                     }
                 }
                 .background(palette.canvas.ignoresSafeArea())
@@ -528,28 +551,21 @@ struct AidenMachineBotMessaging {
     }
 }
 
-/// The switch at the foot of a machine's Bots, when that machine offers it.
+/// A machine's switch under its Bots, when that machine offers it.
 struct AidenMachineBotMessagingRow: View {
     let messaging: AidenMachineBotMessaging
-
-    @Environment(\.aidenPalette) private var palette
+    /// The machine's name, where several machines' switches stand together
+    /// under a heading that says what they do.
+    var machineName: String? = nil
 
     var body: some View {
         Group {
             if messaging.isOffered, let value = messaging.value {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Bots can message each other", isOn: Binding(
-                        get: { value.enabled },
-                        set: { enabled in Task { await messaging.set(enabled: enabled) } }
-                    ))
-                        .aidenSwitchStyle()
-                    .disabled(!messaging.canChange)
-                    if let error = messaging.error {
-                        Text(error).font(.footnote).foregroundStyle(palette.secondary)
-                    }
+                AidenBotMessagingToggle(
+                    machineName: machineName, isOn: value.enabled, isEnabled: messaging.canChange, error: messaging.error
+                ) { enabled in
+                    Task { await messaging.set(enabled: enabled) }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
             } else {
                 Color.clear.frame(height: 0)
             }
@@ -557,6 +573,44 @@ struct AidenMachineBotMessagingRow: View {
         .task(id: messaging.context) {
             if messaging.value == nil { await messaging.load() }
         }
+    }
+}
+
+/// "Bots can message each other" as one quiet line under a list of Bots.
+struct AidenBotMessagingToggle: View {
+    static let title = String(localized: "Bots can message each other")
+
+    /// Named in place of the title where a heading already says it.
+    var machineName: String? = nil
+    let isOn: Bool
+    let isEnabled: Bool
+    /// Why the last flip came back.
+    let error: String?
+    let onChange: (Bool) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Toggle(isOn: Binding(get: { isOn }, set: onChange)) {
+                Text(verbatim: machineName ?? Self.title)
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.foreground)
+                    .accessibilityLabel(machineName.map { "\(Self.title), \($0)" } ?? Self.title)
+            }
+            .aidenSwitchStyle()
+            .disabled(!isEnabled)
+            .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+            if let error {
+                Text(verbatim: error)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.dangerText)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, AidenSpacing.xl)
+        .aidenAnimation(.fade, value: error)
+        .aidenHaptic(.error, trigger: error)
     }
 }
 

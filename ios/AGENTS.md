@@ -32,7 +32,7 @@ If documents disagree, stop at the narrower safety boundary and resolve them tog
 - The client never sends a free-form desktop path. Workspace-browser selections and workspace-file identities use separate opaque, server-issued capabilities.
 - TCP/SSE loss never retries a turn creation or abandons server-owned work. Reconcile by stable IDs and sequence.
 - Workspace remote controls cannot mint Assistant/unattended authority, enable Computer Use, add a terminal, or widen a Workspace chat's stored permission/tool contract.
-- Bots use a separate main-owned Full/Custom policy. Full Access is the default Bot policy (no notice wall since the Bots rework); Custom reduces access per Bot from its Advanced settings. OS permissions, global disables, existing approvals, and Computer Use's existing explicit opt-in remain authoritative.
+- Bots use a separate main-owned Full/Custom policy. Full Access is the default Bot policy (no notice wall since the Bots rework); Custom reduces access per Bot from Edit → What it can use. OS permissions, global disables, existing approvals, and Computer Use's existing explicit opt-in remain authoritative.
 - Do not expose a generic terminal or client-supplied shell-command endpoint. The desktop-owned bot runtime may use its existing shell tool when the effective Bot policy allows it; commands start in the bot's managed home and are still subject to Aiden's ordinary safety gates.
 
 ## Product boundaries

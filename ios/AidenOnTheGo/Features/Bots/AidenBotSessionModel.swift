@@ -275,8 +275,8 @@ enum AidenBotSessionCopy {
     static let interrupted = "I got interrupted while working on this."
     static let resume = "Resume"
     static let dismiss = "Dismiss"
-    static let accessChanged = "This Bot's access changed. Review it in Advanced."
-    static let openAdvanced = "Advanced"
+    static let accessChanged = "This Bot's access changed. Review what it can use."
+    static let reviewAccess = "Can use"
     /// A reply that stopped before it finished (a quit, a crash, or a lifted pause).
     static let interruptedSubtitle = "Interrupted — tap to resume"
     /// Revision 37: the person paused the Bot.

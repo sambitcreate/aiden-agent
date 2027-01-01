@@ -14,9 +14,7 @@ final class AidenBotHomeProfileTests: XCTestCase {
     @MainActor
     func testFilesShowSkeletonRowsNotASpinnerWhileTheFirstReadIsOnTheWay() throws {
         for reduceMotion in [false, true] {
-            let host = UIHostingController(rootView: List {
-                Section("Files") { AidenBotFilesLoadingRows() }
-            }
+            let host = UIHostingController(rootView: AidenBotRowsSkeleton(label: "Loading files")
             .environment(\.aidenReduceMotion, reduceMotion))
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
@@ -29,11 +27,31 @@ final class AidenBotHomeProfileTests: XCTestCase {
 
             let views = descendants(of: host.view)
             XCTAssertFalse(views.contains { $0 is UIActivityIndicatorView }, "no spinner (Reduce Motion \(reduceMotion))")
-            // The rows stand where the files will be: several list rows, not one centred control.
-            let rows = views.filter { String(describing: type(of: $0)).contains("ListCollectionViewCell") }
-            XCTAssertGreaterThanOrEqual(rows.count, 3, "skeleton rows (Reduce Motion \(reduceMotion))")
+            // The rows stand where the files will be, not one centred control.
+            let height = host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.infinity)).height
+            XCTAssertGreaterThanOrEqual(height, 3 * AidenSettingsTokens.minimumHitSize, "skeleton rows (Reduce Motion \(reduceMotion))")
             window.isHidden = true
         }
+    }
+
+    private func file(_ path: String, kind: AidenWorkspaceFileKind = .file) -> AidenWorkspaceFileEntry {
+        AidenWorkspaceFileEntry(
+            id: path, displayPath: path, name: path.split(separator: "/").last.map(String.init) ?? path,
+            kind: kind, size: nil, language: nil
+        )
+    }
+
+    func testFilesAreListedByFolderWithTheTopFolderFirst() {
+        let entries = [
+            file("trips", kind: .directory), file("trips/lisbon", kind: .directory), file("trips/lisbon/hotel.md"),
+            file("notes.md"), file("trips/plan.md"), file("trips/lisbon/receipts.csv"),
+        ]
+        let groups = AidenBotFileGroup.groups(of: entries, matching: "")
+        XCTAssertEqual(groups.map(\.folder), ["", "trips/lisbon", "trips"])
+        XCTAssertEqual(groups.map { $0.files.map(\.name) }, [["notes.md"], ["hotel.md", "receipts.csv"], ["plan.md"]])
+
+        XCTAssertEqual(AidenBotFileGroup.groups(of: entries, matching: " Lisbon ").flatMap { $0.files.map(\.name) }, ["hotel.md", "receipts.csv"])
+        XCTAssertTrue(AidenBotFileGroup.groups(of: entries, matching: "passport").isEmpty)
     }
 
     // MARK: Fixtures
@@ -267,8 +285,34 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["failed"]?.tileAccessibilityLabel(now: now).contains("Failed"), true)
     }
 
-    /// A tile says what the Bot last said; a Bot nobody has talked to yet
-    /// says what it's for, and VoiceOver reads name, chip and summary.
+    /// The line under the name never says the same thing twice, a resting Bot
+    /// has no word, and a time shows only when the Mac sent one.
+    func testARowSaysItsStateOnceAndATimeOnlyWhenTheMacSentOne() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-18T18:00:00Z"))
+        let bots = [
+            try summary(id: "asks", name: "Asks", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", needsYou: true, lastActiveAt: "2026-08-18T17:55:00.000Z"),
+            try summary(id: "paused", name: "Paused", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "paused"),
+            try summary(id: "no-model", name: "No model", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
+            try summary(id: "working", name: "Working", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", lastActiveAt: "2026-08-18T17:10:00.000Z"),
+            try summary(id: "idle", name: "Idle", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
+            try summary(id: "done", name: "Done", purpose: "Books travel", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:55:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(bots: bots, conversations: [], query: "").map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["asks"]?.tileAccessibilityLabel(now: now), "Asks, Needs you, Books travel")
+        XCTAssertEqual(rows["paused"]?.tileAccessibilityLabel(now: now), "Paused, Paused, Books travel")
+        XCTAssertEqual(rows["no-model"]?.tileSummary(now: now), AidenBotSessionCopy.needsModel, "what to fix is more than the word")
+        XCTAssertNil(rows["idle"]?.tileWord(now: now))
+        XCTAssertEqual(rows["idle"]?.tileStatus(now: now), .idle)
+        XCTAssertEqual(rows["done"]?.tileWord(now: now), AidenRowStatus("Done", tone: .neutral))
+        XCTAssertEqual(rows["asks"]?.tileWord(now: now), AidenRowStatus("Needs you", tone: .warning))
+        XCTAssertEqual(rows["asks"]?.tileTime(now: now)?.shown, "5m")
+        XCTAssertEqual(rows["working"]?.tileTime(now: now)?.shown, "Now")
+        XCTAssertNil(rows["idle"]?.tileTime(now: now), "no guess from when its settings last changed")
+    }
+
+    /// A row says what the Bot last said; a Bot nobody has talked to yet says
+    /// what it's for, and VoiceOver reads name, status and summary.
     func testTileSummaryFallsBackToPurposeOnlyBeforeTheFirstMessage() throws {
         let bots = [
             try summary(id: "talked", name: "Meal Planner", purpose: "Plans meals", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running"),
@@ -443,10 +487,10 @@ final class AidenBotHomeProfileTests: XCTestCase {
 
     func testMemoryRowCountReadsQuietly() throws {
         XCTAssertEqual(AidenBotMemoryCopy.count(try memory(user: [], notes: [])), "Nothing yet")
-        XCTAssertEqual(AidenBotMemoryCopy.count(try memory(user: ["Prefers tea"], notes: [])), "1 thing")
+        XCTAssertEqual(AidenBotMemoryCopy.count(try memory(user: ["Prefers tea"], notes: [])), "1")
         XCTAssertEqual(
             AidenBotMemoryCopy.count(try memory(user: ["a", "b", "c"], notes: ["d", "e", "f"])),
-            "6 things"
+            "6"
         )
         XCTAssertEqual(
             AidenBotMemoryCopy.count(try memory(user: ["a"], notes: [], readable: false)),
@@ -730,6 +774,31 @@ final class AidenBotInstantEditTests: XCTestCase {
         let outcomes = [await first.value, await second.value]
         XCTAssertEqual(sent.map(\.1), ["bot_revision_7", "rev_8"], "the second waits and goes on the first's revision")
         XCTAssertEqual(outcomes, [.saved(try detail(revision: "rev_8", name: "Scout II")), .saved(try detail(revision: "rev_9", name: "Scout III"))])
+    }
+
+    /// A status line picked while a name is still saving goes out on the
+    /// revision that save leaves, not the one it was opened on.
+    func testSettlingWaitsForTheEditsInLineAndSaysTheRevisionTheyLeft() async throws {
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        let saver = AidenBotIdentitySaver(
+            send: { patch, _ in
+                for await _ in answers { break }
+                return try self.detail(revision: "rev_8", name: patch.name ?? "Scout")
+            },
+            refresh: { try self.detail() }
+        )
+        saver.adopt(try detail())
+        let untouched = await saver.settled()
+        XCTAssertEqual(untouched, "bot_revision_7")
+
+        let rename = try AidenBotIdentityPatch(name: "Scout II")
+        let save = Task { await saver.save(rename) }
+        while saver.inFlight == 0 { await Task.yield() }
+        let settled = Task { await saver.settled() }
+        answer.yield()
+        let revision = await settled.value
+        XCTAssertEqual(revision, "rev_8")
+        _ = await save.value
     }
 
     func testAProfileEditTheMacSavedThoughItsAnswerWasLostCountsAsSaved() async throws {

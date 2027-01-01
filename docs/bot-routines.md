@@ -76,7 +76,7 @@ If the model choice changes before the first protected claim is saved, Aiden kee
 
 ## Models and thinking
 
-Use **Model** beside a routine in the desktop Routines view (Settings → Model's **Routine models** row or Activity → **Routines & watches** opens it) or **Profile → Routine models** on a paired phone to choose a model, supported thinking level and optional explicit fallback for a scheduled, event or watch routine. Each accepted run keeps its choice, source restrictions, original due time and timezone across queueing and restart. Future edits do not change claimed work. An unavailable explicit model raises Needs you unless a configured fallback applies before any effects. See [routine models](bot-routine-models.md) for grants, recovery and unconfirmed-cost Resume.
+Use **Model** beside a routine in the desktop Routines view (Settings → Model's **Routine models** row or Activity → **Routines & watches** opens it) or **Profile → Routine models** on a paired phone (under **Routines** on iPhone) to choose a model, supported thinking level and optional explicit fallback for a scheduled, event or watch routine. Each accepted run keeps its choice, source restrictions, original due time and timezone across queueing and restart. Future edits do not change claimed work. An unavailable explicit model raises Needs you unless a configured fallback applies before any effects. See [routine models](bot-routine-models.md) for grants, recovery and unconfirmed-cost Resume.
 
 ## Open work
 

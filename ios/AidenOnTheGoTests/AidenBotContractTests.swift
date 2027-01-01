@@ -2028,7 +2028,7 @@ final class AidenBotContractTests: XCTestCase {
         XCTAssertEqual(memory.user.limitChars, 1_375)
         XCTAssertEqual(memory.memory.limitChars, 2_200)
         XCTAssertEqual(memory.updatedAt?.rawValue, "2026-08-19T15:00:00.000Z")
-        XCTAssertEqual(AidenBotMemoryCopy.count(memory), "3 things")
+        XCTAssertEqual(AidenBotMemoryCopy.count(memory), "3")
 
         // POST /bots/{id}/memory/edits: the request this client sends is the
         // fixture's request byte-for-byte in meaning, and the view comes back.

@@ -1577,7 +1577,7 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertTrue(model.isAccessBlocked)
         await model.resume()
         XCTAssertTrue(transport.resumeKeys.isEmpty)
-        XCTAssertEqual(AidenBotSessionCopy.accessChanged, "This Bot's access changed. Review it in Advanced.")
+        XCTAssertEqual(AidenBotSessionCopy.accessChanged, "This Bot's access changed. Review what it can use.")
     }
 
     func testSendingWhileInterruptedIsAllowedAndANeedsModelBotSendsNothing() async throws {
@@ -5431,7 +5431,7 @@ final class AidenBotChatActivityTests: XCTestCase {
     func testPreviewsShowWhatEachLevelLooksLikeOnTheMac() {
         let reading = 1
         let searching = 2
-        let reply = AidenBotChatActivityPreview.durations.count - 1
+        let reply = 4
         for level in AidenBotChatActivityLevel.allCases {
             XCTAssertEqual(AidenBotChatActivityPreview.frame(index: reading, level: level).phase, "reading")
             XCTAssertNil(AidenBotChatActivityPreview.frame(index: reply, level: level).phase, "the reply has landed")
@@ -5457,14 +5457,9 @@ final class AidenBotChatActivityTests: XCTestCase {
         XCTAssertNotNil(detailed.recap)
         XCTAssertTrue(detailed.recapOpen)
         XCTAssertEqual(detailed.steps.count, 3)
-
-        XCTAssertEqual(AidenBotChatActivityPreview.frameIndex(elapsed: 0), 0)
-        XCTAssertEqual(AidenBotChatActivityPreview.frameIndex(elapsed: 1.5), 1)
-        XCTAssertEqual(AidenBotChatActivityPreview.frameIndex(elapsed: 6.5), reply)
-        XCTAssertEqual(AidenBotChatActivityPreview.frameIndex(elapsed: 8.8), 0, "the turn loops")
     }
 
-    func testReduceMotionStillFramesShowWhatMakesEachLevelDifferent() {
+    func testThePreviewShowsWhatMakesEachLevelDifferent() {
         func still(_ level: AidenBotChatActivityLevel) -> AidenBotChatActivityPreview.Frame {
             AidenBotChatActivityPreview.frame(index: AidenBotChatActivityPreview.stillIndex(for: level), level: level)
         }
@@ -5479,12 +5474,7 @@ final class AidenBotChatActivityTests: XCTestCase {
         XCTAssertNotEqual(still(.summary), still(.detailed))
     }
 
-    func testTheAdvancedRowSummarizesTheChoice() {
-        XCTAssertEqual(AidenBotChatActivityCopy.summary(nil), "Quiet · Follows the work")
-        XCTAssertEqual(AidenBotChatActivityCopy.summary(AidenBotChatActivity(level: .detailed, wording: .thinking)), "Detailed · Always “Thinking”")
-    }
-
-    func testAdvancedOffersChatActivityOnlyForAMacThatAnnouncesItAndAGrantedPhoneWithABot() {
+    func testEditOffersChatActivityOnlyForAMacThatAnnouncesItAndAGrantedPhoneWithABot() {
         func server(features: [String], grants: [AidenRemoteCapability]) -> AidenServer {
             AidenServer(
                 protocolVersion: 1, instanceId: "i", name: "Mac", appVersion: "1.0", capabilities: grants,
@@ -5553,62 +5543,6 @@ final class AidenBotChatActivityTests: XCTestCase {
         await refused.pick(AidenBotChatActivity(level: .summary, wording: .follows))
         XCTAssertEqual(refused.saveFailure, .generic)
         XCTAssertEqual(refused.errorMessage, "Aiden couldn’t save that choice.")
-    }
-
-    func testASaveThatLandsAfterAdvancedClosedStillReachesTheScreensBehind() throws {
-        let report = AidenBotChatActivityReport()
-        var behind: [String] = []
-        let first = try detail(revision: "rev_2", AidenBotChatActivity(level: .summary, wording: .follows))
-        let second = try detail(revision: "rev_3", AidenBotChatActivity(level: .detailed, wording: .follows))
-        let late = try detail(revision: "rev_4", AidenBotChatActivity(level: .quiet, wording: .thinking))
-
-        report.saved(first, reportBehind: { behind.append($0.revision) })
-        report.saved(second, reportBehind: { behind.append($0.revision) })
-        XCTAssertEqual(behind, [], "while Advanced is open it holds the newest")
-        report.disappeared(.advanced, reportBehind: { behind.append($0.revision) })
-        XCTAssertEqual(behind, ["rev_3"], "closing reports the newest once")
-        report.saved(late, reportBehind: { behind.append($0.revision) })
-        XCTAssertEqual(behind, ["rev_3", "rev_4"], "a pick confirmed after leaving still reports")
-
-        // Advanced's own Save already reported the newest: closing reports nothing older.
-        let own = AidenBotChatActivityReport()
-        own.saved(first, reportBehind: { behind.append($0.revision) })
-        own.reportedByAdvanced()
-        own.disappeared(.advanced, reportBehind: { behind.append($0.revision) })
-        XCTAssertEqual(behind, ["rev_3", "rev_4"])
-    }
-
-    func testAPickConfirmedAfterTheSheetClosedFromChatActivityStillReachesTheScreensBehind() throws {
-        var behind: [String] = []
-        let record: (AidenBotDetail) -> Void = { behind.append($0.revision) }
-        let picked = try detail(revision: "rev_2", AidenBotChatActivity(level: .summary, wording: .follows))
-        let late = try detail(revision: "rev_3", AidenBotChatActivity(level: .detailed, wording: .follows))
-
-        // Chat activity is pushed over Advanced: still open, so the pick is held.
-        let report = AidenBotChatActivityReport()
-        report.appeared(.advanced)
-        report.disappeared(.advanced, replacedBy: .chatActivity, reportBehind: record)
-        report.appeared(.chatActivity)
-        report.saved(picked, reportBehind: record)
-        XCTAssertEqual(behind, [])
-
-        // The sheet closes from Chat activity; Advanced never shows again.
-        report.disappeared(.chatActivity, reportBehind: record)
-        XCTAssertEqual(behind, ["rev_2"], "the held pick reaches the screens behind")
-        report.saved(late, reportBehind: record)
-        XCTAssertEqual(behind, ["rev_2", "rev_3"], "and one confirmed later goes straight behind")
-
-        // Back from Chat activity to Advanced, then closing Advanced: reported once, at the end.
-        let back = AidenBotChatActivityReport()
-        behind = []
-        back.disappeared(.advanced, replacedBy: .chatActivity, reportBehind: record)
-        back.appeared(.chatActivity)
-        back.appeared(.advanced)
-        back.disappeared(.chatActivity, reportBehind: record)
-        back.saved(picked, reportBehind: record)
-        XCTAssertEqual(behind, [], "Advanced still shows")
-        back.disappeared(.advanced, reportBehind: record)
-        XCTAssertEqual(behind, ["rev_2"])
     }
 
     func testTheRunningStepReadsInTheMacsPhaseWords() {
@@ -8090,9 +8024,9 @@ extension AidenBotSessionTests {
 
         let bot = "bot_far"
         let pages: [(String, AnyView)] = [
-            ("GET /bots/\(bot)/watches", AnyView(AidenBotWatchesView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/open-work", AnyView(AidenBotOpenWorkView(coordinator: coordinator, machine: "laptop", botID: bot))),
-            ("GET /bots/\(bot)/routine-models", AnyView(AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: "laptop", botID: bot))),
+            ("GET /bots/\(bot)/watches", AnyView(AidenBotWatchesView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Scout"))),
+            ("GET /bots/\(bot)/open-work", AnyView(AidenBotOpenWorkView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Scout"))),
+            ("GET /bots/\(bot)/routine-models", AnyView(AidenBotRoutineModelDirectoryView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Scout"))),
             ("GET /bots/\(bot)/peers", AnyView(AidenBotPeersView(coordinator: coordinator, machine: "laptop", botID: bot, botName: "Far"))),
         ]
         for (request, page) in pages {

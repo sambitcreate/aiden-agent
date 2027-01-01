@@ -1314,7 +1314,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(flow.isUnavailable())
         XCTAssertFalse(flow.canStart)
 
-        let labels = try labels(of: AidenNewWorkMachinePicker(picker: flow.picker), showing: "offline")
+        let labels = try await labels(of: AidenNewWorkMachinePicker(picker: flow.picker), showing: "offline")
 
         XCTAssertTrue(labels.contains("Studio is offline. Try again once it’s back."), "\(labels)")
     }
@@ -1325,7 +1325,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
         coordinator = makeCoordinator([studio])
         await connectAll()
 
-        let labels = try labels(of: AidenBotCreateView(coordinator: coordinator), showing: "can’t create Bots")
+        let labels = try await labels(of: AidenBotCreateView(coordinator: coordinator), showing: "can’t create Bots")
 
         XCTAssertTrue(labels.contains("Studio can’t create Bots from this phone."), "\(labels)")
     }
@@ -2241,9 +2241,11 @@ final class AidenNewWorkTargetTests: XCTestCase {
     }
 
     /// The labels a view gives VoiceOver, once one holding `text` shows.
-    private func labels(of view: some View, showing text: String) throws -> [String] {
+    private func labels(of view: some View, showing text: String) async throws -> [String] {
         Self.setAccessibilityAutomation(true)
         defer { Self.setAccessibilityAutomation(false) }
+        // The setting lands on the main queue: a scrolling page built before it never lists what's in it.
+        await settle()
         let window = try showSynchronously(view)
         defer { close(window) }
         _ = runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel?.contains(text) == true } }, timeout: 2)

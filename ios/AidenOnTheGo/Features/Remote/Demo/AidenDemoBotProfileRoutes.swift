@@ -50,10 +50,11 @@ enum AidenDemoBotProfile {
         }
         guard pauses else { return }
         let path = "/bots/\(scoutBotId)"
-        // Scout as the person left it: renamed, paused, or both.
+        // Scout as the person left it: renamed, given another look, paused, or all of it.
         let current: @Sendable () -> Data = {
             var detail = object(scoutDetail)
             for (key, value) in store.identity { detail[key] = value }
+            if let look = store.look { detail["avatar"] = ["semantic": object(look)] }
             if store.isPaused {
                 detail["paused"] = true
                 detail["sessionState"] = "paused"
@@ -66,6 +67,7 @@ enum AidenDemoBotProfile {
             for key in ["name", "purpose"] {
                 if let value = change[key] as? String { store.setIdentity(value, for: key) }
             }
+            if let look = change["avatar"] as? [String: Any] { store.setLook(data(look)) }
             return current()
         }
         responder.reply(instanceId: id, method: "POST", path: "\(path)/pause", status: 200) { _, _ in
@@ -83,8 +85,8 @@ enum AidenDemoBotProfile {
     /// What the person changed on this demo Mac since launch.
     private final class Store: Sendable {
         private let state = Mutex<(
-            enabled: [String: Bool], revisions: [String: Int], paused: Bool, identity: [String: String]
-        )>(([:], [:], false, [:]))
+            enabled: [String: Bool], revisions: [String: Int], paused: Bool, identity: [String: String], look: Data?
+        )>(([:], [:], false, [:], nil))
 
         var isPaused: Bool { state.withLock { $0.paused } }
 
@@ -93,6 +95,13 @@ enum AidenDemoBotProfile {
 
         func setIdentity(_ value: String, for key: String) {
             state.withLock { $0.identity[key] = value }
+        }
+
+        /// Scout's colour and shape as last picked.
+        var look: Data? { state.withLock { $0.look } }
+
+        func setLook(_ look: Data) {
+            state.withLock { $0.look = look }
         }
 
         func setPaused(_ paused: Bool) {
@@ -137,7 +146,10 @@ enum AidenDemoBotProfile {
         return [
             "revision": "catalog_demo_profile",
             "providers": [["id": "provider_demo", "label": "Demo provider", "available": true,
-                           "models": [["id": "model_demo", "label": "Demo model", "available": true, "supportsImages": true]]]],
+                           "models": [
+                               ["id": "model_demo", "label": "Demo model", "available": true, "supportsImages": true],
+                               ["id": "model_demo_fast", "label": "Demo model Fast", "available": true, "supportsImages": true],
+                           ]]],
             "fileScopes": [
                 ["id": "scope_home", "label": "Its own folder", "available": true, "kind": "bot_home"],
             ],

@@ -18,11 +18,11 @@ struct AidenBotPeersView: View {
                     AidenBotPeerExchangeView(coordinator: coordinator, machine: machine, botID: botID, exchangeID: exchange.id)
                 }
             } else {
-                ContentUnavailableView("Bot peers unavailable", systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Connect to a computer that supports Bot peers and grants access to this Bot."))
+                ContentUnavailableView("Other Bots unavailable", systemImage: "bubble.left.and.bubble.right",
+                    description: Text("Connect to a computer that lets its Bots ask each other for help and grants access to this Bot."))
             }
         }
-        .navigationTitle("Bot peers")
+        .navigationTitle("Other Bots")
         .onAppear { visible = true; updateActive() }
         .onDisappear { visible = false; updateActive() }
         .onChange(of: scenePhase) { _, _ in updateActive(); if scenePhase == .active { Task { await model?.load() } } }
@@ -62,7 +62,7 @@ struct AidenBotPeersForm<ExchangeDestination: View>: View {
                 Text("Approve a named pair so these Bots can request help in both directions. Each Bot keeps its own rules, access and spending limits. Approval doesn’t authorize protected actions or share unrelated history.")
                     .font(.subheadline).foregroundStyle(palette.secondary)
             }
-            if model.loading { Section { ProgressView("Loading Bot peers") } }
+            if model.loading { Section { ProgressView("Loading other Bots") } }
             if let message = model.message { Section { Text(message).foregroundStyle(palette.secondary) } }
             if model.pending != nil {
                 Section("Waiting for confirmation") {

@@ -285,36 +285,6 @@ final class AidenFoundationComponentsTests: XCTestCase {
         XCTAssertFalse(AidenGitReviewScreen.canCommit(message: "Fix upload", included: ["gone.swift"], files: files))
     }
 
-    // MARK: Bot tint
-
-    func testBotWashKeepsPageTextReadableInEveryThemeAndColour() {
-        for preset in AidenThemePresetID.allCases {
-            for scheme in [ColorScheme.light, .dark] {
-                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-                for color in AidenBotAvatarColor.allCases {
-                    let wash = AidenBotTint.washHex(color, palette: palette, isDark: scheme == .dark)
-                    let label = "\(preset)/\(scheme)/\(color)"
-                    XCTAssertGreaterThanOrEqual(
-                        Color.contrastRatio(palette.foregroundHex, wash), AidenBotTint.minimumTextContrast, label
-                    )
-                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.secondaryHex, wash), 3, label)
-                }
-            }
-        }
-    }
-
-    func testBotWashActuallyTintsTheDefaultTheme() throws {
-        let preset = try XCTUnwrap(AidenThemePresetID.allCases.first)
-        for scheme in [ColorScheme.light, .dark] {
-            let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-            let washes = Set(AidenBotAvatarColor.allCases.map {
-                AidenBotTint.washHex($0, palette: palette, isDark: scheme == .dark).uppercased()
-            })
-            XCTAssertFalse(washes.contains(palette.canvasHex.uppercased()), "\(scheme): a colour fell back to the plain page")
-            XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(scheme): two colours wash the same")
-        }
-    }
-
     // MARK: Fleet scenario
 
     func testFleetScenarioServesEveryBotAndLeavesSleepingComputersUnreachable() async throws {

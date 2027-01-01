@@ -683,25 +683,42 @@ final class AidenBotRoutineModelsTests: XCTestCase {
         XCTAssertEqual(consent?["expectedCostReceiptId"] as? String, "cost_" + String(repeating: "a", count: 64))
         XCTAssertEqual(consent?.count, 3); XCTAssertEqual(consent?["acknowledgeUnknownCost"] as? Bool, true)
     }
+    func testTheSavedChoiceReadsAsARowsValue() async throws {
+        let h = try host(); let m = model(h)
+        XCTAssertNil(m.choice(botName: "Scout"), "Nothing to say before the computer answers")
+        await m.load()
+        XCTAssertEqual(m.choice(botName: "Scout"), "Same as Scout")
+        m.select(choice, fallback: false)
+        XCTAssertEqual(m.choice(botName: "Scout"), "Same as Scout", "A pick not saved yet is not the routine's model")
+        await h.set(try settings("newer", selection: .selected(primary: choice, fallback: nil))); await m.load()
+        XCTAssertEqual(m.choice(botName: "Scout"), m.catalog?.modelLabel(choice))
+    }
     func testNativeModelFormAddsAndRemovesExplicitFallbackControls() async throws {
         let h = try host(); let m = model(h); await m.load()
-        let controller = UIHostingController(rootView: NavigationStack { AidenRoutineModelForm(model: m) })
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 1800)); window.rootViewController = controller; window.makeKeyAndVisible()
+        let controller = UIHostingController(rootView: NavigationStack { AidenRoutineModelForm(model: m, botName: "Scout") })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); window.frame = CGRect(x: 0, y: 0, width: 430, height: 1800); window.rootViewController = controller; window.makeKeyAndVisible()
         defer { window.isHidden = true }
         controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(200))
         func descendants(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(descendants) }
-        func rows() -> Int {
-            descendants(controller.view).compactMap { $0 as? UICollectionView }.reduce(0) { total, collection in
-                total + (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) }
+        func height() -> CGFloat { descendants(controller.view).compactMap { ($0 as? UIScrollView)?.contentSize.height }.max() ?? 0 }
+        /// The rows settle into place, so the page is measured once it has.
+        func settles(_ isDone: (CGFloat) -> Bool) async throws -> Bool {
+            for _ in 0..<60 {
+                controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
+                if isDone(height()) { return true }
+                try await Task.sleep(for: .milliseconds(50))
             }
+            return false
         }
-        let inheritedRows = rows(); XCTAssertGreaterThan(inheritedRows, 3)
+        let inherited = height(); XCTAssertGreaterThan(inherited, 100)
         m.select(choice, fallback: false); m.select(fallback, fallback: true)
-        controller.view.setNeedsLayout(); controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(200))
-        XCTAssertGreaterThan(rows(), inheritedRows, "An explicit fallback exposes its own model, thinking and removal controls")
+        let grew = try await settles { $0 > inherited + 100 }
+        XCTAssertTrue(grew, "An explicit fallback exposes its own model, thinking and removal controls: \(height())")
         XCTAssertTrue(m.canSave)
-        m.inherit(); controller.view.setNeedsLayout(); controller.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(rows(), inheritedRows, "Inherit removes the explicit primary/fallback controls")
+        m.inherit()
+        let shrank = try await settles { abs($0 - inherited) < 1 }
+        XCTAssertTrue(shrank, "Inherit removes the explicit primary/fallback controls: \(height())")
         XCTAssertFalse(m.canSave)
     }
 }

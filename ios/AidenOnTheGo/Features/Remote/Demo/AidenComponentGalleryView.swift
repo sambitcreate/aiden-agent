@@ -61,20 +61,13 @@ private struct AidenGalleryBots: View {
     var body: some View {
         ScrollView {
             VStack(spacing: AidenSpacing.xxl) {
-                AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", line: "Working on Release notes", state: .writing)
+                AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", purpose: "Keeps the release on track", stateLine: "Working", state: .writing)
                 VStack(spacing: AidenSpacing.xxl) {
                     AidenBotActionTiles([
                         AidenBotActionTile(id: "chat", symbol: "bubble.left", title: "Chat", action: {}),
                         AidenBotActionTile(id: "memory", symbol: "sdcard", title: "Memory", badge: "3", action: {}),
                         AidenBotActionTile(id: "routines", symbol: "repeat", title: "Routines", action: {}),
                     ])
-                    AidenBotCanUseCard(items: [
-                        AidenBotCapabilityItem(id: "mac", symbol: "desktopcomputer", title: "This Mac", access: .allowed),
-                        AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: "Shell commands", access: .asksFirst),
-                        AidenBotCapabilityItem(id: "mail", symbol: "envelope", title: "Mail", access: .allowed),
-                        AidenBotCapabilityItem(id: "web", symbol: "globe", title: "The web", access: .off),
-                        AidenBotCapabilityItem(id: "files", symbol: "folder", title: "Files", access: .allowed),
-                    ], onManage: {})
                     AidenSettingsSection("Look") {
                         AidenBotLookPicker(selection: $look, onMore: {})
                     }

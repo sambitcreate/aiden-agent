@@ -2076,6 +2076,41 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    /// A Bots tab that hasn't heard from a machine isn't one without Bots.
+    func testTheBotsTabWaitsForAMachinesFirstListBeforeSayingItHasNoBots() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        serveBotWithCards("bot_cards", on: "studio")
+        responder.reply(instanceId: "laptop", path: "/bots", status: 200, json: Data(#"{"bots":[],"maxBots":256}"#.utf8))
+        await connectAll(coordinator)
+        let release = responder.hold(instanceId: "laptop", path: "/bots")
+        let store = makeStore(coordinator)
+        XCTAssertTrue(store.isWaitingForBots, "Nobody has been asked yet")
+        store.start()
+        await waitUntil("the first machine to answer") { store.snapshots["studio"]?.bots.isEmpty == false }
+
+        store.filter = .machine("laptop")
+        XCTAssertTrue(store.isWaitingForBots)
+        store.filter = .machine("studio")
+        XCTAssertFalse(store.isWaitingForBots)
+
+        store.filter = .machine("laptop")
+        release()
+        await waitUntil("the empty list to be believed") { !store.isWaitingForBots }
+        XCTAssertEqual(store.botSections().flatMap(\.rows).count, 0)
+        store.stop()
+    }
+
+    func testTheBotsTabStopsWaitingForAMachineThatCannotSay() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        responder.reply(instanceId: "studio", path: "/bots", status: 500, json: Data("{}".utf8))
+        responder.fail(instanceId: "laptop", path: "*", code: .notConnectedToInternet)
+        await connectAll(coordinator)
+        let store = makeStore(coordinator)
+        store.start()
+        await waitUntil("both machines to be given up on") { !store.isWaitingForBots }
+        store.stop()
+    }
+
     func testTheWorkspacesTabListsEachMachinesWorkspacesUnderTheFilter() async throws {
         let coordinator = coordinator("studio", "laptop")
         await connectAll(coordinator)

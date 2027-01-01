@@ -189,7 +189,10 @@ final class AidenBotOpenWorkModel {
     private(set) var isLoading = false
     private var isSending = false
     private(set) var loadError: String?
+    /// Something the person has to know before they go on.
     var message: String?
+    /// The last change the computer confirmed.
+    private(set) var confirmation: AidenBotConfirmation?
     var draft: AidenOpenWorkDraft? { get { shownDraft } set { shownDraft = newValue; persistDraft() } }
     private var shownDraft: AidenOpenWorkDraft?
     private(set) var baseline: AidenOpenWorkItem?
@@ -233,6 +236,12 @@ final class AidenBotOpenWorkModel {
             && baseline?.hasPendingStop != true
     }
     var isCheckingStop: Bool { uncertain && mutation.pending?.mutation.action.isStop == true }
+    /// Close enough to the computer's limits to mention them.
+    var isNearLimit: Bool {
+        let items = snapshot?.items ?? []
+        let active = items.filter { $0.state.isActive }.count
+        return active >= 50 || items.count - active >= 110
+    }
     var countSummary: String {
         let count = snapshot?.items.filter { $0.state.isActive }.count ?? 0
         return count == 1 ? "1 active item" : "\(count) active items"
@@ -283,6 +292,17 @@ final class AidenBotOpenWorkModel {
         guard !isBusy, !uncertain, let snapshot else { return }
         send(.began(item, listRevision: snapshot.revision))
         draft = item.map(AidenOpenWorkDraft.init) ?? AidenOpenWorkDraft()
+    }
+
+    /// Whether the draft holds anything Back should keep.
+    var hasChanges: Bool {
+        guard let draft else { return false }
+        return draft != (baseline.map(AidenOpenWorkDraft.init) ?? AidenOpenWorkDraft())
+    }
+
+    /// The editor closed. A draft nobody changed is not worth keeping.
+    func leave() {
+        if !hasChanges, conflict == nil { discardDraft() }
     }
 
     func discardDraft() {
@@ -350,6 +370,7 @@ final class AidenBotOpenWorkModel {
         guard canWrite, !isBusy else { return }
         switch mutation.begin(command, persist: { persistStore(attempt: $0) }) {
         case .started:
+            confirmation = nil
             await dispatch(command)
         case .storageBlocked:
             message = "This phone couldn’t safely retain the request. No new request was sent."
@@ -379,13 +400,13 @@ final class AidenBotOpenWorkModel {
                       receipt.stop == nil || command.mutation.action.isStop else { throw AidenRemoteClientError.invalidResponse }
                 if command.mutation.action.isStop {
                     if let stop = receipt.stop, stop.state.isTerminal {
-                        if settle(command) { message = stop.description }
+                        if settle(command) { said(stop, asked: true) }
                     } else {
                         mutation.markUncertain(matching: nonce)
                         message = receipt.stop?.description ?? "Stop is awaiting acknowledgement. Check the same request to confirm its outcome."
                     }
                 } else {
-                    if settle(command) { message = command.mutation.action == .undo ? "Change undone." : "Open work saved." }
+                    if settle(command) { confirm(command) }
                 }
                 apply(receipt.snapshot)
             case let .rejected(refusal):
@@ -420,6 +441,26 @@ final class AidenBotOpenWorkModel {
         await load()
     }
 
+    /// A Stop that was refused leaves the item as it was, which is a problem to
+    /// read; any other answer is done.
+    private func said(_ stop: AidenOpenWorkStop, asked: Bool) {
+        if stop.state == .blocked {
+            message = stop.description
+        } else {
+            confirmation = AidenBotConfirmation(words: stop.description, haptic: asked ? .actionStopped : nil)
+        }
+    }
+
+    private func confirm(_ command: AidenOpenWorkAttempt) {
+        let finishes = command.mutation.patch?.state == .done
+        confirmation = switch command.mutation.action {
+        case .undo: AidenBotConfirmation(words: "Change undone.", haptic: .soft)
+        case .add: AidenBotConfirmation(words: "Open work saved.", haptic: .success)
+        case .edit where finishes || command.consumesDraft: AidenBotConfirmation(words: "Open work saved.", haptic: .success)
+        case .edit, .dismiss, .stop, .stopAndDismiss: AidenBotConfirmation(words: "Open work saved.", haptic: .soft)
+        }
+    }
+
     @discardableResult
     private func settle(_ command: AidenOpenWorkAttempt, consumeDraft: Bool = true) -> Bool {
         if consumeDraft && command.consumesDraft {
@@ -436,11 +477,11 @@ final class AidenBotOpenWorkModel {
         if attempt.mutation.action.isReversible,
            let option = loaded.undo.first(where: { $0.mutationId == attempt.mutation.mutationId }),
            attempt.itemID == nil || option.itemId == attempt.itemID {
-            if settle(attempt) { message = "Change saved on your computer." }
+            if settle(attempt) { confirmation = AidenBotConfirmation(words: "Change saved on your computer.", haptic: nil) }
         } else if attempt.mutation.action.isStop,
                   let item = loaded.items.first(where: { $0.id == attempt.itemID }),
                   let stop = item.lastStop, stop.mutationId == attempt.mutation.mutationId, stop.state.isTerminal {
-            if settle(attempt) { message = stop.description }
+            if settle(attempt) { said(stop, asked: false) }
         }
         // Undo disappearance and matching text/revisions prove no mutation identity.
     }

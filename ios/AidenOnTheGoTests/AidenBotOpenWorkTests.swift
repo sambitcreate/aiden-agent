@@ -740,11 +740,38 @@ final class AidenBotOpenWorkTests: XCTestCase {
         XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.botOpenWork))
     }
 
+    func testAConfirmedChangeIsSaidQuietlyAndARefusedOneStopsThePerson() async throws {
+        let (model, host) = try await setup()
+        let item = try decode(AidenOpenWorkItem.self, itemObject())
+        await model.setState(item, .done)
+        let sent = await host.writes
+        let nonce = try XCTUnwrap(sent.first?.mutationId)
+        XCTAssertNil(model.confirmation, "Nothing is confirmed until the computer says so")
+        await host.setSnapshot(try snapshot(items: [itemObject(["state": "done"])], undo: [["mutationId": nonce.uuidString, "itemId": itemID, "expectedRevision": "item-1", "expiresAt": 9_999_999_999_999]], revision: "snapshot-2"))
+        model.message = nil
+        await model.load()
+        XCTAssertEqual(model.confirmation?.words, "Change saved on your computer.")
+        XCTAssertNil(model.confirmation?.haptic, "Nobody had just asked")
+        XCTAssertNil(model.message, "A change that worked needs no alert")
+    }
+
+    func testAnItemOnlyLookedAtLeavesNoDraftBehind() async throws {
+        let (model, _) = try await setup()
+        let item = try decode(AidenOpenWorkItem.self, itemObject())
+        model.begin(item: item)
+        XCTAssertFalse(model.hasChanges)
+        model.leave()
+        XCTAssertNil(model.draft)
+        model.begin(item: item); model.draft?.note = "Changed"
+        model.leave()
+        XCTAssertEqual(model.draft?.note, "Changed", "Typed words wait for the person to come back")
+    }
+
     func testNativeEditorKeepsTitleAndRequiresAWaitingReason() async throws {
         let (model, _) = try await setup()
         model.begin(item: try decode(AidenOpenWorkItem.self, itemObject()))
         model.draft?.state = .waiting; model.draft?.waitingReason = ""
-        let controller = UIHostingController(rootView: AidenOpenWorkEditorView(model: model))
+        let controller = UIHostingController(rootView: AidenOpenWorkEditorView(model: model, botName: "Scout"))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller; window.makeKeyAndVisible(); controller.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(200))
