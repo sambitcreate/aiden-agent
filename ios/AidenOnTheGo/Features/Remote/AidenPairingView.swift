@@ -339,20 +339,13 @@ struct AidenPairingView: View {
     @State private var addressInput = ""
     @State private var codeInput = ""
     @State private var selectedAgentID: String?
-    @State private var inlineError: String?
-    @State private var inputError: AidenPairingInputError?
     @State private var camera: AidenPairingCamera = .starting
-    @State private var scanComplete = false
-    /// The last QR whose pairing failed. The camera passes over it while it
-    /// stays in frame, so a bad or used code is not retried on every frame;
-    /// a different code is read as usual.
-    @State private var failedQRPayload: String?
     /// A field to focus once it is on screen; see `focusField(_:)`.
     @State private var pendingFocus: Field?
     /// The person pressed "Enter address and code".
     @State private var openedManualEntry = false
-    @State private var pairingTask: Task<Void, Never>?
-    @State private var hapticScope = UUID()
+    @State private var attempt: AidenPairingAttemptModel
+    @State private var hapticScope: UUID
     @FocusState private var focusedField: Field?
 
     init(
@@ -365,6 +358,9 @@ struct AidenPairingView: View {
         self.showsDesktopCheck = showsDesktopCheck
         self.onClose = onClose
         self.onPaired = onPaired
+        let hapticScope = UUID()
+        _hapticScope = State(initialValue: hapticScope)
+        _attempt = State(initialValue: AidenPairingAttemptModel(coordinator: coordinator, hapticScope: hapticScope))
     }
 
     var body: some View {
@@ -388,23 +384,24 @@ struct AidenPairingView: View {
         .background(palette.canvas.ignoresSafeArea())
         .onAppear {
             coordinator.haptics.activate(scope: hapticScope)
+            attempt.onPaired = {
+                addressInput = ""
+                codeInput = ""
+                selectedAgentID = nil
+                onPaired?()
+            }
             discovery.start()
         }
         .onDisappear {
             coordinator.haptics.deactivate(scope: hapticScope)
-            pairingTask?.cancel()
-            pairingTask = nil
+            attempt.leave()
             camera = .starting
-            scanComplete = false
-            failedQRPayload = nil
             pendingFocus = nil
             openedManualEntry = false
             discovery.stop()
             addressInput = ""
             codeInput = ""
             selectedAgentID = nil
-            inlineError = nil
-            inputError = nil
         }
     }
 
@@ -664,12 +661,12 @@ struct AidenPairingView: View {
     private var addComputerLayout: AidenAddComputerLayout {
         .resolve(
             camera: camera,
-            isPairing: coordinator.isMutating || pairingTask != nil,
+            isPairing: attempt.isPairing,
             openedManualEntry: openedManualEntry,
             pickedNearby: selectedAgentID != nil,
             hasTypedEntry: !addressInput.isEmpty || !codeInput.isEmpty,
-            hasEntryError: inputError != nil,
-            pairingFailed: inlineError != nil
+            hasEntryError: attempt.inputError != nil,
+            pairingFailed: attempt.failure != nil
         )
     }
 
@@ -727,10 +724,10 @@ struct AidenPairingView: View {
                 Button {
                     submitManual()
                 } label: {
-                    Text(coordinator.isMutating ? "Connecting…" : "Connect")
+                    Text(attempt.isPairing ? "Connecting…" : "Connect")
                 }
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-                .disabled(coordinator.isMutating || (addressInput.isEmpty && codeInput.isEmpty))
+                .disabled(attempt.isPairing || (addressInput.isEmpty && codeInput.isEmpty))
             } else {
                 Button {
                     openedManualEntry = true
@@ -778,15 +775,15 @@ struct AidenPairingView: View {
         VStack(spacing: AidenSpacing.l) {
             AidenScanViewfinder(
                 isScanning: layout.viewfinderScans,
-                didRecognize: scanComplete,
+                didRecognize: attempt.hasReadCode,
                 accessibilityText: Text(viewfinderAccessibilityLabel(layout.caption))
             ) {
                 ZStack {
                     AidenScanViewfinderPlaceholder()
-                    if layout.viewfinderScans, !scanComplete {
+                    if layout.viewfinderScans, !attempt.hasReadCode {
                         AidenInlineQRScannerView(
-                            ignoredPayload: failedQRPayload,
-                            onCode: { payload in handleScannedQRPayload(payload) },
+                            ignoredPayload: attempt.ignoredPayload,
+                            onCode: { payload in attempt.scanned(payload) },
                             onUnavailable: { camera = .unavailable }
                         )
                     }
@@ -855,8 +852,7 @@ struct AidenPairingView: View {
                         .onSubmit { focusedField = .code }
                         .accessibilityLabel("Computer address")
                         .onChange(of: addressInput) { _, value in
-                            inlineError = nil
-                            if inputError?.isAddressError == true { inputError = nil }
+                            attempt.edited(address: true)
                             if let selectedAgentID {
                                 let selectedEndpoint = discovery.agents.first { $0.id == selectedAgentID }?.endpoint
                                 if selectedEndpoint != value { self.selectedAgentID = nil }
@@ -864,7 +860,7 @@ struct AidenPairingView: View {
                         }
                         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                         .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-                    if let inputError, inputError.isAddressError {
+                    if let inputError = attempt.inputError, inputError.isAddressError {
                         fieldError(inputError)
                     }
                 }
@@ -880,8 +876,7 @@ struct AidenPairingView: View {
                         .onSubmit { submitManual() }
                         .accessibilityLabel("Setup code or pairing payload")
                         .onChange(of: codeInput) { _, value in
-                            inlineError = nil
-                            if inputError?.isAddressError == false { inputError = nil }
+                            attempt.edited(address: false)
                             let formatted = AidenPairingInputParser.formattedManualCodeInput(value)
                             if formatted != value {
                                 codeInput = formatted
@@ -889,21 +884,21 @@ struct AidenPairingView: View {
                         }
                         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                         .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-                    if let inputError, !inputError.isAddressError {
+                    if let inputError = attempt.inputError, !inputError.isAddressError {
                         fieldError(inputError)
                     }
                 }
             }
 
             Group {
-                if let inlineError {
-                    Text(inlineError)
+                if let failure = attempt.failure {
+                    Text(failure)
                 } else {
                     Text("From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer.")
                 }
             }
             .aidenType(.footnote)
-            .foregroundStyle(inlineError != nil ? palette.dangerText : palette.secondary)
+            .foregroundStyle(attempt.failure != nil ? palette.dangerText : palette.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, AidenSettingsTokens.captionHPadding)
         }
@@ -926,7 +921,7 @@ struct AidenPairingView: View {
         guard let endpoint = agent.endpoint else { return }
         selectedAgentID = agent.id
         addressInput = endpoint
-        inlineError = nil
+        attempt.edited(address: true)
         focusField(.code)
     }
 
@@ -958,77 +953,13 @@ struct AidenPairingView: View {
         }
     }
 
-    private func handleScannedQRPayload(_ payload: String) {
-        guard !scanComplete, payload != failedQRPayload else { return }
-        scanComplete = true
-        inlineError = nil
-        startPairing(qrPayload: payload) {
-            await coordinator.pair(qrPayload: payload)
-        }
-    }
-
     private func submitManual() {
-        guard !coordinator.isMutating, pairingTask == nil else { return }
-        inlineError = nil
-        let submission = AidenPairingInputParser.submission(address: addressInput, code: codeInput)
-        switch submission {
-        case .failure(let error):
-            inputError = error
+        guard !attempt.isPairing else { return }
+        if let error = attempt.submit(address: addressInput, code: codeInput) {
             focusedField = error.isAddressError ? .address : .code
             AccessibilityNotification.Announcement(error.message).post()
-        case .success(.payload(let payload)):
-            inputError = nil
+        } else {
             focusedField = nil
-            startPairing {
-                await coordinator.pair(qrPayload: payload)
-            }
-        case .success(.manual(let endpoint, let code)):
-            inputError = nil
-            focusedField = nil
-            startPairing {
-                await coordinator.pair(manualCode: code, endpoint: endpoint)
-            }
-        }
-    }
-
-    /// - Parameter qrPayload: the scanned code this attempt pairs with, which
-    ///   the camera passes over if the attempt fails.
-    private func startPairing(
-        qrPayload: String? = nil,
-        operation: @escaping @MainActor () async -> AidenPairingAttemptResult
-    ) {
-        guard pairingTask == nil else { return }
-        let attemptID = UUID()
-        pairingTask = Task { @MainActor in
-            let result = await operation()
-            guard !Task.isCancelled else {
-                pairingTask = nil
-                return
-            }
-            if result == .succeeded {
-                coordinator.haptics.play(
-                    .success,
-                    scope: hapticScope,
-                    dedupeKey: "pair:\(attemptID.uuidString)"
-                )
-                addressInput = ""
-                codeInput = ""
-                selectedAgentID = nil
-                inlineError = nil
-                failedQRPayload = nil
-                onPaired?()
-            } else if result == .failed {
-                coordinator.haptics.play(
-                    .error,
-                    scope: hapticScope,
-                    dedupeKey: "pair:\(attemptID.uuidString)"
-                )
-                inlineError = coordinator.presentedError ?? AidenPairingAlertCopy.fallbackMessage
-                coordinator.presentedError = nil
-                if let qrPayload { failedQRPayload = qrPayload }
-                scanComplete = false
-            }
-            pairingTask = nil
         }
     }
 }
