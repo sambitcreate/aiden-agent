@@ -28,6 +28,8 @@ private actor ResumeUnitHost: AidenBotResumeTransport {
         heldStatus = nil
     }
 
+    func failStatus() { heldStatus?.resume(throwing: URLError(.timedOut)); heldStatus = nil }
+
     private func buildStatus() throws -> AidenBotResumeStatus {
         var raw: [String: Any] = ["requiresUnknownCostAcknowledgement": requiresUnknownCost]
         if requiresUnknownCost {
@@ -189,6 +191,61 @@ final class AidenBotResumeModelTests: XCTestCase {
         let sent = await host.resumes
         XCTAssertEqual(sent.map { $0.0 }, [persisted.key, persisted.key])
         XCTAssertEqual(sent.map { $0.3 }, [persisted.expectedCostReceiptId, persisted.expectedCostReceiptId])
+    }
+    private func heldRequest(_ model: AidenBotResumeModel, _ host: ResumeUnitHost) async -> Task<AidenBotSessionStateView?, Never> {
+        await host.holdNextStatus()
+        let task = Task { await model.request() }
+        while await host.heldStatus == nil { await Task.yield() }
+        return task
+    }
+
+    func testLeavingDuringTheCheckStaysBusyUntilItReturnsAndThenDropsIt() async throws {
+        let host = ResumeUnitHost(); await host.setRequiresUnknownCost(true)
+        let model = AidenBotResumeModel(botID: botID, transport: host)
+        let asked = await heldRequest(model, host); XCTAssertTrue(model.busy)
+        model.setForegroundVisit(active: false); XCTAssertTrue(model.busy); XCTAssertTrue(model.preventsLegacyResume)
+        model.setForegroundVisit(active: true); XCTAssertTrue(model.busy)
+        let second = await model.request(); XCTAssertNil(second)
+        let reads = await host.statusReads; XCTAssertEqual(reads, 1, "One check at a time")
+        try await host.releaseStatus(); _ = await asked.value
+        XCTAssertFalse(model.busy); XCTAssertFalse(model.needsConsent, "That check was for the visit the person left"); XCTAssertNil(model.message)
+
+        let failing = await heldRequest(model, host)
+        model.setForegroundVisit(active: false); model.setForegroundVisit(active: true)
+        await host.failStatus(); _ = await failing.value
+        XCTAssertFalse(model.busy); XCTAssertNil(model.message)
+        _ = await model.request(); XCTAssertTrue(model.needsConsent)
+        let resumes = await host.resumes; XCTAssertEqual(resumes.count, 0)
+    }
+
+    func testACheckThatFailsSaysSoAndAsksForNothing() async throws {
+        let host = ResumeUnitHost(); let model = AidenBotResumeModel(botID: botID, transport: host)
+        let asked = await heldRequest(model, host); await host.failStatus(); _ = await asked.value
+        XCTAssertNotNil(model.message); XCTAssertFalse(model.busy); XCTAssertFalse(model.needsConsent); XCTAssertNil(model.pending)
+    }
+
+    func testAConsentIsOnlyGoodForTheVersionItWasAskedAbout() async throws {
+        let host = ResumeUnitHost(); await host.setRequiresUnknownCost(true); var version = "one"
+        let model = AidenBotResumeModel(botID: botID, transport: host, version: { version })
+        let asked = await heldRequest(model, host); version = "two"; try await host.releaseStatus(); _ = await asked.value
+        XCTAssertFalse(model.needsConsent); XCTAssertFalse(model.busy); XCTAssertNil(model.message)
+        _ = await model.request(); XCTAssertTrue(model.needsConsent); version = "three"
+        let confirmed = await model.confirm(); XCTAssertNil(confirmed); XCTAssertFalse(model.needsConsent); XCTAssertNil(model.message)
+        _ = await model.request(); model.cancelConsent(); XCTAssertFalse(model.needsConsent)
+        let cancelled = await model.confirm(); XCTAssertNil(cancelled)
+        let resumes = await host.resumes; XCTAssertEqual(resumes.count, 0); XCTAssertNil(model.pending)
+    }
+
+    func testConsentSendsWhatWasReadAndNoCostSendsWithoutAsking() async throws {
+        let host = ResumeUnitHost(); await host.setRequiresUnknownCost(true, submissionId: "77")
+        let model = AidenBotResumeModel(botID: botID, transport: host)
+        _ = await model.request(); await host.setRequiresUnknownCost(false)
+        await host.queue(.success(try AidenBotSessionStateView(state: .running))); let confirmed = await model.confirm(); XCTAssertNotNil(confirmed)
+        XCTAssertFalse(model.needsConsent)
+        await host.queue(.success(try AidenBotSessionStateView(state: .running))); let plain = await model.request(); XCTAssertNotNil(plain)
+        let sent = await host.resumes
+        XCTAssertEqual(sent.map { $0.1 }, [true, false]); XCTAssertEqual(sent.map { $0.2 }, ["77", nil]); XCTAssertEqual(sent.map { $0.3 != nil }, [true, false])
+        XCTAssertNotEqual(sent[0].0, sent[1].0)
     }
 
     func testPreviouslyUnknownStickinessAndExpiredAgeCap() async throws {
