@@ -584,6 +584,19 @@ private actor PeerHost: AidenBotPeersTransport {
         XCTAssertNil(m.evidence, "Opening another piece takes the last one away at once")
         await host.releaseEvidence(.success(evidence)); await again.value; XCTAssertNotNil(m.evidence)
     }
+    func testAnOldEvidenceReadsFailureStaysSilentOnceClosedOrReplaced() async throws {
+        let host = try PeerHost(); let m = exchangeModel(host); await m.load()
+        await host.holdNextEvidence(); let closed = Task { await m.loadEvidence(.source) }
+        while await host.heldEvidence == nil { await Task.yield() }
+        m.clearEvidence(); await host.releaseEvidence(.failure(try error("not_found", status: 404))); await closed.value
+        XCTAssertNil(m.message, "Evidence the person already closed can't fail")
+
+        await host.holdNextEvidence(); let replaced = Task { await m.loadEvidence(.source) }
+        while await host.heldEvidence == nil { await Task.yield() }
+        await m.loadEvidence(.source); XCTAssertNotNil(m.evidence)
+        await host.releaseEvidence(.failure(try error("not_found", status: 404))); await replaced.value
+        XCTAssertNotNil(m.evidence); XCTAssertNil(m.message, "An older read's failure shows over evidence that loaded")
+    }
 
     func testWrongJournalScopeAndResourceNamespaceFailClosedBeforeMutation() async throws {
         let host = try PeerHost(); let journal = store(); defer { try? FileManager.default.removeItem(at: journal.root) }

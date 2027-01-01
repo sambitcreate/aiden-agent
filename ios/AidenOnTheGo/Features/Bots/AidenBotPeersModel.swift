@@ -552,7 +552,6 @@ final class AidenBotPeerExchangeModel {
 
     func loadEvidence(_ kind: AidenOpenWorkEvidenceKind) async {
         guard current else { return }
-        let visit = page.visit
         evidenceRead.clear()
         let read = evidenceRead.begin()
         publishEvidence()
@@ -564,10 +563,8 @@ final class AidenBotPeerExchangeModel {
             evidenceRead.finish(read, value)
             publishEvidence()
         } catch {
-            guard current, page.visit == visit else { return }
             let failure = "The computer couldn’t provide this evidence. It may no longer be retained."
-            evidenceRead.fail(read, failure)
-            message = failure
+            if current, evidenceRead.fail(read, failure) { message = failure }
         }
     }
     func clearEvidence() { evidenceRead.clear(); publishEvidence() }
