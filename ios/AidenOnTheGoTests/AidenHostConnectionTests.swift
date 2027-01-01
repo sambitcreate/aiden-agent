@@ -999,4 +999,73 @@ final class AidenHostConnectionLifecycleTests: XCTestCase {
 
         XCTAssertTrue(delegate.failedErrors.isEmpty, "Probe negotiation must not surface an app-wide error banner")
     }
+
+    @MainActor
+    func testSilentInteractiveReconnectNegotiationFailureDoesNotRaiseAppWideError() async throws {
+        enum Scenario: String, CaseIterable {
+            case delegateThrows
+            case invalidResponse
+            case mismatchedInstance
+        }
+
+        for scenario in Scenario.allCases {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [AidenHostConnectionTests.SharedETagURLProtocol.self]
+            let session = URLSession(configuration: config)
+            let advertised = ["server:read", "chat:read", "workspace:read", "bot:images", "schedule:cards"]
+            let lock = NSLock()
+            var serverCallCount = 0
+            AidenHostConnectionTests.SharedETagURLProtocol.handler = { request in
+                let path = request.url?.path ?? ""
+                if request.httpMethod == "POST", path.hasSuffix("/device/capabilities") {
+                    if scenario == .invalidResponse {
+                        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                        return (response, Data("not-json".utf8))
+                    }
+                    let capsJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                    return (response, Data("{\"capabilities\":[\(capsJSON)]}".utf8))
+                }
+                if request.httpMethod == "GET", path.hasSuffix("/server") {
+                    let callNumber = lock.withLock {
+                        serverCallCount += 1
+                        return serverCallCount
+                    }
+                    let returnedInstanceId = (scenario == .mismatchedInstance && callNumber > 1) ? "other-mac" : "studio"
+                    let capsJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                    let serverJSON = """
+                    {"protocolVersion":1,"instanceId":"\(returnedInstanceId)","name":"Studio","appVersion":"0.73.0","capabilities":["server:read","chat:read","workspace:read"],"serverCapabilities":[\(capsJSON)],"connectionMode":"lan","serverTime":"2026-12-09T20:00:00Z","features":["chat-tasks-v1"]}
+                    """
+                    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                    return (response, Data(serverJSON.utf8))
+                }
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (response, Data("{\"workspaces\":[]}".utf8))
+            }
+            defer { AidenHostConnectionTests.SharedETagURLProtocol.handler = nil }
+
+            var baseInstallation = AidenDemoHosts.installation(instanceId: "studio", name: "studio")
+            baseInstallation.deviceCapabilities = [.serverRead, .chatRead, .workspaceRead]
+            baseInstallation.serverCapabilities = [.serverRead, .chatRead, .workspaceRead]
+            let delegate = NegotiationCaptureDelegate(installation: baseInstallation)
+            if scenario == .delegateThrows {
+                delegate.failDidNegotiateWith = AidenRemoteClientError.invalidResponse
+            }
+            let connection = AidenHostConnection(
+                installation: baseInstallation,
+                credential: { "demo-test-credential" },
+                clientFactory: { installation, credential in
+                    AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+                }
+            )
+            connection.delegate = delegate
+
+            await connection.connect(over: .interactive, errorReporting: .none)
+
+            XCTAssertTrue(
+                delegate.failedErrors.isEmpty,
+                "\(scenario.rawValue): foreground reconnect with errorReporting .none must not raise an alert"
+            )
+        }
+    }
 }

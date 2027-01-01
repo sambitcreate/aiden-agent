@@ -199,11 +199,7 @@ struct AidenMessageImageAttachmentsView: View {
             deckSelection = selection
             deckDragTranslation = 0
         }
-        if reduceMotion {
-            update()
-        } else {
-            withAnimation(.spring(duration: 0.22, bounce: 0.08), update)
-        }
+        withAidenMotion(.choose, reduceMotion: reduceMotion, update)
         haptics.play(.selection)
     }
 

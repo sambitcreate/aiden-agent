@@ -47,21 +47,6 @@ struct AidenWorkingIndicator: View {
     }
 }
 
-/// The small Beta tag beside the Inbox choice and heading.
-struct AidenBetaBadge: View {
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        Text("Beta")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(palette.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(palette.secondary.opacity(0.12), in: Capsule())
-            .accessibilityLabel("Beta")
-    }
-}
-
 /// What a compact Inbox row says on its trailing edge.
 struct AidenInboxRowStatus: Equatable {
     enum Tone: Equatable { case warning, danger, working, plain }
@@ -512,12 +497,6 @@ extension View {
     func aidenListRow(isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
         modifier(AidenListRowModifier(isSelected: isSelected, hasDisclosure: hasDisclosure))
     }
-
-    /// The old name, from when a section's rows shared a card. New code uses
-    /// `aidenListRow`; the position no longer changes anything.
-    func aidenListCardRow(_ position: AidenListCardPosition?, isSelected: Bool = false, hasDisclosure: Bool = false) -> some View {
-        aidenListRow(isSelected: isSelected, hasDisclosure: hasDisclosure)
-    }
 }
 
 private struct AidenListRowModifier: ViewModifier {
@@ -714,8 +693,6 @@ struct AidenInboxListRow: View {
     var isSelected = false
     /// The row's identity in a list that keeps its place across a fold.
     var scrollRow: AnyHashable? = nil
-    /// The row's place in its section's card, or nil for a row on the canvas.
-    var card: AidenListCardPosition? = nil
     /// VoiceOver Delete rotor action when the row's computer is online.
     var onDeleteAction: (() -> Void)? = nil
     let open: () -> Void
@@ -737,34 +714,6 @@ struct AidenInboxListRow: View {
         .aidenInboxSwipeActions(actions, palette: palette, onDelete: onDeleteAction)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .aidenListRow(isSelected: isSelected)
-    }
-}
-
-/// Where a row sits in its section's card: the card rounds its first row's
-/// top corners and its last row's bottom ones. Rows inside are parted by
-/// their own padding, not separators.
-enum AidenListCardPosition: Equatable, Sendable {
-    case only, first, middle, last
-
-    /// The position of the row at `index` among `count` rows.
-    init(index: Int, count: Int) {
-        switch (index == 0, index == count - 1) {
-        case (true, true): self = .only
-        case (true, false): self = .first
-        case (false, true): self = .last
-        case (false, false): self = .middle
-        }
-    }
-
-    var roundsTop: Bool { self == .only || self == .first }
-    var roundsBottom: Bool { self == .only || self == .last }
-
-    /// Each id's position in a card that holds `ids` in order.
-    static func positions<ID: Hashable>(_ ids: [ID]) -> [ID: AidenListCardPosition] {
-        Dictionary(
-            ids.enumerated().map { ($1, AidenListCardPosition(index: $0, count: ids.count)) },
-            uniquingKeysWith: { first, _ in first }
-        )
     }
 }
 
@@ -862,7 +811,6 @@ struct AidenInboxFixtureView: View {
                 Text("Inbox")
                     .font(.title3.bold())
                     .foregroundStyle(palette.foreground)
-                AidenBetaBadge()
                 Spacer()
             }
             .padding(.horizontal, 24)

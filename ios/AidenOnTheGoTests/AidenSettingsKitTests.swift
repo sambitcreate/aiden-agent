@@ -411,21 +411,17 @@ final class AidenSettingsKitTests: XCTestCase {
             let p = AidenThemeCatalog.palette(preset: .slate, scheme: scheme)
             for tone in AidenStatusTone.allCases {
                 for isDimmed in [false, true] {
-                    for (kind, view) in [
-                        ("text", AnyView(AidenStatusText("Paused", tone: tone, isDimmed: isDimmed))),
-                        ("chip", AnyView(AidenStatusChip("Paused", tone: tone, isDimmed: isDimmed))),
-                    ] {
-                        let bitmap = try draw(view.padding(10).background(p.canvas), palette: p, scale: 2)
-                        let label = "\(scheme) \(tone) \(kind)\(isDimmed ? " dimmed" : "")"
-                        let ink = isDimmed ? p.secondaryHex : tone.textHex(p)
-                        XCTAssertNotNil(bitmap.bounds { bitmap.matches($0, $1, ink, tolerance: 12) }, "\(label): no word in \(ink)")
-                        // A capsule would tint the gaps inside the word's box.
-                        let word = try XCTUnwrap(bitmap.bounds { !bitmap.matches($0, $1, p.canvasHex, tolerance: 3) }, label)
-                        XCTAssertGreaterThanOrEqual(word.minX, 18, "\(label): something is drawn before the word")
-                        let pixels = (word.minX...word.maxX).flatMap { x in (word.minY...word.maxY).map { (x, $0) } }
-                        let bare = pixels.filter { bitmap.matches($0.0, $0.1, p.canvasHex, tolerance: 1) }
-                        XCTAssertGreaterThan(Double(bare.count) / Double(pixels.count), 0.3, "\(label): a fill behind the word")
-                    }
+                    let view = AidenStatusText("Paused", tone: tone, isDimmed: isDimmed)
+                    let bitmap = try draw(view.padding(10).background(p.canvas), palette: p, scale: 2)
+                    let label = "\(scheme) \(tone)\(isDimmed ? " dimmed" : "")"
+                    let ink = isDimmed ? p.secondaryHex : tone.textHex(p)
+                    XCTAssertNotNil(bitmap.bounds { bitmap.matches($0, $1, ink, tolerance: 12) }, "\(label): no word in \(ink)")
+                    // A capsule would tint the gaps inside the word's box.
+                    let word = try XCTUnwrap(bitmap.bounds { !bitmap.matches($0, $1, p.canvasHex, tolerance: 3) }, label)
+                    XCTAssertGreaterThanOrEqual(word.minX, 18, "\(label): something is drawn before the word")
+                    let pixels = (word.minX...word.maxX).flatMap { x in (word.minY...word.maxY).map { (x, $0) } }
+                    let bare = pixels.filter { bitmap.matches($0.0, $0.1, p.canvasHex, tolerance: 1) }
+                    XCTAssertGreaterThan(Double(bare.count) / Double(pixels.count), 0.3, "\(label): a fill behind the word")
                 }
             }
         }

@@ -704,47 +704,6 @@ struct AidenModelPickMachine: Equatable, Sendable {
     }
 }
 
-// MARK: - Home's Send
-
-/// The words Home handed this chat to send. They also sit in the stored draft
-/// (seeded so a launch that ends early keeps them), so once there are any, the
-/// stored draft must never come back into the composer over them.
-struct AidenLaunchSendMachine: Equatable, Sendable {
-    enum State: Equatable, Sendable {
-        case none
-        case waiting(String)
-        /// Sent, or left to the person who changed them.
-        case spent
-    }
-
-    enum Event: Equatable, Sendable {
-        case queued(String)
-        case chatCanSend(draft: String, hasAttachments: Bool)
-    }
-
-    enum Effect: Equatable, Sendable {
-        case send
-    }
-
-    private(set) var state: State = .none
-
-    mutating func handle(_ event: Event) -> [Effect] {
-        switch (event, state) {
-        case (.queued(let prompt), _):
-            state = .waiting(prompt)
-            return []
-        case (.chatCanSend(let draft, let hasAttachments), .waiting(let prompt)):
-            state = .spent
-            let isUnchanged = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                == prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            return isUnchanged && !hasAttachments ? [.send] : []
-        // The composer says so each time the chat becomes able to send.
-        case (.chatCanSend, .none), (.chatCanSend, .spent):
-            return []
-        }
-    }
-}
-
 // MARK: - Live progress
 
 /// Something the Mac keeps telling this chat about. Once the phone stops

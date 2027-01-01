@@ -154,9 +154,8 @@ struct AidenRunningChatsSheet: View {
 
     var body: some View {
         NavigationStack {
-            let positions = AidenListCardPosition.positions(rows.map(\.id))
             List(rows) { row in
-                listRow(row, card: positions[row.id] ?? .middle)
+                listRow(row)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -177,7 +176,7 @@ struct AidenRunningChatsSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func listRow(_ row: AidenUnifiedInboxRow, card: AidenListCardPosition) -> some View {
+    private func listRow(_ row: AidenUnifiedInboxRow) -> some View {
         Button {
             onOpen(row.route)
         } label: {
@@ -201,6 +200,6 @@ struct AidenRunningChatsSheet: View {
             }
         }
         .buttonStyle(.plain)
-        .aidenListCardRow(card)
+        .aidenListRow()
     }
 }

@@ -119,23 +119,6 @@ extension AidenStatusTone {
     }
 }
 
-/// The old name for a status with no detail. New code uses `AidenStatusText`.
-struct AidenStatusChip: View {
-    private let text: LocalizedStringKey
-    private let tone: AidenStatusTone
-    private let isDimmed: Bool
-
-    init(_ text: LocalizedStringKey, tone: AidenStatusTone = .neutral, isDimmed: Bool = false) {
-        self.text = text
-        self.tone = tone
-        self.isDimmed = isDimmed
-    }
-
-    var body: some View {
-        AidenStatusText(text, tone: tone, isDimmed: isDimmed)
-    }
-}
-
 // MARK: - Pill segmented control
 
 /// The colours of a segmented control: a quiet track, a thumb one step above

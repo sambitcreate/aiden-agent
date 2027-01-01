@@ -527,7 +527,8 @@ final class AidenHostConnection {
         server: AidenServer,
         client: AidenRemoteClient,
         attempt: Int,
-        over route: ConnectRoute = .interactive
+        over route: ConnectRoute = .interactive,
+        errorReporting: ErrorReporting = .all
     ) async -> Bool {
         guard isCurrent(attempt: attempt) else { return true }
         var requested: [AidenRemoteCapability] = []
@@ -562,7 +563,7 @@ final class AidenHostConnection {
                 return false
             } catch let error as AidenRemoteClientError {
                 if case .invalidResponse = error {
-                    await record(error, over: route, recordsFailureState: false)
+                    await record(error, over: route, recordsFailureState: false, errorReporting: errorReporting)
                     return false
                 }
                 // Feature discovery and the device-capability update are additive;
@@ -573,14 +574,19 @@ final class AidenHostConnection {
                 return true
             }
             guard refreshedServer.instanceId == instanceId else {
-                await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
+                await record(
+                    AidenRemoteContractError.invalidPairingExchange,
+                    over: route,
+                    fromConnectAttempt: true,
+                    errorReporting: errorReporting
+                )
                 return false
             }
             self.server = refreshedServer
             do {
                 try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             } catch {
-                await record(error, over: route, recordsFailureState: false)
+                await record(error, over: route, recordsFailureState: false, errorReporting: errorReporting)
                 return false
             }
         }
@@ -714,7 +720,7 @@ final class AidenHostConnection {
             let client = route == .probe
                 ? try probeClient(credential: credential)
                 : try client(credential: credential)
-            try await load(using: client, attempt: attempt, over: route)
+            try await load(using: client, attempt: attempt, over: route, errorReporting: errorReporting)
         } catch {
             guard isCurrent(attempt: attempt) else { return }
             await record(error, over: route, fromConnectAttempt: true, errorReporting: errorReporting)
@@ -805,7 +811,12 @@ final class AidenHostConnection {
         return client
     }
 
-    private func load(using client: AidenRemoteClient, attempt: Int, over route: ConnectRoute) async throws {
+    private func load(
+        using client: AidenRemoteClient,
+        attempt: Int,
+        over route: ConnectRoute,
+        errorReporting: ErrorReporting
+    ) async throws {
         async let serverRequest = client.server()
         async let workspaceRequest = client.workspaces()
         let (server, workspaces) = try await (serverRequest, workspaceRequest)
@@ -818,8 +829,19 @@ final class AidenHostConnection {
         self.server = server
         applyWorkspaceSnapshot(workspaces)
         await refreshDeviceIdentity(using: client, currentName: server.deviceName)
-        guard await negotiateProgressCapabilitiesIfNeeded(server: server, client: client, attempt: attempt, over: route) else { return }
-        guard await negotiateAdvertisedCapabilitiesIfNeeded(client: client, attempt: attempt, over: route) else { return }
+        guard await negotiateProgressCapabilitiesIfNeeded(
+            server: server,
+            client: client,
+            attempt: attempt,
+            over: route,
+            errorReporting: errorReporting
+        ) else { return }
+        guard await negotiateAdvertisedCapabilitiesIfNeeded(
+            client: client,
+            attempt: attempt,
+            over: route,
+            errorReporting: errorReporting
+        ) else { return }
     }
 
     /// Shows the last saved workspace list while the connection comes up, so
@@ -904,7 +926,8 @@ final class AidenHostConnection {
     func negotiateAdvertisedCapabilitiesIfNeeded(
         client: AidenRemoteClient,
         attempt: Int,
-        over route: ConnectRoute = .interactive
+        over route: ConnectRoute = .interactive,
+        errorReporting: ErrorReporting = .all
     ) async -> Bool {
         guard isCurrent(attempt: attempt),
               let server = self.server, server.instanceId == instanceId,
@@ -930,7 +953,13 @@ final class AidenHostConnection {
         }
         guard !batchedMissing.isEmpty else { return true }
         if eligibleGroups.count == 1 {
-            return await negotiateCapabilityAloneIfNeeded(eligibleGroups[0].group, client: client, attempt: attempt, over: route)
+            return await negotiateCapabilityAloneIfNeeded(
+                eligibleGroups[0].group,
+                client: client,
+                attempt: attempt,
+                over: route,
+                errorReporting: errorReporting
+            )
         }
         let chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(batchedMissing)
         for chunk in chunks {
@@ -955,14 +984,20 @@ final class AidenHostConnection {
                 return false
             } catch let error as AidenRemoteClientError {
                 if case .invalidResponse = error {
-                    await record(error, over: route, recordsFailureState: false)
+                    await record(error, over: route, recordsFailureState: false, errorReporting: errorReporting)
                     return false
                 }
                 // A refusal or unexpected server error must not drop the other
                 // advertised groups: fall back per group (the old sequential shape).
                 if chunkGroups.count == 1, Set(chunkGroups[0]) == chunkSet { continue }
                 for group in chunkGroups {
-                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                    guard await negotiateCapabilityAloneIfNeeded(
+                        group,
+                        client: client,
+                        attempt: attempt,
+                        over: route,
+                        errorReporting: errorReporting
+                    ) else {
                         return false
                     }
                 }
@@ -971,7 +1006,13 @@ final class AidenHostConnection {
                 // Transport failure or timeout: isolate the failure per group.
                 if chunkGroups.count == 1, Set(chunkGroups[0]) == chunkSet { continue }
                 for group in chunkGroups {
-                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                    guard await negotiateCapabilityAloneIfNeeded(
+                        group,
+                        client: client,
+                        attempt: attempt,
+                        over: route,
+                        errorReporting: errorReporting
+                    ) else {
                         return false
                     }
                 }
@@ -979,14 +1020,19 @@ final class AidenHostConnection {
             }
 
             guard refreshedServer.instanceId == instanceId else {
-                await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
+                await record(
+                    AidenRemoteContractError.invalidPairingExchange,
+                    over: route,
+                    fromConnectAttempt: true,
+                    errorReporting: errorReporting
+                )
                 return false
             }
             self.server = refreshedServer
             do {
                 try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             } catch {
-                await record(error, over: route, recordsFailureState: false)
+                await record(error, over: route, recordsFailureState: false, errorReporting: errorReporting)
                 return false
             }
         }
@@ -1002,7 +1048,8 @@ final class AidenHostConnection {
         _ capabilities: [AidenRemoteCapability],
         client: AidenRemoteClient,
         attempt: Int,
-        over route: ConnectRoute
+        over route: ConnectRoute,
+        errorReporting: ErrorReporting = .all
     ) async -> Bool {
         guard isCurrent(attempt: attempt),
               let server = self.server, server.instanceId == instanceId,
@@ -1028,7 +1075,7 @@ final class AidenHostConnection {
             return false
         } catch let error as AidenRemoteClientError {
             if case .invalidResponse = error {
-                await record(error, over: route, recordsFailureState: false)
+                await record(error, over: route, recordsFailureState: false, errorReporting: errorReporting)
                 return false
             }
             // A Mac without the route, or a refusal (400, 403, or 404), keeps the
@@ -1041,14 +1088,19 @@ final class AidenHostConnection {
         }
         guard refreshedServer.instanceId == instanceId else {
             // Another instance answered: stop, as the first check does.
-            await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
+            await record(
+                AidenRemoteContractError.invalidPairingExchange,
+                over: route,
+                fromConnectAttempt: true,
+                errorReporting: errorReporting
+            )
             return false
         }
         self.server = refreshedServer
         do {
             try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
         } catch {
-            await record(error, over: route, recordsFailureState: false)
+            await record(error, over: route, recordsFailureState: false, errorReporting: errorReporting)
             return false
         }
         return true

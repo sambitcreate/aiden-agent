@@ -270,21 +270,6 @@ final class AidenMachineChromeTests: XCTestCase {
         XCTAssertFalse(fits.trailing, "Chips that fit aren't faded")
     }
 
-    func testACardRoundsItsOuterRowsOnly() {
-        let positions = AidenListCardPosition.positions(["a", "b", "c"])
-        XCTAssertEqual(positions["a"], .first)
-        XCTAssertEqual(positions["b"], .middle)
-        XCTAssertEqual(positions["c"], .last)
-        XCTAssertTrue(positions["a"]!.roundsTop)
-        XCTAssertFalse(positions["a"]!.roundsBottom)
-        XCTAssertFalse(positions["b"]!.roundsTop || positions["b"]!.roundsBottom)
-        XCTAssertTrue(positions["c"]!.roundsBottom)
-
-        let alone = AidenListCardPosition.positions(["only"])["only"]
-        XCTAssertEqual(alone, .only)
-        XCTAssertTrue(alone!.roundsTop && alone!.roundsBottom)
-    }
-
     func testAStripWithOneMachineDrawsNothing() throws {
         let window = try show(AidenMachineStrip(labels: [label("Studio Mac")], filter: .constant(.all)))
         defer { close(window) }

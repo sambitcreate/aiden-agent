@@ -63,11 +63,11 @@ private struct AidenGalleryBots: View {
             VStack(spacing: AidenSpacing.xxl) {
                 AidenBotProfileHeader(avatar: .recipe(look), name: "Relay", purpose: "Keeps the release on track", stateLine: "Working", state: .writing)
                 VStack(spacing: AidenSpacing.xxl) {
-                    AidenBotActionTiles([
-                        AidenBotActionTile(id: "chat", symbol: "bubble.left", title: "Chat", action: {}),
-                        AidenBotActionTile(id: "memory", symbol: "sdcard", title: "Memory", badge: "3", action: {}),
-                        AidenBotActionTile(id: "routines", symbol: "repeat", title: "Routines", action: {}),
-                    ])
+                    AidenSettingsSection {
+                        AidenSettingsRow(icon: "bubble.left", title: "Chat", accessory: .chevron) {}
+                        AidenSettingsRow(icon: "sdcard", title: "Memory", accessory: .valueChevron("3")) {}
+                        AidenSettingsRow(icon: "repeat", title: "Routines", accessory: .chevron) {}
+                    }
                     AidenSettingsSection("Look") {
                         AidenBotLookPicker(selection: $look, onMore: {})
                     }
@@ -117,10 +117,6 @@ private struct AidenGalleryChat: View {
                 ],
                 onReview: {}
             )
-            AidenSummaryChipRow {
-                AidenSummaryChip(symbol: "folder", title: "Aiden Agent", action: {})
-                AidenSummaryChip(symbol: "arrow.triangle.branch", title: "feature/mobile")
-            }
         }
     }
 }
