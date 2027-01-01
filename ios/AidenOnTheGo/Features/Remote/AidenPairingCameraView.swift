@@ -61,6 +61,7 @@ final class AidenPairingScanner: NSObject, AVCaptureMetadataOutputObjectsDelegat
     /// Session queue only. Stopped is final: a start that was still waiting
     /// must not turn the camera on behind a closed page.
     private(set) var sessionState: SessionState = .notStarted
+    private var resetObserver: (any NSObjectProtocol)?
 
     init(
         hardware: any AidenScanHardware = AidenScanCaptureSession(),
@@ -70,6 +71,26 @@ final class AidenPairingScanner: NSObject, AVCaptureMetadataOutputObjectsDelegat
         self.hardware = hardware
         self.onCode = onCode
         self.onUnavailable = onUnavailable
+        super.init()
+        resetObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.runtimeErrorNotification,
+            object: hardware.session,
+            queue: nil
+        ) { [weak self] note in
+            guard (note.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset else { return }
+            self?.runAgain()
+        }
+    }
+
+    deinit {
+        if let resetObserver { NotificationCenter.default.removeObserver(resetObserver) }
+    }
+
+    private func runAgain() {
+        queue.async { [weak self] in
+            guard let self, sessionState == .running else { return }
+            hardware.run()
+        }
     }
 
     func start(in view: AidenScanPreviewUIView) {

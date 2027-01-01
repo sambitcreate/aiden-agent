@@ -72,6 +72,30 @@ final class AidenPairingScannerTests: XCTestCase {
         XCTAssertEqual(scanner.sessionState, .stopped)
     }
 
+    /// The system's camera service can restart under the app. A session it
+    /// stopped doesn't come back by itself.
+    func testACameraTheSystemResetRunsAgain() async {
+        let camera = FakeCamera()
+        let scanner = scanner(camera)
+        scanner.start(in: AidenScanPreviewUIView())
+        await drain(scanner)
+        func reset() {
+            NotificationCenter.default.post(
+                name: AVCaptureSession.runtimeErrorNotification,
+                object: camera.session,
+                userInfo: [AVCaptureSessionErrorKey: AVError(.mediaServicesWereReset)]
+            )
+        }
+        reset()
+        await drain(scanner)
+        XCTAssertEqual(camera.log, ["setUp", "run", "run"])
+
+        scanner.stop()
+        reset()
+        await drain(scanner)
+        XCTAssertEqual(camera.log, ["setUp", "run", "run", "stop"], "not behind a closed page")
+    }
+
     func testACameraThatCannotStartSaysSoUnlessThePageHasGone() async {
         let open = scanner(FakeCamera(works: false))
         open.start(in: AidenScanPreviewUIView())
