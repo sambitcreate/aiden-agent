@@ -1281,25 +1281,6 @@ final class AidenBotSessionModel {
     private(set) var queued: [AidenBotQueuedMessage] = []
     /// The session stream dropped and is reconnecting.
     private(set) var isStreamDown = false
-    /// True once at least one live server snapshot (SSE or `GET /session`) has
-    /// landed in this model instance, distinct from disk-cache hydration.
-    private var hasLiveSnapshot = false
-    /// Ends the feed connection `listen()` follows now; nil between connections.
-    private var endFeedConnection: (() -> Void)?
-    /// Cancels an active reconnect backoff sleep when foreground wake or an
-    /// interface handover arrives.
-    private var backoffSleepTask: Task<Void, Never>?
-    /// `reopenFeed()` or `wakeForForeground()` ended the connection, so the
-    /// next one opens at once.
-    private var feedReopenRequested = false
-    /// Revision 73: set by `reopenFeed()` (capability change) so the next
-    /// stream omits `Last-Event-ID` and receives a fresh full snapshot shaped
-    /// for the new grants; cleared once any SSE frame arrives.
-    private var feedConnectionGeneration: UInt64 = 0
-    private var resumeCursorRequiresGeneration: UInt64?
-    /// Suppresses the "Reconnecting to your computer" banner briefly on
-    /// foreground wake while a suspended socket is silently replaced.
-    private var foregroundWakeGraceUntil: ContinuousClock.Instant?
     /// Messages sent from this phone the Mac's transcript doesn't show yet, oldest first.
     private(set) var outbox: [AidenBotOutgoingMessage] = [] {
         didSet { if outbox != oldValue { outboxDidChange() } }
@@ -1328,9 +1309,11 @@ final class AidenBotSessionModel {
     @ObservationIgnored private let firstFrameFallbackDelay: Duration
     @ObservationIgnored private var lastPersistedSessionSignature: PersistedSessionSignature?
     @ObservationIgnored private var sessionPersistTask: Task<Void, Never>?
-    @ObservationIgnored private var lastWakeAt: ContinuousClock.Instant?
-    @ObservationIgnored private var currentFeedDeliveredFrame = false
-    @ObservationIgnored private var attemptedFallbackSnapshot = false
+    @ObservationIgnored private var feedMachine = AidenBotFeedMachine()
+    /// Closes the connection that is open.
+    @ObservationIgnored private var endFeedConnection: (() -> Void)?
+    @ObservationIgnored private var feedWait = AidenTaskSlot<AidenBotFeedMachine.Token>()
+    @ObservationIgnored private var firstFrameWatch = AidenTaskSlot<AidenBotFeedMachine.Token>()
     @ObservationIgnored private var questionMachine = QuestionMachine()
     @ObservationIgnored private var handoffMachine = HandoffMachine()
     @ObservationIgnored private var accessRequestMachine = AccessRequestMachine(isAccessRequest: true)
@@ -1667,22 +1650,7 @@ final class AidenBotSessionModel {
     /// connects. Back-to-back wakes within 500 ms are coalesced while the
     /// replacement stream has not delivered its first frame yet.
     func wakeForForeground(graceDuration: Duration = .milliseconds(1500)) {
-        let now = ContinuousClock.now
-        if let lastWakeAt,
-           !currentFeedDeliveredFrame,
-           now < lastWakeAt.advanced(by: .milliseconds(500)) {
-            return
-        }
-        lastWakeAt = now
-        currentFeedDeliveredFrame = false
-        foregroundWakeGraceUntil = now.advanced(by: graceDuration)
-        isStreamDown = false
-        backoffSleepTask?.cancel()
-        backoffSleepTask = nil
-        if let end = endFeedConnection {
-            feedReopenRequested = true
-            end()
-        }
+        handleFeed(.woken(at: .now, grace: graceDuration))
     }
 
     /// `GET /session`, after the outbox a previous launch left is restored;
@@ -1730,99 +1698,78 @@ final class AidenBotSessionModel {
                 self?.wakeForForeground()
             }
         }
+        let listener = UUID()
+        handleFeed(.started(listener: listener))
         defer {
             handoverWatch.cancel()
-            backoffSleepTask?.cancel()
-            backoffSleepTask = nil
+            handleFeed(.stopped(listener: listener))
         }
-        var failures = 0
-        attemptedFallbackSnapshot = false
         while !Task.isCancelled, isOwnerLive() {
-            currentFeedDeliveredFrame = false
-            var firstFrameWatchdog: Task<Void, Never>?
-            if !hasLiveSnapshot, !attemptedFallbackSnapshot {
-                let delay = firstFrameFallbackDelay
-                firstFrameWatchdog = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: delay)
-                    guard !Task.isCancelled, let self, !self.released,
-                          self.isOwnerLive(), !self.hasLiveSnapshot,
-                          !self.attemptedFallbackSnapshot else { return }
-                    self.attemptedFallbackSnapshot = true
-                    if await self.fetchSnapshot() {
-                        await self.runFlush()
-                    }
-                }
+            var connection: (token: AidenBotFeedMachine.Token, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>)?
+            for effect in handleFeed(.connectionDue(listener: listener, hasSession: hasLoaded)) {
+                if case let .watchForFirstFrame(token) = effect { watchForFirstFrame(token) }
+                if case let .connect(token, resumes) = effect { connection = (token, openFeedConnection(resumes: resumes)) }
             }
-            defer { firstFrameWatchdog?.cancel() }
+            guard let (token, stream) = connection else { return }
+            defer { endFirstFrameWatch(token) }
             do {
-                let (connectionGeneration, stream) = openFeedConnection()
                 for try await event in stream {
-                    firstFrameWatchdog?.cancel()
-                    firstFrameWatchdog = nil
-                    currentFeedDeliveredFrame = true
-                    if let required = resumeCursorRequiresGeneration, connectionGeneration >= required {
-                        resumeCursorRequiresGeneration = nil
-                    }
-                    attemptedFallbackSnapshot = false
-                    failures = 0
-                    isStreamDown = false
-                    foregroundWakeGraceUntil = nil
+                    endFirstFrameWatch(token)
+                    handleFeed(.frame(token))
                     if await apply(event) == .closed { break }
                 }
-                firstFrameWatchdog?.cancel()
-                firstFrameWatchdog = nil
+                endFirstFrameWatch(token)
             } catch is CancellationError {
-                firstFrameWatchdog?.cancel()
-                firstFrameWatchdog = nil
-                endFeedConnection = nil
                 return
             } catch {
-                firstFrameWatchdog?.cancel()
-                firstFrameWatchdog = nil
-                failures += 1
-                if Self.isAccessLoss(error) {
-                    purgeForAccessLoss()
-                } else if !hasLiveSnapshot, !attemptedFallbackSnapshot, !Task.isCancelled, isOwnerLive() {
-                    // SSE failed before an initial snapshot arrived (e.g., transient
-                    // stream refusal or a host without `/session/events`): fall back
-                    // at most once during the outage to `GET /session`.
-                    attemptedFallbackSnapshot = true
-                    if await fetchSnapshot() {
-                        await runFlush()
-                    }
-                }
+                endFirstFrameWatch(token)
+                let lostAccess = Self.isAccessLoss(error)
+                if lostAccess { purgeForAccessLoss() }
+                // SSE failed before an initial snapshot arrived (e.g., transient stream
+                // refusal or a host without `/session/events`): `GET /session` stands in.
+                let mayReadSession = !lostAccess && !hasLoaded && !Task.isCancelled && isOwnerLive()
+                for case .readSession in handleFeed(.failed(token, mayReadSession: mayReadSession)) { await readSessionForFeed() }
             }
-            endFeedConnection = nil
             guard !Task.isCancelled else { return }
-            if feedReopenRequested {
-                // Opened again for new grants or foreground/interface wake:
-                // the next connection starts immediately with zero backoff.
-                feedReopenRequested = false
-                failures = 0
-                continue
+            for case let .wait(token, seconds) in handleFeed(.ended(token, at: .now)) {
+                let wait = feedWait.start(token) { _ = try? await Task.sleep(for: .seconds(seconds)) }
+                await withTaskCancellationHandler {
+                    await wait.value
+                } onCancel: {
+                    wait.cancel()
+                }
+                feedWait.finish(token)
+                handleFeed(.waited(token))
             }
-            let inGraceWindow = foregroundWakeGraceUntil.map { ContinuousClock.now < $0 } ?? false
-            // A dropped connection says "Reconnecting to your computer" until the next one's first
-            // frame, except during the brief foreground-wake grace window while a suspended socket
-            // is silently replaced. A clean close reconnects at once, so it doesn't flash the word.
-            if failures > 0, !inGraceWindow { isStreamDown = true }
-            let delay: Double
-            if failures == 0 {
-                delay = 0.2
-            } else if inGraceWindow {
-                delay = 0.25
-            } else {
-                delay = min(30.0, 0.5 * pow(2.0, Double(min(failures, 6))))
-            }
-            let sleep: Task<Void, Never> = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
-            backoffSleepTask = sleep
-            await withTaskCancellationHandler {
-                await sleep.value
-            } onCancel: {
-                sleep.cancel()
-            }
-            if backoffSleepTask == sleep { backoffSleepTask = nil }
         }
+    }
+
+    /// Publishes where the feed stands, and ends what has to end. Opening,
+    /// waiting and reading belong to whoever listens.
+    @discardableResult
+    private func handleFeed(_ event: AidenBotFeedMachine.Event) -> [AidenBotFeedMachine.Effect] {
+        let effects = feedMachine.handle(event)
+        if isStreamDown != feedMachine.isDown { isStreamDown = feedMachine.isDown }
+        if effects.contains(.endConnection) { endFeedConnection?() }
+        if effects.contains(.cancelWait) { feedWait.cancel() }
+        return effects
+    }
+
+    private func watchForFirstFrame(_ token: AidenBotFeedMachine.Token) {
+        let delay = firstFrameFallbackDelay
+        firstFrameWatch.start(token) { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, !self.released, self.isOwnerLive() else { return }
+            for case .readSession in self.handleFeed(.firstFrameLate(token, hasSession: self.hasLoaded)) { await self.readSessionForFeed() }
+        }
+    }
+
+    private func endFirstFrameWatch(_ token: AidenBotFeedMachine.Token) {
+        if firstFrameWatch.token == token { firstFrameWatch.cancel() }
+    }
+
+    private func readSessionForFeed() async {
+        if await fetchSnapshot() { await runFlush() }
     }
 
     /// Opens the feed again: the Mac shapes a feed by this phone's grants when
@@ -1832,28 +1779,20 @@ final class AidenBotSessionModel {
     /// as they are. Between connections it does nothing: the next one opens
     /// with the grants held then.
     func reopenFeed() {
-        // Fence by generation so buffered events draining from the ending stream
-        // can never clear suppression before the replacement connection delivers
-        // a fresh snapshot under the updated grants.
-        resumeCursorRequiresGeneration = feedConnectionGeneration &+ 1
         handleApproval(.letGo)
         handlePlan(.letGo)
-        guard let end = endFeedConnection else { return }
-        feedReopenRequested = true
-        end()
+        handleFeed(.reopened)
     }
 
     /// One connection of the feed, which `reopenFeed()` can end.
-    private func openFeedConnection() -> (generation: UInt64, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>) {
-        feedConnectionGeneration &+= 1
-        let generation = feedConnectionGeneration
-        let lastEventId: String? = if hasLiveSnapshot, resumeCursorRequiresGeneration == nil, let epoch, !epoch.isEmpty, seq > 0 {
+    private func openFeedConnection(resumes: Bool) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        let lastEventId: String? = if resumes, let epoch, !epoch.isEmpty, seq > 0 {
             "\(epoch):\(seq)"
         } else {
             nil
         }
         let feed = transport.botSessionEvents(botId: botID, lastEventId: lastEventId)
-        let stream = AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
+        return AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
             let forwarding = Task {
                 do {
                     for try await event in feed { continuation.yield(event) }
@@ -1866,7 +1805,6 @@ final class AidenBotSessionModel {
             continuation.onTermination = { _ in forwarding.cancel() }
             endFeedConnection = { continuation.finish() }
         }
-        return (generation, stream)
     }
 
     enum EventOutcome: Equatable {
@@ -2036,7 +1974,6 @@ final class AidenBotSessionModel {
         activity = session.activity
         queued = session.queued
         hasLoaded = true
-        hasLiveSnapshot = true
         storeTranscript(immediate: true)
         reconcileOutbox(snapshot: true)
         // A passive control reconciliation does not flush pending messages.

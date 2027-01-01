@@ -78,6 +78,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Bots/AidenBotSemanticAvatarView.swift",
   "AidenOnTheGo/Features/Bots/AidenBotSessionChatView.swift",
   "AidenOnTheGo/Features/Bots/AidenBotSessionModel.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotFeedMachine.swift",
   "AidenOnTheGo/Features/Bots/AidenBotOutboxMachines.swift",
   "AidenOnTheGo/Features/Bots/AidenBotAnswerMachines.swift",
   "AidenOnTheGo/Features/Bots/AidenBotSettingsDraft.swift",

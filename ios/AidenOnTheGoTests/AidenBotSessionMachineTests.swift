@@ -21,6 +21,7 @@ extension AidenBotTurnControlMachine: BotSessionMachine {}
 extension AidenBotIssueMachine: BotSessionMachine {}
 extension AidenBotOutboxRestoreMachine: BotSessionMachine {}
 extension AidenBotOutgoingMessage: BotSessionMachine {}
+extension AidenBotFeedMachine: BotSessionMachine {}
 
 private extension XCTestCase {
     /// A token that is no longer current: nothing changes, and it isn't worth a trace.
@@ -609,5 +610,141 @@ final class AidenBotOutgoingMessageTests: XCTestCase {
         XCTAssertEqual(sent().after(.revisited(at: day)).phase, .failed(.refused))
         XCTAssertEqual(sent().after(.revisited(at: day.addingTimeInterval(-1))).status, .sending)
         XCTAssertEqual(sent().after(.uploadsLapsed).phase, .failed(.uploadsGone))
+    }
+}
+
+// MARK: - The live feed
+
+final class AidenBotFeedMachineTests: XCTestCase {
+    private typealias Machine = AidenBotFeedMachine
+    private let listener = UUID()
+    private let now = ContinuousClock.now
+
+    private func later(_ milliseconds: Int) -> Machine.Instant { now.advanced(by: .milliseconds(milliseconds)) }
+    private func woken(_ milliseconds: Int = 0) -> Machine.Event { .woken(at: later(milliseconds), grace: .milliseconds(1500)) }
+    private func due(hasSession: Bool = true) -> Machine.Event { .connectionDue(listener: listener, hasSession: hasSession) }
+
+    private var open: Machine { Machine().after(.started(listener: listener), due()) }
+    /// Every state, by the name it is traced under.
+    private var states: [(name: String, machine: Machine)] {
+        let token = open.token
+        return [
+            ("stopped", Machine()), ("stopped", open.after(.stopped(listener: listener))), ("due", Machine().after(.started(listener: listener))),
+            ("open", open), ("open", open.after(.frame(token))), ("open", open.after(woken())), ("waiting", open.after(.ended(token, at: now))),
+        ]
+    }
+
+    func testAnOldConnectionChangesNothingInAnyState() {
+        let stale: [Machine.Event] = [
+            .firstFrameLate(99, hasSession: false), .frame(99), .failed(99, mayReadSession: true), .ended(99, at: now), .waited(99),
+            .stopped(listener: UUID()), .connectionDue(listener: UUID(), hasSession: true),
+        ]
+        for (name, machine) in states { expectStale(stale, in: [name: machine]) }
+    }
+
+    func testAConnectionOpensOnlyWhenOneIsDue() {
+        for (name, machine) in states where name == "open" || name == "waiting" { expectRefused(due(), "connectionDue", in: [name: machine]) }
+    }
+
+    func testAnotherListenerTakesOverAndTheOneBeforeLetsGo() {
+        let next = UUID()
+        for (name, machine) in states {
+            var machine = machine
+            let effects: [Machine.Effect] = ["open": [.endConnection], "waiting": [.cancelWait]][name] ?? []
+            XCTAssertEqual(machine.handle(.started(listener: next)), effects, name)
+            XCTAssertEqual(machine.state, .due, name)
+            expectStale([.stopped(listener: listener), due(), .ended(machine.token, at: now)], in: [name: machine])
+        }
+    }
+
+    func testEachFailureWaitsLongerAndOnlyAFrameStartsOver() {
+        var machine = open
+        for seconds in [1.0, 2, 4, 8, 16, 30, 30] {
+            let token = machine.token
+            machine = machine.after(.failed(token, mayReadSession: false))
+            XCTAssertEqual(machine.handle(.ended(token, at: now)), [.wait(token, seconds: seconds)])
+            XCTAssertTrue(machine.isDown)
+            machine = machine.after(.waited(token), due())
+            XCTAssertTrue(machine.isDown, "until the next connection has a frame")
+        }
+        var closed = machine
+        XCTAssertEqual(closed.handle(.ended(closed.token, at: now)), [.wait(closed.token, seconds: 30)], "a close without a frame is no better")
+        machine = machine.after(.frame(machine.token))
+        XCTAssertFalse(machine.isDown)
+        XCTAssertEqual(machine.handle(.ended(machine.token, at: now)), [.wait(machine.token, seconds: 0.2)])
+        XCTAssertFalse(machine.isDown, "a clean close doesn't flash the word")
+    }
+
+    func testAWakeOpensAgainAtOnceAndQuietly() {
+        let dropped = open.after(.failed(open.token, mayReadSession: false), .ended(open.token, at: now))
+        for (start, effect) in [(open, Machine.Effect.endConnection), (dropped, .cancelWait)] {
+            var machine = start
+            XCTAssertTrue(machine.handle(woken()).contains(effect))
+            XCTAssertFalse(machine.isDown)
+        }
+        XCTAssertEqual(open.after(woken(), .ended(open.token, at: now)).state, .due)
+        XCTAssertEqual(dropped.after(woken()).state, .due)
+
+        let replacement = dropped.after(woken(), due())
+        for (milliseconds, seconds, isDown) in [(1499, 0.25, false), (1500, 2, true)] {
+            var machine = replacement.after(.failed(replacement.token, mayReadSession: false))
+            XCTAssertEqual(
+                machine.handle(.ended(machine.token, at: later(milliseconds))), [.wait(machine.token, seconds: seconds)],
+                "the failures before it still count"
+            )
+            XCTAssertEqual(machine.isDown, isDown)
+        }
+    }
+
+    func testWakesCloseTogetherAreOneUntilAFrameComes() {
+        let replacement = open.after(woken(), .ended(open.token, at: now), due())
+        XCTAssertEqual(replacement.after(woken(499)), replacement)
+        XCTAssertEqual(replacement.after(woken(500)).state, .open(replacement.token, isEnding: true))
+        XCTAssertEqual(replacement.after(.frame(replacement.token), woken(1)).state, .open(replacement.token, isEnding: true))
+    }
+
+    func testAReopenedFeedStartsFreshOnItsNextConnectionWheneverThatIs() {
+        for (name, machine) in states {
+            var machine = machine
+            let effects = machine.handle(.reopened)
+            XCTAssertEqual(effects, name == "open" ? [.endConnection] : [], name)
+            if name == "waiting" { XCTAssertEqual(machine.state, .waiting(open.token), "it opens with the new grants when its wait is over") }
+        }
+        // What the ending connection still delivers doesn't count as the fresh start.
+        var machine = open.after(.reopened, .frame(open.token), .ended(open.token, at: now))
+        XCTAssertEqual(machine.handle(due()), [.connect(machine.token, resumes: false)])
+        machine = open.after(.reopened, .ended(open.token, at: now), due())
+        machine = machine.after(.frame(machine.token), .ended(machine.token, at: now), .waited(machine.token))
+        XCTAssertEqual(machine.handle(due()), [.connect(machine.token, resumes: true)])
+    }
+
+    func testTheSessionIsReadOnceInAnOutageAndOnlyBeforeThereIsOne() {
+        var first = Machine().after(.started(listener: listener))
+        XCTAssertEqual(first.handle(due(hasSession: false)), [.watchForFirstFrame(first.token), .connect(first.token, resumes: false)])
+        for event in [Machine.Event.firstFrameLate(first.token, hasSession: false), .failed(first.token, mayReadSession: true)] {
+            var machine = first
+            XCTAssertEqual(machine.handle(event), [.readSession])
+            XCTAssertEqual(machine.handle(.failed(machine.token, mayReadSession: true)), [])
+            machine = machine.after(.ended(machine.token, at: now), .waited(machine.token))
+            XCTAssertEqual(machine.handle(due(hasSession: false)), [.connect(machine.token, resumes: false)])
+            XCTAssertEqual(machine.after(.frame(machine.token)).handling(.failed(machine.token, mayReadSession: true)), [.readSession])
+        }
+        XCTAssertEqual(first.handling(.firstFrameLate(first.token, hasSession: true)), [])
+        XCTAssertEqual(first.after(.frame(first.token)).handling(.firstFrameLate(first.token, hasSession: false)), [])
+    }
+}
+
+private extension AidenBotFeedMachine {
+    /// The connection that is open, waited after, or was last opened.
+    var token: Token {
+        switch state {
+        case .open(let token, _), .waiting(let token): token
+        case .stopped, .due: 0
+        }
+    }
+
+    func handling(_ event: Event) -> [Effect] {
+        var machine = self
+        return machine.handle(event)
     }
 }
