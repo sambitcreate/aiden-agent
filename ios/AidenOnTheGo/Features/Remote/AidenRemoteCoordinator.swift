@@ -809,7 +809,7 @@ final class AidenRemoteCoordinator {
               let connection = hosts.connection(for: context.instanceId),
               connection.confirmedWorkspaces.contains(where: { $0.id == workspace.id }) else { return nil }
         let lane = workspaceSaveLane(context, workspaceId: workspace.id)
-        guard !lane.removed else { return nil }
+        guard lane.removalStage.acceptsSaves else { return nil }
         let version = connection.addWorkspaceEdit(
             workspaceId: workspace.id,
             name: name,
@@ -896,7 +896,7 @@ final class AidenRemoteCoordinator {
             settle()
             return holds(context) ? .cancelled : .stale
         }
-        guard holds(context), !lane.removed, let client = try? remoteClient(for: context) else {
+        guard holds(context), lane.removalStage.acceptsSaves, let client = try? remoteClient(for: context) else {
             settle()
             return .stale
         }
@@ -967,7 +967,7 @@ final class AidenRemoteCoordinator {
     private func cancelWorkspaceSaves(instanceId: String) {
         let prefix = "\(instanceId.utf8.count):\(instanceId):"
         for (key, lane) in workspaceSaveLanes where key.hasPrefix(prefix) {
-            lane.cancelled = true
+            _ = lane.removalStage.handle(.pairingEnded)
             lane.tasks.forEach { $0.cancel() }
             lane.removal?.cancel()
             workspaceSaveLanes[key] = nil
@@ -1010,8 +1010,11 @@ final class AidenRemoteCoordinator {
         guard context.scope == .owner, holds(context),
               let connection = hosts.connection(for: context.instanceId) else { return nil }
         let lane = workspaceSaveLane(context, workspaceId: workspace.id)
-        if let removal = lane.removal { return removal }
-        guard !lane.removed else { return nil }
+        switch lane.removalStage.handle(.remove).first {
+        case .queueRemoval: break
+        case .joinRemoval: return lane.removal
+        case .showWorkspace, .forgetLane, nil: return nil
+        }
         let previous = lane.tail
         lane.waiting = nil
         let pending = AidenHostObjectID(instanceId: context.instanceId, deviceId: context.deviceId, objectId: workspace.id)
@@ -1027,18 +1030,22 @@ final class AidenRemoteCoordinator {
             guard let self else { return .stale }
             let outcome = await self.sendWorkspaceRemoval(workspace, context: context, lane: lane)
             lane.removal = nil
-            // A pairing that changed meanwhile has dropped this lane, and its
-            // markers belong to the new pairing.
-            guard !lane.cancelled else { return outcome }
-            self.workspacesBeingRemoved.remove(pending)
-            // The machine's own list decides whether a workspace with this id
-            // is back, and a refusal brings this one back.
-            connection.showWorkspace(workspace.id)
-            // Saves queued behind the removal still see it and are never sent,
-            // while a workspace the machine lists again under this id (it
-            // seeds a new "default" when its last one goes) gets a new lane.
-            let key = Self.workspaceSaveLaneKey(context, workspaceId: workspace.id)
-            if lane.removed, self.workspaceSaveLanes[key] === lane { self.workspaceSaveLanes[key] = nil }
+            for effect in lane.removalStage.handle(.ended) {
+                switch effect {
+                case .showWorkspace:
+                    self.workspacesBeingRemoved.remove(pending)
+                    // The machine's own list decides whether a workspace with this id
+                    // is back, and a refusal brings this one back.
+                    connection.showWorkspace(workspace.id)
+                case .forgetLane:
+                    // Saves queued behind the removal still see it and are never sent,
+                    // while a workspace the machine lists again under this id (it
+                    // seeds a new "default" when its last one goes) gets a new lane.
+                    let key = Self.workspaceSaveLaneKey(context, workspaceId: workspace.id)
+                    if self.workspaceSaveLanes[key] === lane { self.workspaceSaveLanes[key] = nil }
+                case .queueRemoval, .joinRemoval: break
+                }
+            }
             return outcome
         }
         lane.removal = removal
@@ -1073,7 +1080,7 @@ final class AidenRemoteCoordinator {
             } else {
                 try await client.removeWorkspace(id: workspace.id, revision: revision)
             }
-            lane.removed = true
+            _ = lane.removalStage.handle(.machineRemovedIt)
             guard holds(context) else { return .stale }
             // The machine may seed a replacement for its last workspace, so its own
             // list is read back. Without it only the copy this removal named goes
@@ -1094,7 +1101,7 @@ final class AidenRemoteCoordinator {
                 connection.applyWorkspaceSnapshot(canonical)
                 if !canonical.contains(where: { $0.id == workspace.id }) {
                     pendingManagedWorktreeDeletionKeys[scope] = nil
-                    lane.removed = true
+                    _ = lane.removalStage.handle(.machineRemovedIt)
                     return .success(())
                 }
             }
@@ -1818,6 +1825,82 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
 
 extension AidenRemoteMutationOutcome: Sendable where Value: Sendable {}
 
+/// Where the removal of one save lane's workspace stands. A lane has one
+/// removal at a time, so its events need no token.
+struct AidenWorkspaceRemovalMachine: Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case open
+        /// Queued or on its way. A save made now waits behind it, and is sent
+        /// if the machine refuses it.
+        case removing
+        /// The machine removed the workspace, so a later save has nothing to
+        /// change. `settling` until the removal has read the list back.
+        case removed(settling: Bool)
+        /// The pairing changed or ended and the lane was dropped. What is shown
+        /// belongs to the new pairing.
+        case cancelled
+    }
+
+    enum Event: Equatable, Sendable {
+        case remove
+        case machineRemovedIt
+        /// Whatever came of it.
+        case ended
+        case pairingEnded
+    }
+
+    enum Effect: Equatable, Sendable {
+        case queueRemoval
+        case joinRemoval
+        case showWorkspace
+        case forgetLane
+    }
+
+    private(set) var state: State = .open
+
+    var acceptsSaves: Bool {
+        switch state {
+        case .open, .removing: true
+        case .removed, .cancelled: false
+        }
+    }
+
+    var isRunning: Bool {
+        switch state {
+        case .removing, .removed(settling: true): true
+        case .open, .removed(settling: false), .cancelled: false
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.open, .remove):
+            state = .removing
+            return [.queueRemoval]
+        case (.removing, .remove), (.removed(settling: true), .remove):
+            return [.joinRemoval]
+        case (.removing, .machineRemovedIt):
+            state = .removed(settling: true)
+            return []
+        case (.removing, .ended):
+            state = .open
+            return [.showWorkspace]
+        case (.removed(settling: true), .ended):
+            state = .removed(settling: false)
+            return [.showWorkspace, .forgetLane]
+        case (.open, .pairingEnded), (.removing, .pairingEnded), (.removed, .pairingEnded):
+            state = .cancelled
+            return []
+        case (.open, .machineRemovedIt), (.open, .ended),
+             (.removed(settling: false), .remove), (.removed(settling: false), .ended),
+             (.removed, .machineRemovedIt),
+             (.cancelled, .remove), (.cancelled, .machineRemovedIt), (.cancelled, .ended), (.cancelled, .pairingEnded):
+            AidenMachineTrace.refused(event, in: state, by: Self.self)
+            return []
+        }
+    }
+}
+
 /// One workspace's Workspace Settings saves from this phone, sent one at a
 /// time in the order they were made. It lasts as long as the pairing, so the
 /// revisions its saves earned stay known.
@@ -1832,18 +1915,15 @@ private final class AidenWorkspaceSaveLane {
     var tail: Task<Void, Never>?
     /// Every save still queued or on its way.
     var tasks: [Task<AidenRemoteMutationOutcome<AidenWorkspace>, Never>] = []
+    var removalStage = AidenWorkspaceRemovalMachine()
     /// The removal queued or on its way, which a second Remove joins.
     var removal: Task<AidenRemoteMutationOutcome<Void>, Never>?
-    /// The machine removed the workspace, so a later save has nothing to change.
-    var removed = false
     /// The revisions the machine gave this phone's saves, so a later save
     /// chains on them rather than on the copy it was drafted from.
     var ownRevisions: [String] = []
-    /// The pairing changed or ended and the lane was dropped.
-    var cancelled = false
 
     /// Nothing is queued or on its way.
-    var isIdle: Bool { tasks.isEmpty && removal == nil }
+    var isIdle: Bool { tasks.isEmpty && !removalStage.isRunning }
 }
 
 /// A queued save: the fields it changes, the revision it was drafted on, and
