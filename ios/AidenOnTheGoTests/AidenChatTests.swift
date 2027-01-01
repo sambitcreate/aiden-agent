@@ -21330,4 +21330,18 @@ extension AidenChatTests {
         try await recoverOnce(model, mac, failing: nil)
         XCTAssertEqual(model.presentedError, "No answer", "Nothing was recovering")
     }
+
+    /// Every request fails with the same words while the network is out.
+    @MainActor
+    func testAnActionsErrorWithTheSameWordsAsTheRecoveryWarningStays() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        try await recoverOnce(model, mac, failing: "No answer")
+        let words = try XCTUnwrap(model.presentedError)
+        model.presentedError = nil
+        model.presentedError = words
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, words, "What the person tried still failed")
+    }
 }

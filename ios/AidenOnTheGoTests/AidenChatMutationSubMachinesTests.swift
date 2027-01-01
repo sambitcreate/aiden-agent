@@ -853,10 +853,12 @@ final class AidenChatAlertMachineTests: XCTestCase {
         let table: [(path: [Machine.Event], recovered: Machine.State)] = [
             ([], .none),
             ([.reported("e")], .error("e")),
+            ([.loadFailed("u")], .unread("u")),
             ([.recoveryFailed("r")], .none),
         ]
         for (path, recovered) in table {
             XCTAssertEqual(machine(path + [.reported("new")]).state, .error("new"), "\(path)")
+            XCTAssertEqual(machine(path + [.loadFailed("new")]).state, .unread("new"), "\(path)")
             XCTAssertEqual(machine(path + [.dismissed]).state, .none, "\(path)")
             XCTAssertEqual(machine(path + [.recoveryFailed("new")]).state, .recovering("new"), "\(path)")
             XCTAssertEqual(machine(path + [.recovered]).state, recovered, "\(path)")
@@ -869,7 +871,17 @@ final class AidenChatAlertMachineTests: XCTestCase {
         XCTAssertEqual(machine([.reported("e"), .recoveryFailed("r")]).message, "r")
     }
 
-    func testAnErrorWithOtherWordsOutlivesTheOutage() {
-        XCTAssertEqual(machine([.recoveryFailed("r"), .reported("e"), .recovered]).state, .error("e"))
+    func testAnErrorOutlivesTheOutageWhateverItSays() {
+        for words in ["r", "e"] {
+            XCTAssertEqual(machine([.recoveryFailed("r"), .reported(words), .recovered]).state, .error(words))
+        }
+    }
+
+    func testAFailedLoadIsTheOutagesOnlyInTheSameWords() {
+        XCTAssertEqual(machine([.recoveryFailed("r"), .loadFailed("r")]).state, .recovering("r"))
+        XCTAssertEqual(machine([.recoveryFailed("r"), .dismissed, .loadFailed("r")]).state, .recovering("r"))
+        XCTAssertEqual(machine([.loadFailed("r"), .recoveryFailed("r")]).state, .recovering("r"))
+        XCTAssertEqual(machine([.recoveryFailed("r"), .loadFailed("u")]).state, .unread("u"))
+        XCTAssertEqual(machine([.recoveryFailed("r"), .recovered, .loadFailed("r")]).state, .unread("r"))
     }
 }

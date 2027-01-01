@@ -1084,7 +1084,7 @@ final class AidenChatViewModel {
             // `URLError(.cancelled)`, and that one must be shown.
             let screenClosed = Task.isCancelled || error is CancellationError
             if generation == transcriptGeneration, !isStarting, chat.messages.isEmpty, !screenClosed {
-                presentedError = error.localizedDescription
+                handleAlert(.loadFailed(error.localizedDescription))
             }
         }
         await catalogRefresh
