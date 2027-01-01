@@ -29,6 +29,7 @@ struct AidenNewChatComposer: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.aidenTabPresence) private var tabPresence
     @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
@@ -49,9 +50,15 @@ struct AidenNewChatComposer: View {
     var body: some View {
         let liveTarget = liveVoice.flatMap { AidenLiveVoiceTarget.picked(by: picker, in: $0) }
         let folder = model.sendFolder(on: instanceId, using: flow)
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+        // A phone on its side has no height over the keyboard for the pills.
+        let isShort = verticalSizeClass == .compact
+        let layout = isShort
+            ? AnyLayout(HStackLayout(alignment: .bottom, spacing: AidenSpacing.s))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.s))
+        layout {
             if isOpen {
-                AidenNewChatPlacePills(flow: flow, model: model, picker: picker) { present(.place($0)) }
+                AidenNewChatPlacePills(flow: flow, model: model, picker: picker, isColumn: isShort) { present(.place($0)) }
+                    .frame(maxWidth: isShort ? 220 : nil, alignment: .trailing)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: AidenSpacing.xxl)))
             }
             card(liveTarget)

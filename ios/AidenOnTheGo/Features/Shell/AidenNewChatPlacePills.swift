@@ -12,13 +12,15 @@ struct AidenNewChatPlacePills: View {
     let flow: AidenNewWorkChatFlow
     let model: AidenNewChatComposerModel
     let picker: AidenNewWorkPicker
+    /// One over the other, for a place beside the composer.
+    var isColumn = false
     let onShowAll: (AidenNewChatPlaceList) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
+        let layout = isColumn || dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: isColumn ? .trailing : .leading, spacing: AidenSpacing.xs))
             : AnyLayout(HStackLayout(spacing: AidenSpacing.xs))
         layout {
             if picker.showsPicker { computerMenu }

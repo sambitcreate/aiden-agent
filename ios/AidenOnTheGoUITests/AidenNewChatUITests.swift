@@ -137,6 +137,33 @@ final class AidenNewChatUITests: XCTestCase {
         app.terminate()
     }
 
+    /// A phone on its side has little height over the keyboard: everything
+    /// still shows, and the words survive the turn.
+    func testTheOpenComposerFitsOverTheKeyboardOnItsSide() throws {
+        let app = AidenStateMatrix.launch(scenario: .fleet, startingTab: "chats")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let field = field(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "No Home field")
+        field.tap()
+        field.typeText("Plan the launch")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let keyboard = app.keyboards.firstMatch
+        let turned = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in AidenStateMatrix.window(of: app).frame.width > AidenStateMatrix.window(of: app).frame.height },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [turned], timeout: 10), .completed, "The phone never turned")
+        try XCTSkipUnless(keyboard.waitForExistence(timeout: 5), "The simulator hides the software keyboard")
+        let send = app.buttons["Start chat"].firstMatch
+        let fits = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in send.exists && send.frame.maxY <= keyboard.frame.minY }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [fits], timeout: 5), .completed, "The keyboard covers the composer")
+        XCTAssertTrue(app.buttons["home.composer.computer"].firstMatch.isHittable, "No computer pill")
+        waitForValue(of: field, containing: "Plan the launch")
+        shoot("home-open-sideways")
+    }
+
     /// The message has gone, so coming back finds Home as it was before it was
     /// written: no keyboard, and the line in sight.
     func testComingBackFromASentMessageFindsHomeAtRest() {
