@@ -170,3 +170,82 @@ final class AidenPairingAttemptTests: XCTestCase {
         XCTAssertFalse(model.hasReadCode, "the camera is still there")
     }
 }
+
+// MARK: - The machine
+
+final class AidenPairingAttemptMachineTests: XCTestCase {
+    private typealias Machine = AidenPairingAttemptMachine
+    private let typed = AidenPairingSubmission.manual(endpoint: URL(string: "https://mac.local/api/aiden/v1")!, code: "CODE")
+
+    override func setUp() { _ = AidenMachineTrace.take(from: Machine.self) }
+
+    private func machine(after events: [Machine.Event]) -> Machine {
+        var machine = Machine()
+        for event in events { _ = machine.handle(event) }
+        return machine
+    }
+
+    private lazy var states: [(name: String, events: [Machine.Event])] = [
+        ("entering", []),
+        ("field error", [.submitted(.failure(.missingCode))]),
+        ("scanning attempt", [.scanned("code")]),
+        ("typed attempt", [.submitted(.success(typed))]),
+        ("failed", [.scanned("code"), .finished(1, .failed("No"))]),
+        ("succeeded", [.scanned("code"), .finished(1, .succeeded)]),
+        ("ended scan", [.scanned("code"), .finished(1, .cancelled)]),
+        ("ended typing", [.submitted(.success(typed)), .finished(1, .cancelled)]),
+    ]
+
+    /// What each event leads to from each state, in the order of `states`.
+    /// Nil leaves the state alone; a star marks an event that is refused.
+    func testEveryEventInEveryState() {
+        let table: [(event: Machine.Event, leadsTo: [Machine.State?], refusedIn: Set<Int>)] = [
+            (.scanned("other"),
+             [.attempting(1, .payload("other"), isScan: true), .attempting(1, .payload("other"), isScan: true), nil, nil,
+              .attempting(2, .payload("other"), isScan: true), nil, nil, .attempting(2, .payload("other"), isScan: true)],
+             [2, 3, 5, 6]),
+            (.submitted(.success(typed)),
+             [.attempting(1, typed, isScan: false), .attempting(1, typed, isScan: false), nil, nil,
+              .attempting(2, typed, isScan: false), nil,
+              .attempting(2, typed, isScan: false), .attempting(2, typed, isScan: false)],
+             [2, 3, 5]),
+            (.submitted(.failure(.insecureAddress)),
+             [.entering(.insecureAddress), .entering(.insecureAddress), nil, nil, .entering(.insecureAddress), nil,
+              .entering(.insecureAddress), .entering(.insecureAddress)],
+             [2, 3, 5]),
+            (.edited(address: false), [nil, .entering(nil), nil, nil, .entering(nil), nil, nil, nil], []),
+            (.edited(address: true), [nil, nil, nil, nil, .entering(nil), nil, nil, nil], []),
+            (.finished(1, .succeeded), [nil, nil, .succeeded, .succeeded, nil, nil, nil, nil], []),
+            (.finished(1, .failed("Late")), [nil, nil, .failed("Late"), .failed("Late"), nil, nil, nil, nil], []),
+            (.left, [nil] + Array(repeating: .entering(nil), count: 7), []),
+        ]
+        for row in table {
+            for (index, state) in states.enumerated() {
+                var machine = machine(after: state.events)
+                let before = machine.state
+                _ = AidenMachineTrace.take(from: Machine.self)
+                _ = machine.handle(row.event)
+                XCTAssertEqual(machine.state, row.leadsTo[index] ?? before, "\(row.event) in \(state.name)")
+                XCTAssertEqual(
+                    AidenMachineTrace.take(from: Machine.self).count,
+                    row.refusedIn.contains(index) ? 1 : 0,
+                    "\(row.event) in \(state.name)"
+                )
+            }
+        }
+    }
+
+    func testAnAnswerToAnAttemptThatWasLetGoChangesNothing() {
+        var machine = machine(after: [.scanned("code"), .left, .scanned("code")])
+        XCTAssertEqual(machine.state, .attempting(2, .payload("code"), isScan: true))
+        XCTAssertEqual(machine.handle(.finished(1, .succeeded)), [])
+        XCTAssertEqual(machine.state, .attempting(2, .payload("code"), isScan: true))
+        XCTAssertEqual(machine.handle(.finished(2, .succeeded)), [.haptic(.success, 2), .paired])
+    }
+
+    func testOnlyAFailedScanIsPassedOver() {
+        XCTAssertEqual(machine(after: [.scanned("code"), .finished(1, .failed("No"))]).ignoredPayload, "code")
+        XCTAssertNil(machine(after: [.submitted(.success(.payload("code"))), .finished(1, .failed("No"))]).ignoredPayload)
+        XCTAssertNil(machine(after: [.scanned("code"), .finished(1, .failed("No")), .left]).ignoredPayload)
+    }
+}

@@ -19,12 +19,12 @@ enum AidenDesktopDownloadLinks {
     static let serverURL = URL(string: "https://github.com/sambitcreate/aiden-agent")!
 }
 
-enum AidenPairingSubmission: Equatable {
+enum AidenPairingSubmission: Equatable, Sendable {
     case payload(String)
     case manual(endpoint: URL, code: String)
 }
 
-enum AidenPairingInputError: Error, Equatable {
+enum AidenPairingInputError: Error, Equatable, Sendable {
     case missingAddress
     case insecureAddress
     case invalidAddress
