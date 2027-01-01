@@ -272,6 +272,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallModel.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallView.swift",
   "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceEntry.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceReplyLevels.swift",
   "AidenOnTheGo/Features/Remote/AidenAddComputerLayout.swift",
   "AidenOnTheGo/Features/Remote/AidenScheduledTasksListView.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenComponentGalleryView.swift",

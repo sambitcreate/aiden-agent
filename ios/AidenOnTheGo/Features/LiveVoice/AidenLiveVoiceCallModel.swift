@@ -34,8 +34,8 @@ enum AidenLiveVoiceAudioError: Error, Equatable {
 protocol AidenLiveVoiceAudioIO: AnyObject {
     /// Opens the microphone. Throws `microphoneDenied` when the person said no.
     func start() async throws -> AsyncStream<AidenLiveVoiceAudioSignal>
-    /// Queues 24 kHz mono 16-bit audio to play and returns its level, 0...1.
-    func play(_ pcm16: Data) -> Float
+    /// Queues 24 kHz mono 16-bit audio to play.
+    func play(_ pcm16: Data)
     /// Drops what's queued to play, as when the person talks over a reply.
     func flushPlayback()
     func stop()
@@ -281,9 +281,13 @@ final class AidenLiveVoiceCallModel {
     /// nothing for a minute, so a hold sends silence well inside that.
     nonisolated static let defaultKeepAliveInterval: Duration = .seconds(15)
 
+    private static let inputBytesPerSecond = Double(AidenLiveVoiceWire.inputSampleRate * 2)
+
     let machineName: String
     private(set) var phase: Phase = .idle
     private(set) var captions: [Caption] = []
+    /// How loud the voice being heard is, oldest first: the person's, or
+    /// Aiden's while a reply plays.
     private(set) var levels: [Float] = []
     private(set) var isMuted = false
     /// Another call or Siri has the audio session; the call holds until it's back.
@@ -297,6 +301,7 @@ final class AidenLiveVoiceCallModel {
     @ObservationIgnored private let audio: any AidenLiveVoiceAudioIO
     @ObservationIgnored private var machine = AidenLiveVoiceCallMachine()
     @ObservationIgnored private var pending = Data()
+    @ObservationIgnored private var replyLevels = AidenLiveVoiceReplyLevels()
     @ObservationIgnored private var conversation = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
     @ObservationIgnored private var listening = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
     @ObservationIgnored private var keepingAlive = AidenTaskSlot<AidenLiveVoiceCallMachine.CallID>()
@@ -319,9 +324,6 @@ final class AidenLiveVoiceCallModel {
         self.audio = audio
         self.keepAliveInterval = keepAliveInterval
     }
-
-    /// The level the avatar rings follow: the newest one.
-    var level: Float { levels.last ?? 0 }
 
     /// Starts a call. Only a tap reaches here; nothing starts one in the background.
     func start() { send(.start) }
@@ -379,7 +381,7 @@ final class AidenLiveVoiceCallModel {
         case let .post(id, sessionId, bytes):
             post(bytes, to: sessionId, id)
         case .flushPlayback:
-            audio.flushPlayback()
+            flushPlayback()
         case .closeCall:
             conversation.cancel()
             listening.cancel()
@@ -391,6 +393,7 @@ final class AidenLiveVoiceCallModel {
             pending = Data()
             queuedSinceCheck = false
             levels = []
+            replyLevels.clear()
             isPausedBySystem = false
             isCameraOpen = false
         case .stopAudio:
@@ -461,9 +464,9 @@ final class AidenLiveVoiceCallModel {
         case .ready:
             send(.ready(id, waiting: pending.count))
         case .audio(let pcm):
-            let level = audio.play(pcm)
+            audio.play(pcm)
+            replyLevels.append(pcm)
             send(.replied(id))
-            record(level)
         case let .caption(line, role, text, isFinal):
             upsertCaption(Caption(id: line, role: role, text: text, isFinal: isFinal))
         case .interrupted:
@@ -480,18 +483,21 @@ final class AidenLiveVoiceCallModel {
             guard machine.call == id else { return }
             switch signal {
             case let .input(pcm, level):
-                if isMuted || isPausedBySystem {
-                    // Held audio goes as silence: the words stay on the phone,
-                    // and the computer still hears that the call is there.
-                    if phase != .speaking { record(0) }
-                    enqueue(Data(count: pcm.count), id)
-                    continue
-                }
-                if phase != .speaking { record(level) }
-                enqueue(pcm, id)
+                // Held audio goes as silence: the words stay on the phone,
+                // and the computer still hears that the call is there.
+                let isHeld = isMuted || isPausedBySystem
+                // The microphone hears in real time, so what it hands over is
+                // also how far the reply has played.
+                let reply = replyLevels.advance(by: Double(pcm.count) / Self.inputBytesPerSecond)
+                record(phase == .speaking ? reply : max(reply, isHeld ? 0 : level))
+                enqueue(isHeld ? Data(count: pcm.count) : pcm, id)
             case .interruption(let began):
                 isPausedBySystem = began
-                if began { audio.flushPlayback() }
+                if began {
+                    flushPlayback()
+                    // The microphone stops too, and with it every new level.
+                    levels = []
+                }
             case .failed:
                 send(.microphoneFailed(id))
                 return
@@ -547,6 +553,11 @@ final class AidenLiveVoiceCallModel {
                 captions.removeFirst(captions.count - Self.captionLimit)
             }
         }
+    }
+
+    private func flushPlayback() {
+        audio.flushPlayback()
+        replyLevels.clear()
     }
 
     private func record(_ level: Float) {

@@ -117,10 +117,7 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             startGate = nil
         }
 
-        func play(_ pcm16: Data) -> Float {
-            played.append(pcm16)
-            return 0.5
-        }
+        func play(_ pcm16: Data) { played.append(pcm16) }
 
         func flushPlayback() { flushes += 1 }
 
@@ -281,7 +278,6 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         computer.feed.yield(.audio(Data(count: 480)))
         await eventually("the reply to play") { model.phase == .speaking }
         XCTAssertEqual(microphone.played, [Data(count: 480)])
-        XCTAssertGreaterThan(model.level, 0, "the rings follow the reply")
 
         computer.feed.yield(.interrupted)
         await eventually("the reply to stop") { model.phase == .listening }
@@ -291,6 +287,54 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         computer.feed.yield(.turnComplete)
         await eventually("the turn to finish") { microphone.played.count == 2 && model.phase == .listening }
         model.end()
+    }
+
+    /// The computer sends a reply faster than it's spoken, so its level is
+    /// kept until the moment it plays, and rests once it has all been said.
+    func testAReplysLevelFollowsWhatIsPlayingNotWhatHasArrived() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone)
+
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 120) + Self.reply(amplitude: 0, milliseconds: 80)))
+        await eventually("the reply") { model.phase == .speaking }
+        XCTAssertTrue(model.levels.allSatisfy { $0 == 0 }, "nothing has been heard of it yet")
+
+        // Each chunk the microphone hears is 40 ms gone by.
+        for _ in 1...3 { microphone.hear(1, level: 0.9) }
+        await eventually("the loud part") { model.levels.count == 3 }
+        XCTAssertEqual(Set(model.levels), [AidenLiveVoiceAudioEngine.level(rms: 0.5)], "the reply's own level, not the room's")
+        for _ in 1...4 { microphone.hear(1, level: 0.9) }
+        await eventually("the rest of it") { model.levels.count == 7 }
+        XCTAssertEqual(model.levels.suffix(4), [0, 0, 0, 0], "a reply that has all been said leaves the bars at rest")
+
+        // Talking over one drops its levels with its sound.
+        computer.feed.yield(.audio(Self.reply(amplitude: 0.5, milliseconds: 400)))
+        await eventually("the second reply") { microphone.played.count == 2 }
+        computer.feed.yield(.interrupted)
+        await eventually("the interruption") { model.phase == .listening }
+        microphone.hear(1, level: 0.25)
+        await eventually("the person") { model.levels.last == 0.25 }
+        model.end()
+    }
+
+    func testTheLevelRestsWhileTheSystemHoldsTheAudio() async {
+        let microphone = Microphone()
+        let model = await readyCall(microphone: microphone)
+        microphone.hear(1, level: 0.8)
+        await eventually("the person") { model.levels.last == 0.8 }
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+        XCTAssertEqual(model.levels, [], "the microphone stops then, so nothing else would bring the level down")
+        model.end()
+    }
+
+    /// 24 kHz audio at one steady level: a square wave, so its level is its amplitude.
+    private static func reply(amplitude: Float, milliseconds: Int) -> Data {
+        let sample = Int16(amplitude * 32_768)
+        return (0..<(AidenLiveVoiceWire.outputSampleRate * milliseconds / 1_000)).reduce(into: Data()) { data, index in
+            withUnsafeBytes(of: (index.isMultiple(of: 2) ? sample : -sample).littleEndian) { data.append(contentsOf: $0) }
+        }
     }
 
     func testCaptionsReplaceTheirLineAndKeepTheLatestFew() async {
@@ -870,7 +914,8 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
             let error = await failure(of: start)
             XCTAssertEqual(error, .microphoneDenied)
         }
-        XCTAssertEqual(engine.play(Data(count: 480)), 0, "nothing plays without a call")
+        // Neither has anything to play on without a call.
+        engine.play(Data(count: 480))
         engine.flushPlayback()
     }
 

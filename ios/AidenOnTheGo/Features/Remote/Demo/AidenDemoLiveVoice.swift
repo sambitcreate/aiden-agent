@@ -138,19 +138,7 @@ final class AidenDemoLiveVoiceAudio: AidenLiveVoiceAudioIO {
         return stream
     }
 
-    func play(_ pcm16: Data) -> Float {
-        var sumOfSquares: Float = 0
-        let frames = pcm16.count / 2
-        guard frames > 0 else { return 0 }
-        pcm16.withUnsafeBytes { raw in
-            for index in 0..<frames {
-                let sample = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
-                sumOfSquares += sample * sample
-            }
-        }
-        return AidenLiveVoiceAudioEngine.level(rms: (sumOfSquares / Float(frames)).squareRoot())
-    }
-
+    func play(_ pcm16: Data) {}
     func flushPlayback() {}
 
     func stop() {

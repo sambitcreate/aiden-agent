@@ -184,24 +184,20 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
         return stream
     }
 
-    func play(_ pcm16: Data) -> Float {
-        guard let capture, let playbackFormat, capture.engine.isRunning else { return 0 }
+    func play(_ pcm16: Data) {
+        guard let capture, let playbackFormat, capture.engine.isRunning else { return }
         let frames = pcm16.count / 2
         guard frames > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(frames)),
-              let channel = buffer.floatChannelData?[0] else { return 0 }
+              let channel = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = AVAudioFrameCount(frames)
-        var sumOfSquares: Float = 0
         pcm16.withUnsafeBytes { raw in
             for index in 0..<frames {
-                let sample = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
-                channel[index] = sample
-                sumOfSquares += sample * sample
+                channel[index] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))) / 32_768
             }
         }
         capture.player.scheduleBuffer(buffer, completionHandler: nil)
         if !capture.player.isPlaying { capture.player.play() }
-        return Self.level(rms: (sumOfSquares / Float(frames)).squareRoot())
     }
 
     func flushPlayback() {
@@ -329,7 +325,7 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
         return true
     }
 
-    /// A level for the rings and meter, 0...1, from -50 dBFS (silence) to 0.
+    /// A level for the voice bars, 0...1, from -50 dBFS (silence) to 0.
     nonisolated static func level(rms: Float) -> Float {
         guard rms > 0 else { return 0 }
         let decibels = 20 * log10(rms)

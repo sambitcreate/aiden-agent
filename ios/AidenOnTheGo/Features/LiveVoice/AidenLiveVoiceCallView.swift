@@ -93,7 +93,7 @@ struct AidenLiveVoiceCallView: View {
         let size: CGFloat
 
         var body: some View {
-            AidenLiveVoiceAvatarRings(level: model.level, state: state, size: size)
+            AidenLiveVoiceAvatarRings(level: model.levels.last ?? 0, state: state, size: size)
         }
     }
 
