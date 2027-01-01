@@ -402,7 +402,7 @@ final class AidenBotPeerExchangeModel {
     private(set) var loading = false; private(set) var needsRefresh = false; var message: String?
     private var active = true
     @ObservationIgnored private var page = AidenBotVisitMachine()
-    private var evidenceGeneration = 0
+    @ObservationIgnored private var evidenceRead = AidenReadPhase<AidenPeerEvidence>()
     @ObservationIgnored private(set) var persistenceFailure: String?
     /// A protected pending receipt must have been observed in this foreground visit.
     private var protectedPendingNonce: UUID?
@@ -442,7 +442,7 @@ final class AidenBotPeerExchangeModel {
     func setActive(_ value: Bool) {
         guard value != active else { return }
         track(value ? .cameToFront : .left)
-        evidence = nil; protectedPendingNonce = nil
+        clearEvidence(); protectedPendingNonce = nil
     }
     private func track(_ event: AidenBotVisitMachine.Event) {
         page.handle(event)
@@ -551,16 +551,27 @@ final class AidenBotPeerExchangeModel {
     }
 
     func loadEvidence(_ kind: AidenOpenWorkEvidenceKind) async {
-        guard current else { return }; let visit = page.visit; evidenceGeneration += 1; let read = evidenceGeneration; evidence = nil
+        guard current else { return }
+        let visit = page.visit
+        evidenceRead.clear()
+        let read = evidenceRead.begin()
+        publishEvidence()
         do {
             let value = try await transport.botPeerEvidence(botId: botID, exchangeId: exchangeID, kind: kind)
-            guard current, page.visit == visit, read == evidenceGeneration else { return }
+            guard current, evidenceRead.isCurrent(read) else { return }
             guard value.exchangeId == exchangeID, value.kind == kind, let detail,
                   value.botId == (kind == .source ? detail.summary.sender.botId : detail.summary.recipient.botId) else { throw AidenRemoteClientError.invalidResponse }
-            evidence = value
-        } catch { if current, page.visit == visit { message = "The computer couldn’t provide this evidence. It may no longer be retained." } }
+            evidenceRead.finish(read, value)
+            publishEvidence()
+        } catch {
+            guard current, page.visit == visit else { return }
+            let failure = "The computer couldn’t provide this evidence. It may no longer be retained."
+            evidenceRead.fail(read, failure)
+            message = failure
+        }
     }
-    func clearEvidence() { evidenceGeneration += 1; evidence = nil }
+    func clearEvidence() { evidenceRead.clear(); publishEvidence() }
+    private func publishEvidence() { if evidence != evidenceRead.value { evidence = evidenceRead.value } }
 
     private func persistStore(pending: AidenPeerAttempt?, settling nonce: UUID? = nil) -> AidenDurablePendingMutation<AidenPeerAttempt>.PersistOutcome {
         guard let store, let scope else { return .saved }
