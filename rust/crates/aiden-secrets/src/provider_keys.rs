@@ -27,7 +27,7 @@ use crate::secret_map::{
     move_secret_entry_with_binding_if_vacant, parse_secret_key_map, secret_key_entry, set_secret_key_entry,
     swap_secret_entry_pairs,
 };
-use crate::stored_secrets::{remember_stored_secrets, retain_stored_secrets};
+use crate::stored_secrets::{mask_while_saving, remember_stored_secrets, retain_stored_secrets};
 use crate::{Cipher, MAX_PROVIDER_KEY_LENGTH, SecretsError, SecureStorage, node_base64};
 
 /// The file name under userData.
@@ -313,6 +313,8 @@ impl ProviderKeyStore {
         let encrypted = self.encrypt_value(key)?;
         assert_mutation_current(is_current)?;
         set_secret_key_entry(&mut map, provider_id, &encrypted);
+        // The new key is masked before the old one is not.
+        let _saving = mask_while_saving([key]);
         self.write_map(&map, is_current)?;
         self.remember_secret(provider_id, &encrypted, key);
         Ok(())
@@ -448,6 +450,7 @@ impl ProviderKeyStore {
         assert_mutation_current(is_current)?;
         set_secret_key_entry(&mut map, provider_id, &encrypted_key);
         set_secret_key_entry(&mut map, &format!("{PROVIDER_BINDING_PREFIX}{provider_id}"), &encrypted_binding);
+        let _saving = mask_while_saving([key]);
         self.write_map(&map, is_current)?;
         self.remember_secret(provider_id, &encrypted_key, key);
         Ok(())

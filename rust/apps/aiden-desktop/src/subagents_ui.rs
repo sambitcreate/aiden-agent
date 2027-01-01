@@ -54,12 +54,14 @@ use crate::subagent_tools::DesktopSubagentTools;
 use crate::turns::generation::PiRuntime;
 
 // NOTE O-subcore3: the `subagent` task path is routed through SubagentSupervisor here.
+mod approval_waits;
 mod chat_removal;
 mod child_usage;
 #[path = "subagent_supervisor_bridge.rs"]
 mod supervisor_bridge;
 pub(crate) use supervisor_bridge::background_host::{DesktopBackgroundHost, existing_host};
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.
+mod stop_hooks;
 pub(crate) mod turn_permission;
 #[path = "subagent_workflow_bridge.rs"]
 mod workflow_bridge;
@@ -385,6 +387,7 @@ pub struct DesktopSubagentRuntime {
     ids: Arc<dyn IdSource>,
     pub(crate) subagent_tools: Arc<DesktopSubagentTools>,
     pi_runtime: LateSlot<PiRuntime>,
+    pub(crate) stop_hooks: stop_hooks::ChatStopHooks,
     turn_contexts: Mutex<HashMap<String, (String, String, String)>>,
     /// Each chat's current turn start options (TS `chatTurnAudience(options)`), recorded by the
     /// tool catalog when the generation starts: the one source of "is this turn unattended".
@@ -445,6 +448,7 @@ impl DesktopSubagentRuntime {
             ids,
             subagent_tools,
             pi_runtime: LateSlot::default(),
+            stop_hooks: stop_hooks::ChatStopHooks::default(),
             turn_contexts: Mutex::new(HashMap::new()),
             turn_permissions: turn_permission::TurnPermissions::default(),
             mcp_inventories: Mutex::new(HashMap::new()),
@@ -1827,7 +1831,7 @@ impl App {
                 Vec::new()
             };
             let bg = self.subagents_ui.background_for_chat(&chat_id);
-            (live, bg)
+            (approval_waits::shown_runs(self, live), approval_waits::shown_runs(self, bg))
         } else {
             (Vec::new(), Vec::new())
         };
@@ -1866,7 +1870,7 @@ impl App {
         let Some(chat_id) = self.open_chat_id().map(str::to_owned) else {
             return;
         };
-        let views = self.open_chat_subagent_views();
+        let views = approval_waits::shown_views(self, self.open_chat_subagent_views());
         let enabled = self.subagents_enabled();
         self.quick_view.subagents_enabled = enabled;
         self.quick_view.subagent_run_count = views.len();
@@ -2142,7 +2146,7 @@ pub fn subagent_composer_pill_slot(s: &App) -> Option<El> {
     // aside, unless its tray is open (`subagentPillShown`).
     if !s.subagents_ui.pill_ui.open {
         let chat_id = s.open_chat_id()?;
-        let views = s.open_chat_subagent_views();
+        let views = approval_waits::shown_views(s, s.open_chat_subagent_views());
         let model = s.subagents_ui.pill_controller.clone().sync(chat_id, Some(&views), true)?;
         if s.subagent_card_on_screen(&model) {
             return None;
@@ -2164,7 +2168,7 @@ pub fn subagents_panel_standby() -> El {
 /// (`aiden_feature_subagents::view`); the selected run's detail is the desktop's.
 pub fn subagents_panel(s: &App) -> El {
     let (p, t, _) = kit(s);
-    let views = crate::subagent_detail_reads::panel_subagent_views(s);
+    let views = approval_waits::shown_views(s, crate::subagent_detail_reads::panel_subagent_views(s));
     let markdown = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
     let chat_id = s.subagents_ui.owner.as_ref().map(|(chat, _)| chat.as_str());
     let probe = panel_props(s, &views, Some(&markdown));
@@ -2340,6 +2344,10 @@ fn helper_chat_frame(s: &mut App, tx: &mut Tx) {
             .filter(|_| s.approvals.reply.is_deciding())
             .map(|pending| pending.approval_id.clone());
         s.subagents_ui.helper_store.sync_approvals(&chat_id, approvals, deciding, true);
+        if fresh {
+            s.sync_subagents_transcript_snapshot();
+            s.sync_subagents_pill_for_open_chat();
+        }
         let question_pending = s.turns.pending_questions.contains_key(&chat_id);
         s.subagents_ui.helper_store.sync_main_waiting(&chat_id, question_pending, true);
         s.apply_helper_chat_effects(tx);
@@ -2774,6 +2782,8 @@ pub fn escalations_tick(s: &mut App) -> bool {
         return false;
     }
     s.subagents_ui.escalations = next;
+    s.sync_subagents_transcript_snapshot();
+    s.sync_subagents_pill_for_open_chat();
     true
 }
 

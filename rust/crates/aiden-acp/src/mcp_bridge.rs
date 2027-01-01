@@ -34,6 +34,9 @@ const SCHEMA_LIMIT: usize = 64 * 1024;
 const MAX_TOOLS: usize = 64;
 pub const BRIDGE_SERVER_NAME: &str = "aiden";
 pub const BRIDGE_TOOL_PREFIX: &str = "aiden_";
+/// `BRIDGE_TOOL_NAMING_NOTE`: told to every agent that has the bridge. Aiden's instructions name its
+/// tools without the prefix, and an agent would look for a tool of its own that does not exist.
+pub const BRIDGE_TOOL_NAMING_NOTE: &str = "Aiden's own tools come from its `aiden` MCP server, each named `aiden_` followed by the name Aiden's instructions use: render_artifact is `aiden_render_artifact`, and visualize_guide is `aiden_visualize_guide`. When the instructions name a tool you have under that prefix, call it; for any other tool they name, use your own equivalent.";
 
 #[derive(Debug, Clone)]
 pub struct BridgeInvocation {

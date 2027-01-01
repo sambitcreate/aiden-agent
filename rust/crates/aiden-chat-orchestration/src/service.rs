@@ -57,8 +57,7 @@ use crate::generation::pi_turn::{PendingPiTurn, PiTurnSlot};
 use crate::generation::turn_prep::{PiTurnContextPreparation, TurnPreparationOptions};
 use crate::generation::{
     ContextPromptSectionId, ContextTool, GenerationContextOptions, GenerationContextTransform,
-    assert_generation_context_capacity, create_generation_context_transform, generation_emergency_user_error,
-    model_retains_system_updates,
+    assert_generation_context_capacity, create_generation_context_transform, model_retains_system_updates,
 };
 use crate::owed_turns::{ChatOwedTurns, OwedTurnContext, OwedTurnHost, OwedTurnRun, RunSettlement};
 use crate::parse::ThinkingLevel;
@@ -92,6 +91,7 @@ pub use dropped_calls::DroppedCalls;
 pub use person_turns::PersonTurnHook;
 use prompt_hook_blocks::{ChatStorePromptHookBlocks, NoPromptHookBlocks};
 pub use run_input::{InputTurn, RUN_START_WAIT, RunInputStart};
+use settling::RunEnded;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -357,8 +357,9 @@ pub struct TurnExtensionContext<'a> {
 /// The transcript's id of one of the model's raw tool-call ids.
 pub type PublicToolCallIdFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Callback returning a refusal reason when a tool is unavailable for the turn's audience.
-pub type TurnToolRefusalFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Callback returning a refusal reason when a tool call is unavailable for the turn's audience, by
+/// its name and its arguments.
+pub type TurnToolRefusalFn = aiden_extensions::chat_turn_tool_policy::TurnToolRefusal;
 
 // NOTE R-hooksgoals: the person's Aiden hooks on the shared turn path (desktop, Remote phone turns
 // and `aiden-server` all start turns here), `llm-client.ts` `chatHooks`.
@@ -2195,8 +2196,9 @@ impl GenerationService {
                         attempts: 0,
                         provider_failure: None,
                     };
+                    let ended = service.run_ended(&stream_id, &projector, &stopped, &context_transform);
                     let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
-                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform, checkpoint);
+                    service.settle(&stream_id, &owner, &projector, &stopped, ended, checkpoint);
                     return;
                 }
                 Err(refusal) => {
@@ -2358,8 +2360,9 @@ impl GenerationService {
                         provider_failure: None,
                     })
             };
+            let ended = service.run_ended(&stream_id, &projector, &outcome, &context_transform);
             let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
-            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform, checkpoint);
+            service.settle(&stream_id, &owner, &projector, &outcome, ended, checkpoint);
         });
         Ok(StartReceipt { stream_id: receipt_stream, stopped: starting.is_stopped() })
     }
@@ -2404,9 +2407,17 @@ impl GenerationService {
         owner: &GenerationOwner,
         projector: &Projector,
         outcome: &TerminalOutcome,
-        context_transform: &GenerationContextTransform,
+        ended: RunEnded,
         turn_checkpoint: Option<Value>,
     ) {
+        let RunEnded {
+            emergency_error,
+            recorded_origin,
+            cancelled,
+            origin,
+            status,
+            timeline: (timeline, snapshot, steps),
+        } = ended;
         let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
         // the turn's visible-turn lease stays here until the host commits or rolls it back.
@@ -2427,23 +2438,6 @@ impl GenerationService {
         let late_guidance = undelivered.as_mut().and_then(|u| u.late.take());
         let undelivered_guidance = undelivered.as_ref().and_then(|u| queued_guidance_text(&u.messages));
         let accumulated = projector.accumulated();
-        let emergency_error = (outcome.kind == OutcomeKind::Completed)
-            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
-            .flatten();
-        let recorded_origin = live.as_ref().and_then(|l| *lock(&l.cancellation));
-        // `wasCancelled`: a Stop accepted after the model finished, but before the turn settled,
-        // still stopped the turn. A failure is reported as one either way.
-        let stopped_late = outcome.kind == OutcomeKind::Completed && emergency_error.is_none();
-        let cancelled = outcome.kind == OutcomeKind::AppCancelled || (stopped_late && recorded_origin.is_some());
-        let origin = cancelled.then(|| recorded_origin.unwrap_or(GenerationCancellationOrigin::UserStop));
-        let origin_wire =
-            origin.and_then(|o| aiden_json::to_value(&o).ok()).and_then(|v| v.as_str().map(str::to_owned));
-        let status = match outcome.kind {
-            _ if cancelled => "cancelled",
-            OutcomeKind::Completed if emergency_error.is_none() => "completed",
-            _ => "failed",
-        };
-        let (timeline, snapshot, steps) = projector.finish_timeline(status, origin_wire.as_deref());
         let empty_output = live.as_ref().is_some_and(|entry| {
             let unread = undelivered_guidance.as_ref().map_or(0, Vec::len) + usize::from(late_guidance.is_some());
             let owed = undelivered.as_ref().map_or(0, |u| u.committed.len());
@@ -2741,12 +2735,13 @@ impl ServiceHooks {
         };
         let service = GenerationService(inner);
         let deps = &service.0.deps;
-        let unattended_reason = self
-            .unattended_refusal
-            .as_ref()
-            .and_then(|refusal| refusal(&call.tool_call.name, &Value::Object(call.args.clone())));
+        let args = Value::Object(call.args.clone());
+        let unattended_reason =
+            self.unattended_refusal.as_ref().and_then(|refusal| refusal(&call.tool_call.name, &args));
         if let Some(reason) = unattended_reason
-            .or_else(|| deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refuse| refuse(&call.tool_call.name)))
+            .or_else(|| {
+                deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refuse| refuse(&call.tool_call.name, &args))
+            })
             .or_else(|| deps.tools.call_refusal(&self.chat_id, &call.tool_call.name))
         {
             service.emit(

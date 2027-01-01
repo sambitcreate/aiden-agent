@@ -215,6 +215,7 @@ fn is_hex64(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const PDF_LEFT_OUT: &str = "[Aiden: this PDF is not part of your copy of the chat, so you cannot read it here. If your task needs it, say so in your report.]";
 const UNSUPPORTED_ATTACHMENT: &str = "Persisted fork context contains an unsupported attachment.";
 fn parse_persisted_user_attachments(
     raw_attachments: &[serde_json::Value],
@@ -224,9 +225,7 @@ fn parse_persisted_user_attachments(
         return Err("Persisted fork context exceeds per-message attachment limit.".to_owned());
     }
     let mut out = Vec::new();
-    // A helper's copy of the chat holds pictures and texts alone: it starts without a PDF, as without an
-    // image whose file is gone.
-    for raw in raw_attachments.iter().filter(|raw| raw["kind"] != "document") {
+    for raw in raw_attachments {
         let obj = raw.as_object().ok_or(UNSUPPORTED_ATTACHMENT)?;
         let id = obj
             .get("id")
@@ -238,6 +237,18 @@ fn parse_persisted_user_attachments(
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
             .ok_or(UNSUPPORTED_ATTACHMENT)?;
+        // A helper's copy of the chat holds pictures and texts alone. In place of a PDF it says so.
+        if raw["kind"] == "document" {
+            *attachment_bytes += PDF_LEFT_OUT.len();
+            out.push(ForkContextAttachment::Text {
+                id: id.to_owned(),
+                name: redact_private_fork_text(name),
+                mime_type: "text/plain".to_owned(),
+                size: PDF_LEFT_OUT.len(),
+                text: PDF_LEFT_OUT.to_owned(),
+            });
+            continue;
+        }
         let mime_type = obj.get("mimeType").and_then(serde_json::Value::as_str).ok_or(UNSUPPORTED_ATTACHMENT)?;
         let kind = obj.get("kind").and_then(serde_json::Value::as_str).ok_or(UNSUPPORTED_ATTACHMENT)?;
         let declared_size = obj

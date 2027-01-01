@@ -1737,6 +1737,7 @@ fn new_supervisor(
         .resolve_workspace_record(&scope.workspace_id, scope.workspace_root.as_deref())
         .map(|record| aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2(&record));
     let prefix_chat_id = scope.chat_id.clone();
+    let stop_hooks = runtime.stop_hooks.of_turn(&scope.chat_id, &scope.generation_id);
     let sup = SubagentSupervisor::new(
         SubagentSupervisorConfig {
             generation_id: scope.generation_id,
@@ -1858,6 +1859,11 @@ fn new_supervisor(
         sup.with_escalation_registry(runtime.escalation_registry())
     } else {
         sup
+    };
+    // TS `...(subagentRunsChatHooks ? { stopHooks: chatSurfaceHooks(...) } : {})`.
+    let sup = match stop_hooks {
+        Some(hooks) => sup.with_stop_hooks(Arc::new(hooks)),
+        None => sup,
     };
     Arc::new(sup)
 }

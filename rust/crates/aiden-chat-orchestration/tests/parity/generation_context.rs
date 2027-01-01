@@ -1733,3 +1733,24 @@ fn the_prompt_cache_window_follows_the_last_request_that_used_the_cache_on_the_s
         Some(PromptCacheWindow { ttl_ms: 300_000.0, last_request_at: 1_000.0 })
     );
 }
+
+/// Rust-only: a JavaScript string has no bytes to cut in two.
+#[test]
+fn a_letter_of_more_bytes_directly_before_a_section_tag_is_no_line_break() {
+    use aiden_chat_orchestration::generation::context::{without_agents_instructions, without_mcp_servers_section};
+    let nonce = "00000000-0000-0000-0000-000000000000";
+    let agents = format!("<agents-instructions-{nonce}>\nX\n</agents-instructions-{nonce}>");
+    let servers = "<mcp_servers>\n- a\n</mcp_servers>";
+    for before in ["é", "日", "🙂"] {
+        for text in [format!("{before}{agents}"), format!("{before}{servers}")] {
+            assert_eq!(without_agents_instructions(&text), text);
+            assert_eq!(without_mcp_servers_section(&text), text);
+            assert_eq!(aiden_chat_orchestration::prompt::without_mcp_servers_section(&text), text);
+            let prompt = format!("Rules: {text}");
+            estimate_context_breakdown(&GenerationContextOptions { system_prompt: prompt, ..base_options() });
+        }
+        let apart = format!("{before}\n\n{servers}\n\nEnd");
+        assert_eq!(without_mcp_servers_section(&apart), format!("{before}\n\nEnd"));
+        assert_eq!(aiden_chat_orchestration::prompt::without_mcp_servers_section(&apart), format!("{before}\n\nEnd"));
+    }
+}

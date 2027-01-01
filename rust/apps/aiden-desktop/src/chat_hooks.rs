@@ -10,24 +10,50 @@ use aiden_json::Value;
 use crate::app::App;
 
 /// The chat hooks factory over [`App::hooks`]: a chat's folder is its workspace's, except a
-/// No-workspace chat's hidden folder, which runs only global and chat hooks.
+/// No-workspace chat's hidden folder, which runs only global and chat hooks. A turn that runs hooks
+/// also tells them about its helpers.
 pub fn factory(app: &App) -> aiden_chat_orchestration::service::ChatHooksFactory {
     let chat_workspaces = Arc::clone(&app.services.chat_workspaces);
     let stores = Arc::clone(&app.services.stores);
-    aiden_chat_orchestration::service::workspace_chat_hooks_factory(
+    let folder_of = Arc::new(move |chat_id: &str| {
+        let (workspace_id, folder) =
+            chat_workspaces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).cloned()?;
+        let no_workspace = stores
+            .get_workspace(&workspace_id)
+            .ok()
+            .flatten()
+            .is_some_and(|workspace| workspace.get("noWorkspace").and_then(Value::as_bool) == Some(true));
+        Some((folder.to_string_lossy().into_owned(), no_workspace))
+    });
+    let root_of = {
+        let folder_of = Arc::clone(&folder_of);
+        move |chat_id: &str| folder_of(chat_id).and_then(|(folder, no_workspace)| (!no_workspace).then_some(folder))
+    };
+    let turn_hooks = aiden_chat_orchestration::service::workspace_chat_hooks_factory(
         app.hooks.clone(),
         app.paths.home.to_string_lossy().into_owned(),
-        Arc::new(move |chat_id: &str| {
-            let (workspace_id, folder) =
-                chat_workspaces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).cloned()?;
-            let no_workspace = stores
-                .get_workspace(&workspace_id)
-                .ok()
-                .flatten()
-                .is_some_and(|workspace| workspace.get("noWorkspace").and_then(Value::as_bool) == Some(true));
-            (!no_workspace).then(|| folder.to_string_lossy().into_owned())
-        }),
-    )
+        Arc::new(root_of),
+    );
+    let (hooks, subagents) = (app.hooks.clone(), Arc::clone(&app.services.subagents));
+    Arc::new(move |request| {
+        let turn = turn_hooks(request);
+        let folder = turn.as_ref().and_then(|_| folder_of(request.chat_id));
+        let helpers = folder.map(|(folder, no_workspace)| {
+            let service = hooks.clone();
+            aiden_hooks::chat_surface_hooks(
+                request.chat_id,
+                &folder,
+                (!no_workspace).then_some(folder.as_str()),
+                Arc::new(move || {
+                    Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(service.clone()))
+                        as Arc<dyn aiden_hooks::HookDispatcher>
+                }),
+                Some(request.on_messages.clone()),
+            )
+        });
+        subagents.stop_hooks.set(request.chat_id, helpers);
+        turn
+    })
 }
 
 /// The profile's hook service (`<userData>/hooks/`), loaded by [`load`].
