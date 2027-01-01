@@ -138,5 +138,54 @@ final class AidenNewChatMachineTests: XCTestCase {
         XCTAssertEqual(machine.handle(.openedReady), [], "Nothing is ready to open")
         XCTAssertEqual(AidenMachineTrace.take(from: Sending.self).map(\.event), ["openedReady"])
     }
+
+    // MARK: Home's saved draft
+
+    private typealias Drafting = AidenHomeDraftMachine
+
+    private func drafting(_ events: Drafting.Event...) -> Drafting {
+        var machine = Drafting()
+        for event in events { _ = machine.handle(event) }
+        return machine
+    }
+
+    func testTheSavedDraftFillsOnlyAnEmptyFieldNothingHasChanged() {
+        let cases: [(from: Drafting, saved: String?, fieldIsEmpty: Bool, effects: [Drafting.Effect])] = [
+            (drafting(), "Saved", true, [.fill("Saved")]),
+            (drafting(), "Saved", false, []),
+            (drafting(), "", true, []),
+            (drafting(), nil, true, []),
+            (drafting(.fieldChanged("Typed")), "Saved", false, []),
+            // Typed and rubbed out: the field is empty because the person wants it so.
+            (drafting(.fieldChanged("T"), .fieldChanged("")), "Saved", true, []),
+            (drafting(.wrote("", over: "Sent")), "Saved", true, []),
+        ]
+        for (from, saved, fieldIsEmpty, effects) in cases {
+            var machine = from
+            XCTAssertEqual(machine.handle(.readBack(saved: saved, fieldIsEmpty: fieldIsEmpty)), effects, "\(from)")
+            XCTAssertEqual(machine.state, .inStep)
+        }
+
+        _ = AidenMachineTrace.take(from: Drafting.self)
+        var machine = drafting(.readBack(saved: nil, fieldIsEmpty: true))
+        XCTAssertEqual(machine.handle(.readBack(saved: "Again", fieldIsEmpty: true)), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: Drafting.self).map(\.event), ["readBack"])
+    }
+
+    func testOnlyTheEchoOfHomesOwnWriteIsntThePersonTyping() {
+        for start in [drafting(), drafting(.readBack(saved: nil, fieldIsEmpty: true))] {
+            var machine = start
+            XCTAssertEqual(machine.handle(.wrote("Back", over: "")), [.save])
+            XCTAssertEqual(machine.handle(.fieldChanged("Back")), [], "The field reporting what Home wrote")
+            XCTAssertEqual(machine.handle(.fieldChanged("Back")), [.personTyped, .save], "The echo comes once")
+            XCTAssertEqual(machine.handle(.fieldChanged("Back again")), [.personTyped, .save])
+
+            XCTAssertEqual(machine.handle(.wrote("Same", over: "Same")), [.save])
+            XCTAssertEqual(
+                machine.handle(.fieldChanged("Same")), [.personTyped, .save],
+                "Writing what was there changes no field, so no echo is due"
+            )
+        }
+    }
 }
 #endif

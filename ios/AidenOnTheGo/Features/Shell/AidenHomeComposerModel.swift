@@ -65,14 +65,10 @@ final class AidenHomeComposerModel {
     @ObservationIgnored private let saveDelay: Duration
     @ObservationIgnored private var storeSession: AidenChatDraftStore.Session?
     @ObservationIgnored private var restoring: Task<Void, Never>?
-    @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var saving = AidenTaskSlot<UInt64>()
+    @ObservationIgnored private var lastSave: UInt64 = 0
     @ObservationIgnored private var sending = AidenHomeSendMachine()
-    /// Bumped by every edit, so a restore that lands late never overwrites
-    /// words typed meanwhile.
-    @ObservationIgnored private var edits: UInt64 = 0
-    /// Text this model put in the field itself, so the field's change
-    /// callback doesn't take it for the person typing (which clears the notice).
-    @ObservationIgnored private var ownWrite: String?
+    @ObservationIgnored private var drafting = AidenHomeDraftMachine()
     @ObservationIgnored private var aiming = AidenHomeAimMachine()
 
     init(
@@ -116,7 +112,7 @@ final class AidenHomeComposerModel {
     func restored() async { await restoring?.value }
 
     /// Finished once the latest edit is saved.
-    func saved() async { await saving?.value }
+    func saved() async { await saving.task?.value }
 
     /// The machine Home last started a chat on.
     var lastMachine: String? { defaults.string(forKey: Self.lastMachineKey) }
@@ -135,29 +131,29 @@ final class AidenHomeComposerModel {
     private func restore() async {
         let session = await store.beginSession(instanceId: Self.draftInstanceId, chatId: Self.draftChatId)
         storeSession = session
-        let editsBefore = edits
-        guard let saved = await store.load(session: session), !saved.isEmpty,
-              edits == editsBefore, session == storeSession, self.session.text.isEmpty else { return }
-        write(saved)
+        let saved = await store.load(session: session)
+        tell(.readBack(saved: saved, fieldIsEmpty: self.session.text.isEmpty))
     }
 
     /// The field changed. The person typing clears the notice; either way
     /// the draft is saved shortly.
-    func textChanged() {
-        let typed = ownWrite != session.text
-        ownWrite = nil
-        guard typed else { return }
-        edits &+= 1
-        if !session.text.isEmpty { tell(.typed) }
-        scheduleSave()
-    }
+    func textChanged() { tell(.fieldChanged(session.text)) }
 
     /// Puts text in the field on the model's own behalf.
     private func write(_ text: String) {
-        ownWrite = text == session.text ? nil : text
+        let previous = session.text
         session.text = text
-        edits &+= 1
-        scheduleSave()
+        tell(.wrote(text, over: previous))
+    }
+
+    private func tell(_ event: AidenHomeDraftMachine.Event) {
+        for effect in drafting.handle(event) {
+            switch effect {
+            case .fill(let text): write(text)
+            case .save: scheduleSave()
+            case .personTyped: if !session.text.isEmpty { tell(.typed) }
+            }
+        }
     }
 
     /// `immediately` skips the typing debounce: once a chat exists on the Mac
@@ -165,9 +161,10 @@ final class AidenHomeComposerModel {
     /// can't bring them back and start the same chat twice.
     private func scheduleSave(immediately: Bool = false) {
         let text = durableText
-        saving?.cancel()
         let delay = immediately ? .zero : saveDelay
-        saving = Task { [weak self] in
+        lastSave += 1
+        let token = lastSave
+        saving.start(token) { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self else { return }
             await self.restoring?.value
