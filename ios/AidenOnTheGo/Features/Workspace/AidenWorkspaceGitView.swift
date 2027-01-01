@@ -19,10 +19,6 @@ struct AidenWorkspaceGitView: View {
     @State private var isPreparingPush = false
     @State private var openingFile: String?
     @State private var sheet: Sheet?
-    /// Opened from a run's Commit: the message field takes the caret once the
-    /// first review lands and can be committed, never before it.
-    let opensCommitWhenReady: Bool
-    @State private var focusesMessage = false
 
     private enum Sheet: Identifiable {
         case branches, compare
@@ -32,12 +28,10 @@ struct AidenWorkspaceGitView: View {
     init(
         coordinator: AidenRemoteCoordinator,
         workspace: AidenWorkspace,
-        context: AidenRemoteRequestContext,
-        opensCommitWhenReady: Bool = false
+        context: AidenRemoteRequestContext
     ) {
         self.coordinator = coordinator
         self.workspace = workspace
-        self.opensCommitWhenReady = opensCommitWhenReady
         target = AidenWorkspaceGitTarget(coordinator: coordinator, context: context)
         _model = State(initialValue: AidenWorkspaceGitModel(haptics: coordinator.haptics))
     }
@@ -96,13 +90,11 @@ struct AidenWorkspaceGitView: View {
             actions: actions,
             openingFile: openingFile,
             onOpenFile: { open($0.id) },
-            focusesMessage: focusesMessage,
             onCommit: { isConfirmingCommit = true }
         )
         .refreshable { await refresh() }
         .task {
             await refresh()
-            if opensCommitWhenReady, model.canCommitReviewedChanges { focusesMessage = true }
         }
         .onAppear {
             model.setHapticsActive(true)

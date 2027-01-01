@@ -140,9 +140,10 @@ struct AidenGitDiffText: View {
         let text = markers == .symbols ? line.raw : line.body
         return Text(verbatim: text.isEmpty ? " " : text)
             .font(.system(.footnote, design: .monospaced))
+            .lineSpacing(3)
             .foregroundStyle(foreground(line.kind))
             .padding(.horizontal, AidenSpacing.l)
-            .padding(.vertical, 1)
+            .padding(.vertical, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(fill(line.kind))
             .accessibilityLabel(accessibilityText(line))
@@ -157,10 +158,9 @@ struct AidenGitDiffText: View {
 
     private func fill(_ kind: AidenGitDiffLine.Kind) -> Color {
         switch kind {
-        case .added: palette.success.opacity(0.16)
-        case .removed: palette.danger.opacity(0.14)
-        case .hunk: palette.accent.opacity(0.10)
-        case .header, .context: .clear
+        case .added: palette.success.opacity(0.11)
+        case .removed: palette.danger.opacity(0.10)
+        case .hunk, .header, .context: .clear
         }
     }
 

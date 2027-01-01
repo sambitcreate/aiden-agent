@@ -42,19 +42,10 @@ struct AidenRunFoldView<Content: View>: View {
     }
 }
 
-/// What a run-changes card under a reply can open (`AidenRunChangesCard`).
-/// Commit never commits by itself: it opens the Git view's commit sheet over
-/// a fresh review of the working tree.
+/// What a run-changes row under a reply opens (`AidenRunChangesCard`): the
+/// workspace's Git review sheet.
 struct AidenRunChangesActions {
     let onReview: () -> Void
-    /// Nil without `git:write`: the card then offers Review alone.
-    let onCommit: (() -> Void)?
-}
-
-/// Which Git page a run's card opened.
-enum AidenRunGitSheet: String, Identifiable {
-    case review, commit
-    var id: String { rawValue }
 }
 
 /// The running chat's status line above the composer: the task it is on, how

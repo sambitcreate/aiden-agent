@@ -115,9 +115,7 @@ private struct AidenGalleryChat: View {
                     AidenRunChangedFile(path: "docs/release-notes.md", additions: 3, deletions: 1),
                     AidenRunChangedFile(path: "README.md", additions: 1, deletions: 1),
                 ],
-                isCommitting: busy,
-                onReview: {},
-                onCommit: { busy.toggle() }
+                onReview: {}
             )
             AidenSummaryChipRow {
                 AidenSummaryChip(symbol: "folder", title: "Aiden Agent", action: {})

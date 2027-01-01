@@ -291,8 +291,8 @@ struct AidenChatDetailView: View {
     @Environment(\.dismiss) private var dismissChat
     @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var workspaceFilePresentation = AidenWorkspaceFilePresentationMachine()
-    /// The latest run's Review or Commit, opened over the chat.
-    @State private var runGitSheet: AidenRunGitSheet?
+    /// The latest run's Git review, opened over the chat.
+    @State private var showsRunGit = false
     @State private var progressSheet: AidenProgressSheet?
     @State private var follow: AidenTranscriptFollowController
     /// The one settled message whose footer a tap has shown.
@@ -394,19 +394,14 @@ struct AidenChatDetailView: View {
         model.ownerWorkspace
     }
 
-    /// Review, and Commit with `git:write`, under the latest run's edits: a
-    /// workspace chat with a folder on a Mac that shares Git, between runs.
-    /// Once the Mac reports a clean working tree (after a commit, here or on
-    /// the Mac) the card has nothing left to offer and goes.
+    /// Opens Git review under the latest run's edits: a workspace chat with a
+    /// folder on a Mac that shares Git, between runs. Once the Mac reports a
+    /// clean working tree the row has nothing left to offer and goes.
     private var runChangesActions: AidenRunChangesActions? {
         guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
               !model.isStreaming, workspace?.git?.uncommitted != 0,
               let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
-        let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
-        return AidenRunChangesActions(
-            onReview: { runGitSheet = .review },
-            onCommit: canCommit ? { runGitSheet = .commit } : nil
-        )
+        return AidenRunChangesActions(onReview: { showsRunGit = true })
     }
 
     /// `./relative` links open the chat's workspace file only in a workspace
@@ -562,14 +557,13 @@ struct AidenChatDetailView: View {
                 }
             }
         }
-        .sheet(item: $runGitSheet) { sheet in
+        .sheet(isPresented: $showsRunGit) {
             if let coordinator, let workspace {
                 NavigationStack {
                     AidenWorkspaceGitView(
                         coordinator: coordinator,
                         workspace: workspace,
-                        context: model.owner,
-                        opensCommitWhenReady: sheet == .commit
+                        context: model.owner
                     )
                 }
             }

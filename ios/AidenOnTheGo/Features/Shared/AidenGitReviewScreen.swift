@@ -82,9 +82,6 @@ struct AidenGitReviewScreen: View {
     /// The file whose diff is on its way.
     var openingFile: String?
     var onOpenFile: ((AidenGitReviewFile) -> Void)?
-    /// True once the page should put the caret in the message field, as when
-    /// a run's Commit opened it and the review can be committed.
-    var focusesMessage = false
     let onCommit: () -> Void
 
     @Environment(\.aidenPalette) private var palette
@@ -114,8 +111,16 @@ struct AidenGitReviewScreen: View {
     /// A tree with nothing to commit has no use for a message or a button.
     private var showsCommit: Bool { isLoading || isCommitting || !files.isEmpty }
 
+    private var pageTitle: LocalizedStringKey {
+        switch files.count {
+        case 0: "Git"
+        case 1: "1 file changed"
+        default: "\(files.count) files changed"
+        }
+    }
+
     var body: some View {
-        AidenLargeTitlePage("Git") {
+        AidenLargeTitlePage(pageTitle, subtitle: "\(branch)") {
             AidenGroupedCard {
                 AidenSettingsRow(
                     title: "Branch",
@@ -263,9 +268,6 @@ struct AidenGitReviewScreen: View {
             .accessibilityLabel("Commit message")
             .accessibilityIdentifier("git-commit-message")
             .focused($isMessageFocused)
-            .onChange(of: focusesMessage, initial: true) { _, focuses in
-                if focuses { isMessageFocused = true }
-            }
     }
 }
 

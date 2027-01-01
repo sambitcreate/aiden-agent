@@ -127,7 +127,7 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
             let footers = app.staticTexts.matching(identifier: "aiden.message.workedFor")
             XCTAssertEqual(footers.count, 0, "The reply still repeats how long it worked")
 
-            let review = app.buttons["Review"].firstMatch
+            let review = app.buttons["aiden.run.changes"].firstMatch
             XCTAssertTrue(review.waitForExistence(timeout: 5), "The run's changes aren't offered")
             AidenStateMatrix.capture("08-workspace-run-\(appearance.rawValue)", in: self)
 

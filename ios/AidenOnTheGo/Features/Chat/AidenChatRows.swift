@@ -75,7 +75,6 @@ struct AidenSettledMessageRows: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
-        (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
         (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
         lhs.visualViewerAvailable == rhs.visualViewerAvailable &&
         lhs.browserRecordingsAvailable == rhs.browserRecordingsAvailable &&
@@ -251,7 +250,6 @@ struct AidenMessageView: View, Equatable {
             lhs.footerRevealed == rhs.footerRevealed &&
             lhs.runChanges == rhs.runChanges &&
             (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
-            (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
             (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
             (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
             lhs.forkActions == rhs.forkActions &&
@@ -294,8 +292,7 @@ struct AidenMessageView: View, Equatable {
             if let runChanges, let runChangesActions {
                 AidenRunChangesCard(
                     files: runChanges.files,
-                    onReview: runChangesActions.onReview,
-                    onCommit: runChangesActions.onCommit
+                    onReview: runChangesActions.onReview
                 )
                 .accessibilityIdentifier("aiden.run.changes")
                 .padding(.top, 6)
