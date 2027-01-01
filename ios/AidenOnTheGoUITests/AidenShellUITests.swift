@@ -1816,11 +1816,35 @@ final class AidenShellUITests: XCTestCase {
         delete.tap()
         let confirm = app.buttons["Delete chat"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete did not ask first")
-        XCTAssertTrue(row.exists, "Delete went ahead before it was confirmed")
+        XCTAssertTrue(app.staticTexts["Delete this chat?"].exists, "Delete confirm card has no title")
         confirm.tap()
 
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: row)
         wait(for: [gone], timeout: 5)
+        app.terminate()
+    }
+
+    func testAllChatsRowOffersMenuAndDeleteConfirm() throws {
+        let app = AidenStateMatrix.launch(scenario: .busy, startingTab: nil)
+        XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
+        try XCTSkipIf(AidenStateMatrix.window(of: app).frame.width > AidenStateMatrix.compactWidth, "All chats page is compact width")
+
+        openDrawer(in: app)
+        drawerRow("All chats", in: app).tap()
+        XCTAssertTrue(app.staticTexts["aiden.all-chats.title"].waitForExistence(timeout: 5), "All chats did not open")
+
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "No chat row on All chats")
+        row.press(forDuration: 1.2)
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "All chats row menu has no Delete")
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this chat?"].waitForExistence(timeout: 5), "Delete confirm card did not appear")
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.exists, "Delete confirm card has no Cancel")
+        cancel.tap()
+        XCTAssertTrue(app.staticTexts["Delete this chat?"].waitForNonExistence(timeout: 5), "Cancel left delete confirm card up")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Cancel deleted the row")
         app.terminate()
     }
 

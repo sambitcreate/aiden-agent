@@ -1398,7 +1398,7 @@ struct AidenAppShellView: View {
                 onOpenChat: { chatID in navigation.push(.chat(chatID), over: route) }
             )
         case .allChats:
-            AidenAllChatsView(store: inboxStore, onOpen: openFromHome) { composeButton }
+            AidenAllChatsView(store: inboxStore, onOpen: openFromHome, onDelete: deleteChat) { composeButton }
         case .machines:
             AidenMachinesRouteView(coordinator: coordinator)
         case .machine(let instanceId):

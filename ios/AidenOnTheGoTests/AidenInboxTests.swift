@@ -1862,5 +1862,47 @@ extension AidenInboxTests {
         XCTAssertTrue(landed)
         XCTAssertNotNil(model.chats.first?.inbox.doneAt)
     }
+
+    @MainActor
+    func testPendingChatDeleteInvalidatesWhenChatDisappearsOrComputerDropsOffline() {
+        let chat = summary("row", minutesAgo: 5, unread: true)
+        let id = AidenHostObjectID(instanceId: "studio", deviceId: "phone", objectId: "row")
+        let pending = AidenPendingChatDelete(id: id, title: "row", computerName: "Studio Mac")
+
+        let onlineInbox = AidenUnifiedInbox.make(
+            snapshots: [AidenHostInboxSnapshot(
+                instanceId: "studio", deviceId: "phone", chats: [chat],
+                workspaceNames: ["alpha": "Alpha"], isOnline: true, isBlocked: false, fetchedAt: now,
+                supportsReadState: true, supportsTriage: true
+            )],
+            filter: .all, hiddenMachines: [], openChat: nil, now: now
+        )
+        XCTAssertTrue(pending.isValid(in: onlineInbox, isMachineOffline: { _ in false }))
+        XCTAssertFalse(pending.isValid(in: onlineInbox, isMachineOffline: { $0 == "studio" }))
+
+        let offlineInbox = AidenUnifiedInbox.make(
+            snapshots: [AidenHostInboxSnapshot(
+                instanceId: "studio", deviceId: "phone", chats: [chat],
+                workspaceNames: ["alpha": "Alpha"], isOnline: false, isBlocked: false, fetchedAt: now,
+                supportsReadState: false, supportsTriage: false
+            )],
+            filter: .all, hiddenMachines: [], openChat: nil, now: now
+        )
+        XCTAssertFalse(pending.isValid(in: offlineInbox, isMachineOffline: { _ in false }))
+        XCTAssertEqual(
+            offlineInbox.updates.first?.offer,
+            AidenInboxRowOffer(markRead: false, done: false, snooze: false, alsoMarkRead: false)
+        )
+
+        let emptyInbox = AidenUnifiedInbox.make(
+            snapshots: [AidenHostInboxSnapshot(
+                instanceId: "studio", deviceId: "phone", chats: [],
+                workspaceNames: ["alpha": "Alpha"], isOnline: true, isBlocked: false, fetchedAt: now,
+                supportsReadState: true, supportsTriage: true
+            )],
+            filter: .all, hiddenMachines: [], openChat: nil, now: now
+        )
+        XCTAssertFalse(pending.isValid(in: emptyInbox, isMachineOffline: { _ in false }))
+    }
 }
 #endif

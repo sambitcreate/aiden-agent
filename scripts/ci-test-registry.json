@@ -2540,6 +2540,10 @@
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenShellUITests/testAllChatsRowOffersMenuAndDeleteConfirm",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenShellUITests/testAllThreeTabsExistInEveryScenario",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },

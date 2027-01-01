@@ -518,6 +518,134 @@ struct AidenInboxRowActions {
     }
 }
 
+/// The shared context menu for a chat row across Inbox and All chats.
+/// Mirrors the row's swipe actions (`AidenInboxRowOffer`), keeps the "Done"
+/// label matching the swipe, and disables Delete while its computer is offline.
+struct AidenChatRowMenu: View {
+    let offer: AidenInboxRowOffer
+    let isOnline: Bool
+    var now: Date = .now
+    let onMarkRead: () -> Void
+    let onDone: (Bool) -> Void
+    let onSnooze: (AidenSnoozeOption?) -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        if offer.markRead {
+            Button("Mark read", systemImage: "envelope.open", action: onMarkRead)
+        }
+        if offer.undone {
+            Button("Mark not done", systemImage: "checkmark.circle") { onDone(false) }
+        } else if offer.done {
+            Button("Done", systemImage: "checkmark.circle") { onDone(true) }
+        }
+        if offer.snooze {
+            Menu("Snooze", systemImage: "clock") {
+                ForEach(AidenSnoozeOption.options(now: now)) { option in
+                    Button(option.label) { onSnooze(option) }
+                }
+            }
+        } else if offer.wake {
+            Button("Unsnooze", systemImage: "clock") { onSnooze(nil) }
+        }
+        if offer.markRead || offer.done || offer.undone || offer.snooze || offer.wake {
+            Divider()
+        }
+        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+            .disabled(!isOnline)
+    }
+}
+
+/// Snapshot of a chat awaiting delete confirmation so a list refresh behind
+/// the confirm card cannot alter which chat is deleted.
+struct AidenPendingChatDelete: Equatable, Sendable {
+    let id: AidenHostObjectID
+    let title: String
+    let computerName: String
+
+    /// True while the pending chat is still present in the inbox and its computer is online.
+    func isValid(in inbox: AidenUnifiedInbox, isMachineOffline: (String) -> Bool) -> Bool {
+        let allRows = inbox.needsYou + inbox.updates + inbox.earlier + inbox.done + inbox.snoozed + inbox.running
+        guard let row = allRows.first(where: { $0.id == id }) else { return false }
+        return row.isOnline && !isMachineOffline(row.id.instanceId)
+    }
+}
+
+extension View {
+    /// Leading and trailing swipe actions plus matching VoiceOver actions for a chat row.
+    func aidenInboxSwipeActions(_ actions: AidenInboxRowActions, palette: AidenPalette) -> some View {
+        self
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if let markRead = actions.markRead {
+                    Button(action: markRead) {
+                        Label("Mark read", systemImage: "envelope.open")
+                    }
+                    .aidenSolidFillTint()
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if let done = actions.done {
+                    Button(action: done) {
+                        Label(actions.doneLabel, systemImage: "checkmark.circle")
+                    }
+                    .tint(palette.success)
+                }
+                if let snooze = actions.snooze {
+                    Button(action: snooze) {
+                        Label(actions.snoozeLabel, systemImage: "clock")
+                    }
+                    .tint(palette.warning)
+                }
+            }
+            .accessibilityActions {
+                if let markRead = actions.markRead { Button("Mark read", action: markRead) }
+                if let done = actions.done { Button(actions.doneLabel, action: done) }
+                if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
+            }
+    }
+
+    /// Unified chat deletion confirmation card over the whole window.
+    func aidenDeleteChatConfirm(
+        pending: Binding<AidenPendingChatDelete?>,
+        onConfirm: @escaping (AidenPendingChatDelete) -> Void
+    ) -> some View {
+        modifier(AidenDeleteChatConfirmModifier(pending: pending, onConfirm: onConfirm))
+    }
+}
+
+private struct AidenDeleteChatConfirmModifier: ViewModifier {
+    @Binding var pending: AidenPendingChatDelete?
+    let onConfirm: (AidenPendingChatDelete) -> Void
+    @State private var displayed: AidenPendingChatDelete?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: pending, initial: true) { _, next in
+                if let next { displayed = next }
+            }
+            .aidenConfirmCover(
+                isPresented: pending != nil,
+                onDismiss: { pending = nil }
+            ) {
+                if let shown = pending ?? displayed {
+                    AidenConfirmCard(
+                        title: "Delete this chat?",
+                        message: "“\(shown.title)” is deleted from \(shown.computerName) for good. This can’t be undone.",
+                        confirmTitle: "Delete chat",
+                        cancelTitle: "Cancel",
+                        isDestructive: true,
+                        onCancel: { pending = nil },
+                        onConfirm: {
+                            let target = pending ?? shown
+                            pending = nil
+                            onConfirm(target)
+                        }
+                    )
+                }
+            }
+    }
+}
+
 /// One Inbox list row: tap opens the chat, a leading swipe marks it read,
 /// and a trailing swipe offers Done and Snooze. The same actions are
 /// VoiceOver actions.
@@ -552,33 +680,7 @@ struct AidenInboxListRow: View {
             .aidenListScrollRow(scrollRow)
         }
         .buttonStyle(AidenTextRowButtonStyle())
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if let markRead = actions.markRead {
-                Button(action: markRead) {
-                    Label("Mark read", systemImage: "envelope.open")
-                }
-                .aidenSolidFillTint()
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if let done = actions.done {
-                Button(action: done) {
-                    Label(actions.doneLabel, systemImage: "checkmark.circle")
-                }
-                .tint(palette.success)
-            }
-            if let snooze = actions.snooze {
-                Button(action: snooze) {
-                    Label(actions.snoozeLabel, systemImage: "clock")
-                }
-                .tint(palette.warning)
-            }
-        }
-        .accessibilityActions {
-            if let markRead = actions.markRead { Button("Mark read", action: markRead) }
-            if let done = actions.done { Button(actions.doneLabel, action: done) }
-            if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
-        }
+        .aidenInboxSwipeActions(actions, palette: palette)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .aidenListRow(isSelected: isSelected)
     }

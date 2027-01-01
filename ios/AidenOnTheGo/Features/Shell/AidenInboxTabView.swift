@@ -68,7 +68,7 @@ struct AidenInboxTabView: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenOfflineNotices) private var offlineNotices
     @State private var snoozeCandidate: AidenHostObjectID?
-    @State private var deleteCandidate: AidenHostObjectID?
+    @State private var deleteCandidate: AidenPendingChatDelete?
 
     /// Rows answered from their card: they stop counting as needing the
     /// person before their machine's next list catches up, and count again
@@ -149,22 +149,18 @@ struct AidenInboxTabView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog(
-            "Delete this chat?",
-            isPresented: Binding(
-                get: { deleteCandidate != nil },
-                set: { if !$0 { deleteCandidate = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: deleteCandidate
-        ) { id in
-            Button("Delete chat", role: .destructive) {
-                if let onDelete { onDelete(id) } else { onAction(.delete, id) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("This permanently removes the chat from its computer.")
+        .aidenDeleteChatConfirm(pending: $deleteCandidate) { target in
+            if let onDelete { onDelete(target.id) } else { onAction(.delete, target.id) }
         }
+        .onChange(of: deleteCandidateValidity) { _, isValid in
+            if !isValid, deleteCandidate != nil { deleteCandidate = nil }
+        }
+    }
+
+    /// True while no delete card is open, or while its chat is still listed and its computer is online.
+    private var deleteCandidateValidity: Bool {
+        guard let candidate = deleteCandidate else { return true }
+        return candidate.isValid(in: inbox, isMachineOffline: { roster.isOffline($0) })
     }
 
     @ViewBuilder
@@ -298,6 +294,12 @@ struct AidenInboxTabView: View {
                 perform: { onAction($0, row.id) },
                 chooseSnooze: { snoozeCandidate = row.id }
             )
+            let isOnline = row.isOnline && !roster.isOffline(row.id.instanceId)
+            let pendingDelete = AidenPendingChatDelete(
+                id: row.id,
+                title: summary.title,
+                computerName: roster.labels[row.id.instanceId]?.name ?? String(localized: "this computer")
+            )
             AidenInboxListRow(
                 row: AidenInboxProjection.Row(summary: summary, placement: placement),
                 section: row.isPinned ? .pinned : section,
@@ -311,10 +313,21 @@ struct AidenInboxTabView: View {
                 scrollRow: row.id,
                 open: { onOpen(row.route) }
             )
-            .contextMenu { contextMenu(for: row, actions: actions) }
+            .contextMenu {
+                AidenChatRowMenu(
+                    offer: row.offer,
+                    isOnline: isOnline,
+                    onMarkRead: { onAction(.markRead, row.id) },
+                    onDone: { onAction($0 ? .done : .undone, row.id) },
+                    onSnooze: { option in
+                        if let option { onAction(.snooze(option), row.id) } else { onAction(.wake, row.id) }
+                    },
+                    onDelete: { deleteCandidate = pendingDelete }
+                )
+            }
             .accessibilityActions {
-                if row.isOnline {
-                    Button("Delete chat") { deleteCandidate = row.id }
+                if isOnline {
+                    Button("Delete chat") { deleteCandidate = pendingDelete }
                 }
             }
         case .bot(let bot):
@@ -334,28 +347,6 @@ struct AidenInboxTabView: View {
             .accessibilityAddTraits(selection?.screen == row.route ? .isSelected : [])
             .aidenListRow(isSelected: selection?.screen == row.route)
         }
-    }
-
-    /// The same actions as the swipes, with Snooze's choices one level in.
-    @ViewBuilder
-    private func contextMenu(for row: AidenUnifiedInboxRow, actions: AidenInboxRowActions) -> some View {
-        if let markRead = actions.markRead {
-            Button("Mark read", systemImage: "envelope.open", action: markRead)
-        }
-        if let done = actions.done {
-            Button(actions.doneLabel, systemImage: "checkmark.circle", action: done)
-        }
-        if row.offer.snooze {
-            Menu("Snooze", systemImage: "clock") {
-                ForEach(AidenSnoozeOption.options(now: Date())) { option in
-                    Button(option.label) { onAction(.snooze(option), row.id) }
-                }
-            }
-        } else if let wake = actions.snooze {
-            Button(actions.snoozeLabel, systemImage: "clock", action: wake)
-        }
-        Button("Delete", systemImage: "trash", role: .destructive) { deleteCandidate = row.id }
-            .disabled(!row.isOnline)
     }
 
     private var runningRow: some View {
