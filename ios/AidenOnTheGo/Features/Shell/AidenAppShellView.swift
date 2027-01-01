@@ -305,7 +305,11 @@ struct AidenAppShellView: View {
                     guard let navigation else { return false }
                     return navigation.tab == .chats && navigation.chatsPath.isEmpty
                 },
-                open: { [weak navigation] id in navigation?.open(.chat(id), on: .chats) }
+                open: { [weak navigation] id in
+                    // Still up as the chat covers Home, it would come back with Home.
+                    Self.dismissKeyboard()
+                    navigation?.open(.chat(id), on: .chats)
+                }
             )
             let search = AidenSearchModel(
                 chatInput: { AidenSearchChatInput(store: inboxStore) },
@@ -1270,7 +1274,7 @@ struct AidenAppShellView: View {
         )
     }
 
-    private func dismissKeyboard() {
+    private static func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
@@ -1294,7 +1298,7 @@ struct AidenAppShellView: View {
     /// Resigned before the drawer's cover is presented, so UIKit doesn't stall
     /// mounting the cover or shift the bottom chrome mid-slide.
     private func putKeyboardAwayForDrawer() {
-        dismissKeyboard()
+        Self.dismissKeyboard()
         if keyboardIsUp {
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
                 keyboardIsUp = false

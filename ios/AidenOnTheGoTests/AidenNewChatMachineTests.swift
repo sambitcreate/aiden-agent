@@ -215,6 +215,9 @@ final class AidenNewChatMachineTests: XCTestCase {
             ([.appeared, .focused, .drawerOpened, .focused], .drawerClosed, .composing, []),
             ([.appeared, .focused, .drawerOpened], .drawerClosed, .resting, []),
             ([.appeared, .focused], .disappeared, .offScreen, []),
+            // A page coming back can hand the field its focus before it has appeared.
+            ([.appeared, .focused, .disappeared], .focused, .composing, []),
+            ([.appeared, .focused, .disappeared, .focused], .appeared, .composing, []),
         ]
         for (from, event, to, effects) in moves {
             var machine = Focus()

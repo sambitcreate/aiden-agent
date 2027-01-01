@@ -136,6 +136,22 @@ final class AidenNewChatUITests: XCTestCase {
         app.terminate()
     }
 
+    /// The message has gone, so coming back finds Home as it was before it was
+    /// written: no keyboard, and the line in sight.
+    func testComingBackFromASentMessageFindsHomeAtRest() {
+        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "chats")
+        let field = field(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "No Home field")
+        field.tap()
+        field.typeText("Plan the launch")
+        app.buttons["Start chat"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Plan the launch"].firstMatch.waitForExistence(timeout: 15), "No chat")
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "Not back on Home")
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2), "The keyboard came back by itself")
+        XCTAssertTrue(field.isHittable, "The line is out of sight")
+    }
+
     func testTheOpenComposerInTheDarkAndAtTheLargestTextSize() {
         for (name, appearance, size) in [
             ("dark", AidenStateMatrix.Appearance.dark, AidenStateMatrix.ContentSize.large),

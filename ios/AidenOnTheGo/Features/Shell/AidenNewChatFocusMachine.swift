@@ -64,7 +64,8 @@ struct AidenNewChatFocusMachine: Equatable, Sendable {
             state = .offScreen
         case (.offScreen, .appeared):
             state = .resting
-        case (.resting, .focused):
+        // A page coming back can hand the field its focus before it has appeared.
+        case (.offScreen, .focused), (.resting, .focused):
             state = .composing
         case (.composing, .unfocused):
             state = .resting
@@ -107,7 +108,7 @@ struct AidenNewChatFocusMachine: Equatable, Sendable {
              (.covered, .drawerOpened), (.covered, .closed), (.offScreen, .drawerClosed), (.resting, .drawerClosed),
              (.composing, .drawerClosed), (.away, .drawerClosed), (.returning, .drawerClosed):
             break
-        case (.offScreen, .focused), (.offScreen, .opened), (.offScreen, .closed), (.resting, .closed),
+        case (.offScreen, .opened), (.offScreen, .closed), (.resting, .closed),
              (.returning, .closed), (.covered, .opened), (.offScreen, .keyboardStayedAway),
              (.resting, .keyboardStayedAway), (.composing, .keyboardStayedAway), (.away, .keyboardStayedAway),
              (.covered, .keyboardStayedAway):
