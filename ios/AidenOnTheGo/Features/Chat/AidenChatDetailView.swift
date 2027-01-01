@@ -759,9 +759,12 @@ struct AidenChatDetailView: View {
     private var chatStack: some View {
         ZStack(alignment: .bottom) {
             AidenTranscriptScaffold(dock: dock, showsMachineSubtitle: !showsTitleCapsule) { transcript }
-                // A Bot's name hangs under its avatar in the bar. Always applied,
-                // empty elsewhere, so the transcript isn't rebuilt when it loads.
-                .safeAreaBar(edge: .top, spacing: 0) { stackedBotTitle }
+                // A Bot's name hangs under its avatar in the bar, and a
+                // Workspace chat's plain leading title + status sits cleanly
+                // below the nav bar so it scales across every Dynamic Type
+                // size without UINavigationBar's height clamp. Always applied,
+                // empty elsewhere, so the transcript isn't rebuilt on load.
+                .safeAreaBar(edge: .top, spacing: 0) { stackedChatTitle }
             AidenAttachmentPickerOverlay(
                 picker: attachmentPicker,
                 attachmentCapacity: attachmentCapacity,
@@ -1322,14 +1325,9 @@ struct AidenChatDetailView: View {
             ToolbarItem(placement: .topBarTrailing) { sessionSheetButton }
         } else if model.chat.botId == nil, coordinator != nil {
             ToolbarItem(placement: .principal) {
-                AidenChatTitleCapsule(
-                    title: model.chat.displayTitle,
-                    status: workspaceTitleStatus,
-                    style: .plain,
-                    accessibilityHint: "Shows this chat’s actions"
-                ) {
-                    _ = sessionSheetHandoff.handle(.opened(true))
-                }
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) { workspaceMoreMenu }
@@ -1449,11 +1447,24 @@ struct AidenChatDetailView: View {
         }
     }
 
-    /// The Bot's name capsule under its avatar, once the Bot's tools are known.
+    /// The Bot's name capsule under its avatar, or a Workspace chat's plain
+    /// leading title and coloured status line below the nav bar.
     @ViewBuilder
-    private var stackedBotTitle: some View {
+    private var stackedChatTitle: some View {
         if let coordinator, let botToolsModel {
             AidenChatStackedTitle(capsule: botHeaderPill(coordinator: coordinator, model: botToolsModel))
+        } else if model.chat.botId == nil, coordinator != nil {
+            AidenChatTitleCapsule(
+                title: model.chat.displayTitle,
+                status: workspaceTitleStatus,
+                style: .plain,
+                accessibilityHint: "Shows this chat’s actions"
+            ) {
+                _ = sessionSheetHandoff.handle(.opened(true))
+            }
+            .padding(.horizontal, AidenSpacing.xl)
+            .padding(.bottom, AidenSpacing.xs)
+            .background { palette.canvas.ignoresSafeArea(edges: .top) }
         }
     }
 

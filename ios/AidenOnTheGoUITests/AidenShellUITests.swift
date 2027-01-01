@@ -3401,6 +3401,8 @@ final class AidenShellUITests: XCTestCase {
                 // in the same pass then lost their element ("Contrast failed on no
                 // element"). Run alone, contrast names every element it fails.
                 let sizeTypes: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
+                let sizeAnchor = app.staticTexts.allElementsBoundByIndex.first { $0.exists && !$0.frame.isEmpty }
+                let baselineFrame = sizeAnchor?.frame ?? .null
                 for types in [XCUIAccessibilityAuditType.all.subtracting(sizeTypes), sizeTypes] {
                     try app.performAccessibilityAudit(for: types) { issue in
                         let element = issue.element
@@ -3437,6 +3439,17 @@ final class AidenShellUITests: XCTestCase {
                             findings.append("\(line). \(issue.detailedDescription)")
                         }
                         return true
+                    }
+                    if types == sizeTypes {
+                        // Let the simulator finish restoring the default Dynamic Type
+                        // size before navigating to the next screen.
+                        if let sizeAnchor, !baselineFrame.isNull {
+                            let settled = NSPredicate { _, _ in
+                                sizeAnchor.exists && abs(sizeAnchor.frame.height - baselineFrame.height) < 1
+                            }
+                            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 3)
+                        }
+                        Thread.sleep(forTimeInterval: 0.75)
                     }
                 }
                 audited.append(screen)
@@ -3490,6 +3503,9 @@ final class AidenShellUITests: XCTestCase {
             let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio Mac,")).firstMatch
             XCTAssertTrue(studio.waitForExistence(timeout: 10), "Machines doesn't list the machine")
             waitForTheListToMoveAside(from: app.buttons["aiden.machine-status"].firstMatch, in: app)
+            // Computers pushes onto the stack as Run on dismisses; wait for the
+            // push transition to settle so the audit doesn't snapshot mid-slide.
+            waitForThePushToSettle(leaving: "Run on", landmark: studio, in: app)
             try audit("machines")
             studio.tap()
             XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "The computer page did not open")

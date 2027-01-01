@@ -135,20 +135,11 @@ struct AidenSearchResultsView: View {
                     AidenChatListSkeleton(rowCount: 2, accessibilityText: "Searching Bots")
                         .listRowInsets(EdgeInsets())
                 }
-                if let note {
-                    Text(note)
-                        .aidenType(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .listRowInsets(EdgeInsets(
-                            top: AidenSpacing.s,
-                            leading: AidenSpacing.xl,
-                            bottom: AidenSpacing.xs,
-                            trailing: AidenSpacing.xl
-                        ))
-                }
-                Text(emptyDescription)
+                let footerText = note.map { "\($0)\n\n\(emptyDescription)" } ?? emptyDescription
+                Text(footerText)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .listRowInsets(EdgeInsets(
                         top: AidenSpacing.s,
                         leading: AidenSpacing.xl,

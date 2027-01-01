@@ -1095,17 +1095,17 @@ struct AidenAppShellView: View {
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .contentShape(Rectangle())
-                .background(alignment: .bottom) {
-                    if plan.showsTabBar || route == nil {
-                        AidenBottomChromeFadeBackdrop(
-                            ground: route?.isGroupedPage == true ? .page : .canvas,
-                            preservesAurora: route == nil && tab == .chats
-                        )
-                    }
-                }
                 .aidenAnimation(.change, value: plan.showsTabBar)
             }
+            .background(alignment: .bottom) {
+                if plan.showsTabBar || route == nil {
+                    AidenBottomChromeFadeBackdrop(
+                        ground: route?.isGroupedPage == true ? .page : .canvas,
+                        preservesAurora: route == nil && tab == .chats
+                    )
+                }
+            }
+            .accessibilityElement(children: .contain)
         }
     }
 
@@ -2329,26 +2329,16 @@ private struct AidenBottomChromeFadeBackdrop: View {
     var body: some View {
         if !reduceTransparency {
             let tintOpacity: Double = preservesAurora ? 0.58 : 0.78
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                (ground == .page ? AidenSettingsTokens.pageBackground(palette) : palette.canvas).opacity(tintOpacity)
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black.opacity(0.68), location: 0.55),
-                            .init(color: .black, location: 1.0),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: Self.featherHeight)
-                    Rectangle().fill(.black)
-                }
-            }
-            .padding(.top, -Self.featherHeight)
+            let tint = ground == .page ? AidenSettingsTokens.pageBackground(palette) : palette.canvas
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: tint.opacity(tintOpacity * 0.72), location: 0.25),
+                    .init(color: tint.opacity(tintOpacity), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

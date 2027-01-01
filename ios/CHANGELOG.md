@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **2027-01-01 — Foundation cleanup, silent reconnect scoping, and accessibility pass.** Client-only; no Remote wire or revision change.
+  - Removed retired legacy primitives (`AidenStatusChip`, `AidenSummaryChip`, `AidenBotActionTiles`, `AidenBetaBadge`, `AidenListCardPosition`, `aidenListCardRow`, unused `AidenLaunchSendMachine`) and aligned the component gallery with `AidenSettingsSection` rows.
+  - Forwarded `errorReporting` through `AidenHostConnection` capability negotiation so silent (`.none`) foreground reconnects never raise capability-negotiation alerts; unified remaining motion paths (`AidenChatImages`, `AidenAmbientActivity`) under `AidenMotion` / Reduce Motion.
+  - Accessibility pass across all 9 main screens (light and dark): `AidenTypeModifier` and `AidenUITypographyModifier` return native Dynamic Type `Font.TextStyle` at default 17pt; `AidenLargeTitlePage` uses eager `VStack` + non-clipping text sizing; Workspace chats place their plain leading title and coloured status in a top `safeAreaBar` so `UINavigationBar` does not clamp AX5 scaling; Bot title capsule secondary text uses `palette.foreground` on glass for dark-mode contrast; `AidenBottomChromeFadeBackdrop` uses a bounded `LinearGradient` hidden from accessibility with `.contain` on the dock container; Search unifies its scope footer into one wrapping block.
+
 - **2027-01-01 — A calmer Chat.** Client-only; no Remote wire or revision change.
   - Workspace chats lead with a plain 17pt title over coloured status words (`Working <time> · <place>`, `Needs approval`, `Has a question`, `Failed`) and a native `...` menu (including on folderless chats); Rename disables Save on a blank title. Durable Bot chats keep their glass capsule under the Bot's face and their action sheet.
   - Transcript rhythm widens to 24pt spacing and 20pt margins with a soft-fill user bubble. Settled run folds ("Worked for 3m, 6 steps"), tool groups, reasoning, background jobs ("N running in the background"), simulators, New worktree, and task/agent entries use quiet disclosure lines without capsule or box chrome; activity shimmer pauses offscreen and when hidden.

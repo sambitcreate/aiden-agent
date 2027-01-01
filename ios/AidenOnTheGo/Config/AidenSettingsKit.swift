@@ -62,8 +62,19 @@ private struct AidenTypeModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let size = step.pointSize(uiFontSize: uiFontSize) * percent / 100
-        content.font(uiFont.font(size: size).weight(step.weight))
+        // At the default 17pt scale, every step except `pageTitle` matches its
+        // native Dynamic Type text style point-for-point; returning the native
+        // text style preserves UIFontDescriptor text-style metadata for
+        // Dynamic Type updates and accessibility audits.
+        if uiFontSize == AidenSettingsTokens.defaultUIFontSize,
+           uiFont != .humanist,
+           step != .pageTitle {
+            let design: Font.Design = uiFont == .rounded ? .rounded : .default
+            content.font(.system(step.textStyle, design: design).weight(step.weight))
+        } else {
+            let size = step.pointSize(uiFontSize: uiFontSize) * percent / 100
+            content.font(uiFont.font(size: size).weight(step.weight))
+        }
     }
 }
 
@@ -94,11 +105,12 @@ struct AidenLargeTitlePage<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: AidenSpacing.xxl) {
+            VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
                 if let subtitle {
                     Text(subtitle)
                         .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -222,6 +234,7 @@ struct AidenGroupedCard<Content: View>: View {
                 Text(footer)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
         }
@@ -513,15 +526,18 @@ private struct AidenSettingsRowLabel<Leading: View, Trailing: View>: View {
             Text(title)
                 .aidenType(.rowTitle)
                 .foregroundStyle(isEnabled ? palette.foreground : palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if let subtitle {
                 Text(subtitle)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let disabledReason {
                 Text(disabledReason)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

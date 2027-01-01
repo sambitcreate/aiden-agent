@@ -163,6 +163,7 @@ struct AidenChatTitleCapsule: View {
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let title: String
     let status: AidenChatTitleStatus?
@@ -187,9 +188,14 @@ struct AidenChatTitleCapsule: View {
             labelContent
         }
         .buttonStyle(AidenPressStyle(scale: style == .plain ? 1 : 0.98))
-        // The nav bar has a fixed height: past this size the large content viewer reads it.
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .accessibilityShowsLargeContentViewer()
+        .accessibilityShowsLargeContentViewer {
+            VStack(spacing: 2) {
+                Text(title)
+                if let status, !status.text.isEmpty {
+                    Text(status.text)
+                }
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(Self.accessibilityValue(status: status, settledAvatar: settledAvatar))
@@ -205,9 +211,15 @@ struct AidenChatTitleCapsule: View {
                 .aidenType(.rowTitle)
                 .fontWeight(.semibold)
                 .foregroundStyle(palette.foreground)
-                .lineLimit(1)
+                .lineLimit(nil)
+                .multilineTextAlignment(style == .plain ? .leading : .center)
+                .fixedSize(horizontal: false, vertical: true)
             if let status {
-                AidenChatTitleStatusLine(status: status)
+                AidenChatTitleStatusLine(
+                    status: status,
+                    isOnGlass: style == .capsule,
+                    allowsWrapping: true
+                )
                     .id(status.kind)
                     .transition(.opacity)
             }
@@ -220,8 +232,10 @@ struct AidenChatTitleCapsule: View {
                 .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
                 .contentShape(Rectangle())
         case .capsule:
+            let verticalPadding: CGFloat = dynamicTypeSize.isAccessibilitySize ? AidenSpacing.s : 4
             stack
                 .padding(.horizontal, 14)
+                .padding(.vertical, verticalPadding)
                 .frame(minWidth: 120, minHeight: AidenSettingsTokens.minimumHitSize)
                 .background {
                     if reduceTransparency {
@@ -239,6 +253,13 @@ struct AidenChatTitleCapsule: View {
 private struct AidenChatTitleStatusLine: View {
     @Environment(\.aidenPalette) private var palette
     let status: AidenChatTitleStatus
+    var isOnGlass = false
+    var allowsWrapping = false
+
+    private var secondaryColor: Color {
+        // On Liquid Glass the quieter secondary ink can dip under 4.5:1 in dark mode.
+        isOnGlass ? palette.foreground : palette.secondary
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -248,19 +269,21 @@ private struct AidenChatTitleStatusLine: View {
                 } else {
                     Text(verbatim: word)
                         .foregroundStyle(color(for: status.tone))
-                        .lineLimit(1)
+                        .lineLimit(allowsWrapping ? nil : 1)
                 }
                 if let place = status.place {
                     Text(verbatim: " · \(place)")
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(secondaryColor)
+                        .lineLimit(allowsWrapping ? nil : 1)
                         .truncationMode(.tail)
                 }
             } else if let place = status.place {
                 Text(verbatim: place)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
+                    .foregroundStyle(secondaryColor)
+                    .lineLimit(allowsWrapping ? nil : 1)
                     .truncationMode(.tail)
+                    .multilineTextAlignment(isOnGlass ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: allowsWrapping)
             }
         }
         .aidenType(.footnote)
@@ -268,7 +291,7 @@ private struct AidenChatTitleStatusLine: View {
 
     private func color(for tone: AidenChatTitleStatus.Tone) -> Color {
         switch tone {
-        case .secondary: palette.secondary
+        case .secondary: secondaryColor
         case .accent: palette.activityText
         case .warning: palette.warningText
         case .danger: palette.dangerText
@@ -349,7 +372,7 @@ struct AidenChatStackedTitle: View {
     var body: some View {
         capsule
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 72)
+            .padding(.horizontal, AidenSpacing.l)
             // Tucked up against the face, which reaches past the bar's edge.
             .padding(.top, -10)
             .padding(.bottom, 6)

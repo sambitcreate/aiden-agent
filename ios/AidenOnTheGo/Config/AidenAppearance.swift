@@ -966,15 +966,21 @@ private struct AidenDarkSurfaceModifier: ViewModifier {
 
 private struct AidenUITypographyModifier: ViewModifier {
     let font: AidenUIFontID
+    let size: Int
     @ScaledMetric(relativeTo: .body) private var scaledSize = CGFloat(AidenSettingsTokens.defaultUIFontSize)
 
     init(font: AidenUIFontID, size: Int) {
         self.font = font
+        self.size = size
         _scaledSize = ScaledMetric(wrappedValue: CGFloat(size), relativeTo: .body)
     }
 
     func body(content: Content) -> some View {
-        content.font(font.font(size: scaledSize))
+        if size == AidenSettingsTokens.defaultUIFontSize, font != .humanist {
+            content.font(.system(.body, design: font == .rounded ? .rounded : .default))
+        } else {
+            content.font(font.font(size: scaledSize))
+        }
     }
 }
 
