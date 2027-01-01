@@ -162,6 +162,7 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     private var _dismissResults: [Result<AidenBotSessionStateView, Error>] = []
     let dismissGate = TestGate()
     let proposalGate = TestGate()
+    let issueGate = TestGate()
     /// Holds `GET /session` while armed.
     let sessionGate = TestGate()
 
@@ -404,6 +405,7 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             _issueRequests.append((botId, issueId, request, idempotencyKey))
             return _issueResults.isEmpty ? nil : _issueResults.removeFirst()
         }
+        await issueGate.pass()
         guard let next else {
             return try AidenRemoteJSONDecoder.decode(
                 AidenBotIssueActReceipt.self,
@@ -6320,6 +6322,52 @@ final class AidenBotIssueTests: XCTestCase {
         let gone = await model.actOnIssue(stop, action: stopAction)
         XCTAssertTrue(gone)
         XCTAssertFalse(model.openIssues.contains(where: { $0.id == stop.id }))
+    }
+
+    private func actingModel() async throws -> (AidenBotSessionModel, FakeBotSessionTransport, AidenRemoteBotIssue, AidenBotIssueAction) {
+        let transport = FakeBotSessionTransport()
+        transport.queueSession(.success(try session()))
+        let model = AidenBotSessionModel(botID: botID, transport: transport, owner: .noMachine)
+        await model.load()
+        let card = try routineCard()
+        return (model, transport, card, try XCTUnwrap(card.actions.last))
+    }
+
+    func testAnActionThatMayNotHaveArrivedPutsTheCardBackInItsPlaceUnderItsKey() async throws {
+        for error in [CancellationError() as Error, URLError(.networkConnectionLost)] {
+            let (model, transport, card, action) = try await actingModel()
+            let before = model.issues
+            transport.queueIssueResult(.failure(error))
+            let sent = await model.actOnIssue(card, action: action)
+            XCTAssertFalse(sent)
+            XCTAssertEqual(model.issues, before)
+            XCTAssertEqual(model.errorMessage, error is CancellationError ? nil : AidenBotSessionCopy.issueNotSent)
+            _ = await model.actOnIssue(card, action: action)
+            XCTAssertEqual(Set(transport.issueRequests.map(\.key)).count, 1)
+        }
+    }
+
+    func testAnActionOnACardTheMacClearedMeanwhileDoesNotBringItBack() async throws {
+        let (model, transport, card, action) = try await actingModel()
+        transport.issueGate.hold()
+        transport.queueIssueResult(.failure(URLError(.networkConnectionLost)))
+        let task = Task { await model.actOnIssue(card, action: action) }
+        try await eventually { transport.issueGate.isHolding }
+        XCTAssertEqual(model.actingIssue?.id, card.id)
+        XCTAssertFalse(model.canActOnIssue)
+        let rest = model.issues
+        XCTAssertFalse(rest.contains { $0.id == card.id })
+        _ = await model.apply(AidenBotSessionEvent(botId: botID, epoch: try XCTUnwrap(model.epoch), seq: model.seq + 1, kind: .issues(rest)))
+        transport.issueGate.release()
+        let sent = await task.value
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.issues, rest)
+        XCTAssertNil(model.actingIssue)
+        XCTAssertTrue(model.canActOnIssue)
+        XCTAssertEqual(model.errorMessage, AidenBotSessionCopy.issueNotSent)
+        let again = await model.actOnIssue(card, action: action)
+        XCTAssertFalse(again, "a cleared card takes no action")
+        XCTAssertEqual(transport.issueRequests.count, 1)
     }
 
     func testOpenChatTellsTheMacWithoutDroppingTheCard() async throws {
