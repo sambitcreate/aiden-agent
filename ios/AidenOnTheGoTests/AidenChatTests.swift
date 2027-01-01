@@ -20652,3 +20652,112 @@ extension AidenChatTests {
         model.stopProgressObservation()
     }
 }
+
+// MARK: - Attachments on their way to the Mac
+
+extension AidenChatTests {
+    @MainActor
+    func testStopFreesTheComposerWhileTheStoppedFilesAreStillWindingDown() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .denied)
+        await model.load(observeProgress: false)
+        model.draft = "See these"
+        XCTAssertTrue(model.canSend)
+        let first = AidenHeldAttachmentPreparation()
+        let second = AidenHeldAttachmentPreparation()
+        defer { first.release(); second.release() }
+        let firstHeld = expectation(description: "first file is being prepared")
+        let secondHeld = expectation(description: "second file is being prepared")
+        let old = try XCTUnwrap(stage(in: model) {
+            await first.wait { firstHeld.fulfill() }
+            return .text(name: "old.txt", mimeType: "text/plain", text: "old")
+        })
+        await fulfillment(of: [firstHeld], timeout: 5)
+        XCTAssertTrue(model.isPreparingAttachments)
+        XCTAssertFalse(model.canSend)
+        XCTAssertNil(
+            stage([.text(name: "extra.txt", mimeType: "text/plain", text: "extra")], in: model),
+            "One pick at a time"
+        )
+        XCTAssertEqual(model.stagingAttachments.map(\.displayName), ["fixture.txt"])
+
+        model.cancelUploads()
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertFalse(model.isUploadingAttachment)
+        XCTAssertNil(model.uploadProgress)
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertTrue(model.canSend)
+
+        let new = try XCTUnwrap(stage(in: model) {
+            await second.wait { secondHeld.fulfill() }
+            return .text(name: "new.txt", mimeType: "text/plain", text: "new")
+        })
+        await fulfillment(of: [secondHeld], timeout: 5)
+        let card = try XCTUnwrap(model.stagingAttachments.first?.id)
+        first.release()
+        await old.value
+        XCTAssertTrue(model.isPreparingAttachments, "The stopped pick ended the new one")
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [card])
+        XCTAssertFalse(model.canSend)
+
+        second.release()
+        await new.value
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertFalse(model.isUploadingAttachment)
+        XCTAssertNil(model.uploadProgress)
+        XCTAssertEqual(model.pendingAttachments.count, 1)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 1, "The stopped file never left the phone")
+        XCTAssertNil(model.presentedError)
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testFilesPastTheLimitAreCountedAsNotAdded() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let model = try await makeProgressLifecycleModel(mode: .denied)
+        await model.load(observeProgress: false)
+        let uploads = (1 ... 12).map { AidenAttachmentUpload.text(name: "\($0).txt", mimeType: "text/plain", text: "x") }
+        let task = try XCTUnwrap(stage(uploads, in: model))
+        XCTAssertEqual(model.stagingAttachments.count, 10)
+        XCTAssertEqual(model.stagingAttachments.map(\.phase), [.preparing] + Array(repeating: .queued, count: 9))
+        await task.value
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 10)
+        XCTAssertEqual(
+            model.presentedError,
+            "2 selected attachments could not be added. Other attachments are still ready to send."
+        )
+        model.setAllowsMutations(false)
+    }
+
+    @MainActor
+    func testALostPairingMidwayDropsFilesThatAlreadyReachedTheMac() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "aiden-midway-revocation-\(UUID())")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            AidenChatProgressLifecycleURLProtocol.reset()
+        }
+        var coordinator: AidenRemoteCoordinator!
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, cache: AidenChatCache(root: root), onCoordinator: { coordinator = $0 }
+        )
+        AidenChatProgressLifecycleURLProtocol.setResponseOverride { request in
+            guard request.httpMethod == "POST", request.url?.path.hasSuffix("/attachments") == true,
+                  AidenChatProgressLifecycleURLProtocol.uploadRequestCount == 2 else { return nil }
+            return (401, "application/json", Data(#"{"error":{"code":"credential_revoked","message":"Pair again.","requestId":"revoked-midway","retryable":false}}"#.utf8))
+        }
+        let task = try XCTUnwrap(stage([
+            .text(name: "first.txt", mimeType: "text/plain", text: "1"),
+            .text(name: "second.txt", mimeType: "text/plain", text: "2"),
+            .text(name: "third.txt", mimeType: "text/plain", text: "3"),
+        ], in: model))
+        let finished = expectation(description: "the pick ends with the pairing")
+        Task { await task.value; finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 10)
+        XCTAssertEqual(coordinator.connectionState, .needsPairing)
+        XCTAssertEqual(AidenChatProgressLifecycleURLProtocol.uploadRequestCount, 2, "Nothing more is sent after the pairing ends")
+        XCTAssertTrue(model.pendingAttachments.isEmpty)
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertFalse(model.isPreparingAttachments)
+        XCTAssertFalse(model.isUploadingAttachment)
+    }
+}
