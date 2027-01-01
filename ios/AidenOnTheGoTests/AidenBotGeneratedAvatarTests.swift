@@ -1211,6 +1211,14 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         await holding(PhotoMac.avatarPath, { await model.useCandidate() }) { model.clearForDismissal(); XCTAssertFalse(model.isBusy) }
         XCTAssertFalse(model.isBusy); XCTAssertFalse(model.hasCandidate); XCTAssertNil(model.authoritativeBot); XCTAssertNil(model.errorMessage); XCTAssertEqual(mac.changes.count, 0)
     }
+    @MainActor
+    func testAnUploadSettledByReadingTheBotForgetsAnEarlierRemoval() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!; await model.sessionDidChangeAndRefresh()
+        mac.reply = .loseBeforeSaving; await model.revertToSemanticAvatar(); XCTAssertEqual(mac.deletes, 1)
+        await model.ingestCopiedCandidate(data: mac.candidate); mac.reply = .loseAfterSaving; await model.useCandidate(); XCTAssertEqual(mac.shown, PhotoMac.revision("b"))
+        mac.reply = .accept; await model.revertToSemanticAvatar()
+        XCTAssertNil(model.errorMessage, "This phone's own photo was called a change made on the computer"); XCTAssertEqual(mac.deletes, 2); XCTAssertNil(mac.shown)
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
@@ -1426,7 +1434,7 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
         let stale: [Machine.Event] = [
             .loadFailed(99, "x"), .loadEnded(99), .prepared(99, Data(), image), .prepareFailed(99, "x"), .prepareCancelled(99),
             .notSent(99, "x"), .changeEnded(99), .candidateOutdated(99, "x"), .uploadSent(99, upload("x")), .removalSent(99, removal("x")),
-            .uploadLanded(upload("x"), confirmed: true), .uploadUnconfirmed(upload("x"), "x"), .uploadSuperseded(upload("x"), "x"), .uploadRefused(upload("x")),
+            .uploadLanded(upload("x")), .uploadUnconfirmed(upload("x"), "x"), .uploadSuperseded(upload("x"), "x"), .uploadRefused(upload("x")),
             .removed(99, removal("r")), .removalUnconfirmed(99, removal("r"), "x"), .removalSuperseded(99, removal("r"), "x"), .removalRefused(removal("x")),
         ]
         for (name, start) in states {
@@ -1486,7 +1494,7 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
     func testARetryOfAnUnansweredUploadEndsTheWayTheMacSays() {
         let sent = upload("r"); let start = machineWithCandidate(after: .uploadBegan, .uploadSent(2, sent), .uploadUnconfirmed(sent, "m"), .changeEnded(2))
         XCTAssertEqual(start.unansweredUpload, sent); XCTAssertEqual(start.phase, .ready); XCTAssertEqual(start.notice, "m")
-        var landed = start; landed.handle(.uploadLanded(sent, confirmed: false)); XCTAssertNil(landed.candidate); XCTAssertNil(landed.unansweredUpload); XCTAssertNil(landed.notice); XCTAssertEqual(landed.phase, .idle)
+        var landed = start; landed.handle(.uploadLanded(sent)); XCTAssertNil(landed.candidate); XCTAssertNil(landed.unansweredUpload); XCTAssertNil(landed.notice); XCTAssertEqual(landed.phase, .idle)
         var superseded = start; superseded.handle(.uploadSuperseded(sent, "n")); XCTAssertNil(superseded.candidate); XCTAssertNil(superseded.unansweredUpload); XCTAssertEqual(superseded.notice, "n")
         var refused = start; refused.handle(.uploadRefused(sent)); XCTAssertNotNil(refused.candidate); XCTAssertNil(refused.unansweredUpload)
         var repicked = start; repicked.handle(.picked); XCTAssertNil(repicked.unansweredUpload, "Another photo is another request")

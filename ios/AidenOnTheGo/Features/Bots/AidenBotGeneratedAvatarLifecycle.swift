@@ -240,9 +240,7 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
         /// The saved photo changed since the candidate was picked.
         case candidateOutdated(Token, String)
         case uploadSent(Token, AidenBotGeneratedAvatarUploadAttempt)
-        /// `confirmed` when the Mac answered the upload itself, rather than
-        /// its photo being found on the Bot.
-        case uploadLanded(AidenBotGeneratedAvatarUploadAttempt, confirmed: Bool)
+        case uploadLanded(AidenBotGeneratedAvatarUploadAttempt)
         case uploadUnconfirmed(AidenBotGeneratedAvatarUploadAttempt, String)
         case uploadSuperseded(AidenBotGeneratedAvatarUploadAttempt, String)
         case uploadRefused(AidenBotGeneratedAvatarUploadAttempt)
@@ -370,11 +368,11 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
             guard case .uploading = change else { return refuse(event) }
             unansweredUpload = attempt
             notice = nil
-        case .uploadLanded(let attempt, let confirmed):
+        case .uploadLanded(let attempt):
             guard unansweredUpload == attempt else { return }
             pick = .none
             unansweredUpload = nil
-            if confirmed { unansweredRemoval = nil }
+            unansweredRemoval = nil
             notice = nil
         case .uploadUnconfirmed(let attempt, let message):
             if unansweredUpload == attempt { notice = message }
@@ -814,7 +812,7 @@ final class AidenBotGeneratedAvatarModel {
         }
         await publishCanonical(detail: detail, content: content, context: attempt.context)
         guard isUnanswered(attempt) else { return }
-        send(.uploadLanded(attempt, confirmed: true))
+        send(.uploadLanded(attempt))
         onChanged(detail)
     }
 
@@ -836,7 +834,7 @@ final class AidenBotGeneratedAvatarModel {
                 if AidenBotGeneratedAvatarNormalizer.representsSameImage(candidate, content.data) {
                     await publishCanonical(detail: detail, content: content, context: attempt.context)
                     guard isUnanswered(attempt) else { return }
-                    send(.uploadLanded(attempt, confirmed: false))
+                    send(.uploadLanded(attempt))
                     onChanged(detail)
                     return
                 }
