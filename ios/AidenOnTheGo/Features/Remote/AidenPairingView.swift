@@ -461,6 +461,12 @@ struct AidenPairingView: View {
         }
     }
 
+    /// A second tap before the page has come in would open it twice, and two
+    /// scan pages share one camera.
+    private func open(_ route: Route) {
+        if path.last != route { path.append(route) }
+    }
+
     private var isOverCamera: Bool {
         camera.notice == nil && (path.last == .scan || (path.isEmpty && !showsDesktopCheck))
     }
@@ -519,9 +525,9 @@ struct AidenPairingView: View {
             VStack(alignment: .leading, spacing: AidenSpacing.m) {
                 // Large text leaves the bar to its buttons.
                 if !dynamicTypeSize.isAccessibilitySize { nearbyNote.padding(.horizontal, AidenSpacing.xs) }
-                Button("Yes, it's installed") { path.append(.scan) }
+                Button("Yes, it's installed") { open(.scan) }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-                Button("Not yet, get Aiden") { path.append(.getDesktop) }
+                Button("Not yet, get Aiden") { open(.getDesktop) }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
             }
             .aidenAnimation(.fade, value: nearbyLine)
@@ -576,7 +582,7 @@ struct AidenPairingView: View {
             }
         }
         .aidenBottomActionBar {
-            Button("I have Aiden, continue") { path.append(.scan) }
+            Button("I have Aiden, continue") { open(.scan) }
                 .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
         }
         .toolbar { closeButton(palette.foreground) }
@@ -641,11 +647,11 @@ struct AidenPairingView: View {
                 nearby: nearby,
                 onFrame: { frameCenter = $0 },
                 onUse: { agent in
-                    path.append(.manual)
+                    open(.manual)
                     use(agent)
                 },
                 onManualEntry: {
-                    path.append(.manual)
+                    open(.manual)
                     if nearby.count < 2 { focusField(.address) }
                 },
                 onRetry: { attempt.retry() },

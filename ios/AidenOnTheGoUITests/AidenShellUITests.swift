@@ -1538,6 +1538,19 @@ final class AidenShellUITests: XCTestCase {
         app.terminate()
     }
 
+    /// A double tap must not open two scan pages: they share one camera, and
+    /// the one on top would stay dark.
+    func testTwoQuickTapsOpenOneCamera() {
+        let app = launchUnpaired(["-AidenDemoPairingCamera", "read"])
+        app.buttons["Add Computer"].firstMatch.tap()
+        let installed = app.buttons["Yes, it's installed"]
+        XCTAssertTrue(installed.waitForExistence(timeout: 10))
+        installed.doubleTap()
+        let status = app.descendants(matching: .any)["pairing-status"]
+        XCTAssertTrue(waitForLabel("Connected to Studio Mac", on: status), "The camera read nothing")
+        app.terminate()
+    }
+
     /// The bars over the camera are light on dark. The page to type on goes
     /// back to the app's own look, whether that is set or follows the phone.
     func testTheBarsCanBeReadOverTheCameraAndOnThePageAfterIt() throws {
