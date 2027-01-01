@@ -658,3 +658,86 @@ final class AidenBotVisitMachineTests: XCTestCase {
         machine.handle(.readEnded(second)); XCTAssertNil(machine.read); XCTAssertNotNil(machine.visit)
     }
 }
+
+final class AidenBotSettingsReviewMachineTests: XCTestCase {
+    private struct Saved: AidenBotReviewedSettings { let revision: String; var note = "" }
+    private typealias Machine = AidenBotSettingsReviewMachine<Saved>
+    private let one = Saved(revision: "1"); private let two = Saved(revision: "2")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(base: Saved? = nil, after events: Machine.Event...) -> Machine {
+        var machine = Machine(base: base)
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("unread", Machine()), ("unread with a kept draft", Machine(base: one)),
+            ("in step", machine(after: .received(one))),
+            ("review", machine(after: .received(one), .received(two))),
+            ("review with nothing read", machine(base: one, after: .conflicted)),
+            ("review with nothing at all", machine(after: .conflicted)),
+        ]
+    }
+
+    func testAReceivedCopyStartsADraftOrIsComparedWithTheOneItStartedFrom() {
+        for (name, start) in states {
+            for copy in [one, two] {
+                var machine = start
+                let effects = machine.handle(.received(copy))
+                XCTAssertEqual(machine.latest, copy, name)
+                if start.base == nil {
+                    XCTAssertEqual(effects, [.showDraft(of: copy), .persist], name); XCTAssertEqual(machine.base, copy, name)
+                } else {
+                    XCTAssertEqual(effects, [], name); XCTAssertEqual(machine.base, one, name)
+                }
+                XCTAssertEqual(machine.needsReview, start.needsReview || machine.base?.revision != copy.revision, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testTheSameRevisionKeepsTheCopyTheDraftStartedFrom() {
+        var machine = machine(after: .received(one)); let renamed = Saved(revision: "1", note: "renamed pair")
+        XCTAssertEqual(machine.handle(.received(renamed)), [])
+        XCTAssertEqual(machine.state, .inStep(renamed, base: one))
+    }
+
+    func testAConflictAsksForAReviewAndChangesNeitherCopyInAnyState() {
+        for (name, start) in states {
+            var machine = start
+            XCTAssertEqual(machine.handle(.conflicted), [], name)
+            XCTAssertTrue(machine.needsReview, name); XCTAssertEqual(machine.latest, start.latest, name); XCTAssertEqual(machine.base, start.base, name)
+        }
+    }
+
+    func testASavedChangeSettlesEveryStateUnlessTheDraftIsOverOtherWords() {
+        for (name, start) in states {
+            var settled = start; XCTAssertEqual(settled.handle(.saved(two, reviewsDraft: false)), [], name)
+            XCTAssertEqual(settled.state, .inStep(two, base: two), name)
+            var reviewed = start; XCTAssertEqual(reviewed.handle(.saved(two, reviewsDraft: true)), [], name)
+            XCTAssertEqual(reviewed.state, .needsReview(latest: two, base: start.base), name)
+        }
+    }
+
+    func testAChoiceNeedsACopyToChoose() {
+        for (name, start) in states {
+            for (event, choice, effects) in [("keptDraft", Machine.Event.keptDraft, [Machine.Effect.persist]), ("usedSaved", .usedSaved, start.latest.map { [.showDraft(of: $0), .persist] } ?? [])] {
+                var machine = start
+                let result = machine.handle(choice)
+                if let latest = start.latest {
+                    XCTAssertEqual(result, effects, name); XCTAssertEqual(machine.state, .inStep(latest, base: latest), name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+                } else {
+                    XCTAssertEqual(result, [], name); XCTAssertEqual(machine, start, name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), [event], name)
+                }
+            }
+        }
+    }
+}
