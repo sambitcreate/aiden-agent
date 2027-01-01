@@ -115,12 +115,12 @@ In parallel with 2A, a second single owner, strictly one step after another. Ste
 With the UI slice named in each item, by the SAME builder, as that slice's first commits. Move each machine out of the view into a small testable model file. Slices run in parallel except where an item names one shared owner.
 
 - [x] `remote-pairing-attempt`, `remote-qr-scanner-session` in AidenPairingView.swift
-- [ ] `models-new-chat-link`, `models-scene-foreground-refresh` in ContentView.swift
+- [x] `models-new-chat-link`, `models-scene-foreground-refresh` in ContentView.swift, AidenSceneRefreshGate.swift
 - [x] `shell-run-on-choice` in AidenRunOnSheet.swift
 - [ ] `chat-screen-lifetime`, `chat-detail-presentations` in AidenChatDetailView.swift
 - [ ] `chat-browser-recording-card`, `chat-visual-viewer-presentation` in AidenChronologicalTranscript.swift
 - [ ] `chat-app-control-panel`, `chat-app-proposal-card` in AidenChatCards.swift
-- [ ] `remote-background-jobs`, `remote-spending-notice`, `models-agent-roster-navigation` in AidenBackgroundJobs.swift, AidenSpendingNotice.swift, AidenChatProgress.swift
+- [ ] `remote-background-jobs`, `remote-spending-notice` in AidenBackgroundJobs.swift, AidenSpendingNotice.swift (`models-agent-roster-navigation` [x] in AidenChatProgress.swift)
 - [ ] `chat-attachment-picker-overlay`, `chat-attachment-picker-library`, `chat-photo-asset-thumbnail` in AidenAttachmentPicker.swift
 - [x] `bots-home-load`, `bots-home-create-sheet`, `bots-home-preset-start` in AidenBotsHomeView.swift
 - [x] `bots-create-catalog` in AidenBotCreateView.swift. `bots-create-attempt` in AidenBotCreateFlow.swift is left as it is: each pairing's attempt is already one value, stored before it is sent and settled by its own key.

@@ -20,6 +20,7 @@ struct AidenWorkspaceChatsView: View {
     @State private var renameChat: AidenChat?
     @State private var renameTitle = ""
     @State private var deleteChat: AidenChat?
+    @State private var pendingDelete: AidenPendingChatDelete?
     @State private var hapticScope = UUID()
     /// Set once the page has been on screen, so coming back to it reads the
     /// chats again: a chat opened from here may have been renamed or forked.
@@ -121,18 +122,23 @@ struct AidenWorkspaceChatsView: View {
                 Task { await model.rename(chat, to: renameTitle) }
             }
         }
-        .confirmationDialog("Delete this chat?", isPresented: Binding(
-            get: { deleteChat != nil },
-            set: { if !$0 { deleteChat = nil } }
-        ), titleVisibility: .visible) {
-            Button("Delete Chat", role: .destructive) {
-                guard let chat = deleteChat else { return }
-                deleteChat = nil
-                Task { await model.remove(chat) }
+        .aidenDeleteChatConfirm(pending: Binding(
+            get: { pendingDelete },
+            set: { next in
+                pendingDelete = next
+                if next == nil { deleteChat = nil }
             }
-            Button("Cancel", role: .cancel) { deleteChat = nil }
-        } message: {
-            Text("This permanently removes the chat from Aiden Agent.")
+        )) { target in
+            let chat = deleteChat
+            deleteChat = nil
+            guard let chat, chat.id == target.id.objectId else { return }
+            Task { await model.remove(chat) }
+        }
+        .onChange(of: deleteCandidateValidity) { _, isValid in
+            if !isValid, pendingDelete != nil {
+                pendingDelete = nil
+                deleteChat = nil
+            }
         }
         .alert("Aiden On The Go", isPresented: Binding(
             get: { model.presentedError != nil },
@@ -193,7 +199,9 @@ struct AidenWorkspaceChatsView: View {
                     }
                     .contextMenu {
                         Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
-                        Button(role: .destructive) { deleteChat = chat } label: { Label("Delete", systemImage: "trash") }
+                        Divider()
+                        Button(role: .destructive) { beginDelete(chat) } label: { Label("Delete", systemImage: "trash") }
+                            .disabled(!model.isConnected)
                     }
                     .transition(.opacity)
                 }
@@ -206,6 +214,21 @@ struct AidenWorkspaceChatsView: View {
     /// One of this workspace's chats, on its machine.
     private func chatID(_ chatId: String) -> AidenHostObjectID {
         AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: chatId)
+    }
+
+    private var deleteCandidateValidity: Bool {
+        guard let pending = pendingDelete else { return true }
+        return model.isConnected && model.chats.contains { $0.id == pending.id.objectId }
+    }
+
+    private func beginDelete(_ chat: AidenChat) {
+        deleteChat = chat
+        pendingDelete = AidenPendingChatDelete(
+            id: chatID(chat.id),
+            title: chat.displayTitle,
+            computerName: coordinator.hosts.connection(for: owner.instanceId)?.installation.name
+                ?? String(localized: "this computer")
+        )
     }
 
     private func beginRename(_ chat: AidenChat) {

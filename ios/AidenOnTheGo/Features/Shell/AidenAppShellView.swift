@@ -552,6 +552,9 @@ struct AidenAppShellView: View {
             drawer.reduceMotion = layout.reduceMotion
             drawer.rightToLeft = layout.direction == .rightToLeft
             drawer.putKeyboardAway = putKeyboardAwayForDrawer
+            drawer.onSettledDrag = {
+                coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+            }
             drawer.go = openAfterDrawer
         }
         // While the cover is up the drawer presents the flow; the shell can't.
@@ -828,21 +831,25 @@ struct AidenAppShellView: View {
     private func inboxList(selection: AidenAppRoute?) -> some View {
         AidenInboxTabRootView(
             store: inboxStore,
+            coordinator: coordinator,
             runningHome: runningHome,
             hasNoComputers: hasNoComputers,
             onAddComputer: openAddComputer,
             onOpen: openRow,
             onDelete: deleteChat,
             onOpenMachines: { show(.runOn) },
-            onCatchUp: tabChrome == .dock ? nil : startCatchUp,
+            onCatchUp: nil,
             onShowRunning: { show(.runningChats) },
+            onOpenPutAway: { navigation.open(.putAway($0)) },
+            hapticScope: newWork.hapticScope,
             selection: selection,
             // In a side rail the system lays the outgoing chip over the
             // incoming chat while it pushes, so it goes with the list.
             // At compact width the Inbox has its own header, and the offline
             // computers are rows in the list.
             showsMachineStatus: tabChrome == .system
-                && (!showsVerticalBar || navigation.besideList || navigation.inboxPath.isEmpty)
+                && (!showsVerticalBar || navigation.besideList || navigation.inboxPath.isEmpty),
+            showsSegments: tabChrome == .system
         )
         .safeAreaInset(edge: .top, spacing: 0) {
             AidenConnectionNotice(coordinator: coordinator)
@@ -860,6 +867,9 @@ struct AidenAppShellView: View {
         .toolbar {
             if tabChrome == .system {
                 chatsFilterToolbarItem
+                ToolbarItem(placement: .primaryAction) {
+                    AidenCatchUpButton(store: inboxStore, action: startCatchUp)
+                }
                 composeToolbar
             }
         }
@@ -1058,6 +1068,9 @@ struct AidenAppShellView: View {
                             onScrubHoverChanged: {
                                 coordinator.haptics.play(.selection, scope: newWork.hapticScope)
                             },
+                            onOpenRecents: {
+                                coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+                            },
                             recents: { tab in
                                 // Read on the tap that opens the list, never as the dock draws.
                                 let archive = coordinator.workspaceArchiveStore
@@ -1091,7 +1104,7 @@ struct AidenAppShellView: View {
                         )
                     }
                 }
-                .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: plan.showsTabBar)
+                .aidenAnimation(.change, value: plan.showsTabBar)
             }
         }
     }
@@ -1119,8 +1132,9 @@ struct AidenAppShellView: View {
     }
 
     /// The Inbox's at compact width, where it's a page over Home.
+    /// "Needs you" leads large on the page, so the bar stays calm with Back and Catch up.
     private var inboxHeader: some View {
-        AidenPageHeader(title: "Inbox", backIdentifier: "aiden.inbox.back") {
+        AidenPageHeader(backIdentifier: "aiden.inbox.back") {
             navigation.selectChatsFilter(.chats)
         } trailing: {
             AidenCatchUpButton(store: inboxStore, action: startCatchUp)
@@ -1206,11 +1220,10 @@ struct AidenAppShellView: View {
         }
         .opacity(drawer.isSearchAlone ? 0 : 1)
         // Search covers the drawer, which stops taking touches or VoiceOver
-        // focus as the page slides in.
+        // focus as the page fades in.
         .accessibilityHidden(drawer.showsSearch)
         .allowsHitTesting(!drawer.showsSearch)
         .overlay { searchPage }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: drawer.showsSearch)
     }
 
     private var drawerContent: some View {
@@ -1272,7 +1285,7 @@ struct AidenAppShellView: View {
                 },
                 onBack: drawer.leaveSearch
             )
-            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            .transition(.opacity)
         }
     }
 
@@ -1388,7 +1401,7 @@ struct AidenAppShellView: View {
                 onOpenChat: { chatID in navigation.push(.chat(chatID), over: route) }
             )
         case .allChats:
-            AidenAllChatsView(store: inboxStore, onOpen: openFromHome) { composeButton }
+            AidenAllChatsView(store: inboxStore, onOpen: openFromHome, onDelete: deleteChat) { composeButton }
         case .machines:
             AidenMachinesRouteView(coordinator: coordinator)
         case .machine(let instanceId):
@@ -1407,7 +1420,29 @@ struct AidenAppShellView: View {
         case .usage:
             AidenUsagePage(coordinator: coordinator)
         case .catchUpFinished(let ending):
-            AidenCatchUpFinishedView(ending: ending) { navigation.inboxPath = [] }
+            AidenCatchUpFinishedView(ending: ending, returnsToChats: !navigation.besideList) {
+                navigation.inboxPath = []
+                if !navigation.besideList {
+                    navigation.selectChatsFilter(.chats)
+                }
+            }
+        case .putAway(let segment):
+            AidenInboxTabRootView(
+                store: inboxStore,
+                coordinator: coordinator,
+                runningHome: runningHome,
+                hasNoComputers: hasNoComputers,
+                onAddComputer: openAddComputer,
+                onOpen: openRow,
+                onDelete: deleteChat,
+                onOpenMachines: { show(.runOn) },
+                onCatchUp: nil,
+                onShowRunning: { show(.runningChats) },
+                showsMachineStatus: false,
+                showsSegments: false,
+                lockedSegment: segment
+            )
+            .navigationBarTitleDisplayMode(.large)
         }
     }
 
@@ -1419,7 +1454,12 @@ struct AidenAppShellView: View {
     }
 
     private func nextInCatchUp() {
-        markViewed(navigation.advanceCatchUp(in: catchUpQueue))
+        let hadRun = navigation.catchUp != nil
+        let next = navigation.advanceCatchUp(in: catchUpQueue)
+        markViewed(next)
+        if hadRun, next == nil, case .catchUpFinished(let ending) = navigation.inboxPath.last, ending.walked {
+            coordinator.haptics.play(.success, scope: newWork.hapticScope)
+        }
     }
 
     private func markViewed(_ id: AidenHostObjectID?) {

@@ -252,7 +252,7 @@ struct AidenListRowGlyph: View {
     }
 }
 
-/// One Inbox row: title, workspace, status and wait.
+/// One Inbox row: title, status word, workspace, computer and wait, on the canvas.
 struct AidenInboxRowView: View {
     let row: AidenInboxProjection.Row
     let section: AidenInboxSection
@@ -262,15 +262,8 @@ struct AidenInboxRowView: View {
     /// Says which machine the row is on. Nil when only one is listed.
     var machine: AidenMachineLabel?
     /// The row's machine is offline. The words drop to the palette's secondary
-    /// colour rather than fading, so they stay readable, and the chip stays as it
-    /// is, because fading it would cost its contrast.
+    /// colour rather than fading, so they stay readable.
     var isDimmed = false
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    /// At the largest text sizes the status goes under the words, so it never
-    /// squeezes the title.
-    private var isStacked: Bool { dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -280,79 +273,41 @@ struct AidenInboxRowView: View {
 
     private var unread: Bool { row.summary.unread }
     private var offlineText: String? { isDimmed ? String(localized: "Offline") : nil }
+    private var isFork: Bool { row.summary.forkedFrom != nil }
 
-    /// The line under the title. The chip lives here so it can never take width
-    /// from the title.
+    private var marks: [AidenTextRowMark] {
+        (isFork ? [.fork] : []) + (isPinned ? [.pinned] : [])
+    }
+
+    /// The quieter words after any status word: workspace, computer (only when
+    /// more than one is listed), and Offline.
     private var detail: String? {
-        let parts = [workspaceName, offlineText].compactMap { $0 }
+        let parts = [workspaceName, machine?.name, offlineText].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    private func rowStatus(for status: AidenInboxRowStatus) -> AidenRowStatus? {
+        guard let label = status.label else { return nil }
+        let tone: AidenStatusTone = switch status.tone {
+        case .warning: .warning
+        case .danger: .danger
+        case .working: .working
+        case .plain: .neutral
+        }
+        return AidenRowStatus(label, tone: tone)
+    }
+
     private func content(status: AidenInboxRowStatus) -> some View {
-        // Working is said by its section's heading, so the row draws no mark.
-        AidenListRowLayout(isStacked: isStacked, hasSummary: machine != nil || detail != nil, markStyle: .none) {
-            EmptyView()
-        } title: {
-            title
-        } summary: {
-            AidenInboxRowMachineLine(machine: machine, detail: detail, isStacked: isStacked)
-        } trailing: {
-            statusLine(status)
-        }
-        .accessibilityElement(children: .ignore)
+        AidenTextRow(
+            title: row.summary.title,
+            status: rowStatus(for: status),
+            detail: detail,
+            time: status.wait,
+            marks: marks,
+            isUnread: unread,
+            isDimmed: isDimmed
+        )
         .accessibilityLabel(accessibilityName(status))
-    }
-
-    private var isFork: Bool { row.summary.forkedFrom != nil }
-
-    private var title: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            if isFork {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-            }
-            // Unread is this step up in weight, never bold, and the row's
-            // spoken "Unread".
-            Text(row.summary.title)
-                .font(.body.weight(unread ? .medium : .regular))
-                .foregroundStyle(isDimmed ? palette.secondary : palette.foreground)
-                .lineLimit(isStacked ? 3 : 1)
-        }
-    }
-
-    @ViewBuilder
-    private func statusLine(_ status: AidenInboxRowStatus) -> some View {
-        if isPinned {
-            Image(systemName: "pin.fill")
-                .font(.caption2)
-                .foregroundStyle(palette.secondary)
-        }
-        if let label = status.label {
-            statusLabel(label, tone: status.tone)
-        }
-        if let wait = status.wait {
-            Text(wait)
-                .aidenType(.footnote)
-                .monospacedDigit()
-                .foregroundStyle(palette.secondary)
-                .lineLimit(1)
-                .fixedSize()
-        }
-    }
-
-    @ViewBuilder
-    private func statusLabel(_ label: String, tone: AidenInboxRowStatus.Tone) -> some View {
-        switch tone {
-        case .warning, .danger:
-            AidenStatusChip("\(label)", tone: tone == .danger ? .danger : .warning, isDimmed: isDimmed)
-        case .working, .plain:
-            Text(label)
-                .aidenType(.footnote)
-                .foregroundStyle(palette.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: !isStacked, vertical: false)
-        }
     }
 
     /// "Title, workspace, status, wait, Unread", as the desktop names it, with the
@@ -372,7 +327,7 @@ struct AidenInboxRowView: View {
 }
 
 /// The Inbox banner after a swipe: what happened, and Undo when it can be
-/// put back. It sits above the list and leaves on its own.
+/// put back. One calm raised pill above the list that leaves on its own.
 struct AidenInboxNoticeBanner: View {
     let notice: AidenInboxNotice
     let palette: AidenPalette
@@ -380,32 +335,82 @@ struct AidenInboxNoticeBanner: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: AidenSpacing.m) {
             Text(notice.message)
-                .font(.subheadline)
+                .aidenType(.control)
                 .foregroundStyle(palette.foreground)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let onUndo {
-                Button("Undo", action: onUndo)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                Button(action: onUndo) {
+                    Text("Undo")
+                        .aidenType(.control)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.foreground)
+                        .padding(.horizontal, AidenSpacing.s)
+                        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AidenPressStyle(scale: 1))
             }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+                    .aidenType(.footnote)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AidenPressStyle(scale: 1))
             .accessibilityLabel("Dismiss")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .padding(.leading, AidenSpacing.xl)
+        .padding(.trailing, AidenSpacing.xs)
+        .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+        .background(palette.raised, in: Capsule())
+        .shadow(color: palette.foreground.opacity(0.10), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Hosts `AidenInboxNoticeBanner` with one-shot VoiceOver announcement and
+/// VoiceOver-aware auto-dismissal, shared by Inbox and All chats.
+struct AidenInboxNoticeBannerHost: View {
+    private struct Timing: Hashable {
+        let id: UUID
+        let voiceOver: Bool
+    }
+
+    let store: AidenUnifiedInboxStore
+    var transitionEdge: Edge = .top
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @State private var announcedNoticeID: UUID?
+
+    var body: some View {
+        if let machineNotice = store.notice {
+            let notice = machineNotice.notice
+            AidenInboxNoticeBanner(
+                notice: notice,
+                palette: palette,
+                onUndo: notice.undo == nil || notice.revision == nil ? nil : {
+                    Task { await store.undo(machineNotice) }
+                },
+                onDismiss: { store.dismissNotice() }
+            )
+            .transition(reduceMotion ? .opacity : .move(edge: transitionEdge).combined(with: .opacity))
+            .task(id: Timing(id: notice.id, voiceOver: voiceOverEnabled)) {
+                if voiceOverEnabled, announcedNoticeID != notice.id {
+                    announcedNoticeID = notice.id
+                    AccessibilityNotification.Announcement(notice.message).post()
+                }
+                guard let delay = notice.remainingDelay(voiceOverRunning: voiceOverEnabled) else { return }
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                if store.notice?.notice.id == notice.id { store.dismissNotice() }
+            }
+        }
     }
 }
 
@@ -559,6 +564,140 @@ struct AidenInboxRowActions {
     }
 }
 
+/// The shared context menu for a chat row across Inbox and All chats.
+/// Mirrors the row's swipe actions (`AidenInboxRowOffer`), keeps the "Done"
+/// label matching the swipe, and disables Delete while its computer is offline.
+struct AidenChatRowMenu: View {
+    let offer: AidenInboxRowOffer
+    let isOnline: Bool
+    var now: Date = .now
+    let onMarkRead: () -> Void
+    let onDone: (Bool) -> Void
+    let onSnooze: (AidenSnoozeOption?) -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        if offer.markRead {
+            Button("Mark read", systemImage: "envelope.open", action: onMarkRead)
+        }
+        if offer.undone {
+            Button("Mark not done", systemImage: "checkmark.circle") { onDone(false) }
+        } else if offer.done {
+            Button("Done", systemImage: "checkmark.circle") { onDone(true) }
+        }
+        if offer.snooze {
+            Menu("Snooze", systemImage: "clock") {
+                ForEach(AidenSnoozeOption.options(now: now)) { option in
+                    Button(option.label) { onSnooze(option) }
+                }
+            }
+        } else if offer.wake {
+            Button("Unsnooze", systemImage: "clock") { onSnooze(nil) }
+        }
+        if offer.markRead || offer.done || offer.undone || offer.snooze || offer.wake {
+            Divider()
+        }
+        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+            .disabled(!isOnline)
+    }
+}
+
+/// Snapshot of a chat awaiting delete confirmation so a list refresh behind
+/// the confirm card cannot alter which chat is deleted.
+struct AidenPendingChatDelete: Equatable, Sendable {
+    let id: AidenHostObjectID
+    let title: String
+    let computerName: String
+
+    /// True while the pending chat is still present in the inbox and its computer is online.
+    func isValid(in inbox: AidenUnifiedInbox, isMachineOffline: (String) -> Bool) -> Bool {
+        let allRows = inbox.needsYou + inbox.updates + inbox.earlier + inbox.done + inbox.snoozed + inbox.running
+        guard let row = allRows.first(where: { $0.id == id }) else { return false }
+        return row.isOnline && !isMachineOffline(row.id.instanceId)
+    }
+}
+
+extension View {
+    /// Leading and trailing swipe actions plus matching VoiceOver actions for a chat row.
+    /// Pass `onDelete` so Delete shares one `.accessibilityActions` block with triage actions.
+    func aidenInboxSwipeActions(
+        _ actions: AidenInboxRowActions,
+        palette: AidenPalette,
+        onDelete: (() -> Void)? = nil
+    ) -> some View {
+        self
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                if let markRead = actions.markRead {
+                    Button(action: markRead) {
+                        Label("Mark read", systemImage: "envelope.open")
+                    }
+                    .aidenSolidFillTint()
+                }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if let done = actions.done {
+                    Button(action: done) {
+                        Label(actions.doneLabel, systemImage: "checkmark.circle")
+                    }
+                    .tint(palette.success)
+                }
+                if let snooze = actions.snooze {
+                    Button(action: snooze) {
+                        Label(actions.snoozeLabel, systemImage: "clock")
+                    }
+                    .tint(palette.warning)
+                }
+            }
+            .accessibilityActions {
+                if let markRead = actions.markRead { Button("Mark read", action: markRead) }
+                if let done = actions.done { Button(actions.doneLabel, action: done) }
+                if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
+                if let onDelete { Button("Delete chat", action: onDelete) }
+            }
+    }
+
+    /// Unified chat deletion confirmation card over the whole window.
+    func aidenDeleteChatConfirm(
+        pending: Binding<AidenPendingChatDelete?>,
+        onConfirm: @escaping (AidenPendingChatDelete) -> Void
+    ) -> some View {
+        modifier(AidenDeleteChatConfirmModifier(pending: pending, onConfirm: onConfirm))
+    }
+}
+
+private struct AidenDeleteChatConfirmModifier: ViewModifier {
+    @Binding var pending: AidenPendingChatDelete?
+    let onConfirm: (AidenPendingChatDelete) -> Void
+    @State private var displayed: AidenPendingChatDelete?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: pending, initial: true) { _, next in
+                if let next { displayed = next }
+            }
+            .aidenConfirmCover(
+                isPresented: pending != nil,
+                onDismiss: { pending = nil }
+            ) {
+                if let shown = pending ?? displayed {
+                    AidenConfirmCard(
+                        title: "Delete this chat?",
+                        message: "“\(shown.title)” is deleted from \(shown.computerName) for good. This can’t be undone.",
+                        confirmTitle: "Delete chat",
+                        cancelTitle: "Cancel",
+                        isDestructive: true,
+                        onCancel: { pending = nil },
+                        onConfirm: {
+                            guard let target = pending else { return }
+                            pending = nil
+                            onConfirm(target)
+                        }
+                    )
+                }
+            }
+    }
+}
+
 /// One Inbox list row: tap opens the chat, a leading swipe marks it read,
 /// and a trailing swipe offers Done and Snooze. The same actions are
 /// VoiceOver actions.
@@ -577,6 +716,8 @@ struct AidenInboxListRow: View {
     var scrollRow: AnyHashable? = nil
     /// The row's place in its section's card, or nil for a row on the canvas.
     var card: AidenListCardPosition? = nil
+    /// VoiceOver Delete rotor action when the row's computer is online.
+    var onDeleteAction: (() -> Void)? = nil
     let open: () -> Void
 
     var body: some View {
@@ -592,36 +733,10 @@ struct AidenInboxListRow: View {
             )
             .aidenListScrollRow(scrollRow)
         }
-        .buttonStyle(.plain)
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if let markRead = actions.markRead {
-                Button(action: markRead) {
-                    Label("Mark read", systemImage: "envelope.open")
-                }
-                .aidenSolidFillTint()
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if let done = actions.done {
-                Button(action: done) {
-                    Label(actions.doneLabel, systemImage: "checkmark.circle")
-                }
-                .tint(palette.success)
-            }
-            if let snooze = actions.snooze {
-                Button(action: snooze) {
-                    Label(actions.snoozeLabel, systemImage: "clock")
-                }
-                .tint(palette.warning)
-            }
-        }
-        .accessibilityActions {
-            if let markRead = actions.markRead { Button("Mark read", action: markRead) }
-            if let done = actions.done { Button(actions.doneLabel, action: done) }
-            if let snooze = actions.snooze { Button(actions.snoozeLabel, action: snooze) }
-        }
+        .buttonStyle(AidenTextRowButtonStyle())
+        .aidenInboxSwipeActions(actions, palette: palette, onDelete: onDeleteAction)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .aidenListCardRow(card, isSelected: isSelected)
+        .aidenListRow(isSelected: isSelected)
     }
 }
 

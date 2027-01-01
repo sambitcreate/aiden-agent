@@ -39,18 +39,78 @@ enum AidenSearchScope: String, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// The scopes under the search field, as `AidenChoicePill`s.
+/// The scopes under the search field: the shared segmented control at ordinary
+/// text sizes, scrolling horizontally at accessibility sizes so no button
+/// truncates and the list keeps its height above the keyboard.
 struct AidenSearchScopeBar: View {
     @Binding var selection: AidenSearchScope
     var scopes: [AidenSearchScope] = AidenSearchScope.allCases
 
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+    @Namespace private var thumb
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: AidenSpacing.xs) {
+        if dynamicTypeSize.isAccessibilitySize {
+            scrollingTrack
+        } else {
+            AidenPillSegmentedControl(
+                selection: $selection,
+                options: scopes,
+                accessibilityLabel: "Search in",
+                label: \.title
+            )
+        }
+    }
+
+    private var scrollingTrack: some View {
+        let colors = AidenSegmentColors(palette, increasedContrast: contrast == .increased)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
                 ForEach(scopes) { scope in
-                    AidenChoicePill(scope.title, isSelected: scope == selection) { selection = scope }
+                    let isSelected = scope == selection
+                    Button {
+                        guard !isSelected else { return }
+                        haptics?.play(.selection)
+                        selection = scope
+                    } label: {
+                        Text(scope.title)
+                            .aidenType(.control)
+                            .fontWeight(isSelected ? .semibold : .regular)
+                            .foregroundStyle(Color(aidenHex: isSelected ? colors.selectedLabelHex : colors.labelHex))
+                            .fixedSize()
+                            .padding(.horizontal, AidenSpacing.l)
+                            .frame(minHeight: AidenSettingsTokens.minimumHitSize - 2 * AidenSpacing.xs)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(Color(aidenHex: colors.thumbHex))
+                                        .matchedGeometryEffect(id: "thumb", in: thumb)
+                                }
+                            }
+                            .padding(AidenSpacing.xs)
+                            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityAdjustableAction { direction in
+                        let offset = direction == .increment ? 1 : direction == .decrement ? -1 : 0
+                        guard offset != 0,
+                              let next = AidenPillSegmentedControl.step(from: selection, by: offset, in: scopes),
+                              next != selection else { return }
+                        haptics?.play(.selection)
+                        selection = next
+                    }
                 }
             }
+            .background(
+                Color(aidenHex: colors.trackHex),
+                in: RoundedRectangle(cornerRadius: AidenSettingsTokens.minimumHitSize / 2, style: .continuous)
+            )
+            .aidenAnimation(.choose, value: selection)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search in")

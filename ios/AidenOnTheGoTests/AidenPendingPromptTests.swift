@@ -266,4 +266,9 @@ final class AidenPendingPromptTests: XCTestCase {
         XCTAssertNil(AidenInboxPromptCard.announcement(from: .loading, to: .loaded(prompt)), "A prompt being read is not news")
         XCTAssertNil(AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .loaded(prompt)))
     }
+
+    func testCommandExceedsPreviewLinesFlagsFiveLineCommands() {
+        XCTAssertFalse(AidenInboxPromptCard.commandExceedsPreviewLines("a\nb\nc\nd"))
+        XCTAssertTrue(AidenInboxPromptCard.commandExceedsPreviewLines("a\nb\nc\nd\ne"))
+    }
 }

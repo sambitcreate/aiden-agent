@@ -123,10 +123,10 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy, startingTab: nil)
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
         openDrawer(in: app)
-        XCTAssertTrue(app.staticTexts["Recents"].firstMatch.exists, "No Recents in the drawer")
-        // Scheduled tasks, Usage and Computers stay in view above the bar:
-        // reachable without scrolling the recents.
-        for shortcut in ["Needs you", "Scheduled tasks", "Usage", "Computers"] {
+        XCTAssertFalse(app.staticTexts["Recents"].exists, "Recents should no longer appear in the drawer")
+        // All chats, Needs you, Scheduled tasks, Usage and Computers sit at the
+        // top of the drawer, directly reachable without scrolling past pins.
+        for shortcut in ["All chats", "Needs you", "Scheduled tasks", "Usage", "Computers"] {
             XCTAssertTrue(app.buttons[shortcut].firstMatch.isHittable, "\(shortcut) isn't in view in the drawer")
         }
         // The drawer is modal: what's under it is out of reach, to touch and to VoiceOver.
@@ -241,11 +241,15 @@ final class AidenShellUITests: XCTestCase {
             waitUntil(timeout: 3) { slice.frame.minX > search.frame.maxX },
             "Home's slice covers the drawer's search"
         )
-        let drawerCompose = app.buttons.matching(NSPredicate(format: "label == %@", "New chat")).allElementsBoundByIndex
-            .first { $0.frame.minX > search.frame.maxX && abs($0.frame.midY - search.frame.midY) < 24 }
-        let compose = try XCTUnwrap(drawerCompose, "No compose beside the drawer's search")
+        XCTAssertTrue(search.isHittable, "The drawer's search is out of reach")
+        let compose = app.buttons["New chat"].firstMatch
+        XCTAssertTrue(compose.waitForExistence(timeout: 5), "No compose in the drawer")
         XCTAssertLessThanOrEqual(compose.frame.maxX, slice.frame.minX + 1, "Home's slice covers the drawer's compose")
         XCTAssertTrue(compose.isHittable, "The drawer's compose is out of reach")
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.exists, "No Settings in the drawer")
+        XCTAssertLessThanOrEqual(settings.frame.maxX, slice.frame.minX + 1, "Home's slice covers the drawer's Settings")
+        XCTAssertTrue(settings.isHittable, "The drawer's Settings is out of reach")
         app.terminate()
     }
 
@@ -271,7 +275,7 @@ final class AidenShellUITests: XCTestCase {
         }
 
         openDrawer(in: app)
-        drawerRow("Show all chats", in: app).tap()
+        drawerRow("All chats", in: app).tap()
         XCTAssertTrue(app.buttons["Close menu"].waitForNonExistence(timeout: 5), "Show all chats left the drawer up")
         XCTAssertTrue(AidenStateMatrix.tabRoot("Chats", in: app).waitForExistence(timeout: 5), "Show all chats did not land on all chats")
         if AidenStateMatrix.dock(in: app).exists {
@@ -430,12 +434,12 @@ final class AidenShellUITests: XCTestCase {
         app.terminate()
     }
 
-    /// A row in the drawer's More section, scrolled into view below a long
-    /// Recents list.
+    /// A row in the drawer's list, scrolled into view if needed (e.g. at large text sizes).
     private func drawerRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
         let row = app.buttons[title].firstMatch
+        let list = app.collectionViews["aiden.drawer.list"].firstMatch
         for _ in 0..<4 where !(row.exists && row.isHittable) {
-            app.collectionViews.containing(.staticText, identifier: "Recents").firstMatch.swipeUp()
+            if list.exists { list.swipeUp() } else { app.collectionViews.firstMatch.swipeUp() }
         }
         return row
     }
@@ -691,7 +695,13 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Catch Up finished"].waitForExistence(timeout: 10), "No finished state")
         XCTAssertFalse(next.exists, "Next outlived the run")
 
-        app.buttons["Back to Inbox"].firstMatch.tap()
+        if AidenStateMatrix.dock(in: app).exists {
+            app.buttons["Back to Chats"].firstMatch.tap()
+            XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10))
+            AidenStateMatrix.openArea("Inbox", in: app)
+        } else {
+            app.buttons["Back to Inbox"].firstMatch.tap()
+        }
         XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(catchUp.waitForExistence(timeout: 10), "The chats still need the person")
         app.terminate()
@@ -1806,11 +1816,35 @@ final class AidenShellUITests: XCTestCase {
         delete.tap()
         let confirm = app.buttons["Delete chat"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Delete did not ask first")
-        XCTAssertTrue(row.exists, "Delete went ahead before it was confirmed")
+        XCTAssertTrue(app.staticTexts["Delete this chat?"].exists, "Delete confirm card has no title")
         confirm.tap()
 
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: row)
         wait(for: [gone], timeout: 5)
+        app.terminate()
+    }
+
+    func testAllChatsRowOffersMenuAndDeleteConfirm() throws {
+        let app = AidenStateMatrix.launch(scenario: .busy, startingTab: nil)
+        XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
+        try XCTSkipIf(AidenStateMatrix.window(of: app).frame.width > AidenStateMatrix.compactWidth, "All chats page is compact width")
+
+        openDrawer(in: app)
+        drawerRow("All chats", in: app).tap()
+        XCTAssertTrue(app.staticTexts["aiden.all-chats.title"].waitForExistence(timeout: 5), "All chats did not open")
+
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "No chat row on All chats")
+        row.press(forDuration: 1.2)
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "All chats row menu has no Delete")
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this chat?"].waitForExistence(timeout: 5), "Delete confirm card did not appear")
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.exists, "Delete confirm card has no Cancel")
+        cancel.tap()
+        XCTAssertTrue(app.staticTexts["Delete this chat?"].waitForNonExistence(timeout: 5), "Cancel left delete confirm card up")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Cancel deleted the row")
         app.terminate()
     }
 
@@ -2311,6 +2345,22 @@ final class AidenShellUITests: XCTestCase {
                 .firstMatch.exists,
             "The empty state did not say what search covers"
         )
+        app.terminate()
+    }
+
+    /// Opening Search before typing shows Recent chats, and tapping one opens that chat.
+    func testOpeningSearchShowsRecentChatsAndTappingOpensOne() {
+        let app = AidenStateMatrix.launch(scenario: .busy)
+        XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
+
+        openDrawer(in: app)
+        searchField(in: app).tap()
+        XCTAssertTrue(AidenStateMatrix.drawerSearchField(in: app).waitForExistence(timeout: 5), "Search did not open")
+        XCTAssertTrue(app.staticTexts["Recent"].firstMatch.waitForExistence(timeout: 5), "Search did not list Recent before typing")
+        let recentChat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the flaky upload test")).firstMatch
+        XCTAssertTrue(recentChat.waitForExistence(timeout: 5), "Recent did not list the chat")
+        recentChat.tap()
+        XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "Tapping a Recent chat did not open it")
         app.terminate()
     }
 

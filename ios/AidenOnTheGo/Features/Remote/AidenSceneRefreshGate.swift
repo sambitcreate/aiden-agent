@@ -43,3 +43,118 @@ struct AidenSceneRefreshGate: Equatable {
         }
     }
 }
+
+/// The app-level foreground reconnect in `ContentView`: returning from the
+/// background holds back external new-chat links until the active machine's
+/// reconnect finishes, fenced by an attempt counter so a stale reconnect from
+/// before another background/foreground cycle cannot end the current one early.
+struct AidenSceneForegroundRefreshMachine: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case active, inactive, background
+
+        init(_ phase: ScenePhase) {
+            switch phase {
+            case .active: self = .active
+            case .inactive: self = .inactive
+            case .background: self = .background
+            @unknown default: self = .inactive
+            }
+        }
+    }
+
+    enum State: Equatable, Sendable {
+        case background
+        case refreshing(attempt: UInt64)
+        case active
+        case inactive(refreshAttempt: UInt64?)
+    }
+
+    enum Event: Equatable, Sendable {
+        case phaseChanged(Phase, needsPairing: Bool)
+        case refreshFinished(attempt: UInt64)
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startInbox
+        case suspendInbox
+        case foregroundScheduler
+        case backgroundScheduler
+        case reconnectActive(attempt: UInt64)
+        case consumeWaitingLinks
+        case invalidateLinks
+        case markLiveActivitiesStale
+    }
+
+    private(set) var state: State
+    private var lastAttempt: UInt64 = 0
+
+    init(refreshOnFirstActivation: Bool = true) {
+        state = refreshOnFirstActivation ? .background : .active
+    }
+
+    var isRefreshing: Bool {
+        switch state {
+        case .refreshing: true
+        case .inactive(refreshAttempt: .some): true
+        case .background, .active, .inactive(refreshAttempt: nil): false
+        }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.background, .phaseChanged(.active, let needsPairing)):
+            if needsPairing {
+                state = .active
+                return [.startInbox, .foregroundScheduler]
+            }
+            lastAttempt &+= 1
+            let attempt = lastAttempt
+            state = .refreshing(attempt: attempt)
+            return [.startInbox, .reconnectActive(attempt: attempt), .foregroundScheduler]
+        case (.background, .phaseChanged(.inactive, _)), (.background, .phaseChanged(.background, _)):
+            return []
+
+        case (.refreshing(let attempt), .phaseChanged(.inactive, _)):
+            state = .inactive(refreshAttempt: attempt)
+            return []
+        case (.refreshing, .phaseChanged(.background, _)):
+            state = .background
+            return [.suspendInbox, .backgroundScheduler, .invalidateLinks, .markLiveActivitiesStale]
+        case (.refreshing, .phaseChanged(.active, _)):
+            return []
+
+        case (.active, .phaseChanged(.inactive, _)):
+            state = .inactive(refreshAttempt: nil)
+            return []
+        case (.active, .phaseChanged(.background, _)):
+            state = .background
+            return [.suspendInbox, .backgroundScheduler, .invalidateLinks, .markLiveActivitiesStale]
+        case (.active, .phaseChanged(.active, _)):
+            return []
+
+        case (.inactive(let attempt), .phaseChanged(.active, _)):
+            if let attempt {
+                state = .refreshing(attempt: attempt)
+                return []
+            }
+            state = .active
+            return [.consumeWaitingLinks]
+        case (.inactive, .phaseChanged(.background, _)):
+            state = .background
+            return [.suspendInbox, .backgroundScheduler, .invalidateLinks, .markLiveActivitiesStale]
+        case (.inactive, .phaseChanged(.inactive, _)):
+            return []
+
+        case (.refreshing(let current), .refreshFinished(let attempt)):
+            guard attempt == current else { return [] }
+            state = .active
+            return [.consumeWaitingLinks]
+        case (.inactive(refreshAttempt: let current?), .refreshFinished(let attempt)):
+            guard attempt == current else { return [] }
+            state = .inactive(refreshAttempt: nil)
+            return []
+        case (.background, .refreshFinished), (.active, .refreshFinished), (.inactive(refreshAttempt: nil), .refreshFinished):
+            return []
+        }
+    }
+}

@@ -46,72 +46,77 @@ struct AidenSearchResultsView: View {
     private func results(chats: [AidenUnifiedInboxRow], bots: [AidenSearchBotResult], note: String?) -> some View {
         let details = model.chatDetails()
         let roster = inboxStore.roster
-        // With one computer a row is its title; with more, each says where it is.
+        // With one computer a row names its workspace; with more, it also names the computer.
         let namesMachines = roster.visible.count > 1
         let now = Date()
         return List {
             if !chats.isEmpty {
-                let positions = AidenListCardPosition.positions(chats.map(\.id))
                 Section {
                     ForEach(chats) { row in
                         let machine = roster.searchMachineName(for: row.id.instanceId, else: details.machineName(for: row))
                             ?? String(localized: "Unknown computer")
                         Button { open(row.route) } label: {
-                            AidenSearchTitleRow(
+                            AidenTextRow(
                                 title: row.chatTitle,
                                 detail: AidenSearchRowDetail.text(
+                                    workspace: details.workspaceName(for: row),
                                     machine: namesMachines ? machine : nil,
                                     isOnline: row.isOnline
                                 ),
                                 time: row.chatUpdatedAt.map { AidenSearchTime.text(for: $0, now: now) },
-                                hasSeparator: positions[row.id]?.roundsBottom == false
+                                isDimmed: !row.isOnline,
+                                leading: { EmptyView() },
+                                trailing: { EmptyView() }
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AidenTextRowButtonStyle())
                         .accessibilityLabel(
                             row.isOnline
                                 ? String(localized: "\(row.chatTitle), chat on \(machine)")
                                 : String(localized: "\(row.chatTitle), chat on \(machine), offline")
                         )
-                        .aidenListCardRow(positions[row.id])
+                        .aidenListRow()
                     }
                 } header: {
                     AidenListSectionHeader(title: String(localized: "Chats"))
                 }
             }
             if !bots.isEmpty {
-                let positions = AidenListCardPosition.positions(bots.map(\.id))
                 Section {
                     ForEach(bots) { bot in
                         let machine = roster.searchMachineName(for: bot.id.instanceId, else: bot.machineName)
                         let botIsOnline = !roster.isOffline(bot.id.instanceId)
+                        let place = AidenSearchRowDetail.text(
+                            machine: namesMachines ? machine : nil,
+                            isOnline: botIsOnline
+                        )
+                        let detail = [place, bot.preview].compactMap { $0 }.joined(separator: " · ")
                         Button { open(bot.route) } label: {
-                            AidenSearchTitleRow(
+                            AidenTextRow(
                                 title: bot.name,
-                                detail: AidenSearchRowDetail.text(
-                                    machine: namesMachines ? machine : nil,
-                                    isOnline: botIsOnline
-                                ),
+                                detail: detail.isEmpty ? nil : detail,
                                 time: AidenSearchTime.text(for: bot.updatedAt, now: now),
-                                hasSeparator: positions[bot.id]?.roundsBottom == false,
-                                markWidth: 28
-                            ) {
-                                if let avatar = bot.avatar {
-                                    AidenBotCanonicalAvatarView(
-                                        coordinator: coordinator,
-                                        machine: bot.id.instanceId,
-                                        botID: bot.id.objectId,
-                                        avatar: avatar,
-                                        name: bot.name,
-                                        size: 28
-                                    )
-                                } else {
-                                    Image(AidenChromeSymbols.botsFill)
-                                        .foregroundStyle(palette.secondary)
-                                }
-                            }
+                                isDimmed: !botIsOnline,
+                                leading: {
+                                    if let avatar = bot.avatar {
+                                        AidenBotCanonicalAvatarView(
+                                            coordinator: coordinator,
+                                            machine: bot.id.instanceId,
+                                            botID: bot.id.objectId,
+                                            avatar: avatar,
+                                            name: bot.name,
+                                            size: 28
+                                        )
+                                    } else {
+                                        Image(AidenChromeSymbols.botsFill)
+                                            .foregroundStyle(palette.secondary)
+                                            .frame(width: 28, height: 28)
+                                    }
+                                },
+                                trailing: { EmptyView() }
+                            )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AidenTextRowButtonStyle())
                         .accessibilityLabel(AidenSearchRowDetail.botLabel(
                             name: bot.name,
                             machine: machine,
@@ -119,33 +124,40 @@ struct AidenSearchResultsView: View {
                             isOnline: botIsOnline
                         ))
                         .accessibilityValue(bot.preview ?? "")
-                        .aidenListCardRow(positions[bot.id])
+                        .aidenListRow()
                     }
                 } header: {
                     AidenListSectionHeader(title: String(localized: "Bots"))
                 }
             }
-            if model.isSearchingBots || note != nil {
-                Section {
-                    if model.isSearchingBots {
-                        AidenChatListSkeleton(rowCount: 2, accessibilityText: "Searching Bots")
-                            .listRowInsets(EdgeInsets())
-                    }
-                    if let note {
-                        Text(note)
-                            .font(.footnote)
-                            .foregroundStyle(palette.secondary)
-                            .listRowInsets(EdgeInsets(
-                                top: AidenSpacing.s,
-                                leading: AidenSpacing.xl,
-                                bottom: AidenSpacing.s,
-                                trailing: AidenSpacing.xl
-                            ))
-                    }
+            Section {
+                if model.isSearchingBots {
+                    AidenChatListSkeleton(rowCount: 2, accessibilityText: "Searching Bots")
+                        .listRowInsets(EdgeInsets())
                 }
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
+                if let note {
+                    Text(note)
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .listRowInsets(EdgeInsets(
+                            top: AidenSpacing.s,
+                            leading: AidenSpacing.xl,
+                            bottom: AidenSpacing.xs,
+                            trailing: AidenSpacing.xl
+                        ))
+                }
+                Text(emptyDescription)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .listRowInsets(EdgeInsets(
+                        top: AidenSpacing.s,
+                        leading: AidenSpacing.xl,
+                        bottom: AidenSpacing.l,
+                        trailing: AidenSpacing.xl
+                    ))
             }
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
         }
         .listStyle(.plain)
         .listSectionSpacing(AidenSpacing.l)
@@ -162,15 +174,11 @@ struct AidenSearchResultsView: View {
                     AidenChatListSkeleton(rowCount: 4, accessibilityText: "Searching Bots")
                         .padding(.horizontal, AidenSpacing.l)
                 } else {
-                    ContentUnavailableView(
-                        "No results",
-                        systemImage: "magnifyingglass",
-                        description: Text(emptyDescription)
-                    )
+                    AidenPlainNotice("No results", message: emptyDescription)
                 }
                 if let note {
                     Text(note)
-                        .font(.footnote)
+                        .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, AidenSpacing.xxl)
@@ -230,16 +238,23 @@ enum AidenSearchTime {
     }
 }
 
-/// The line under a result's title: its computer, when more than one is
-/// shown, and "offline" when the result can't be reached. Nil for a result on
-/// the only computer while it's up, which reads as the concept's bare title.
+/// The line under a result's title: its workspace, its computer when more than
+/// one is shown, and "offline" when the result can't be reached. Nil for a
+/// result with no workspace on the only computer while it's up.
 enum AidenSearchRowDetail {
-    static func text(machine: String?, isOnline: Bool) -> String? {
-        switch (machine, isOnline) {
-        case (nil, true): nil
-        case (nil, false): String(localized: "Offline")
-        case (let machine?, true): machine
-        case (let machine?, false): String(localized: "\(machine) · offline")
+    static func text(workspace: String? = nil, machine: String?, isOnline: Bool) -> String? {
+        let trimmedWorkspace = workspace?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [
+            trimmedWorkspace?.isEmpty == false ? trimmedWorkspace : nil,
+            machine,
+        ].compactMap { $0 }
+        switch (parts.isEmpty, isOnline) {
+        case (true, true): return nil
+        case (true, false): return String(localized: "Offline")
+        case (false, true): return parts.joined(separator: " · ")
+        case (false, false):
+            let place = parts.joined(separator: " · ")
+            return String(localized: "\(place) · offline")
         }
     }
 
@@ -252,68 +267,6 @@ enum AidenSearchRowDetail {
         case (false, true): String(localized: "\(name), Bot on \(machine)")
         case (false, false): String(localized: "\(name), Bot on \(machine), offline")
         }
-    }
-}
-
-/// One search result: an optional mark, the title with where it lives under
-/// it when that tells two apart, and when it last changed.
-private struct AidenSearchTitleRow<Mark: View>: View {
-    let title: String
-    var detail: String?
-    let time: String?
-    /// An inset line under the row, between it and the next in its card.
-    var hasSeparator = false
-    /// How wide the leading mark is, so the line starts under the title.
-    var markWidth: CGFloat = 0
-    @ViewBuilder var mark: () -> Mark
-
-    @Environment(\.aidenPalette) private var palette
-    @ScaledMetric(relativeTo: .body) private var verticalPadding: CGFloat = 13
-
-    var body: some View {
-        HStack(spacing: AidenSpacing.m) {
-            mark()
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body)
-                    .foregroundStyle(palette.foreground)
-                    .multilineTextAlignment(.leading)
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let time {
-                Text(time)
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-        }
-        .padding(.vertical, min(verticalPadding, 18))
-        .padding(.horizontal, AidenSpacing.s)
-        .frame(minHeight: 44)
-        .overlay(alignment: .bottom) {
-            if hasSeparator {
-                Divider()
-                    .padding(.leading, AidenSpacing.s + (markWidth > 0 ? markWidth + AidenSpacing.m : 0))
-                    .padding(.trailing, AidenSpacing.s)
-            }
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-    }
-}
-
-private extension AidenSearchTitleRow where Mark == EmptyView {
-    init(title: String, detail: String?, time: String?, hasSeparator: Bool) {
-        self.init(title: title, detail: detail, time: time, hasSeparator: hasSeparator) { EmptyView() }
     }
 }
 
@@ -331,9 +284,9 @@ private extension AidenUnifiedInboxRow {
 
 private extension View {
     /// Dragging the results lets go of the search field's focus, which puts the
-    /// keyboard away and keeps the query.
+    /// keyboard away interactively and keeps the query.
     func putsKeyboardAwayOnDrag(searchIsFocused: FocusState<Bool>.Binding) -> some View {
-        scrollDismissesKeyboard(.immediately)
+        scrollDismissesKeyboard(.interactively)
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { searchIsFocused.wrappedValue = false }
             }

@@ -300,6 +300,26 @@ final class AidenSearchRowDetailTests: XCTestCase {
         XCTAssertEqual(AidenSearchRowDetail.text(machine: nil, isOnline: false), "Offline")
     }
 
+    func testWorkspaceLeadsBeforeComputerAndOfflineState() {
+        XCTAssertEqual(
+            AidenSearchRowDetail.text(workspace: "Aiden Agent", machine: "Studio Mac", isOnline: true),
+            "Aiden Agent · Studio Mac"
+        )
+        XCTAssertEqual(
+            AidenSearchRowDetail.text(workspace: "Aiden Agent", machine: nil, isOnline: true),
+            "Aiden Agent"
+        )
+        XCTAssertEqual(
+            AidenSearchRowDetail.text(workspace: "Aiden Agent", machine: "Laptop", isOnline: false),
+            "Aiden Agent · Laptop · offline"
+        )
+        XCTAssertEqual(
+            AidenSearchRowDetail.text(workspace: "Aiden Agent", machine: nil, isOnline: false),
+            "Aiden Agent · offline"
+        )
+        XCTAssertNil(AidenSearchRowDetail.text(workspace: "  ", machine: nil, isOnline: true))
+    }
+
     /// VoiceOver hears the offline state the row shows, for Bots as for chats.
     func testABotResultOnAComputerThatsDownSaysSoAloud() {
         let down = AidenSearchRowDetail.botLabel(name: "Scout", machine: "Laptop", matchedConversation: true, isOnline: false)
