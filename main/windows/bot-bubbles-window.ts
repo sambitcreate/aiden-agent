@@ -11,6 +11,8 @@
 // capture, Open in Aiden, pointer pass-through and the overlay's size.
 
 import type { IpcMainInvokeEvent } from "electron";
+import { shouldAllowAuxiliaryWindowClose } from "../application-lifecycle-core.js";
+import { isShutdownCommitted } from "../process-quit-fence.js";
 import {
   BOT_BUBBLE_CHANNELS,
   type BotBubbleOverlayInfo,
@@ -289,6 +291,7 @@ function recoverOverlay(overlay: Overlay, reason: string): void {
   // Not from inside the window's own event.
   setImmediate(() => {
     destroyOverlay(overlay);
+    if (!stopListening || isShutdownCommitted()) return;
     const next = allowOverlayRebuild(rebuilds.get(displayId) ?? [], Date.now());
     rebuilds.set(displayId, next.times);
     if (!next.allowed) {
@@ -368,7 +371,8 @@ function createOverlay(display: OverlayDisplay): Overlay {
 
   window.on("close", (event) => {
     // ⌘W on a focused mini chat tucks it away instead of closing the overlay.
-    if (destroying) return;
+    if (shouldAllowAuxiliaryWindowClose({ destroying, shutdownCommitted: isShutdownCommitted() }))
+      return;
     event.preventDefault();
     void botBubbleService()
       .open(null)
@@ -392,7 +396,14 @@ function createOverlay(display: OverlayDisplay): Overlay {
     });
   });
   void overlay.loaded.then((ok) => {
-    if (!ok || window.isDestroyed() || overlays.get(display.id) !== overlay) return;
+    if (
+      !ok ||
+      !stopListening ||
+      isShutdownCommitted() ||
+      window.isDestroyed() ||
+      overlays.get(display.id) !== overlay
+    )
+      return;
     // Heads never take focus.
     window.showInactive();
     applyMouse(overlay);
@@ -448,7 +459,7 @@ function overlayForBot(state: BotBubbleState, botId: string): Overlay | null {
 
 /** Make the overlays match the state: one per display with heads, none unless the host is the overlay. */
 function syncOverlays(state: BotBubbleState): void {
-  if (destroying) return;
+  if (destroying || !stopListening || isShutdownCommitted()) return;
   if (state.host !== "overlay") {
     for (const overlay of [...overlays.values()]) destroyOverlay(overlay);
     // Turning the switch off and on is the way back for a display left off after a crash loop.
@@ -515,7 +526,7 @@ function onDisplaysChanged(): void {
  */
 export function startBotBubbles(access: BotBubbleMainWindowAccess): void {
   mainWindowAccess = access;
-  if (stopListening) return;
+  if (stopListening || isShutdownCommitted()) return;
   const service = startBotBubbleService();
   const stopChanges = service.onChange((state) => syncOverlays(state));
   screen.on("display-removed", onDisplaysChanged);
@@ -530,7 +541,7 @@ export function startBotBubbles(access: BotBubbleMainWindowAccess): void {
   void service
     .ready()
     .then(() => {
-      if (!stopListening) return;
+      if (!stopListening || isShutdownCommitted()) return;
       // Name a real display for every head, then draw them.
       onDisplaysChanged();
     })

@@ -1,3 +1,149 @@
+export type ProtectedWindowAction = "close" | "quit" | "reload" | "onboarding-reset";
+
+export interface TerminalShutdownState {
+  forceAppQuit: boolean;
+  shutdownCommitted: boolean;
+  cleanupStarted: boolean;
+}
+
+/**
+ * Whether application shutdown has entered a terminal phase that can no longer
+ * be cancelled. Excludes pre-commit `shutdownStarted`, because a failed
+ * durability gate (for example `prepareComputerUseForQuit`) still cancels the
+ * quit and leaves Aiden open.
+ */
+export function isTerminalShutdownState(state: TerminalShutdownState): boolean {
+  return state.forceAppQuit || state.shutdownCommitted || state.cleanupStarted;
+}
+
+/**
+ * Whether any shutdown phase has started (either pre-commit or terminal), so
+ * late startup steps, reactivation events, and new window creation must stop.
+ */
+export function hasShutdownBegun(
+  state: TerminalShutdownState & { shutdownStarted: boolean },
+): boolean {
+  return state.shutdownStarted || isTerminalShutdownState(state);
+}
+
+/**
+ * Whether a main-window `close` event should pass straight through instead of
+ * being intercepted by `event.preventDefault()` / `requestWindowClose()`.
+ *
+ * Once terminal shutdown is active, closing any remaining window must never be
+ * blocked — even if `protectedAction` was already cleared when an earlier
+ * window closed or shutdown began with no window open.
+ */
+export function shouldAllowMainWindowClose(
+  state: TerminalShutdownState & { protectedAction: ProtectedWindowAction | null },
+): boolean {
+  return (
+    isTerminalShutdownState(state) ||
+    state.protectedAction === "close" ||
+    state.protectedAction === "quit" ||
+    state.protectedAction === "onboarding-reset"
+  );
+}
+
+/**
+ * Whether an auxiliary window (`quick-chat`, `bot-bubbles`) should allow its
+ * `close` event instead of converting it to hide/tuck via `event.preventDefault()`.
+ */
+export function shouldAllowAuxiliaryWindowClose(state: {
+  destroying: boolean;
+  shutdownCommitted: boolean;
+}): boolean {
+  return state.destroying || state.shutdownCommitted;
+}
+
+export interface ShutdownLifecycleWindow {
+  isDestroyed(): boolean;
+  destroy(): void;
+}
+
+export interface PreventableEvent {
+  preventDefault(): void;
+}
+
+export interface ShutdownReactivationDeps<TWindow extends ShutdownLifecycleWindow> {
+  getTerminalShutdownState(): TerminalShutdownState;
+  getProtectedAction(): ProtectedWindowAction | null;
+  getMainWindow(): TWindow | null;
+  refreshFoundationModelsStatus(): void;
+  showMainWindow(): void;
+  handleIncomingUrl(url: string): "rejected" | "queued" | "dispatched";
+  handleArgv(argv: readonly string[]): "rejected" | "queued" | "dispatched" | "none";
+  requestWindowClose(window: TWindow): void;
+  disposeRendererReadiness(): void;
+}
+
+export interface ShutdownReactivationController<TWindow extends ShutdownLifecycleWindow> {
+  onActivate(): void;
+  onOpenUrl(url: string): void;
+  onSecondInstance(commandLine: readonly string[]): void;
+  onWindowClose(window: TWindow, event: PreventableEvent): boolean;
+  onWillPreventUnload(event: PreventableEvent, onInteractiveVeto: () => void): "forced" | "vetoed";
+  onTerminalShutdownCommitted(): void;
+}
+
+/**
+ * Coordinates OS reactivation, main-window close/unload handling, and committed
+ * shutdown cleanup against `isTerminalShutdownState`.
+ *
+ * Pre-commit `shutdownStarted` (while `prepareComputerUseForQuit()` can still
+ * fail and leave Aiden open) intentionally does not trip these gates, so an
+ * opening window or incoming deep link is preserved if the quit is cancelled.
+ * Once shutdown commits (or `forceAppQuit` / `cleanupStarted` is set), no new
+ * window or reactivation work starts and any surviving window closes freely.
+ */
+export function createShutdownReactivationController<TWindow extends ShutdownLifecycleWindow>(
+  deps: ShutdownReactivationDeps<TWindow>,
+): ShutdownReactivationController<TWindow> {
+  const isTerminal = () => isTerminalShutdownState(deps.getTerminalShutdownState());
+  return {
+    onActivate() {
+      if (isTerminal()) return;
+      deps.refreshFoundationModelsStatus();
+      deps.showMainWindow();
+    },
+    onOpenUrl(url) {
+      if (isTerminal()) return;
+      if (deps.handleIncomingUrl(url) === "rejected") deps.showMainWindow();
+    },
+    onSecondInstance(commandLine) {
+      if (isTerminal()) return;
+      const outcome = deps.handleArgv(commandLine);
+      if (outcome !== "dispatched") deps.showMainWindow();
+    },
+    onWindowClose(window, event) {
+      if (
+        shouldAllowMainWindowClose({
+          ...deps.getTerminalShutdownState(),
+          protectedAction: deps.getProtectedAction(),
+        })
+      ) {
+        return true;
+      }
+      event.preventDefault();
+      deps.requestWindowClose(window);
+      return false;
+    },
+    onWillPreventUnload(event, onInteractiveVeto) {
+      if (isTerminal()) {
+        event.preventDefault();
+        return "forced";
+      }
+      onInteractiveVeto();
+      return "vetoed";
+    },
+    onTerminalShutdownCommitted() {
+      deps.disposeRendererReadiness();
+      const window = deps.getMainWindow();
+      if (window && !window.isDestroyed()) window.destroy();
+    },
+  };
+}
+
 export function shouldQuitAfterAllWindowsClose(
   platform: NodeJS.Platform,
   backgroundServiceRunning: boolean,

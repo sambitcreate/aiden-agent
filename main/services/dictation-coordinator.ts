@@ -495,7 +495,9 @@ export class DictationCoordinator {
         // Freeze the activation behavior for this operation. A Settings edit
         // takes effect on the next recording, never halfway through this one.
         await this.refreshHoldMode();
+        if (this.disposed) return;
         this.historyPolicy = await this.loadHistoryPolicy();
+        if (this.disposed) return;
         this.pendingRelease = false;
         this.pressedAt = pressedAt;
         this.operationSequence += 1;
@@ -507,6 +509,10 @@ export class DictationCoordinator {
         // No usable provider: explain the setup step instead of opening the
         // microphone or warming a model.
         const check = await this.checkVoice();
+        if (this.disposed) {
+          this.endHoldWatch();
+          return;
+        }
         if (!check.ok) {
           this.endHoldWatch();
           await this.showSetupError(check.message);

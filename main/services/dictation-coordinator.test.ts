@@ -1197,3 +1197,25 @@ test("dismissing a retryable failure hides the pill and forgets it", async () =>
   assert.equal(subject.hidden(), hiddenBefore + 1);
   assert.equal(await subject.coordinator.retry(failed), null);
 });
+
+test("disposing during an in-flight voice check stops watching and never shows the pill", async () => {
+  const resolved = deferred<{ ok: true }>();
+  let pillShown = 0;
+  const subject = hybridHarness({
+    resolveVoice: () => resolved.promise,
+    showPill: async () => {
+      pillShown += 1;
+      return true;
+    },
+  });
+  await subject.coordinator.ready();
+  const pressed = subject.coordinator.press();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(subject.watches.length, 1);
+  subject.coordinator.dispose();
+  resolved.resolve({ ok: true });
+  await pressed;
+  assert.equal(pillShown, 0);
+  assert.equal(subject.watches[0]?.stopped, true);
+  assert.equal(subject.coordinator.currentStage, "idle");
+});
