@@ -931,3 +931,108 @@ struct AidenChatAlertMachine: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Live reply reveal
+
+/// Whether the live reply has a reveal tick running, and how that tick cuts.
+/// The text itself stays with the owner.
+struct AidenLiveRevealMachine: Equatable, Sendable {
+    typealias Tick = UInt64
+
+    enum State: Equatable, Sendable {
+        /// Everything received is on screen.
+        case idle
+        /// `held` when the last tick kept a trailing fragment back; this one
+        /// releases it even without new whitespace.
+        case revealing(Tick, held: Bool)
+        /// The run is done: what is left drains faster while the settled
+        /// transcript is read.
+        case finishing(Tick, held: Bool)
+        /// Done and all on screen, until the settled reply replaces it.
+        case drained
+    }
+
+    enum Event: Equatable, Sendable {
+        case received
+        case ticked(Tick, holdsText: Bool)
+        /// Only with text still to reveal.
+        case runDone
+        /// Everything buffered is shown at once.
+        case flushed
+        /// The reply on screen is another one, or gone.
+        case replaced
+    }
+
+    enum Effect: Equatable, Sendable {
+        case startTick(Tick)
+        case cancelTick
+    }
+
+    private(set) var state: State = .idle
+    private var lastTick: Tick = 0
+
+    var heldLastTick: Bool {
+        switch state {
+        case .revealing(_, let held), .finishing(_, let held): held
+        case .idle, .drained: false
+        }
+    }
+
+    var isFinishing: Bool {
+        switch state {
+        case .finishing, .drained: true
+        case .idle, .revealing: false
+        }
+    }
+
+    @discardableResult
+    mutating func handle(_ event: Event) -> Effect? {
+        switch (event, state) {
+        case (.received, .idle):
+            return start { .revealing($0, held: false) }
+        case (.received, .drained):
+            return start { .finishing($0, held: false) }
+        case (.received, .revealing), (.received, .finishing):
+            return nil
+        case (.ticked(let tick, let holdsText), .revealing(let current, _)):
+            guard tick == current else { return nil }
+            if holdsText { return start { .revealing($0, held: true) } }
+            state = .idle
+            return nil
+        case (.ticked(let tick, let holdsText), .finishing(let current, _)):
+            guard tick == current else { return nil }
+            if holdsText { return start { .finishing($0, held: true) } }
+            state = .drained
+            return nil
+        // No tick runs here, so this one was cancelled.
+        case (.ticked, .idle), (.ticked, .drained):
+            return nil
+        // A held fragment is final now; nothing more will complete it.
+        case (.runDone, .revealing(let tick, _)), (.runDone, .finishing(let tick, _)):
+            state = .finishing(tick, held: true)
+            return nil
+        case (.runDone, .idle), (.runDone, .drained):
+            return start { .finishing($0, held: true) }
+        case (.flushed, .revealing):
+            state = .idle
+            return .cancelTick
+        case (.flushed, .finishing):
+            state = .drained
+            return .cancelTick
+        case (.flushed, .idle), (.flushed, .drained):
+            return nil
+        case (.replaced, .revealing), (.replaced, .finishing):
+            state = .idle
+            return .cancelTick
+        case (.replaced, .idle), (.replaced, .drained):
+            state = .idle
+            return nil
+        }
+    }
+
+    private mutating func start(_ next: (Tick) -> State) -> Effect {
+        lastTick &+= 1
+        state = next(lastTick)
+        return .startTick(lastTick)
+    }
+}

@@ -268,16 +268,11 @@ final class AidenChatViewModel {
     /// not (`liveText` + `pendingLiveText`). Lets a cumulative update append
     /// only its new suffix instead of re-reading the whole reply per event.
     @ObservationIgnored private var receivedLiveTextUTF8Count = 0
-    /// Whether the last reveal tick held a trailing fragment back; the next
-    /// tick releases it even without new whitespace.
-    @ObservationIgnored private var heldStreamingFragmentLastTick = false
+    @ObservationIgnored private var liveReveal = AidenLiveRevealMachine()
+    @ObservationIgnored private var liveRevealTick = AidenTaskSlot<AidenLiveRevealMachine.Tick>()
     /// Whether reveal ticks pace a burst out. Off under Reduce Motion, where
     /// each tick shows every whole word received.
     @ObservationIgnored private var pacesStreamingReveal = true
-    /// The run is done: drain the remaining backlog in a few ticks while the
-    /// settled transcript is read.
-    @ObservationIgnored private var finishesStreamingReveal = false
-    @ObservationIgnored private var pendingStreamingRevealTask: Task<Void, Never>?
     @ObservationIgnored private let streamingRevealTick: @Sendable () async throws -> Void
     /// Generations whose image this phone watched being generated; their
     /// settled image plays the arrival reveal once.
@@ -550,7 +545,7 @@ final class AidenChatViewModel {
 
     deinit {
         pendingStreamingScrollTriggerTask?.cancel()
-        pendingStreamingRevealTask?.cancel()
+        liveRevealTick.task?.cancel()
         streamReader.task?.cancel()
         progressObserver.task?.cancel()
         titleRefresh.task?.cancel()
@@ -624,7 +619,7 @@ final class AidenChatViewModel {
         guard !text.isEmpty else { return }
         pendingLiveText += text
         receivedLiveTextUTF8Count += text.utf8.count
-        scheduleStreamingReveal()
+        handleLiveReveal(.received)
     }
 
     /// Mirrors a cumulative reply (a foreign run's projection). Growth that
@@ -652,10 +647,8 @@ final class AidenChatViewModel {
 
     /// Replaces the visible reply and drops anything still buffered.
     func replaceLiveText(_ text: String) {
-        cancelPendingStreamingReveal()
+        handleLiveReveal(.replaced)
         pendingLiveText = ""
-        heldStreamingFragmentLastTick = false
-        finishesStreamingReveal = false
         receivedLiveTextUTF8Count = text.utf8.count
         liveText = text
     }
@@ -664,58 +657,51 @@ final class AidenChatViewModel {
     /// structural and lost-stream paths call this so nothing received is
     /// ever left hidden.
     func flushPendingStreamingContent() {
-        cancelPendingStreamingReveal()
-        heldStreamingFragmentLastTick = false
+        handleLiveReveal(.flushed)
         guard !pendingLiveText.isEmpty else { return }
         let text = pendingLiveText
         pendingLiveText = ""
         liveText += text
     }
 
-    private func scheduleStreamingReveal() {
-        guard pendingStreamingRevealTask == nil else { return }
-        let tick = streamingRevealTick
-        pendingStreamingRevealTask = Task { @MainActor [weak self] in
-            try? await tick()
-            // A cancelled tick was already replaced or flushed; it must not
-            // clear the slot a newer tick owns.
-            guard let self, !Task.isCancelled else { return }
-            self.pendingStreamingRevealTask = nil
-            self.revealStreamingTick()
+    private func handleLiveReveal(_ event: AidenLiveRevealMachine.Event) {
+        switch liveReveal.handle(event) {
+        case .startTick(let tick):
+            liveRevealTick.start(tick) { [weak self, streamingRevealTick] in
+                try? await streamingRevealTick()
+                // A cancelled tick was already replaced or flushed.
+                guard let self, !Task.isCancelled, liveRevealTick.finish(tick) else { return }
+                revealStreamingTick(tick)
+            }
+        case .cancelTick:
+            liveRevealTick.cancel()
+        case nil:
+            break
         }
     }
 
     /// One reveal tick: shows buffered text through the gate, then
     /// reschedules only while a fragment is held.
-    private func revealStreamingTick() {
+    private func revealStreamingTick(_ tick: AidenLiveRevealMachine.Tick) {
         let (shown, held) = AidenStreamingRevealGate.cut(
             pendingLiveText,
-            heldPreviousTick: heldStreamingFragmentLastTick,
+            heldPreviousTick: liveReveal.heldLastTick,
             paced: pacesStreamingReveal,
-            finishing: finishesStreamingReveal
+            finishing: liveReveal.isFinishing
         )
         pendingLiveText = held
-        heldStreamingFragmentLastTick = !held.isEmpty
         if !shown.isEmpty { liveText += shown }
-        if heldStreamingFragmentLastTick { scheduleStreamingReveal() }
+        handleLiveReveal(.ticked(tick, holdsText: !held.isEmpty))
     }
 
     /// Keeps revealing what is buffered, faster, without a final dump.
     private func finishStreamingReveal() {
         guard !pendingLiveText.isEmpty else { return }
-        finishesStreamingReveal = true
-        // A held fragment is final now; nothing more will complete it.
-        heldStreamingFragmentLastTick = true
-        scheduleStreamingReveal()
+        handleLiveReveal(.runDone)
     }
 
     func setPacesStreamingReveal(_ paces: Bool) {
         pacesStreamingReveal = paces
-    }
-
-    private func cancelPendingStreamingReveal() {
-        pendingStreamingRevealTask?.cancel()
-        pendingStreamingRevealTask = nil
     }
 
     var isConnected: Bool {

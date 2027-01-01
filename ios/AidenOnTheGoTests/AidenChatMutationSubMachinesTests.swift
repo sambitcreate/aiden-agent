@@ -903,3 +903,93 @@ final class AidenChatAlertMachineTests: XCTestCase {
         XCTAssertEqual(machine([.recoveryFailed("r"), .recovered, .loadFailed("r")]).state, .unread("r"))
     }
 }
+
+final class AidenLiveRevealMachineTests: XCTestCase {
+    private typealias Machine = AidenLiveRevealMachine
+
+    /// Every state as a run reaches it, and the number of its latest tick.
+    private let reached: [(path: [Machine.Event], state: Machine.State, tick: Machine.Tick)] = [
+        ([], .idle, 0),
+        ([.received], .revealing(1, held: false), 1),
+        ([.received, .ticked(1, holdsText: true)], .revealing(2, held: true), 2),
+        ([.received, .runDone], .finishing(1, held: true), 1),
+        ([.received, .runDone, .ticked(1, holdsText: false), .received], .finishing(2, held: false), 2),
+        ([.received, .runDone, .ticked(1, holdsText: false)], .drained, 1),
+    ]
+
+    private func check(
+        _ event: (Machine.Tick) -> Machine.Event,
+        _ expected: [(Machine.State, Machine.Effect?)],
+        line: UInt = #line
+    ) {
+        for ((path, state, tick), (next, effect)) in zip(reached, expected) {
+            var machine = Machine()
+            path.forEach { machine.handle($0) }
+            XCTAssertEqual(machine.state, state, line: line)
+            XCTAssertEqual(machine.handle(event(tick)), effect, "from \(state)", line: line)
+            XCTAssertEqual(machine.state, next, "from \(state)", line: line)
+        }
+    }
+
+    func testReceivedTextStartsATickOnlyWhenNoneRuns() {
+        check({ _ in .received }, [
+            (.revealing(1, held: false), .startTick(1)),
+            (.revealing(1, held: false), nil),
+            (.revealing(2, held: true), nil),
+            (.finishing(1, held: true), nil),
+            (.finishing(2, held: false), nil),
+            (.finishing(2, held: false), .startTick(2)),
+        ])
+    }
+
+    func testATickRunsAgainOnlyWhileTextIsHeld() {
+        check({ .ticked($0, holdsText: true) }, [
+            (.idle, nil),
+            (.revealing(2, held: true), .startTick(2)),
+            (.revealing(3, held: true), .startTick(3)),
+            (.finishing(2, held: true), .startTick(2)),
+            (.finishing(3, held: true), .startTick(3)),
+            (.drained, nil),
+        ])
+        check({ .ticked($0, holdsText: false) }, [
+            (.idle, nil), (.idle, nil), (.idle, nil), (.drained, nil), (.drained, nil), (.drained, nil),
+        ])
+    }
+
+    func testATickThatIsNoLongerCurrentChangesNothing() {
+        check({ .ticked($0 + 7, holdsText: true) }, reached.map { ($0.state, nil) })
+    }
+
+    func testTheEndOfTheRunReleasesAHeldFragment() {
+        check({ _ in .runDone }, [
+            (.finishing(1, held: true), .startTick(1)),
+            (.finishing(1, held: true), nil),
+            (.finishing(2, held: true), nil),
+            (.finishing(1, held: true), nil),
+            (.finishing(2, held: true), nil),
+            (.finishing(2, held: true), .startTick(2)),
+        ])
+    }
+
+    func testFlushingKeepsAFinishedReplyFinishedAndReplacingStartsOver() {
+        check({ _ in .flushed }, [
+            (.idle, nil), (.idle, .cancelTick), (.idle, .cancelTick),
+            (.drained, .cancelTick), (.drained, .cancelTick), (.drained, nil),
+        ])
+        check({ _ in .replaced }, [
+            (.idle, nil), (.idle, .cancelTick), (.idle, .cancelTick),
+            (.idle, .cancelTick), (.idle, .cancelTick), (.idle, nil),
+        ])
+    }
+
+    func testHowATickCuts() {
+        let cuts = reached.map { path, _, _ in
+            var machine = Machine()
+            path.forEach { machine.handle($0) }
+            return [machine.heldLastTick, machine.isFinishing]
+        }
+        XCTAssertEqual(cuts, [
+            [false, false], [false, false], [true, false], [true, true], [false, true], [false, true],
+        ])
+    }
+}
