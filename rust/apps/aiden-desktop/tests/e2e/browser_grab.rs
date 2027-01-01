@@ -165,7 +165,7 @@ const ONE_PIXEL_PNG_B64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
 
 /// `makeCapture({ id, label, selector, componentName })` with its 1px thumbnail.
-fn capture(
+pub(crate) fn capture(
     id: &str,
     label: &str,
     selector: &str,
@@ -204,7 +204,7 @@ fn capture(
 }
 
 /// `deliverGrab(capture)`: the workspace's mounted composer takes it.
-fn deliver_grab(app: &mut AppHarness, capture: aiden_shared::browser_element_grab::GrabbedElementCapture) {
+pub(crate) fn deliver_grab(app: &mut AppHarness, capture: aiden_shared::browser_element_grab::GrabbedElementCapture) {
     app.h.update(move |s, tx| {
         assert!(aiden_desktop::browser_grab::deliver(s, &capture, tx), "the composer takes the grab");
     });
@@ -223,7 +223,7 @@ fn chip_ids(app: &AppHarness) -> Vec<String> {
         .collect()
 }
 
-fn thumb_id(id: &str) -> String {
+pub(crate) fn thumb_id(id: &str) -> String {
     aiden_shared::browser_element_grab::grabbed_element_thumbnail_id(id).expect("thumbnail id")
 }
 

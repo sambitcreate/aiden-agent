@@ -347,8 +347,9 @@ pub struct DetachedSubmission {
     pub current_text: String,
     /// The review comments and quotes that went with it.
     pub chips: DraftChips,
-    /// The person's own files that went with it.
+    /// The person's own files that went with it, and the pictures of `grabbed_elements`.
     pub attachments: Vec<aiden_protocol::Attachment>,
+    pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
 }
 
 impl DetachedSubmission {
@@ -376,6 +377,10 @@ impl DetachedSubmission {
                 if !self.attachments.is_empty() {
                     drafts.seed_attachments(&self.chat_id, &self.attachments);
                 }
+                if !self.grabbed_elements.is_empty() {
+                    let elements: Vec<_> = self.grabbed_elements.iter().map(|e| e.to_aiden_value()).collect();
+                    drafts.save_grabbed_elements(&self.chat_id, &elements, &self.attachments);
+                }
             }
         }
     }
@@ -400,6 +405,7 @@ pub fn detach_pending_send(h: &mut dyn ComposerHost) -> Option<DetachedSubmissio
             current_text: current_text.clone(),
             chips: prepared.draft.chips.clone(),
             attachments: prepared.draft_attachments.clone(),
+            grabbed_elements: prepared.draft.grabbed_elements.clone(),
         };
         state.detached_comment_saves.push_back(prepared);
         return Some(pending_send.map_or(detached, |pending| detached_from(pending, current_text)));
@@ -415,6 +421,7 @@ fn detached_from(pending: crate::state::PendingSend, current_text: String) -> De
         current_text,
         chips: pending.draft.chips,
         attachments: pending.draft_attachments,
+        grabbed_elements: pending.draft.grabbed_elements,
     }
 }
 

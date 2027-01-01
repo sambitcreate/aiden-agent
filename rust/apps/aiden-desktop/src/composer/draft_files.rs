@@ -1,7 +1,8 @@
 //! The files and pictures of a message nobody sent yet, on this computer. Each is a file of its own
 //! in `rust-composer-drafts-blobs/`, named by what is in it and written once, so typing never writes
 //! a picture again; the saved words ([`super::drafts`]) name the ones their message box holds.
-//! Electron keeps only the words over a restart.
+//! Electron keeps only the words over a restart. The picture of a grabbed page element is no file of
+//! the message: it stays in memory with its element.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,6 +14,7 @@ use aiden_fs::blob_folder::is_sha256_name;
 use aiden_fs::sha256::sha256_hex;
 use aiden_json::{Object, Value};
 use aiden_protocol::Attachment;
+use aiden_shared::browser_element_grab::is_grabbed_element_thumbnail_id;
 
 /// No saved file is larger: an attachment is at most 20 MB, a third more in base64.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -62,10 +64,15 @@ fn sign_of_bots(file: &BotChatAttachment) -> (&str, usize) {
     (&file.id, file.data.as_ref().map_or(0, String::len))
 }
 
+/// The files of a chat's box that are saved.
+fn kept_of(files: &[Attachment]) -> impl Iterator<Item = &Attachment> {
+    files.iter().filter(|file| !is_grabbed_element_thumbnail_id(&file.id))
+}
+
 impl BoxFiles<'_> {
     pub(super) fn is_empty(self) -> bool {
         match self {
-            Self::Chat(files) => files.is_empty(),
+            Self::Chat(files) => kept_of(files).next().is_none(),
             Self::Bot(files) => files.is_empty(),
         }
     }
@@ -76,7 +83,8 @@ impl BoxFiles<'_> {
         first == waiting
             && match self {
                 Self::Chat(files) => {
-                    files.len() == rest.len() && files.iter().map(sign).zip(rest).all(|((id, size), k)| k.is(id, size))
+                    kept_of(files).count() == rest.len()
+                        && kept_of(files).map(sign).zip(rest).all(|((id, size), k)| k.is(id, size))
                 }
                 Self::Bot(files) => {
                     files.len() == rest.len()
@@ -96,7 +104,7 @@ impl BoxFiles<'_> {
         };
         match self {
             Self::Chat(files) => {
-                files.iter().filter_map(|file| keep(sign(file), &|| aiden_json::to_value(file).ok())).collect()
+                kept_of(files).filter_map(|file| keep(sign(file), &|| aiden_json::to_value(file).ok())).collect()
             }
             Self::Bot(files) => {
                 files.iter().filter_map(|file| keep(sign_of_bots(file), &|| Some(bot_file_value(file)))).collect()
@@ -119,6 +127,11 @@ impl KeptFile {
             Body::OnDisk(name) => Some(name.clone()),
             Body::Unwritten(_) => None,
         }
+    }
+
+    /// The picture of a grabbed element, which an earlier build saved.
+    pub(super) fn is_of_grabbed_element(&self) -> bool {
+        is_grabbed_element_thumbnail_id(&self.id)
     }
 
     pub(super) fn is_on_disk(&self) -> bool {

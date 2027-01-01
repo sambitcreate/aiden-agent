@@ -13,6 +13,7 @@ use aiden_json::{Object, Value, json};
 use aiden_limits::spending_core::SpendingOwner;
 
 use super::{buttons_named, launch, paired_chat, remote_chat_id, scroll_up_until, wait_both};
+use crate::browser_grab::{capture, deliver_grab, thumb_id};
 use crate::peers_remote_new_chat::new_chat_on_mac_b;
 
 /// A computer that answers nobody until this is dropped: its runtime's threads are all busy.
@@ -109,6 +110,7 @@ fn a_slow_macs_answer_never_holds_this_window_and_lands_in_its_own_chat() {
     mac_b.state().services.stores.patch_settings(limit).expect("the limit is saved");
     mac_b.state().services.limits.spending.record(&SpendingOwner::chat(&chat_id), 0.02).expect("recorded spend");
     let stalled = Stalled::new(&mac_b);
+    deliver_grab(&mut mac_a, capture("el-sent", "<Hero />", "main > section", "Hero"));
     mac_a.send("One message too many");
     assert!(mac_a.state().composer.sending, "it is on its way");
     leave(&mut mac_a);
@@ -117,6 +119,10 @@ fn a_slow_macs_answer_never_holds_this_window_and_lands_in_its_own_chat() {
     assert_eq!(draft(&mac_a), "A note for this Mac", "not in the chat that is open now");
     go(&mut mac_a, &mut mac_b, &host_id, &chat_id);
     wait_both(&mut mac_a, &mut mac_b, "the refused text again", |a, _| draft(a) == "One message too many");
+    // The grabbed element is back with its picture, which alone nobody could see or remove.
+    let message_box = &mac_a.state().composer;
+    assert_eq!(message_box.grabbed_elements.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["el-sent"]);
+    assert_eq!(message_box.attachments.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), [thumb_id("el-sent")]);
     assert!(!sent(&mac_b, "One message too many"));
 }
 

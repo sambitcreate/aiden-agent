@@ -11,8 +11,9 @@
 //!
 //! The files that wait with the words are saved with them ([`super::draft_files`]); Electron forgets
 //! those. Review comments and quotes stay in memory only, so that no piece of code or of a page is
-//! written to disk unasked, and so do a chosen skill and grabbed page elements. A new chat's words come back too, as the sidebar's draft row: Electron keeps them on
-//! disk but gives every launch a new draft, so nobody sees them again.
+//! written to disk unasked, and so do a chosen skill and grabbed page elements with their pictures.
+//! A new chat's words come back too, as the sidebar's draft row: Electron keeps them on disk but
+//! gives every launch a new draft, so nobody sees them again.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ use aiden_composer_core::draft_store::DraftTimer;
 use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
 use aiden_json::{Object, Value};
 use aiden_kernel::{Feature, KernelBuilder, KernelError, Phase, Slot, Stage, TeardownWork};
+use aiden_shared::browser_element_grab::GrabbedElementContextV1;
 use aiden_shell_core::drafts::CreateDraftOptions;
 use rune::Tx;
 
@@ -548,6 +550,10 @@ pub(crate) fn restore(s: &mut App) {
 fn put_back(s: &mut App, saved: &Drafts) {
     let workspaces_were_read = workspaces_were_read(s);
     let mut waiting = BTreeMap::new();
+    let mut saved = saved.clone();
+    for saved in saved.values_mut() {
+        saved.files.retain(|file| !file.is_of_grabbed_element());
+    }
     for (id, saved) in saved.iter().filter(|(_, saved)| !saved.is_empty()) {
         let Saved { text, workspace, no_workspace, temporary, files } = saved;
         if let Some(bot_id) = id.strip_prefix(message_boxes::BOT_DRAFT) {
@@ -703,7 +709,22 @@ impl App {
             self.return_to_draft(chat_id, &sent.submitted_text, sent.was_command);
             super::chips::give_back(self, chat_id, &sent.chips);
             self.return_files(chat_id, sent.attachments);
+            self.return_grabbed_elements(chat_id, &sent.grabbed_elements);
         }
+    }
+
+    /// Grabbed elements that were sent and refused, after their pictures ([`Self::return_files`]).
+    fn return_grabbed_elements(&mut self, chat_id: &str, sent: &[GrabbedElementContextV1]) {
+        if sent.is_empty() {
+            return;
+        }
+        let (elements, files) = if self.composer_owner == chat_id {
+            (&mut self.composer.grabbed_elements, &mut self.composer.attachments)
+        } else {
+            let elements = self.browser.grab.composer_drafts.entry(chat_id.to_owned()).or_default();
+            (elements, &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().1)
+        };
+        aiden_feature_composer::grab::give_back_grabbed_elements(sent, elements, files);
     }
 
     /// Files that were sent and refused go before the ones added since.

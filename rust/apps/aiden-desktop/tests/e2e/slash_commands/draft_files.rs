@@ -13,6 +13,7 @@ use aiden_transcript_core::effects::ForkPosition;
 
 use super::drafts::{open, write};
 use super::{draft, started};
+use crate::browser_grab::{capture, deliver_grab, thumb_id};
 
 fn icon() -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources/app-icon.png")).expect("the app icon")
@@ -78,6 +79,60 @@ fn files_nobody_sent_come_back_after_a_crash() {
     app.h.focus(aiden_desktop::view::COMPOSER_INPUT_KEY);
     app.press("Enter");
     app.wait_until("only the picture is still kept", |a| names_files(a, 1));
+}
+
+/// A grabbed page element stays in memory, and the picture of it goes with it: it is never written to
+/// disk, and never comes back alone, where nobody could see or remove it.
+#[test]
+fn the_picture_of_a_grabbed_element_is_not_kept() {
+    let mut app = started();
+    let chat = app.state().open_chat_id().map(str::to_owned).expect("the chat is open");
+    deliver_grab(&mut app, capture("el-words", "<Hero />", "main > section", "Hero"));
+    write(&mut app, "Why is it so wide?");
+    app.advance_clock(400);
+    attach_note(&mut app, "plan.txt", "Trains first");
+    app.wait_until("the words and the note are saved", |a| {
+        let saved = std::fs::read_to_string(a.paths().user_data.join(DRAFTS_FILE)).unwrap_or_default();
+        saved.contains("Why is it so wide?") && saved.contains("\"file\":")
+    });
+    // A new chat with nothing but an element.
+    app.h.update(|s, _| s.new_chat(None));
+    app.pump();
+    deliver_grab(&mut app, capture("el-alone", "<Hero />", "main > section", "Hero"));
+    for _ in 0..20 {
+        app.pump();
+    }
+    assert!(names_files(&app, 1), "only the note is on disk: {:?}", kept(&app));
+    // It stays with its chat while the app runs.
+    open(&mut app, &format!("/chat/{chat}"));
+    let ids: Vec<_> = app.state().composer.attachments.iter().map(|a| a.id.clone()).collect();
+    assert!(ids.contains(&thumb_id("el-words")), "{ids:?}");
+    assert_eq!(app.state().composer.grabbed_elements.len(), 1);
+
+    let mut app = app.relaunch_after_crash(|_| {});
+    app.wait_until("the note and the words", |a| {
+        a.state().composer.attachments.iter().any(|a| a.name.as_str() == "plan.txt") && draft(a) == "Why is it so wide?"
+    });
+    assert_eq!(attached(&app), ["plan.txt"]);
+    assert!(app.state().composer.grabbed_elements.is_empty());
+    assert!(!app.state().sidebar.chats.iter().any(|c| c.draft), "the chat with only an element has nothing to show");
+}
+
+/// The picture of an element that is on disk all the same, alone in its message box, goes.
+#[test]
+fn a_grabbed_elements_picture_on_disk_is_dropped_at_launch() {
+    let mut app = started();
+    app.h.update(|s, _| s.paste_image(&icon()));
+    app.wait_until("the picture is on disk", |a| names_files(a, 1));
+    let id = app.state().composer.attachments[0].id.clone();
+    let mut app = app.relaunch_after_crash(move |profile| {
+        let drafts = profile.paths.user_data.join(DRAFTS_FILE);
+        let saved = std::fs::read_to_string(&drafts).expect("the drafts");
+        assert!(saved.contains(&id), "{saved}");
+        std::fs::write(&drafts, saved.replace(&id, &thumb_id("el-old"))).expect("the older drafts");
+    });
+    app.wait_until("nothing is kept", |a| names_files(a, 0));
+    assert!(app.state().composer.attachments.is_empty());
 }
 
 /// The words are typed again and again, a picture is written once.

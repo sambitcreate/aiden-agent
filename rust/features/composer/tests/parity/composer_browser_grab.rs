@@ -6,7 +6,7 @@
 
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_composer::fake::FakeComposerHost;
-use aiden_feature_composer::grab::receive_grabbed_element;
+use aiden_feature_composer::grab::{give_back_grabbed_elements, receive_grabbed_element};
 use aiden_feature_composer::{COMPOSER_INPUT_KEY, SendMode};
 use aiden_rune_test::Harness;
 use aiden_shared::browser_element_grab::{
@@ -253,6 +253,29 @@ fn failed_send_restores_grabbed_elements_and_linked_thumbnails_local_storage_nev
     let sent = &h.state().sent;
     assert_eq!(sent[0].0.grabbed_elements[0].id, "el-retry");
     assert_eq!(sent[0].0.attachments[0].id, grabbed_element_thumbnail_id("el-retry").unwrap());
+}
+
+/// rust-only (`mergeFailedSendGrabbedElements`, renderer/components/composer.tsx:573): the same
+/// element, grabbed again while the message was on its way, has one chip and one picture.
+#[test]
+fn a_refused_message_leaves_no_picture_without_its_element() {
+    let taken = |grabs: &[GrabbedElementCapture]| {
+        let mut h = mount_composer(|_| {});
+        for grab in grabs {
+            deliver_grab(&mut h, grab);
+        }
+        (h.state().state.grabbed_elements.clone(), h.state().state.attachments.clone())
+    };
+    let other = make_capture("el-other", |e| e.selector = "main > section.footer".to_owned(), true, None);
+    let (sent, sent_files) = taken(&[capture("el-sent")]);
+    let (mut elements, since) = taken(&[capture("el-again"), other]);
+    let mut files = [sent_files, since].concat();
+    assert_eq!(files.len(), 3);
+    give_back_grabbed_elements(&sent, &mut elements, &mut files);
+    let ids: Vec<_> = elements.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["el-sent", "el-other"]);
+    let pictures: Vec<_> = ids.iter().map(|id| grabbed_element_thumbnail_id(id).expect("its id")).collect();
+    assert_eq!(files.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), pictures);
 }
 
 /// ts: grabbed elements disable Steer when generating and block /btw side questions

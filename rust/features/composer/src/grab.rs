@@ -92,14 +92,31 @@ pub fn merge_failed_send_grabbed_elements(
     merged
 }
 
+/// Gives a message box the grabbed elements of a refused message back, before the ones grabbed since.
+/// `attachments` holds the pictures of both: one whose element has no place any more goes, since
+/// without it nobody could see or remove it.
+pub fn give_back_grabbed_elements(
+    submitted: &[GrabbedElementContextV1],
+    elements: &mut Vec<GrabbedElementContextV1>,
+    attachments: &mut Vec<aiden_protocol::Attachment>,
+) {
+    *elements = merge_failed_send_grabbed_elements(submitted, elements);
+    let pictures: std::collections::HashSet<String> = elements.iter().filter_map(thumbnail_of).collect();
+    attachments.retain(|a| !is_grabbed_element_thumbnail_id(&a.id) || pictures.contains(a.id.as_str()));
+}
+
+/// The id of the attachment that is `element`'s picture, if it has one.
+fn thumbnail_of(element: &GrabbedElementContextV1) -> Option<String> {
+    element.thumbnail_attachment_id.clone().or_else(|| grabbed_element_thumbnail_id(&element.id).ok())
+}
+
 /// `removeGrabbedElement`: drops the element and its linked `grab-thumb_<id>` attachment.
 pub fn remove_grabbed_element(state: &mut ComposerState, id: &str) -> bool {
     let Some(index) = state.grabbed_elements.iter().position(|e| e.id == id) else {
         return false;
     };
     let removed = state.grabbed_elements.remove(index);
-    let thumb = removed.thumbnail_attachment_id.clone().or_else(|| grabbed_element_thumbnail_id(&removed.id).ok());
-    if let Some(thumb) = thumb {
+    if let Some(thumb) = thumbnail_of(&removed) {
         state.attachments.retain(|a| a.id != thumb);
     }
     if state.grabbed_chip_open.as_deref() == Some(id) {
