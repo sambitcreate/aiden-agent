@@ -1326,6 +1326,20 @@ final class AidenSimulatorMachineTests: XCTestCase {
         }
     }
 
+    func testAListingThatCantBeReadShowsOnlyWhereNothingStreams() {
+        for (label, start) in everyViewer {
+            var machine = start
+            let effects = machine.handle(.listingFailed(message: "No"))
+            if start.run == nil || label == "failed" {
+                XCTAssertEqual(effects, [], label)
+                XCTAssertEqual(machine.phase, .failed("No"), label)
+            } else {
+                XCTAssertEqual(effects, [.alert("No")], label)
+                XCTAssertEqual(machine, start, label)
+            }
+        }
+    }
+
     func testALateFrameDoesntEarnTheStreamAnotherRetry() {
         var machine = everyViewer["reopening the stream"]!
         XCTAssertEqual(machine.handle(.frameArrived(1, at: 2)), [])
@@ -1843,11 +1857,12 @@ final class AidenSimulatorViewerModelTests: XCTestCase {
         XCTAssertTrue(transport.streams[1].isCancelled)
     }
 
-    func testPinsThatAFailedRetryHidesAWorkingStream() async throws {
+    func testAListingThatCantBeReadLeavesAWorkingStreamShowing() async throws {
         let model = try await streamingViewer()
         mac.refuse()
         await model.retry()
-        XCTAssertEqual(model.phase, .failed(AidenSimulatorViewerCopy.generic))
+        XCTAssertEqual(model.phase, .streaming)
+        XCTAssertEqual(model.alertMessage, AidenSimulatorViewerCopy.generic)
         XCTAssertFalse(transport.streams[0].isCancelled)
     }
 

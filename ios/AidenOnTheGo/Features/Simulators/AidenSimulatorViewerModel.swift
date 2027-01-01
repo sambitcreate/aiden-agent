@@ -296,6 +296,7 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
         case showFrame
         case clearFrame
         case markShutDown(AidenSimulatorDevice)
+        case alert(String)
     }
 
     private(set) var state: State = .away
@@ -401,7 +402,9 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
             state = .live(id, live)
             return [.openInput(id, deviceId: live.deviceId)]
 
-        case (.listingFailed(let message), _):
+        case (.listingFailed(let message), .booting), (.listingFailed(let message), .live):
+            return [.alert(message)]
+        case (.listingFailed(let message), .away), (.listingFailed(let message), .still):
             phase = .failed(message)
             return []
         case (.shutDown(let device), _):
@@ -661,6 +664,7 @@ final class AidenSimulatorViewerModel: Identifiable {
         case .showFrame: if let image { frame = image }
         case .clearFrame: frame = nil
         case .markShutDown(let device): listing = listing.replacing(device.withBooted(false))
+        case .alert(let message): alertMessage = message
         }
     }
 
