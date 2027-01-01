@@ -1117,6 +1117,37 @@ final class AidenChatTests: XCTestCase {
         XCTAssertNil(player.errorMessage)
     }
 
+    func testEveryReadAloudStateAnswersTheEventsItAllowsAndIgnoresAnEarlierReading() {
+        typealias Machine = AidenReadAloudMachine
+        _ = AidenMachineTrace.take(from: Machine.self)
+        let silent = Machine()
+        var reading = Machine()
+        XCTAssertEqual(reading.handle(.start(messageID: "first")), [.showError(nil), .read(1)])
+        XCTAssertEqual(reading.state, .reading(1, messageID: "first"))
+
+        for event in [Machine.Event.stop, .finished(0), .failed(0, message: "No"), .finished(1), .failed(1, message: "No")] {
+            var machine = silent
+            XCTAssertEqual(machine.handle(event), [], "\(event)")
+            XCTAssertEqual(machine, silent, "\(event)")
+        }
+        for event in [Machine.Event.finished(0), .failed(0, message: "No"), .finished(2)] {
+            var machine = reading
+            XCTAssertEqual(machine.handle(event), [], "\(event)")
+            XCTAssertEqual(machine, reading, "\(event)")
+        }
+        for (event, effects) in [
+            (Machine.Event.stop, [Machine.Effect.release]), (.finished(1), [.release]),
+            (.failed(1, message: "No"), [.showError("No"), .release]), (.failed(1, message: nil), [.release]),
+        ] {
+            var machine = reading
+            XCTAssertEqual(machine.handle(event), effects, "\(event)")
+            XCTAssertEqual(machine.state, .silent, "\(event)")
+        }
+        XCTAssertEqual(reading.handle(.start(messageID: "second")), [.release, .showError(nil), .read(2)])
+        XCTAssertEqual(reading.state, .reading(2, messageID: "second"))
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], "a late answer is normal")
+    }
+
     @MainActor private func readAloudEventually(
         _ what: String,
         file: StaticString = #filePath,
