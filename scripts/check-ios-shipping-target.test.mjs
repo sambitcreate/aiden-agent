@@ -1352,7 +1352,12 @@ test("workspace revision conflicts retain a visible reload action", async () => 
   );
   assert.match(
     page,
-    /if model\.isConflicted \{[\s\S]{0,400}?reloadDocument\([\s\S]{0,200}?Text\("Reload from computer"/u,
+    /reloadDocument\(/u,
+    "file editor must call reloadDocument for revision conflicts",
+  );
+  assert.match(
+    page,
+    /if model\.isConflicted \{[\s\S]{0,400}?reload\(\)[\s\S]{0,200}?Text\("Reload from computer"/u,
     "revision conflicts must offer a reload action",
   );
 });

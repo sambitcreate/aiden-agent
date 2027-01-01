@@ -205,6 +205,7 @@ private struct AidenWorkspaceFileEditorView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     @Bindable var model: AidenWorkspaceFilesModel
     @State private var isConfirmingDiscard = false
+    @State private var isConfirmingReload = false
     @State private var isEditing = false
     @FocusState private var isWriting: Bool
     @State private var isReloading = false
@@ -228,6 +229,7 @@ private struct AidenWorkspaceFileEditorView: View {
 
     /// Why this copy can't be edited or saved, or drawn as a page.
     private var note: LocalizedStringKey? {
+        if isEditing && model.isOffline(coordinator) { return "Not connected. You can keep typing, and save once your computer is back." }
         if isHTML && !canPreview { return "This file is too large to preview." }
         if model.isOfflineDocument { return "Showing the last downloaded copy. Editing is disabled." }
         if model.document?.truncated == true { return "Only the start of this file is here, so it can't be saved." }
@@ -252,8 +254,10 @@ private struct AidenWorkspaceFileEditorView: View {
                             .padding(.horizontal, AidenSpacing.xl)
                             .padding(.vertical, AidenSpacing.s)
                             .background(palette.canvas)
+                            .transition(.opacity)
                     }
                 }
+                .aidenAnimation(.change, value: model.isOffline(coordinator))
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let message = model.errorMessage { problem(message) }
                 }
@@ -273,6 +277,19 @@ private struct AidenWorkspaceFileEditorView: View {
                 }
             )
         }
+        .aidenConfirmCover(isPresented: isConfirmingReload, onDismiss: keepEditing) {
+            AidenConfirmCard(
+                title: "Replace your changes?",
+                message: "The computer's version takes the place of what you typed here.",
+                confirmTitle: "Replace Changes",
+                cancelTitle: "Keep Editing",
+                onCancel: keepEditing,
+                onConfirm: {
+                    isConfirmingReload = false
+                    reload()
+                }
+            )
+        }
         .onChange(of: model.document?.id) {
             // A save can give the file a new handle. Words typed since it went
             // out keep the editor open.
@@ -287,7 +304,7 @@ private struct AidenWorkspaceFileEditorView: View {
             AidenWorkspaceHTMLPreviewPane(html: model.draft)
         } else if isEditing {
             TextEditor(text: $model.draft)
-                .disabled(!model.canEditDocument || !model.isConnected(coordinator))
+                .disabled(!model.canEditDocument || isReloading)
                 .scrollContentBackground(.hidden)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -303,7 +320,16 @@ private struct AidenWorkspaceFileEditorView: View {
 
     private func keepEditing() {
         isConfirmingDiscard = false
+        isConfirmingReload = false
         isWriting = true
+    }
+
+    private func reload() {
+        isReloading = true
+        Task {
+            defer { isReloading = false }
+            await model.reloadDocument(coordinator: coordinator)
+        }
     }
 
     @ToolbarContentBuilder private var bar: some ToolbarContent {
@@ -342,7 +368,7 @@ private struct AidenWorkspaceFileEditorView: View {
             } else {
                 Button("Save") { Task { _ = await model.save(coordinator: coordinator) } }
                     .disabled(
-                        !isDirty || !model.canEditDocument ||
+                        !isDirty || !model.canEditDocument || isReloading ||
                         !model.isConnected(coordinator) || model.document?.truncated == true
                     )
             }
@@ -358,10 +384,11 @@ private struct AidenWorkspaceFileEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if model.isConflicted {
                 Button {
-                    isReloading = true
-                    Task {
-                        defer { isReloading = false }
-                        await model.reloadDocument(coordinator: coordinator)
+                    if isDirty {
+                        isWriting = false
+                        isConfirmingReload = true
+                    } else {
+                        reload()
                     }
                 } label: {
                     HStack(spacing: AidenSpacing.s) {

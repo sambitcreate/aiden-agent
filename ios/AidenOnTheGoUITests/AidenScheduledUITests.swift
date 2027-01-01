@@ -69,4 +69,52 @@ final class AidenScheduledUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Delete Morning brief?"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Morning brief"].exists, "Cancel kept the task")
     }
+
+    func testCaptureSettingsAndScheduledInLight() { captureSettingsAndScheduled(.light) }
+    func testCaptureSettingsAndScheduledInDark() { captureSettingsAndScheduled(.dark) }
+
+    private func captureSettingsAndScheduled(_ appearance: AidenStateMatrix.Appearance) {
+        let look = appearance.rawValue
+        let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance)
+        let shoot = { (name: String) in
+            Thread.sleep(forTimeInterval: 0.6)
+            AidenStateMatrix.keepScreenshot("\(name)-\(look)", in: self)
+        }
+        let goBack = {
+            let back = app.navigationBars.buttons["BackButton"].firstMatch
+            if back.waitForExistence(timeout: 2) {
+                back.tap()
+            } else {
+                app.navigationBars.buttons.firstMatch.tap()
+            }
+        }
+
+        XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not open")
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "Settings didn't open")
+        shoot("settings")
+
+        let computers = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Computers")).firstMatch
+        XCTAssertTrue(computers.waitForExistence(timeout: 5), "No Computers row in Settings")
+        computers.tap()
+        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Computers didn't open")
+        shoot("computers")
+        goBack()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        goBack()
+
+        XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not reopen for Usage")
+        app.buttons["Usage"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout: 10), "Usage didn't open")
+        XCTAssertTrue(app.descendants(matching: .any)["usage-hero-tokens"].waitForExistence(timeout: 10))
+        shoot("usage")
+        goBack()
+
+        XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not reopen for Scheduled")
+        app.buttons["Scheduled tasks"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Scheduled"].waitForExistence(timeout: 10), "Scheduled didn't open")
+        XCTAssertTrue(row("Morning brief", in: app).waitForExistence(timeout: 10))
+        shoot("scheduled")
+        app.terminate()
+    }
 }

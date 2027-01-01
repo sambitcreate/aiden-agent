@@ -67,10 +67,13 @@ enum AidenDemoWorkspaceFiles {
             page(of: query("directory", in: url).flatMap { handle in folders.first { self.handle($0) == handle } } ?? "")
         }
         for (path, content) in files {
-            let saved = Document(path: path, content: content)
+            let saved = Document(
+                path: path, content: content,
+                changesOnce: ProcessInfo.processInfo.arguments.contains("-AidenDemoFileChanges")
+            )
             let route = "\(root)/\(handle(path))"
             responder.reply(instanceId: id, path: route, status: 200) { _ in saved.read() }
-            responder.reply(instanceId: id, method: "PUT", path: route) { _, body in (200, saved.write(body)) }
+            responder.reply(instanceId: id, method: "PUT", path: route) { _, body in saved.write(body) }
         }
 
         responder.reply(instanceId: id, path: "/workspace-browser/roots", status: 200, json: data([
@@ -95,19 +98,28 @@ enum AidenDemoWorkspaceFiles {
     private final class Document: Sendable {
         private let path: String
         private let state: Mutex<(content: String, version: Int)>
+        /// The next save finds that someone wrote in the file on the computer.
+        private let changesOnce: Mutex<Bool>
 
-        init(path: String, content: String) {
+        init(path: String, content: String, changesOnce: Bool) {
             self.path = path
             state = Mutex((content, 1))
+            self.changesOnce = Mutex(changesOnce)
         }
 
         func read() -> Data { state.withLock { answer($0) } }
 
-        func write(_ body: Data?) -> Data {
+        func write(_ body: Data?) -> (Int, Data) {
+            if changesOnce.withLock({ changes in defer { changes = false }; return changes }) {
+                state.withLock { $0 = ("// Written on the computer\n" + $0.content, $0.version + 1) }
+                return (409, data(["error": [
+                    "code": "revision_conflict", "message": "The file changed.", "requestId": "request_demo_file", "retryable": false,
+                ]]))
+            }
             let content = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["content"] as? String
             return state.withLock {
                 $0 = (content ?? $0.content, $0.version + 1)
-                return answer($0)
+                return (200, answer($0))
             }
         }
 

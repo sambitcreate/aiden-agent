@@ -202,6 +202,48 @@ final class AidenWorkspaceFilesModelTests: XCTestCase {
         XCTAssertTrue(mac.model.canEditDocument)
     }
 
+    /// A file's handle lasts ten minutes. Words typed for longer still save.
+    func testAFileOpenTooLongForItsHandleStillSaves() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", status: 410, failure("handle_expired"))
+        reply(mac.responder, "\(Self.root)/by-path", file(rotatedId, "Notes.md", "notes\n", version: "1"))
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(rotatedId)", file(rotatedId, "Notes.md", "edited\n", version: "3"))
+
+        let saved = await mac.model.save(coordinator: mac.coordinator)
+
+        XCTAssertTrue(saved)
+        XCTAssertNil(mac.model.errorMessage)
+        XCTAssertEqual(mac.model.document?.content, "edited\n")
+        XCTAssertEqual(try entry("Notes.md", in: mac.model).id, rotatedId)
+    }
+
+    /// An editor on the Mac often saves by putting a new file in the old one's
+    /// place, which ends the handle rather than reading as a newer version.
+    func testAFileReplacedOnTheComputerIsNotWrittenOver() async throws {
+        let mac = try await mac()
+        await mac.model.load(coordinator: mac.coordinator)
+        _ = await mac.model.open(try entry("Notes.md", in: mac.model), coordinator: mac.coordinator)
+        mac.model.draft = "edited\n"
+        reply(mac.responder, method: "PUT", "\(Self.root)/\(notesId)", status: 409, failure("filesystem_identity_changed"))
+        reply(mac.responder, "\(Self.root)/by-path", file(rotatedId, "Notes.md", "theirs\n", version: "9"))
+
+        let saved = await mac.model.save(coordinator: mac.coordinator)
+
+        XCTAssertFalse(saved)
+        XCTAssertTrue(mac.model.isConflicted, "There is no way to get the computer's version")
+        XCTAssertEqual(mac.model.draft, "edited\n")
+        XCTAssertEqual(mac.count("PUT \(Self.root)/\(rotatedId)"), 0)
+
+        await mac.model.reloadDocument(coordinator: mac.coordinator)
+
+        XCTAssertEqual(mac.model.draft, "theirs\n")
+        XCTAssertFalse(mac.model.isConflicted)
+        XCTAssertNil(mac.model.errorMessage)
+    }
+
     // MARK: The tree
 
     func testACancelledReadLeavesTheSavedTreeMarkedAsSaved() async throws {

@@ -204,6 +204,71 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         app.terminate()
     }
 
+    func testAFileChangedOnTheComputerAsksBeforeReplacingWhatWasTyped() {
+        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "workspaces", extraArguments: ["-AidenDemoFileChanges"])
+        openWorkspace(in: app)
+        app.buttons["files"].firstMatch.tap()
+        let readme = app.buttons["README.md"].firstMatch
+        XCTAssertTrue(readme.waitForExistence(timeout: 10))
+        readme.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), "The file didn't open")
+        edit.tap()
+        let text = app.textViews.firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        text.typeText("More words. ")
+        app.buttons["Save"].firstMatch.tap()
+
+        let reload = app.buttons["Reload from computer"].firstMatch
+        XCTAssertTrue(reload.waitForExistence(timeout: 5), "The save wrote over the computer's version")
+        reload.tap()
+        let replace = app.buttons["Replace Changes"].firstMatch
+        XCTAssertTrue(replace.waitForExistence(timeout: 5), "The typed words went without asking")
+        app.buttons["Keep Editing"].firstMatch.tap()
+        XCTAssertTrue(replace.waitForNonExistence(timeout: 5))
+        XCTAssertTrue((text.value as? String ?? "").contains("More words."), "The words are gone")
+
+        reload.tap()
+        XCTAssertTrue(replace.waitForExistence(timeout: 5))
+        replace.tap()
+        let theirs = expectation(for: NSPredicate(format: "value CONTAINS 'Written on the computer'"), evaluatedWith: text)
+        wait(for: [theirs], timeout: 5)
+        app.terminate()
+    }
+
+    /// Leaving the app and coming back while editing keeps the sheet, typed words and Save.
+    func testForegroundingWhileEditingAFileKeepsTheEditorAndDraft() {
+        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "workspaces")
+        openWorkspace(in: app)
+        app.buttons["files"].firstMatch.tap()
+        let readme = app.buttons["README.md"].firstMatch
+        XCTAssertTrue(readme.waitForExistence(timeout: 10))
+        readme.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), "The file didn't open")
+        edit.tap()
+        let text = app.textViews.firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        text.typeText("Still here after switching apps. ")
+
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1.0)
+        app.activate()
+
+        let save = app.buttons["Save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 10), "Foregrounding closed the file editor")
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertTrue((text.value as? String ?? "").contains("Still here after switching apps."), "Typed words were lost on foreground")
+        let enabled = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: save)
+        wait(for: [enabled], timeout: 10)
+        save.tap()
+        let saved = expectation(for: NSPredicate(format: "enabled == false"), evaluatedWith: save)
+        wait(for: [saved], timeout: 10)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Files"].waitForExistence(timeout: 5))
+        app.terminate()
+    }
+
     /// Captures every page here for the design review, in light, in dark and
     /// at the largest text size.
     func testCaptureSpacesInLight() { captureSpaces("light", .light, .large) }
@@ -265,6 +330,9 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         file.tap()
         XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 10))
         shoot("file")
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 5))
+        shoot("file-editor")
         app.buttons["Done"].firstMatch.tap()
         app.navigationBars["Files"].buttons["BackButton"].firstMatch.tap()
 

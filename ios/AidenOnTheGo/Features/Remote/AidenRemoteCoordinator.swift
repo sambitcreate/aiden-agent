@@ -226,6 +226,7 @@ final class AidenRemoteCoordinator {
     /// Workspaces whose Remove is queued or on its way, shown as pending.
     private(set) var workspacesBeingRemoved: Set<AidenHostObjectID> = []
     var presentedError: String?
+    @ObservationIgnored private var automaticReconnectCount = 0
     let workspaceArchiveStore: AidenWorkspaceArchiveStore
     let chatCache: AidenChatCache
     let readSnapshotCache: AidenReadSnapshotCache
@@ -458,6 +459,15 @@ final class AidenRemoteCoordinator {
     private static let pendingCredentialRecoveryMessage = String(localized:
         "Aiden created a pending device credential, but this iPhone could not finish saving it. Revoke the pending device in Aiden Agent, then create a new pairing code."
     )
+
+    /// The app's own reconnect when it comes back in front. The banner over the
+    /// shell says it failed; an alert would also close whatever sheet is open,
+    /// with what the person typed in it.
+    func reconnectActiveInstallation() async {
+        automaticReconnectCount += 1
+        defer { automaticReconnectCount -= 1 }
+        await connectActiveInstallation()
+    }
 
     func connectActiveInstallation() async {
         guard let connection = syncSelectedConnection() else {
@@ -1682,7 +1692,7 @@ extension AidenRemoteCoordinator: AidenHostConnectionDelegate {
     }
 
     func hostConnection(_ connection: AidenHostConnection, didFailWith error: Error) {
-        guard hostConnectionIsSelected(connection) else { return }
+        guard hostConnectionIsSelected(connection), automaticReconnectCount == 0 else { return }
         presentedError = error.localizedDescription
     }
 

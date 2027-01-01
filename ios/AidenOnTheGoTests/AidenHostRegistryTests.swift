@@ -546,6 +546,22 @@ final class AidenHostRegistryTests: XCTestCase {
         XCTAssertNil(coordinator.presentedError)
     }
 
+    /// The banner says it. An alert would close an open sheet, with what was typed in it.
+    func testComingBackToAComputerThatIsGoneRaisesNoAlert() async {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+        await coordinator.switchInstallation(to: "build")
+        XCTAssertNotNil(coordinator.presentedError)
+
+        await coordinator.reconnectActiveInstallation()
+
+        XCTAssertNil(coordinator.presentedError)
+        XCTAssertNotNil(coordinator.connectionIssue)
+
+        await coordinator.connectActiveInstallation()
+
+        XCTAssertNotNil(coordinator.presentedError, "Asked for by hand, and nothing said it failed")
+    }
+
     func testANonSelectedConnectionLeavesTheAppWideErrorAlone() async throws {
         let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
         await coordinator.start()

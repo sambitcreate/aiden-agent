@@ -57,6 +57,12 @@ final class AidenWorkspaceFilesModel {
         coordinator.hosts.connection(for: owner.instanceId)?.connectionState == .connected
     }
 
+    /// The last try to reach the Mac failed, which a reconnect under way hasn't yet.
+    func isOffline(_ coordinator: AidenRemoteCoordinator) -> Bool {
+        if case .offline = coordinator.hosts.connection(for: owner.instanceId)?.connectionState { return true }
+        return false
+    }
+
     func setHapticsActive(_ active: Bool, coordinator: AidenRemoteCoordinator) {
         if active {
             coordinator.haptics.activate(scope: hapticScope)
@@ -293,21 +299,71 @@ final class AidenWorkspaceFilesModel {
     /// and can't be edited until the live one arrives.
     @discardableResult
     func open(_ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator) async -> Bool {
-        await open(entry, showsSavedCopy: true, coordinator: coordinator)
+        guard entry.kind == .file else { return false }
+        for case .read(let token) in send(.open) {
+            errorMessage = nil
+            let didOpen = await readFile(token, entry, coordinator: coordinator)
+            send(.readEnded(token))
+            return didOpen
+        }
+        return false
     }
 
     /// Trades the typed words for the computer's version, once that has come.
     func reloadDocument(coordinator: AidenRemoteCoordinator) async {
         guard let document else { return }
-        let entry = index?.entries.first(where: { $0.id == document.id }) ?? AidenWorkspaceFileEntry(
-            id: document.id,
-            displayPath: document.displayPath,
-            name: (document.displayPath as NSString).lastPathComponent,
-            kind: .file,
-            size: nil,
-            language: nil
-        )
-        _ = await open(entry, showsSavedCopy: false, coordinator: coordinator)
+        for case .read(let token) in send(.open) {
+            defer { send(.readEnded(token)) }
+            do {
+                let current = try await currentCopy(of: document, client: try coordinator.remoteClient(for: owner))
+                guard coordinator.holds(owner), file.isReading(token) else { return }
+                errorMessage = nil
+                send(.readLive(token, current))
+                await keep(send(.rebind(from: document.id, to: current.id)))
+                try? await cache.store(document: current, instanceId: owner.instanceId, workspaceId: workspace.id)
+            } catch {
+                guard coordinator.holds(owner), file.isReading(token), !aidenIsCancellation(error) else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Found by its path, since a file's handle stops working after ten
+    /// minutes, and as soon as another editor on the Mac replaces the file.
+    private func currentCopy(
+        of document: AidenWorkspaceFileDocument, client: AidenRemoteClient
+    ) async throws -> AidenWorkspaceFileDocument {
+        let path = document.displayPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? document.displayPath
+        return try await client.workspaceLinkedFile(workspaceId: workspace.id, reference: "./\(path)")
+    }
+
+    private static func hasLostItsHandle(_ error: Error) -> Bool {
+        if isStaleHandleError(error) { return true }
+        guard case let AidenRemoteClientError.server(_, body) = error else { return false }
+        return body.code.rawValue == "filesystem_identity_changed"
+    }
+
+    private struct ChangedOnComputer: Error {}
+
+    /// Writes over the version that was opened and no other.
+    private func write(
+        _ content: String, over document: AidenWorkspaceFileDocument, client: AidenRemoteClient
+    ) async throws -> AidenWorkspaceFileDocument {
+        func write(to fileId: String) async throws -> AidenWorkspaceFileDocument {
+            try await client.writeWorkspaceFile(
+                workspaceId: workspace.id, fileId: fileId, displayPath: document.displayPath,
+                content: content, expectedVersion: document.version
+            )
+        }
+        do {
+            return try await write(to: document.id)
+        } catch where Self.hasLostItsHandle(error) {
+            let current = try await currentCopy(of: document, client: client)
+            guard current.version == document.version else { throw ChangedOnComputer() }
+            // The same request is never sent twice.
+            guard current.id != document.id else { throw error }
+            return try await write(to: current.id)
+        }
     }
 
     private enum FileAnswer: Sendable {
@@ -322,19 +378,8 @@ final class AidenWorkspaceFilesModel {
         return documents?[entry.id] ?? documents?.values.first { $0.displayPath == entry.displayPath }
     }
 
-    private func open(_ entry: AidenWorkspaceFileEntry, showsSavedCopy: Bool, coordinator: AidenRemoteCoordinator) async -> Bool {
-        guard entry.kind == .file else { return false }
-        for case .read(let token) in send(.open) {
-            errorMessage = nil
-            let didOpen = await readFile(token, entry, showsSavedCopy: showsSavedCopy, coordinator: coordinator)
-            send(.readEnded(token))
-            return didOpen
-        }
-        return false
-    }
-
     private func readFile(
-        _ token: Int, _ entry: AidenWorkspaceFileEntry, showsSavedCopy: Bool, coordinator: AidenRemoteCoordinator
+        _ token: Int, _ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator
     ) async -> Bool {
         let instanceId = owner.instanceId
         let workspaceId = workspace.id
@@ -353,10 +398,8 @@ final class AidenWorkspaceFilesModel {
                             return .live(.failure(error))
                         }
                     }
-                    if showsSavedCopy {
-                        group.addTask {
-                            .saved(await Self.savedFile(entry, cache: cache, instanceId: instanceId, workspaceId: workspaceId))
-                        }
+                    group.addTask {
+                        .saved(await Self.savedFile(entry, cache: cache, instanceId: instanceId, workspaceId: workspaceId))
                     }
                     for await answer in group {
                         switch answer {
@@ -396,7 +439,7 @@ final class AidenWorkspaceFilesModel {
             }
             return showsCopy
         }
-        if showsSavedCopy, let saved = await Self.savedFile(entry, cache: cache, instanceId: instanceId, workspaceId: workspaceId) {
+        if let saved = await Self.savedFile(entry, cache: cache, instanceId: instanceId, workspaceId: workspaceId) {
             guard coordinator.holds(owner), file.isReading(token) else { return false }
             send(.readSavedCopy(token, saved))
             return true
@@ -410,13 +453,7 @@ final class AidenWorkspaceFilesModel {
         for case .write(let token, let document) in send(.save(draft: draft)) {
             errorMessage = nil
             do {
-                let saved = try await coordinator.remoteClient(for: owner).writeWorkspaceFile(
-                    workspaceId: workspace.id,
-                    fileId: document.id,
-                    displayPath: document.displayPath,
-                    content: draft,
-                    expectedVersion: document.version
-                )
+                let saved = try await write(draft, over: document, client: try coordinator.remoteClient(for: owner))
                 guard coordinator.holds(owner) else {
                     send(.saveFailed(token, .cancelled))
                     return false
@@ -437,7 +474,7 @@ final class AidenWorkspaceFilesModel {
                 let isConflict = if case AidenRemoteClientError.server(_, let body) = error {
                     body.code.rawValue == "revision_conflict"
                 } else {
-                    false
+                    error is ChangedOnComputer
                 }
                 let ending: AidenWorkspaceDocumentMachine.SaveFailure =
                     aidenIsCancellation(error) || !coordinator.holds(owner) ? .cancelled : isConflict ? .conflict : .refused

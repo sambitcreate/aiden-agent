@@ -370,7 +370,7 @@ struct ContentView: View {
                 // The wait stays on the selected machine alone, so no other
                 // machine can hold up the links it releases.
                 Task {
-                    await coordinator.connectActiveInstallation()
+                    await coordinator.reconnectActiveInstallation()
                     sceneConnectionRefreshInProgress = false
                     consumeExternalNewChatIfReady()
                     await consumeForegroundIntentIfReady()
