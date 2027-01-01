@@ -121,6 +121,8 @@ final class AidenWorkspaceChatsModel {
     /// empty list is still on its way, not a workspace without chats.
     private(set) var hasLoaded = false
     private(set) var isMutating = false
+    /// Why the chats couldn't be read, with none from before to show.
+    private(set) var loadFailure: String?
     var presentedError: String?
     @ObservationIgnored private var list = AidenWorkspaceChatListMachine()
     @ObservationIgnored private var reading = AidenTaskSlot<AidenWorkspaceChatListMachine.ReadID>()
@@ -141,6 +143,15 @@ final class AidenWorkspaceChatsModel {
         self.cache = cache
         self.onChatUpdated = onChatUpdated
         self.onChatRemoved = onChatRemoved
+    }
+
+    /// What the page shows where the chats go.
+    enum Listing: Equatable { case loading, failed, empty, chats }
+
+    var listing: Listing {
+        if !chats.isEmpty { return .chats }
+        if loadFailure != nil { return .failed }
+        return hasLoaded && !isLoading ? .empty : .loading
     }
 
     var isConnected: Bool {
@@ -181,6 +192,7 @@ final class AidenWorkspaceChatsModel {
         if isLoading != list.isAsking { isLoading = list.isAsking }
         if hasLoaded != list.hasAnswer { hasLoaded = list.hasAnswer }
         for case .startRead(let id) in effects {
+            loadFailure = nil
             reading.start(id) {
                 let ending = await self.read(id)
                 self.send(.ended(id, ending))
@@ -228,11 +240,12 @@ final class AidenWorkspaceChatsModel {
             // shared read, so a `URLError.cancelled` here is the session
             // refusing the request, as a rejected certificate pin does, and is
             // reported below like any other failure.
+            if chats.isEmpty { loadFailure = String(localized: "The computer's answer didn't come through.") }
             return .unanswered
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return .gone }
             guard coordinator.holds(context) else { return .gone }
-            if chats.isEmpty { presentedError = error.localizedDescription }
+            if chats.isEmpty { loadFailure = error.localizedDescription }
             return .unanswered
         }
     }

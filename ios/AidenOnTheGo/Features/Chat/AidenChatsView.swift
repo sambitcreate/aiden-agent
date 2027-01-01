@@ -167,11 +167,17 @@ struct AidenWorkspaceChatsView: View {
     }
 
     @ViewBuilder private var chatRows: some View {
-        if model.chats.isEmpty, model.isLoading || !model.hasLoaded {
+        if model.listing == .failed {
+            AidenSettingsRow(
+                title: "Couldn't load these chats.",
+                subtitle: model.loadFailure.map { "\($0)" },
+                accessory: .value("Try again")
+            ) { Task { await model.load() } }
+        } else if model.listing == .loading {
             ForEach(0..<3, id: \.self) { index in
                 AidenSkeletonRow(titleWidth: [0.6, 0.45, 0.52][index], showsSubtitle: false)
             }
-        } else if model.chats.isEmpty {
+        } else if model.listing == .empty {
             AidenSettingsRow(
                 icon: "bubble.left.and.bubble.right",
                 title: "No chats yet",
