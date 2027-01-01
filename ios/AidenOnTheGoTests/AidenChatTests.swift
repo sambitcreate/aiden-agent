@@ -20514,4 +20514,27 @@ extension AidenChatTests {
         try await waitForCondition("the approval's card") { model.pendingApproval?.id == "ap-1" }
         try await waitForCondition("the question's card") { model.pendingQuestion?.id == "q-1" }
     }
+
+    @MainActor
+    func testAnAnsweredLineNeverStandsInForAnotherApproval() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = ForeignPromptMac(prompts: [
+            ForeignPromptMac.frame(2, "approval_required", ForeignPromptMac.approval("ap-1")),
+            ForeignPromptMac.frame(3, "approval_required", ForeignPromptMac.approval("ap-2")),
+            ForeignPromptMac.frame(4, "tool_started", #"{"toolId":"t1","name":"read_file"}"#),
+        ]) {
+            (200, "application/json", Data(#"{"runId":"run-approval","approvalId":"\#($0)","decision":"allow","resolvedAt":"2026-10-05T10:00:05Z"}"#.utf8))
+        }
+        let model = try await foreignPromptModel(mac)
+        try await waitForCondition("the whole replay") { model.foreignRun?.approvals.count == 2 && !model.tools.isEmpty }
+        let button = try XCTUnwrap(model.pendingApproval?.card?.allowButtons.first)
+        await model.respondToApproval(button: button, approvalID: "ap-1")
+        XCTAssertEqual(model.pendingApproval?.id, "ap-2")
+
+        AidenChatProgressLifecycleURLProtocol.pushEvent(
+            ForeignPromptMac.frame(5, "approval_resolved", #"{"approvalId":"ap-2","decision":"deny"}"#)
+        )
+        try await waitForCondition("the second card to go") { model.pendingApproval == nil }
+        XCTAssertNil(model.approvalAnsweredButton, "Denied on the Mac, but the phone says Allowed once")
+    }
 }

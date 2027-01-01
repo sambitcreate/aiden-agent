@@ -382,8 +382,8 @@ final class AidenApprovalCardMachineTests: XCTestCase {
         XCTAssertEqual(machine(after: .answered(allow), .answered(deny)).state, .answered(deny))
     }
 
-    func testAnAnswerBehindTheNextCardShowsOnceThatCardIsTaken() {
-        XCTAssertEqual(machine(after: .shown(first), .shown(second), .answered(allow)).approval, second)
-        XCTAssertEqual(machine(after: .shown(second), .answered(allow), .taken).state, .answered(allow))
+    func testAnAnswerNeverShowsOverOrAfterTheNextCard() {
+        XCTAssertEqual(machine(after: .shown(first), .shown(second), .answered(allow)).state, .waiting(second))
+        XCTAssertEqual(machine(after: .shown(second), .answered(allow), .taken).state, .empty)
     }
 }

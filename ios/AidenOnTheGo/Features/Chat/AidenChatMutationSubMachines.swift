@@ -230,7 +230,7 @@ struct AidenContinueInNewChatAttemptMachine: Equatable {
 struct AidenApprovalCardMachine: Equatable, Sendable {
     enum State: Equatable, Sendable {
         case empty
-        case waiting(AidenPendingApproval, behind: AidenApprovalCardButton?)
+        case waiting(AidenPendingApproval)
         case answered(AidenApprovalCardButton)
     }
 
@@ -246,35 +246,29 @@ struct AidenApprovalCardMachine: Equatable, Sendable {
     private(set) var state: State = .empty
 
     var approval: AidenPendingApproval? {
-        if case .waiting(let approval, _) = state { return approval }
+        if case .waiting(let approval) = state { return approval }
         return nil
     }
 
     var answeredButton: AidenApprovalCardButton? {
-        switch state {
-        case .empty: nil
-        case .waiting(_, let button): button
-        case .answered(let button): button
-        }
+        if case .answered(let button) = state { return button }
+        return nil
     }
 
     mutating func handle(_ event: Event) {
         switch (event, state) {
         case (.shown(let approval), .empty), (.shown(let approval), .waiting), (.shown(let approval), .answered):
-            state = .waiting(approval, behind: nil)
-        case (.taken, .waiting(_, let button?)):
-            state = .answered(button)
-        case (.taken, .waiting(_, nil)):
+            state = .waiting(approval)
+        case (.taken, .waiting), (.answerUnconfirmed, .answered), (.runChanged, .answered):
             state = .empty
         case (.answered(let button), .empty), (.answered(let button), .answered):
             state = .answered(button)
-        case (.answered(let button), .waiting(let approval, _)):
-            state = .waiting(approval, behind: button)
-        case (.answerUnconfirmed, .answered), (.runChanged, .answered):
-            state = .empty
-        case (.answerUnconfirmed, .waiting(let approval, _)), (.runChanged, .waiting(let approval, _)):
-            state = .waiting(approval, behind: nil)
-        case (.taken, .empty), (.taken, .answered), (.answerUnconfirmed, .empty), (.runChanged, .empty):
+        // The run's next card is already up. The line would outlive it, and
+        // then seem to say how that one was answered.
+        case (.answered, .waiting),
+             (.answerUnconfirmed, .empty), (.answerUnconfirmed, .waiting),
+             (.runChanged, .empty), (.runChanged, .waiting),
+             (.taken, .empty), (.taken, .answered):
             break
         }
     }
