@@ -187,5 +187,69 @@ final class AidenNewChatMachineTests: XCTestCase {
             )
         }
     }
+
+    // MARK: Open, and back again
+
+    private typealias Focus = AidenNewChatFocusMachine
+
+    func testEveryMoveOfTheComposersFocus() {
+        let moves: [(from: [Focus.Event], event: Focus.Event, to: Focus.State, effects: [Focus.Effect])] = [
+            ([], .appeared, .resting, []),
+            ([.appeared], .focused, .composing, []),
+            ([.appeared, .focused], .unfocused, .resting, []),
+            ([.appeared], .opened, .away(returns: false), []),
+            ([.appeared, .focused], .opened, .away(returns: true), []),
+            ([.appeared, .focused, .opened], .unfocused, .away(returns: true), []),
+            ([.appeared, .focused, .opened], .closed(canReturn: true), .returning, [.raiseKeyboard]),
+            ([.appeared, .focused, .opened], .closed(canReturn: false), .resting, []),
+            ([.appeared, .opened], .closed(canReturn: true), .resting, []),
+            ([.appeared, .focused, .opened], .focused, .composing, []),
+            ([.appeared, .focused, .opened, .closed(canReturn: true)], .focused, .composing, [.stopWaiting]),
+            ([.appeared, .focused, .opened, .closed(canReturn: true)], .keyboardStayedAway, .resting, []),
+            ([.appeared, .focused, .opened, .closed(canReturn: true)], .opened, .away(returns: true), [.stopWaiting]),
+            ([.appeared, .focused, .opened, .closed(canReturn: true)], .disappeared, .offScreen, [.stopWaiting]),
+            ([.appeared, .focused, .opened, .closed(canReturn: true)], .drawerOpened, .covered(hasFocus: false), [.stopWaiting]),
+            ([.appeared, .focused], .drawerOpened, .covered(hasFocus: false), []),
+            // The field can have its focus back before the drawer has gone.
+            ([.appeared, .focused, .drawerOpened], .focused, .covered(hasFocus: true), []),
+            ([.appeared, .focused, .drawerOpened, .focused], .drawerClosed, .composing, []),
+            ([.appeared, .focused, .drawerOpened], .drawerClosed, .resting, []),
+            ([.appeared, .focused], .disappeared, .offScreen, []),
+        ]
+        for (from, event, to, effects) in moves {
+            var machine = Focus()
+            for event in from { _ = machine.handle(event) }
+            let start = machine.state
+            XCTAssertEqual(machine.handle(event), effects, "\(event) from \(start)")
+            XCTAssertEqual(machine.state, to, "\(event) from \(start)")
+        }
+    }
+
+    func testTheCardStaysOpenAndTheDockAwayUntilTheKeyboardIsBack() {
+        var machine = Focus()
+        func after(_ event: Focus.Event) -> [Bool] {
+            _ = machine.handle(event)
+            return [machine.isOpen, machine.holdsDockAway]
+        }
+        XCTAssertEqual(after(.appeared), [false, false])
+        XCTAssertEqual(after(.focused), [true, false])
+        XCTAssertEqual(after(.opened), [true, true])
+        XCTAssertEqual(after(.unfocused), [true, true])
+        XCTAssertEqual(after(.closed(canReturn: true)), [true, true])
+        XCTAssertEqual(after(.focused), [true, false])
+        XCTAssertEqual(after(.drawerOpened), [false, false])
+    }
+
+    func testAnOpenedOrClosedThingTheComposerNeverOpenedIsRefused() {
+        _ = AidenMachineTrace.take(from: Focus.self)
+        var machine = Focus()
+        XCTAssertEqual(machine.handle(.opened), [])
+        XCTAssertEqual(machine.state, .offScreen)
+        _ = machine.handle(.appeared)
+        XCTAssertEqual(machine.handle(.closed(canReturn: true)), [])
+        XCTAssertEqual(machine.handle(.keyboardStayedAway), [])
+        XCTAssertEqual(machine.state, .resting)
+        XCTAssertEqual(AidenMachineTrace.take(from: Focus.self).count, 3)
+    }
 }
 #endif

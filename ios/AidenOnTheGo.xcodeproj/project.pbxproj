@@ -266,6 +266,7 @@
 		A0AA00004A96ABB4733297C0 /* AidenAmbientActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0AA000024D674E41FA0C5BF /* AidenAmbientActivity.swift */; };
 		A0AA0000328A299CA006C40B /* AidenHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0AA0000E7E898EDED97D20F /* AidenHomeView.swift */; };
 		C0A78900B3497E96100CD9A8 /* AidenNewChatComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7A24135DBAEA933AE4628 /* AidenNewChatComposerModel.swift */; };
+		C0A71D7A8EA2F51028944417 /* AidenNewChatFocusMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7A30CD14944509530F26D /* AidenNewChatFocusMachine.swift */; };
 		C0A7BEFE168FE60A840856F0 /* AidenNewChatDraftMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7950FACD7E478110F8BD8 /* AidenNewChatDraftMachine.swift */; };
 		C0A7B70CD38ADE2621647CE2 /* AidenNewChatSendMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7F4B36E7ACFBBFBCC0356 /* AidenNewChatSendMachine.swift */; };
 		C0A75C307652DA2D26081229 /* AidenNewChatAimMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7733DB4A5A9289A7CAE21 /* AidenNewChatAimMachine.swift */; };
@@ -770,6 +771,7 @@
 		A0AA000024D674E41FA0C5BF /* AidenAmbientActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAmbientActivity.swift; sourceTree = "<group>"; };
 		A0AA0000E7E898EDED97D20F /* AidenHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenHomeView.swift; sourceTree = "<group>"; };
 		C0A7A24135DBAEA933AE4628 /* AidenNewChatComposerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNewChatComposerModel.swift; sourceTree = "<group>"; };
+		C0A7A30CD14944509530F26D /* AidenNewChatFocusMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNewChatFocusMachine.swift; sourceTree = "<group>"; };
 		C0A7950FACD7E478110F8BD8 /* AidenNewChatDraftMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNewChatDraftMachine.swift; sourceTree = "<group>"; };
 		C0A7F4B36E7ACFBBFBCC0356 /* AidenNewChatSendMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNewChatSendMachine.swift; sourceTree = "<group>"; };
 		C0A7733DB4A5A9289A7CAE21 /* AidenNewChatAimMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNewChatAimMachine.swift; sourceTree = "<group>"; };
@@ -1398,6 +1400,7 @@
 				A0AA000024D674E41FA0C5BF /* AidenAmbientActivity.swift */,
 				A0AA0000E7E898EDED97D20F /* AidenHomeView.swift */,
 				C0A7A24135DBAEA933AE4628 /* AidenNewChatComposerModel.swift */,
+				C0A7A30CD14944509530F26D /* AidenNewChatFocusMachine.swift */,
 				C0A7950FACD7E478110F8BD8 /* AidenNewChatDraftMachine.swift */,
 				C0A7F4B36E7ACFBBFBCC0356 /* AidenNewChatSendMachine.swift */,
 				C0A7733DB4A5A9289A7CAE21 /* AidenNewChatAimMachine.swift */,
@@ -2135,6 +2138,7 @@
 				A0AA00004A96ABB4733297C0 /* AidenAmbientActivity.swift in Sources */,
 				A0AA0000328A299CA006C40B /* AidenHomeView.swift in Sources */,
 				C0A78900B3497E96100CD9A8 /* AidenNewChatComposerModel.swift in Sources */,
+				C0A71D7A8EA2F51028944417 /* AidenNewChatFocusMachine.swift in Sources */,
 				C0A7BEFE168FE60A840856F0 /* AidenNewChatDraftMachine.swift in Sources */,
 				C0A7B70CD38ADE2621647CE2 /* AidenNewChatSendMachine.swift in Sources */,
 				C0A75C307652DA2D26081229 /* AidenNewChatAimMachine.swift in Sources */,
