@@ -181,8 +181,8 @@ final class AidenShellMachineTests: XCTestCase {
                 "tracking": (.closing(next, then: .menuButton), [.slide(open: false, next)]),
             ], ["rising", "risingSearch", "open", "searchOverDrawer", "searchOverScreen", "searchLeaving"]),
             (.searchBack(slide: next), [
-                "searchOverDrawer": (.open, [.returnFromSearch]),
-                "searchOverScreen": (.searchLeaving(next, then: .searchButton), [.slideSearch(next)]),
+                "searchOverDrawer": (.open, [.putKeyboardAway, .returnFromSearch]),
+                "searchOverScreen": (.searchLeaving(next, then: .searchButton), [.putKeyboardAway, .slideSearch(next)]),
             ], ["closed", "rising", "risingSearch", "tracking", "opening", "open", "leaving"]),
             (.closed(then: nil, slide: next), [
                 "rising": (.leaving(then: nil), []),
@@ -190,8 +190,8 @@ final class AidenShellMachineTests: XCTestCase {
                 "tracking": (.closing(next, then: nil), [.slide(open: false, next)]),
                 "opening": (.closing(next, then: nil), [.slide(open: false, next)]),
                 "open": (.closing(next, then: nil), [.slide(open: false, next)]),
-                "searchOverDrawer": (.closing(next, then: nil), [.slide(open: false, next)]),
-                "searchOverScreen": (.searchLeaving(next, then: nil), [.slideSearch(next)]),
+                "searchOverDrawer": (.closing(next, then: nil), [.putKeyboardAway, .slide(open: false, next)]),
+                "searchOverScreen": (.searchLeaving(next, then: nil), [.putKeyboardAway, .slideSearch(next)]),
                 "closing": (.closing(now, then: nil), []),
                 "searchLeaving": (.searchLeaving(now, then: nil), []),
             ], []),
