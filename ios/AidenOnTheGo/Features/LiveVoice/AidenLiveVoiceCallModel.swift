@@ -392,6 +392,7 @@ final class AidenLiveVoiceCallModel {
             queuedSinceCheck = false
             levels = []
             isPausedBySystem = false
+            isCameraOpen = false
         case .stopAudio:
             audio.stop()
         case .hangUp(let sessionId):

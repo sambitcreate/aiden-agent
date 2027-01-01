@@ -542,6 +542,26 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         model.end()
     }
 
+    func testTheCameraGoesWhenTheComputerEndsTheCallAndItsLateStillReachesNoCall() async {
+        let computer = Computer(camera: true)
+        let model = await readyCall(computer: computer)
+        model.openCamera()
+        computer.feed.yield(.ended(reason: .timeLimit, message: nil))
+        await eventually("the call to end") { !model.phase.isLive }
+        XCTAssertFalse(model.isCameraOpen, "the camera covers the sentence that says why the call ended")
+
+        model.openCamera()
+        XCTAssertFalse(model.isCameraOpen, "there is no call to show it to")
+
+        // The still was being prepared when the call ended.
+        model.start()
+        await eventually("the next call's session") { model.offersCamera }
+        model.closeCamera(with: Data([1, 2, 3]))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(computer.state.withLock { $0.stills }, [], "a photo taken for one call isn't shown to the next")
+        model.end()
+    }
+
     func testAMicrophoneThatOpensAfterTheHangUpIsClosedAgain() async {
         let computer = Computer()
         let microphone = Microphone()
