@@ -629,41 +629,53 @@ struct AidenMessageView: View, Equatable {
 struct AidenMessageOutcomePresentation: Equatable {
     let title: String
     let detail: String?
-    let symbol: String
     let isFailure: Bool
+
+    private static let retryableCategories: Set<String> = [
+        "network",
+        "timeout",
+        "service_unavailable",
+        "rate_limit",
+        "interrupted",
+    ]
 
     static func make(_ outcome: AidenMessageOutcome) -> Self {
         guard outcome.status == .failed else {
-            return Self(title: "Response cancelled", detail: nil, symbol: "stop.circle", isFailure: false)
+            return Self(title: "Response cancelled", detail: nil, isFailure: false)
         }
-        let detail: String
+        let reason: String
         switch outcome.category {
         case "network":
-            detail = "Aiden could not reach the model provider."
+            reason = "Aiden could not reach the model provider."
         case "timeout":
-            detail = "The model provider took too long to respond."
+            reason = "The model provider took too long to respond."
         case "service_unavailable":
-            detail = "The model provider is temporarily unavailable."
+            reason = "The model provider is temporarily unavailable."
         case "rate_limit":
-            detail = "The model provider is receiving too many requests. Try again shortly."
+            reason = "The model provider is receiving too many requests. Try again shortly."
         case "authentication":
-            detail = "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer."
+            reason = "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer."
         case "quota":
-            detail = "The model provider account has no available quota."
+            reason = "The model provider account has no available quota."
         case "invalid_request":
-            detail = "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer."
+            reason = "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer."
         case "context_window":
-            detail = "This conversation is too large for the selected model."
+            reason = "This conversation is too large for the selected model."
         case "output_limit":
-            detail = "The model reached its response limit before it could finish."
+            reason = "The model reached its response limit before it could finish."
         case "interrupted":
-            detail = "The response was interrupted before it could finish."
+            reason = "The response was interrupted before it could finish."
         case "context_management":
-            detail = "Aiden could not prepare this conversation for the selected model."
+            reason = "Aiden could not prepare this conversation for the selected model."
         default:
-            detail = "The model provider could not complete this response."
+            reason = "The model provider could not complete this response."
         }
-        return Self(title: "Generation failed", detail: detail, symbol: "exclamationmark.triangle", isFailure: true)
+        let detail: String = if let category = outcome.category, retryableCategories.contains(category) {
+            "\(reason) Send a message to carry on from here."
+        } else {
+            reason
+        }
+        return Self(title: "The reply stopped", detail: detail, isFailure: true)
     }
 }
 
@@ -673,23 +685,21 @@ private struct AidenMessageOutcomeView: View {
 
     var body: some View {
         let presentation = AidenMessageOutcomePresentation.make(outcome)
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: presentation.symbol)
-                .foregroundStyle(presentation.isFailure ? Color.red : palette.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(presentation.title).fontWeight(.semibold)
-                if let detail = presentation.detail {
-                    Text(detail).foregroundStyle(palette.secondary)
-                }
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            Text(presentation.title)
+                .aidenType(presentation.isFailure ? .rowTitle : .control)
+                .fontWeight(presentation.isFailure ? .semibold : .regular)
+                .foregroundStyle(presentation.isFailure ? palette.dangerText : palette.secondary)
+            if let detail = presentation.detail {
+                Text(detail)
+                    .aidenType(.control)
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(
-            presentation.isFailure ? Color.red.opacity(0.08) : palette.raised,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
+        .transition(.opacity)
+        .aidenAnimation(.fade, value: outcome)
         .accessibilityElement(children: .combine)
     }
 }

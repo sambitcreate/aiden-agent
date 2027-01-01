@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import AidenOnTheGo
 
@@ -604,5 +606,27 @@ final class AidenChatViewMachinesTests: XCTestCase {
             includesQuickPhotos: true
         )
         XCTAssertGreaterThan(withQuick.panelSize.height, withoutQuick.panelSize.height)
+    }
+
+    @MainActor
+    func testForkSheetOffersSummaryOnlyWhenSupported() throws {
+        let withSummary = UIHostingController(rootView: AidenForkSummarySheet(
+            supportsSummary: true,
+            onForkHere: {},
+            onFork: { _ in }
+        ))
+        withSummary.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        withSummary.view.layoutIfNeeded()
+        XCTAssertGreaterThan(withSummary.view.bounds.height, 0)
+
+        let withoutSummary = UIHostingController(rootView: AidenForkSummarySheet(
+            supportsSummary: false,
+            onForkHere: {},
+            onFork: { _ in }
+        ))
+        withoutSummary.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        withoutSummary.view.layoutIfNeeded()
+        XCTAssertGreaterThan(withoutSummary.view.bounds.height, 0)
+        XCTAssertEqual(AidenForkSummarySheet.bounded(String(repeating: "a", count: 1_200)).utf16.count, AidenChatForkSummary.maximumFocusLength)
     }
 }

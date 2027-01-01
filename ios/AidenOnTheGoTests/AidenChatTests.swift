@@ -12629,9 +12629,8 @@ final class AidenChatTests: XCTestCase {
                 retryExhausted: false
             )),
             .init(
-                title: "Generation failed",
+                title: "The reply stopped",
                 detail: "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer.",
-                symbol: "exclamationmark.triangle",
                 isFailure: true
             )
         )
@@ -12653,6 +12652,25 @@ final class AidenChatTests: XCTestCase {
             )).detail,
             "The model provider could not complete this response."
         )
+        // Retryable categories append the carry-on hint; non-retryable ones do not.
+        for retryable in ["network", "timeout", "service_unavailable", "rate_limit", "interrupted"] {
+            let detail = AidenMessageOutcomePresentation.make(.init(
+                status: .failed,
+                category: retryable,
+                attempts: 1,
+                retryExhausted: true
+            )).detail ?? ""
+            XCTAssertTrue(detail.hasSuffix("Send a message to carry on from here."), "\(retryable) should suggest carrying on")
+        }
+        for nonRetryable in ["authentication", "quota", "invalid_request", "context_window", "output_limit", "context_management"] {
+            let detail = AidenMessageOutcomePresentation.make(.init(
+                status: .failed,
+                category: nonRetryable,
+                attempts: 1,
+                retryExhausted: false
+            )).detail ?? ""
+            XCTAssertFalse(detail.contains("Send a message to carry on from here."), "\(nonRetryable) must not suggest carrying on")
+        }
         XCTAssertEqual(
             AidenMessageOutcomePresentation.make(.init(
                 status: .cancelled,

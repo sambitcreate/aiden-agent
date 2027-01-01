@@ -580,9 +580,15 @@ struct AidenChatDetailView: View {
             )
         }
         .sheet(item: $forkSummaryRequest) { request in
-            AidenForkSummarySheet { focus in
-                performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
-            }
+            AidenForkSummarySheet(
+                supportsSummary: model.forkAvailability?.supportsSummary == true,
+                onForkHere: {
+                    performFork(messageID: request.id, action: .forkHere)
+                },
+                onFork: { focus in
+                    performFork(messageID: request.id, action: .forkWithSummary, focus: focus)
+                }
+            )
         }
         .sheet(isPresented: Binding(
             get: { sessionSheetHandoff.shown != nil },
@@ -1419,7 +1425,7 @@ struct AidenChatDetailView: View {
             renamePrompt.handle(.begin(title: model.chat.displayTitle))
         case .fork:
             if let messageID = model.latestForkableMessageID {
-                performFork(messageID: messageID, action: .forkHere)
+                forkSummaryRequest = AidenForkSummaryRequest(id: messageID)
             }
         case .readAloud:
             if let messageID = model.readAloud.activeMessageID ?? model.readAloudCandidateID {

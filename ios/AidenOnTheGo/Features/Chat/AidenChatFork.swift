@@ -254,8 +254,8 @@ struct AidenForkSummaryCard: View {
     @State private var isExpanded = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        VStack(alignment: .leading, spacing: 10) {
+        let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             header
             switch summary.state {
             case .pending:
@@ -267,11 +267,11 @@ struct AidenForkSummaryCard: View {
                 }
             case .failed:
                 Text(failureText)
-                    .font(.footnote)
+                    .aidenType(.control)
                     .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if onRetry != nil || onSkip != nil {
-                    HStack(spacing: 8) {
+                    HStack(spacing: AidenSpacing.s) {
                         if let onRetry { actionButton("Retry", prominent: true, action: onRetry) }
                         if let onSkip { actionButton("Continue without summary", prominent: false, action: onSkip) }
                         Spacer(minLength: 0)
@@ -281,11 +281,10 @@ struct AidenForkSummaryCard: View {
                 if isExpanded { readyDetails }
             }
         }
-        .padding(12)
+        .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.raised, in: shape)
-        .overlay(shape.stroke(palette.foreground.opacity(0.08), lineWidth: 0.5))
-        .shadow(color: palette.foreground.opacity(0.08), radius: 8, y: 3)
+        .aidenAnimation(.choose, value: summary.state)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aiden.chat.forkSummary")
     }
@@ -294,42 +293,35 @@ struct AidenForkSummaryCard: View {
     private var header: some View {
         switch summary.state {
         case .pending:
-            HStack(spacing: 8) {
+            HStack(spacing: AidenSpacing.s) {
                 ProgressView()
                     .controlSize(.small)
                 Text("Summarizing the original chat…")
-                    .font(.subheadline.weight(.semibold))
+                    .aidenType(.control)
+                    .fontWeight(.semibold)
                     .foregroundStyle(palette.foreground)
             }
             .accessibilityElement(children: .combine)
         case .failed:
-            Label {
-                Text("What happened after this point")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.foreground)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(palette.warning)
-            }
+            Text("What happened after this point")
+                .aidenType(.control)
+                .fontWeight(.semibold)
+                .foregroundStyle(palette.warningText)
         case .ready:
             Button {
-                if reduceMotion {
+                withAidenMotion(.choose, reduceMotion: reduceMotion) {
                     isExpanded.toggle()
-                } else {
-                    withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
                 }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: AidenSpacing.s) {
                     Text("What happened after this point")
-                        .font(.subheadline.weight(.semibold))
+                        .aidenType(.control)
+                        .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground)
+                    AidenDisclosureMark(isExpanded: isExpanded)
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .accessibilityHidden(true)
                 }
+                .frame(minHeight: AidenSettingsTokens.minimumHitSize)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -345,18 +337,18 @@ struct AidenForkSummaryCard: View {
 
     @ViewBuilder
     private var readyDetails: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
             Text("The model sees this summary. None of it happened in this chat.")
-                .font(.caption)
+                .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
             if let focus = summary.focus {
                 Text("Focus: \(focus)")
-                    .font(.caption)
+                    .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
             }
             if let text = summary.text {
                 Text(text)
-                    .font(.footnote)
+                    .aidenType(.control)
                     .foregroundStyle(palette.foreground)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -365,66 +357,84 @@ struct AidenForkSummaryCard: View {
     }
 
     private func actionButton(_ title: LocalizedStringKey, prominent: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(prominent ? palette.onFillAccent : palette.foreground)
-                .padding(.horizontal, 13)
-                .frame(minHeight: 34)
-                .background(
-                    prominent ? palette.fillAccent : palette.canvas,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(isBusy)
-        .opacity(isBusy ? 0.5 : 1)
+        Button(title, action: action)
+            .buttonStyle(AidenCapsuleButtonStyle(kind: prominent ? .primary : .soft))
+            .disabled(isBusy)
     }
 }
 
-/// Fork with summary: an optional focus for the summary, then Fork.
+/// Unified Fork sheet: offers "Fork from here" (always) and optional focus +
+/// "Fork with summary" only when the paired Mac supports summaries.
 struct AidenForkSummarySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    var supportsSummary: Bool = true
+    var onForkHere: (() -> Void)? = nil
     let onFork: (String) -> Void
     @State private var focus = ""
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField(
-                        "For example: the decisions about the parser",
-                        text: Binding(
-                            get: { focus },
-                            set: { focus = Self.bounded($0) }
-                        ),
-                        axis: .vertical
-                    )
-                    .lineLimit(2...5)
-                    .accessibilityLabel("Focus the summary on (optional)")
-                    .accessibilityIdentifier("aiden.chat.forkSummary.focus")
-                } header: {
-                    Text("Focus the summary on (optional)")
-                } footer: {
-                    Text("The new chat keeps the conversation up to this point. Aiden summarizes what happened after it in the original chat and gives that summary to the model.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: AidenSpacing.l) {
+                    Text("A new chat starts from here. This one stays as it is.")
+                        .aidenType(.control)
+                        .foregroundStyle(palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if supportsSummary {
+                        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                            Text("Focus the summary on (optional)")
+                                .aidenType(.footnote)
+                                .fontWeight(.medium)
+                                .foregroundStyle(palette.secondary)
+
+                            TextField(
+                                "For example: the decisions about the parser",
+                                text: Binding(
+                                    get: { focus },
+                                    set: { focus = Self.bounded($0) }
+                                ),
+                                axis: .vertical
+                            )
+                            .aidenType(.control)
+                            .lineLimit(2...5)
+                            .padding(AidenSpacing.m)
+                            .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
+                            .accessibilityLabel("Focus the summary on (optional)")
+                            .accessibilityIdentifier("aiden.chat.forkSummary.focus")
+                        }
+                    }
+
+                    VStack(spacing: AidenSpacing.s) {
+                        if let onForkHere {
+                            Button("Fork from here") {
+                                onForkHere()
+                                dismiss()
+                            }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                        }
+
+                        if supportsSummary {
+                            Button("Fork with summary") {
+                                onFork(focus)
+                                dismiss()
+                            }
+                            .buttonStyle(AidenCapsuleButtonStyle(kind: onForkHere == nil ? .primary : .soft, fullWidth: true))
+                            .accessibilityIdentifier("aiden.chat.forkSummary.confirm")
+                        }
+                    }
                 }
+                .padding(.horizontal, AidenSpacing.xl)
+                .padding(.vertical, AidenSpacing.l)
             }
-            .scrollContentBackground(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
             .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle("Fork with Summary")
+            .navigationTitle("Fork chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fork") {
-                        onFork(focus)
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("aiden.chat.forkSummary.confirm")
                 }
             }
         }
