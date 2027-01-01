@@ -1029,6 +1029,23 @@ final class AidenSimulatorConnectionTests: XCTestCase {
         XCTAssertEqual(log.all, ["receiving", "frame 6"])
     }
 
+    func testAFrameStillDecodingWhenTheStreamDropsIsntShownAfterIt() async throws {
+        let big = try aidenTestJPEG(width: 7_000, height: 7_000)
+        let clock = ContinuousClock()
+        let decoding = clock.measure { _ = AidenSimulatorFrameDecoder.decode(big) }
+        let log = AidenSimulatorEventLog()
+        let transport = transport()
+        let (stream, connection) = try await openStream(log, on: transport)
+        connection.respond()
+        connection.sendPart(big)
+        connection.finish()
+        await aidenEventually("the drop") { log.all.contains("failed disconnected") }
+        try await Task.sleep(for: decoding * 3 + .milliseconds(200))
+        XCTAssertEqual(log.all.last, "failed disconnected")
+        // The viewer still holds it then.
+        stream.cancel()
+    }
+
     // MARK: The input socket
 
     private func openSocket(_ log: AidenSimulatorEventLog, to port: UInt16, on transport: AidenSimulatorTransport) -> AidenSimulatorInputSocket {
@@ -1101,7 +1118,7 @@ final class AidenSimulatorMachineTests: XCTestCase {
     func testEveryStreamStateAnswersTheEventsItAllowsAndRefusesTheRest() {
         let states: [(Stream.State, [Stream.Event])] = [
             (.ready, []), (.connecting, [.start]), (.receiving, [.start, .bytes]),
-            (.dropped, [.start, .bytes, .completed]), (.finished, [.start, .cancel]),
+            (.finished, [.start, .bytes, .completed]), (.finished, [.start, .cancel]),
         ]
         let events: [Stream.Event] = [.start, .refused(.capacity), .bytes, .unreadable, .frame, .completed, .cancel]
         let lost = Stream.Effect.reportFailure(.disconnected)
@@ -1113,13 +1130,12 @@ final class AidenSimulatorMachineTests: XCTestCase {
             case .ready: ["start": (.connecting, [.connect]), "cancel": (.finished, [.disconnect])]
             case .connecting: [
                 "refused": (.finished, [.reportFailure(.capacity), .disconnect]), "bytes": (.receiving, [.reportReceiving]),
-                "completed": (.dropped, [lost]), "cancel": (.finished, [.disconnect]),
+                "completed": (.finished, [lost]), "cancel": (.finished, [.disconnect]),
             ]
             case .receiving: [
                 "bytes": (.receiving, []), "unreadable": (.finished, [.reportFailure(.partTooLarge), .disconnect]),
-                "frame": (.receiving, [.reportFrame]), "completed": (.dropped, [lost]), "cancel": (.finished, [.disconnect]),
+                "frame": (.receiving, [.reportFrame]), "completed": (.finished, [lost]), "cancel": (.finished, [.disconnect]),
             ]
-            case .dropped: ["frame": (.dropped, [.reportFrame]), "cancel": (.finished, [.disconnect])]
             case .finished: [
                 "refused": (.finished, []), "bytes": (.finished, []), "unreadable": (.finished, []),
                 "frame": (.finished, []), "completed": (.finished, []), "cancel": (.finished, []),

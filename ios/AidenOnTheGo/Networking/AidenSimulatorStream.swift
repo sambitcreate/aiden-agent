@@ -323,8 +323,6 @@ struct AidenSimulatorFrameStreamMachine: Equatable, Sendable {
         case ready
         case connecting
         case receiving
-        /// The connection is gone, with a frame maybe still decoding.
-        case dropped
         case finished
     }
 
@@ -364,12 +362,12 @@ struct AidenSimulatorFrameStreamMachine: Equatable, Sendable {
         case (.unreadable, .receiving):
             state = .finished
             return [.reportFailure(.partTooLarge), .disconnect]
-        case (.frame, .receiving), (.frame, .dropped):
+        case (.frame, .receiving):
             return [.reportFrame]
         case (.completed, .connecting), (.completed, .receiving):
-            state = .dropped
+            state = .finished
             return [.reportFailure(.disconnected)]
-        case (.cancel, .ready), (.cancel, .connecting), (.cancel, .receiving), (.cancel, .dropped):
+        case (.cancel, .ready), (.cancel, .connecting), (.cancel, .receiving):
             state = .finished
             return [.disconnect]
 
@@ -378,12 +376,10 @@ struct AidenSimulatorFrameStreamMachine: Equatable, Sendable {
              (.completed, .finished), (.cancel, .finished):
             return []
 
-        case (.start, .connecting), (.start, .receiving), (.start, .dropped), (.start, .finished),
-             (.refused, .ready), (.refused, .receiving), (.refused, .dropped),
-             (.bytes, .ready), (.bytes, .dropped),
-             (.unreadable, .ready), (.unreadable, .connecting), (.unreadable, .dropped),
-             (.frame, .ready), (.frame, .connecting),
-             (.completed, .ready), (.completed, .dropped):
+        case (.start, .connecting), (.start, .receiving), (.start, .finished),
+             (.refused, .ready), (.refused, .receiving), (.bytes, .ready),
+             (.unreadable, .ready), (.unreadable, .connecting),
+             (.frame, .ready), (.frame, .connecting), (.completed, .ready):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
         }
