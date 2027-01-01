@@ -340,6 +340,76 @@ final class AidenOwnerRoutingTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    private func laptopChats() throws -> AidenWorkspaceChatsModel {
+        AidenWorkspaceChatsModel(
+            coordinator: coordinator,
+            owner: try coordinator.ownerContext(for: "laptop"),
+            workspaceId: "default",
+            cache: cache
+        )
+    }
+
+    func testAListOnItsWayIsNeitherReadNorEmpty() async throws {
+        serveDefaultWorkspaces()
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        let model = try laptopChats()
+        XCTAssertFalse(model.isLoading)
+
+        let load = Task { await model.load() }
+        try await waitUntil("the chats request to be parked") { self.requests("laptop").contains("GET /chats") }
+        XCTAssertTrue(model.isLoading)
+        XCTAssertFalse(model.hasLoaded)
+        release()
+        await load.value
+
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    /// Pins today's answer: the failed read counts as one, so the page says the
+    /// workspace has no chats.
+    func testAFirstReadThatFailedCountsAsRead() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+
+        await model.load()
+
+        XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    func testAReadAfterAFailedOneGetsTheList() async throws {
+        serveDefaultWorkspaces()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+        let model = try laptopChats()
+        await model.load()
+        model.presentedError = nil
+        serveDefaultWorkspaces()
+
+        await model.load()
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    func testARereadThatFailsKeepsTheListAndSaysNothing() async throws {
+        serveDefaultWorkspaces()
+        let model = try laptopChats()
+        await model.load()
+        responder.fail(instanceId: "laptop", path: "/chats", code: .networkConnectionLost)
+
+        await model.load()
+
+        XCTAssertEqual(model.chats.map(\.id), ["laptop-chat"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertTrue(model.hasLoaded)
+    }
+
     // MARK: Workspace Settings
 
     /// Both machines list a "default" workspace; this is the laptop's, as it read it.
