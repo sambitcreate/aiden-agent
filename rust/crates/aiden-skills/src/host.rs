@@ -260,20 +260,23 @@ impl HostSkills {
         KnownCatalog { entries, stale }
     }
 
-    /// Reads the folders of a stale [`KnownCatalog`]. A workspace that can't be read is not tried
-    /// again before it is invalidated.
-    pub fn read_again(&self, workspace_id: &str) {
+    /// Reads the folders of a stale [`KnownCatalog`] and says whether a view that drew the last one
+    /// has to draw again. A workspace that can't be read is not tried again before it is invalidated.
+    pub fn read_again(&self, workspace_id: &str) -> bool {
+        let last = self.known_catalog(workspace_id).entries;
         let read = self.catalog(workspace_id);
         let mut reading = self.reading();
         let outdated = reading.get(workspace_id) == Some(&Reading::Outdated);
         if read.is_err() && !outdated {
             reading.insert(workspace_id.to_owned(), Reading::Failed);
-            return;
+            return false;
         }
         reading.remove(workspace_id);
         if outdated {
             self.registry.invalidate(Some(workspace_id));
         }
+        // An outdated answer is asked for again by the next drawing.
+        outdated || read.is_ok_and(|entries| entries != last)
     }
 
     fn reading(&self) -> MutexGuard<'_, HashMap<String, Reading>> {
@@ -486,7 +489,7 @@ mod tests {
         };
         assert_eq!(known(), (vec![], true));
         assert_eq!(known(), (vec![], false), "one reader is enough");
-        skills.read_again("w");
+        assert!(skills.read_again("w"), "the view draws what is new");
         assert_eq!(known(), (vec!["first".to_owned()], false));
 
         write_skill(config_dir.path(), "second");
@@ -494,9 +497,9 @@ mod tests {
         assert_eq!(known(), (vec!["first".to_owned()], true), "the last answer stays until the next");
         // It changes again before the folder is read: that answer is old when it comes.
         skills.invalidate(None);
-        skills.read_again("w");
+        assert!(skills.read_again("w"));
         assert_eq!(known(), (vec!["first".to_owned(), "second".to_owned()], true));
-        skills.read_again("w");
+        assert!(!skills.read_again("w"), "the same skills again are nothing to draw");
         assert!(!known().1);
         assert!(!skills.known_catalog("gone").stale, "a workspace that is gone has none");
     }
