@@ -1,0 +1,140 @@
+import XCTest
+
+#if canImport(AidenOnTheGo)
+    @testable import AidenOnTheGo
+#else
+    @testable import AidenAgent
+#endif
+
+/// The one entry point every machine here has, so the two promises they share
+/// are checked the same way for each.
+private protocol BotSessionMachine: Equatable {
+    associatedtype Event
+    associatedtype Effect: Equatable
+    mutating func handle(_ event: Event) -> [Effect]
+}
+
+extension AidenBotApprovalMachine: BotSessionMachine {}
+
+private extension XCTestCase {
+    /// A token that is no longer current: nothing changes, and it isn't worth a trace.
+    func expectStale<Machine: BotSessionMachine>(
+        _ events: [Machine.Event], in states: KeyValuePairs<String, Machine>, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        _ = AidenMachineTrace.take(from: Machine.self)
+        for (name, start) in states {
+            for event in events {
+                var machine = start
+                XCTAssertEqual(machine.handle(event), [], "\(event) in \(name)", file: file, line: line)
+                XCTAssertEqual(machine, start, "\(event) in \(name)", file: file, line: line)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], file: file, line: line)
+    }
+
+    /// An event the state doesn't allow: nothing changes, and it is traced.
+    func expectRefused<Machine: BotSessionMachine>(
+        _ event: Machine.Event, _ eventName: String, in states: KeyValuePairs<String, Machine>, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        for (name, start) in states {
+            _ = AidenMachineTrace.take(from: Machine.self)
+            var machine = start
+            XCTAssertEqual(machine.handle(event), [], "\(eventName) in \(name)", file: file, line: line)
+            XCTAssertEqual(machine, start, "\(eventName) in \(name)", file: file, line: line)
+            XCTAssertEqual(
+                AidenMachineTrace.take(from: Machine.self),
+                [.init(machine: String(describing: Machine.self), state: name, event: eventName)], file: file, line: line
+            )
+        }
+    }
+}
+
+private extension BotSessionMachine {
+    func after(_ events: Event...) -> Self {
+        var machine = self
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+}
+
+// MARK: - The approval
+
+final class AidenBotApprovalMachineTests: XCTestCase {
+    private typealias Machine = AidenBotApprovalMachine
+    private let button = AidenApprovalCardButton(label: "Allow", decision: .allow, answered: "Allowed once")
+    private let key = UUID()
+
+    private func card(_ waitID: String = "first") throws -> AidenRemoteBotApproval {
+        try AidenRemoteBotApproval(waitId: waitID, toolCallId: "call", toolName: "web_fetch", summary: "Read a page", canAllow: true)
+    }
+
+    private func allow(_ waitID: String = "first", scope: AidenApprovalScope? = nil) -> Machine.Answer {
+        Machine.Answer(waitID: waitID, decision: .allow, scope: scope)
+    }
+
+    private func answering(scope: AidenApprovalScope? = nil) throws -> Machine {
+        Machine().after(.received(try card()), .answered(allow(scope: scope), button: button, newKey: key))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() throws {
+        let stale: [Machine.Event] = [.landed(99), .failed(99, .gone), .failed(99, .cancelled), .failed(99, .refused), .failed(99, .unknown)]
+        expectStale(stale, in: ["idle": Machine(), "waiting": Machine().after(.received(try card())), "answering": try answering()])
+        expectStale([.landed(1), .failed(1, .refused)], in: ["let go": try answering().after(.letGo)])
+    }
+
+    func testAnAnswerIsRefusedWithoutItsCardOrBesideAnother() throws {
+        expectRefused(.answered(allow(), button: nil, newKey: UUID()), "answered", in: [
+            "idle": Machine().after(.received(try card("second"))), "answering": try answering().after(.received(try card())),
+        ])
+        expectRefused(.answered(allow(), button: nil, newKey: UUID()), "answered", in: ["idle": Machine()])
+    }
+
+    func testAnAnswerTakesTheCardAndEachEndingSaysWhatComesBack() throws {
+        var machine = Machine().after(.received(try card()))
+        XCTAssertEqual(machine.handle(.answered(allow(), button: button, newKey: key)), [.clearNotice, .send(1, allow(), key: key)])
+        XCTAssertNil(machine.card)
+        XCTAssertEqual(machine.answeredButton, button)
+
+        let endings: [(Machine.Event, [Machine.Effect], card: Bool, line: Bool)] = [
+            (.landed(1), [], false, true),
+            (.failed(1, .gone), [], false, false),
+            (.failed(1, .cancelled), [], true, false),
+            (.failed(1, .refused), [.reportNotSent], true, false),
+            (.failed(1, .unknown), [.reportNotSent], true, false),
+        ]
+        for (event, effects, hasCard, hasLine) in endings {
+            var ended = machine
+            XCTAssertEqual(ended.handle(event), effects, "\(event)")
+            XCTAssertEqual(ended.card != nil, hasCard, "\(event)")
+            XCTAssertEqual(ended.answeredButton != nil, hasLine, "\(event)")
+            XCTAssertFalse(ended.isAnswering)
+        }
+    }
+
+    func testOnlyAnAnswerThatMayHaveArrivedGoesAgainUnderItsKey() throws {
+        for (failure, keeps) in [(AidenBotAnswerFailure.unknown, true), (.cancelled, true), (.refused, false), (.gone, false)] {
+            var machine = try answering().after(.failed(1, failure), .received(try card()))
+            let newKey = UUID()
+            XCTAssertEqual(machine.handle(.answered(allow(), button: nil, newKey: newKey)).last, .send(2, allow(), key: keeps ? key : newKey), "\(failure)")
+        }
+        var otherAnswer = try answering().after(.failed(1, .unknown))
+        let newKey = UUID()
+        XCTAssertEqual(otherAnswer.handle(.answered(allow(scope: .always), button: nil, newKey: newKey)).last, .send(2, allow(scope: .always), key: newKey))
+    }
+
+    func testAlwaysIsNotedOnlyWhileTheMacHasSaidNothingNewer() throws {
+        var quiet = try answering(scope: .always)
+        XCTAssertEqual(quiet.handle(.landed(1)), [.noteAlwaysRequested])
+        var spoken = try answering(scope: .always).after(.received(nil))
+        XCTAssertEqual(spoken.handle(.landed(1)), [])
+    }
+
+    func testANewCardTakesTheLineAndASnapshotLeavesItBehindTheCard() throws {
+        let landed = try answering().after(.landed(1))
+        XCTAssertNil(landed.after(.received(try card("second"))).answeredButton)
+        let snapshot = landed.after(.receivedInSnapshot(try card()))
+        XCTAssertNotNil(snapshot.card)
+        XCTAssertEqual(snapshot.answeredButton, button)
+        XCTAssertNil(snapshot.after(.turnMovedOn).answeredButton)
+    }
+}

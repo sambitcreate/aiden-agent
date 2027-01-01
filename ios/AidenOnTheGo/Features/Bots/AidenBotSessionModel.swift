@@ -1454,8 +1454,7 @@ final class AidenBotSessionModel {
     private(set) var respondingBotUX: Set<String> = []
     /// Revision 61: what the Mac said about the last settings change answer (an Undo it couldn't make).
     private(set) var botUXNotice: String?
-    @ObservationIgnored private var approvalGeneration = 0
-    @ObservationIgnored private var retainedApprovalKeys: [String: UUID] = [:]
+    @ObservationIgnored private var approvalMachine = AidenBotApprovalMachine()
     @ObservationIgnored private var retainedAccessAnswers: [String: UUID] = [:]
     @ObservationIgnored private var accessRequestWrites = 0
     @ObservationIgnored private var retainedHandoff: (waitId: String, request: AidenBotHandoffAnswerRequest, key: UUID)?
@@ -1490,7 +1489,6 @@ final class AidenBotSessionModel {
     /// back only what nothing newer replaced (R18).
     @ObservationIgnored private var stateWrites = 0
     @ObservationIgnored private var questionWrites = 0
-    @ObservationIgnored private var approvalWrites = 0
     @ObservationIgnored private var handoffWrites = 0
     @ObservationIgnored private var issueWrites = 0
 
@@ -1600,9 +1598,7 @@ final class AidenBotSessionModel {
         released = true
         setResumeForegroundVisit(active: false)
 
-        approvalGeneration += 1
-        inFlight.remove(.answerApproval)
-        approvalSuccessNotice = nil
+        handleApproval(.letGo)
         invalidatePlanResponses()
         cancelUploads()
         backoffTask?.cancel()
@@ -1968,9 +1964,7 @@ final class AidenBotSessionModel {
         // can never clear suppression before the replacement connection delivers
         // a fresh snapshot under the updated grants.
         resumeCursorRequiresGeneration = feedConnectionGeneration &+ 1
-        approvalGeneration += 1
-        inFlight.remove(.answerApproval)
-        approvalSuccessNotice = nil
+        handleApproval(.letGo)
         invalidatePlanResponses()
         guard let end = endFeedConnection else { return }
         feedReopenRequested = true
@@ -2051,7 +2045,7 @@ final class AidenBotSessionModel {
                 // entries leave it alone; the host clears it with `partial ""`.
                 if case let .message(message) = entry, message.role == .assistant {
                     partial = nil
-                    approvalAnsweredButton = nil
+                    handleApproval(.turnMovedOn)
                 }
             }
             storeTranscript()
@@ -2064,14 +2058,10 @@ final class AidenBotSessionModel {
             question = next
             questionWrites += 1
         case let .approval(next):
-            retainedApprovalKeys = retainedApprovalKeys.filter { next != nil && $0.key.hasPrefix("\(next!.waitId):") }
-            approvalSuccessNotice = nil
-            approval = next
-            if next != nil { approvalAnsweredButton = nil }
-            approvalWrites += 1
+            handleApproval(.received(next))
         case let .activity(next):
             activity = next
-            if next == nil { approvalAnsweredButton = nil }
+            if next == nil { handleApproval(.turnMovedOn) }
             // The Mac's own word now stands for a Stop or Resume it has heard,
             // and a new run (another `startedAt`, or a first activity after a Stop
             // pressed before any) has nothing to stop.
@@ -2176,16 +2166,13 @@ final class AidenBotSessionModel {
         revealPartialNow()
         setStateView(session.stateView)
         question = session.question
-        retainedApprovalKeys = retainedApprovalKeys.filter { session.approval != nil && $0.key.hasPrefix("\(session.approval!.waitId):") }
-        approvalSuccessNotice = nil
-        approval = session.approval
+        handleApproval(.receivedInSnapshot(session.approval))
         handoff = session.handoff
         adoptPlan(plansSupported ? session.plan : nil)
         accessRequest = session.accessRequest
         accessRequestWrites += 1
         issues = session.issues
         questionWrites += 1
-        approvalWrites += 1
         handoffWrites += 1
         issueWrites += 1
         if session.handoff?.waitId != handoffMacPrompt?.waitId { handoffMacPrompt = nil }
@@ -2209,7 +2196,7 @@ final class AidenBotSessionModel {
         stateView = view
         stateWrites += 1
         // A finished or interrupted turn retires the last approval's answered line.
-        if let view, view.state != .running { approvalAnsweredButton = nil }
+        if let view, view.state != .running { handleApproval(.turnMovedOn) }
         if view?.state != .running {
             stopIntent = .none
             resumeIntent = .none
@@ -2618,9 +2605,7 @@ final class AidenBotSessionModel {
         sessionPersistTask = nil
         lastPersistedSessionSignature = nil
         purgeGeneration += 1
-        approvalGeneration += 1
-        inFlight.remove(.answerApproval)
-        approvalSuccessNotice = nil
+        handleApproval(.letGo)
         invalidatePlanResponses()
         adoptPlan(nil)
         cancelUploads()
@@ -2735,37 +2720,42 @@ final class AidenBotSessionModel {
     private func sendApprovalAnswer(
         _ current: AidenRemoteBotApproval,
         decision: AidenApprovalDecision,
-        scope chosenScope: AidenApprovalScope?,
-        answered: AidenApprovalCardButton?
+        scope: AidenApprovalScope?,
+        answered button: AidenApprovalCardButton?
     ) async {
-        let action = "\(current.waitId):\(decision.rawValue):\(chosenScope?.rawValue ?? "once")"
-        let key = retainedApprovalKeys[action] ?? UUID()
-        retainedApprovalKeys[action] = key
-        let mark = approvalWrites
-        let generation = approvalGeneration
-        approvalSuccessNotice = nil
-        approval = nil
-        approvalAnsweredButton = answered
-        inFlight.insert(.answerApproval)
-        defer { if generation == approvalGeneration { inFlight.remove(.answerApproval) } }
-        do {
-            _ = try await aidenBotWithin(requestLimit) { [transport] in
-                try await transport.respondToApproval(id: current.waitId, decision: decision, scope: chosenScope, idempotencyKey: key)
+        let answer = AidenBotApprovalMachine.Answer(waitID: current.waitId, decision: decision, scope: scope)
+        for case let .send(token, answer, key) in handleApproval(.answered(answer, button: button, newKey: UUID())) {
+            do {
+                _ = try await aidenBotWithin(requestLimit) { [transport] in
+                    try await transport.respondToApproval(id: answer.waitID, decision: answer.decision, scope: answer.scope, idempotencyKey: key)
+                }
+                handleApproval(.landed(token))
+            } catch {
+                handleApproval(.failed(token, AidenBotAnswerFailure(error, goneCodes: ["approval_expired", "approval_already_resolved"])))
             }
-            guard generation == approvalGeneration, !released else { return }
-            retainedApprovalKeys[action] = nil
-            if chosenScope == .always, approvalWrites == mark { approvalSuccessNotice = "Always allow requested." }
-        } catch {
-            guard generation == approvalGeneration, !released else { return }
-            if !aidenBotSessionFailureIsAmbiguous(error) { retainedApprovalKeys[action] = nil }
-            // Nothing the phone sent landed, so the answered line goes either way.
-            approvalAnsweredButton = nil
-            if case let AidenRemoteClientError.server(_, body) = error,
-               ["approval_expired", "approval_already_resolved"].contains(body.code.rawValue) { return }
-            if approvalWrites == mark { approval = current }
-            if error is CancellationError { return }
-            errorMessage = "That answer wasn’t sent. Please try again."
         }
+    }
+
+    @discardableResult
+    private func handleApproval(_ event: AidenBotApprovalMachine.Event) -> [AidenBotApprovalMachine.Effect] {
+        let effects = approvalMachine.handle(event)
+        if approval != approvalMachine.card { approval = approvalMachine.card }
+        if approvalAnsweredButton != approvalMachine.answeredButton { approvalAnsweredButton = approvalMachine.answeredButton }
+        mark(.answerApproval, inFlight: approvalMachine.isAnswering)
+        for effect in effects {
+            switch effect {
+            case .send: break
+            case .clearNotice: if approvalSuccessNotice != nil { approvalSuccessNotice = nil }
+            case .noteAlwaysRequested: approvalSuccessNotice = "Always allow requested."
+            case .reportNotSent: errorMessage = "That answer wasn’t sent. Please try again."
+            }
+        }
+        return effects
+    }
+
+    private func mark(_ action: Action, inFlight isInFlight: Bool) {
+        guard inFlight.contains(action) != isInFlight else { return }
+        if isInFlight { inFlight.insert(action) } else { inFlight.remove(action) }
     }
 
     // MARK: Bot issues (revision 42, `bot:issues`)
@@ -3107,7 +3097,7 @@ final class AidenBotSessionModel {
             attachmentStagingStore.removePendingMetadata(for: attachment.id)
         }
         // A new turn retires the last approval's answered line.
-        approvalAnsweredButton = nil
+        handleApproval(.turnMovedOn)
         await runFlush()
         return true
     }
