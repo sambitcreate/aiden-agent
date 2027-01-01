@@ -1,0 +1,284 @@
+#if DEBUG
+import XCTest
+@testable import AidenOnTheGo
+
+/// A Bot's files, what its chat can use and its routines, run over the demo
+/// machines so every request is one the contract has.
+@MainActor
+final class AidenBotToolsAndRoutinesTests: XCTestCase {
+    private static let botID = "bot_fixture_01"
+    private static let chatID = "chat_bot_fixture_01"
+
+    private let responder = AidenDemoResponder()
+    private var coordinator: AidenRemoteCoordinator!
+    private var cacheRoot: URL!
+    private var cache: AidenBotCache!
+
+    override func setUp() async throws {
+        cacheRoot = FileManager.default.temporaryDirectory
+            .appending(path: "AidenBotToolsAndRoutinesTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        cache = AidenBotCache(root: cacheRoot)
+        coordinator = AidenDemoHosts.coordinator(
+            installations: [AidenDemoHosts.installation(instanceId: "studio", name: "Studio")],
+            responder: responder
+        )
+        try answer(bot: [:])
+        try answer(catalog: [:])
+        responder.reply(instanceId: "studio", path: files, status: 200, json: json([
+            "snapshotId": "files_1", "truncated": false, "maxEntries": 4000, "maxDepth": 20,
+            "entries": [entry("notes"), entry("plan")],
+        ]))
+        for name in ["notes", "plan"] { answer(file: name, "The \(name)", version: 1) }
+        await coordinator.start()
+        try await waitUntil("the Mac to connect") { self.coordinator.connectionState == .connected }
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: cacheRoot)
+    }
+
+    // MARK: Files
+
+    func testAFileOpensWithItsWordsAndASaveSendsTheVersionItWasReadAt() async throws {
+        let model = try await openedFiles()
+        XCTAssertEqual(model.document?.displayPath, "notes.md")
+        XCTAssertEqual(model.draft, "The notes")
+
+        let sent = Recorder<[String: String]>()
+        answerSave(of: "notes") { body in
+            sent.append(["content": body["content"] as? String ?? "", "version": body["expectedVersion"] as? String ?? ""])
+            return (200, self.document("notes", body["content"] as? String ?? "", version: 2))
+        }
+        model.draft = "The notes, longer"
+        let saved = await model.save(coordinator: coordinator)
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(sent.all, [["content": "The notes, longer", "version": "version_1"]])
+        XCTAssertEqual(model.document?.version, "version_2")
+        XCTAssertEqual(model.draft, "The notes, longer")
+        XCTAssertFalse(model.isSaving)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testASaveOverAChangedFileKeepsTheWordsAndOffersTheComputersCopy() async throws {
+        let model = try await openedFiles()
+        answerSave(of: "notes") { _ in
+            (409, self.json(["error": [
+                "code": "revision_conflict", "message": "Changed.", "requestId": "request_1", "retryable": false,
+            ] as [String: Any]]))
+        }
+        model.draft = "Mine"
+        let saved = await model.save(coordinator: coordinator)
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.draft, "Mine")
+        XCTAssertTrue(model.offersReload)
+
+        answer(file: "notes", "Theirs", version: 3)
+        await model.reloadDocument(coordinator: coordinator)
+        XCTAssertEqual(model.draft, "Theirs")
+        XCTAssertFalse(model.offersReload)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testAFileThatWontOpenSaysSoAndOpensNothing() async throws {
+        let model = try await openedFiles(nil)
+        responder.fail(instanceId: "studio", path: "\(files)/\(fileID("plan"))", code: .timedOut)
+        let opened = await model.open(entryModel("plan", in: model), coordinator: coordinator)
+        XCTAssertFalse(opened)
+        XCTAssertNil(model.document)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    // MARK: What the chat can use
+
+    func testASavedCopyShowsFirstButOnlyTheComputerOpensFiles() async throws {
+        try await keep(policyRevision: "older")
+        let release = responder.hold(instanceId: "studio", path: "/bots/\(Self.botID)")
+        let tools = makeTools()
+        let load = Task { await tools.load(coordinator: coordinator) }
+        try await waitUntil("the saved copy") { tools.bot != nil }
+        XCTAssertEqual(tools.bot?.access.revision, "older")
+        XCTAssertNil(grant(tools))
+        release()
+        await load.value
+        XCTAssertEqual(grant(tools)?.botPolicyRevision, "bot_policy_revision_4")
+    }
+
+    func testAFailedReadKeepsTheBotButClosesFilesAndAResetClearsBoth() async throws {
+        let tools = makeTools()
+        await tools.load(coordinator: coordinator)
+        XCTAssertNotNil(grant(tools))
+        responder.fail(instanceId: "studio", path: "/bots/\(Self.botID)", code: .timedOut)
+        let refreshed = await tools.refresh(coordinator: coordinator)
+        XCTAssertFalse(refreshed)
+        XCTAssertNotNil(tools.bot)
+        XCTAssertNotNil(tools.errorMessage)
+        XCTAssertNil(grant(tools))
+        tools.resetForSessionChange()
+        XCTAssertNil(tools.bot)
+        XCTAssertNil(tools.catalog)
+        XCTAssertNil(tools.errorMessage)
+    }
+
+    // MARK: Routines
+
+    func testASavedAndADeletedRoutineChangeTheListAtOnce() async throws {
+        answerRoutines([routine("brief")])
+        let model = makeRoutines()
+        await model.load()
+        model.apply(.saved(try decodedRoutine("review")))
+        XCTAssertEqual(model.routines.map(\.id), ["brief", "review"])
+        model.apply(.deleted("brief"))
+        XCTAssertEqual(model.routines.map(\.id), ["review"])
+        XCTAssertEqual(model.count, 1)
+    }
+
+    func testARoutineChangedOnTheComputerIsReadAgainAndSaysWhy() async throws {
+        answerRoutines([routine("brief")])
+        let model = makeRoutines()
+        await model.load()
+        answerRoutines([routine("brief", revision: 2)])
+        model.apply(.stale("It changed."))
+        try await waitUntil("the list to be read again") { model.routines.first?.revision == "revision_2" }
+        try await waitUntil("the reason") { model.errorMessage != nil }
+        XCTAssertEqual(model.errorMessage, "It changed.")
+    }
+
+    // MARK: Fixtures
+
+    private final class Recorder<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Value] = []
+        var all: [Value] { lock.withLock { values } }
+        func append(_ value: Value) { lock.withLock { values.append(value) } }
+    }
+
+    private var files: String { "/bot-conversations/\(Self.chatID)/files" }
+    private var routines: String { "/bots/\(Self.botID)/routines" }
+
+    private nonisolated func json(_ object: Any) -> Data {
+        // Every value here is built from literals.
+        try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
+    private func contract(_ key: String) throws -> [String: Any] {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
+        let all = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        return try XCTUnwrap(all[key] as? [String: Any])
+    }
+
+    private func answer(bot changes: [String: Any]) throws {
+        responder.reply(
+            instanceId: "studio", path: "/bots/\(Self.botID)", status: 200,
+            json: json(try contract("botDetail").merging(changes) { $1 })
+        )
+    }
+
+    private func answer(catalog changes: [String: Any]) throws {
+        responder.reply(
+            instanceId: "studio", path: "/bot-capabilities", status: 200,
+            json: json(try contract("botCapabilityCatalog").merging(changes) { $1 })
+        )
+    }
+
+    private nonisolated func fileID(_ name: String) -> String {
+        "file_\(String(repeating: name == "notes" ? "N" : "P", count: 43))"
+    }
+
+    private func entry(_ name: String) -> [String: Any] {
+        ["id": fileID(name), "displayPath": "\(name).md", "name": "\(name).md", "kind": "file", "size": 9, "language": "markdown"]
+    }
+
+    private nonisolated func document(_ name: String, _ content: String, version: Int) -> Data {
+        json(["id": fileID(name), "displayPath": "\(name).md", "content": content, "version": "version_\(version)", "truncated": false])
+    }
+
+    private func answer(file name: String, _ content: String, version: Int) {
+        responder.reply(
+            instanceId: "studio", path: "\(files)/\(fileID(name))", status: 200, json: document(name, content, version: version)
+        )
+    }
+
+    private func answerSave(of name: String, _ answer: @escaping @Sendable ([String: Any]) -> (Int, Data)) {
+        responder.reply(instanceId: "studio", method: "PUT", path: "\(files)/\(fileID(name))") { _, body in
+            let object = body.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+            let (status, json) = answer(object)
+            return (status: status, json: json)
+        }
+    }
+
+    private func makeTools() -> AidenBotChatToolsModel {
+        AidenBotChatToolsModel(chatID: Self.chatID, botID: Self.botID, machine: "studio", cache: cache)
+    }
+
+    private func grant(_ tools: AidenBotChatToolsModel) -> AidenBotConversationFileGrant? {
+        tools.fileGrant(coordinator: coordinator, hostAllowsMutations: true)
+    }
+
+    /// Writes an older copy of the Bot where the phone keeps what it last saw.
+    private func keep(policyRevision: String) async throws {
+        var object = try contract("botDetail")
+        var access = try XCTUnwrap(object["access"] as? [String: Any])
+        access["revision"] = policyRevision
+        object["access"] = access
+        let bot = try AidenRemoteJSONDecoder.decode(AidenBotDetail.self, from: json(object))
+        let installation = try XCTUnwrap(coordinator.botInstallation(on: "studio"))
+        _ = try await cache.mergeAndStore(
+            AidenBotCacheSegments(details: [bot]),
+            instanceId: installation.id,
+            deviceId: installation.deviceId
+        )
+    }
+
+    /// The Files sheet's model with its list read, and one file open unless `name` is nil.
+    private func openedFiles(_ name: String? = "notes") async throws -> AidenBotConversationFilesModel {
+        let tools = makeTools()
+        await tools.load(coordinator: coordinator)
+        let model = AidenBotConversationFilesModel(grant: try XCTUnwrap(grant(tools)))
+        await model.load(coordinator: coordinator)
+        XCTAssertEqual(model.index?.entries.count, 2)
+        if let name {
+            let opened = await model.open(entryModel(name, in: model), coordinator: coordinator)
+            XCTAssertTrue(opened)
+        }
+        return model
+    }
+
+    private func entryModel(_ name: String, in model: AidenBotConversationFilesModel) -> AidenWorkspaceFileEntry {
+        // The list was read above.
+        model.index!.entries.first { $0.id == fileID(name) }!
+    }
+
+    private nonisolated func routine(_ id: String, revision: Int = 1, enabled: Bool = true) -> [String: Any] {
+        [
+            "id": id, "botId": Self.botID, "name": id.capitalized, "message": "What's on today?",
+            "schedule": ["kind": "daily", "time": "08:00"], "timezone": "UTC", "label": "Every day at 8:00 AM",
+            "enabled": enabled, "updatedAt": "2026-12-01T08:00:00.000Z", "revision": "revision_\(revision)",
+        ]
+    }
+
+    private func decodedRoutine(_ id: String) throws -> AidenBotRoutine {
+        try AidenRemoteJSONDecoder.decode(AidenBotRoutine.self, from: json(routine(id)))
+    }
+
+    private func answerRoutines(_ list: [[String: Any]]) {
+        responder.reply(instanceId: "studio", path: routines, status: 200, json: json(["routines": list]))
+    }
+
+    private func makeRoutines() -> AidenBotRoutinesModel {
+        AidenBotRoutinesModel(coordinator: coordinator, machine: "studio", botID: Self.botID)
+    }
+
+    private func asked(_ request: String) -> Int {
+        responder.requests(instanceId: "studio").filter { $0 == request }.count
+    }
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() {
+            guard Date() < deadline else { return XCTFail("Waited too long for \(what)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+}
+#endif

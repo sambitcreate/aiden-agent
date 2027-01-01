@@ -498,6 +498,7 @@ const testSources = [
   "AidenAddComputerLayoutTests.swift",
   "AidenBotGalleryTests.swift",
   "AidenBotHatchTests.swift",
+  "AidenBotToolsAndRoutinesTests.swift",
   "AidenBotProfileGlanceTests.swift",
   "AidenComposerHoldToTalkTests.swift",
   "AidenDemoRevision71Tests.swift",
