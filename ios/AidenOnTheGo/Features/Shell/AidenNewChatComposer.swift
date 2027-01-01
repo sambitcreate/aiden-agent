@@ -143,7 +143,9 @@ struct AidenNewChatComposer: View {
                 // While dictation writes the field, typing waits for it.
                 set: { if !session.isVoiceBusy { session.text = $0 } }
             ),
-            prompt: Text("Ask anything…").foregroundStyle(palette.secondary),
+            // The largest sizes have no room for it beside the buttons.
+            prompt: Text(isOpen || !dynamicTypeSize.isAccessibilitySize ? "Ask anything…" : "Ask…")
+                .foregroundStyle(palette.secondary),
             axis: .vertical
         )
         .aidenType(.rowTitle)
@@ -169,7 +171,7 @@ struct AidenNewChatComposer: View {
             Button("Files", systemImage: "folder") { present(.files) }
         } label: {
             Image(systemName: "plus")
-                .aidenComposerRoundGlyph(size: actionSize, fill: palette.softFill)
+                .aidenComposerRoundGlyph(size: actionSize, fill: palette.softFill, reach: AidenNewChatCardLayout.reach)
                 .foregroundStyle(palette.foreground)
         }
         .buttonStyle(.plain)
@@ -204,7 +206,10 @@ struct AidenNewChatComposer: View {
             } else {
                 Button(action: dictate) {
                     Image(systemName: "mic")
-                        .aidenComposerRoundGlyph(size: actionSize, fill: palette.softFill.opacity(isOpen ? 1 : 0))
+                        .aidenComposerRoundGlyph(
+                            size: actionSize, fill: palette.softFill.opacity(isOpen ? 1 : 0),
+                            reach: AidenNewChatCardLayout.reach
+                        )
                 }
                 .buttonStyle(AidenPressStyle())
                 .foregroundStyle(palette.foreground)
@@ -245,7 +250,8 @@ struct AidenNewChatComposer: View {
             onDictate: dictate,
             sendLabel: String(localized: "Start chat"),
             talkLabel: live?.label ?? String(localized: "New voice chat"),
-            talkHint: live?.hint ?? String(localized: "Starts a chat you talk to.")
+            talkHint: live?.hint ?? String(localized: "Starts a chat you talk to."),
+            reach: isOpen ? AidenNewChatCardLayout.reach : 0
         )
         // Its glyph changes while the card grows, so it has to travel with it.
         .geometryGroup()
@@ -402,11 +408,11 @@ private struct AidenOpenOnly: ViewModifier {
 
 private extension View {
     /// A composer control's glyph on its circle, at the size of Send.
-    func aidenComposerRoundGlyph(size: CGFloat, fill: Color) -> some View {
-        font(.body.weight(.medium))
+    func aidenComposerRoundGlyph(size: CGFloat, fill: Color, reach: CGFloat) -> some View {
+        font(.title3)
             .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
             .frame(width: size, height: size)
-            .background(fill, in: Circle())
+            .background(fill, in: Circle().inset(by: reach))
             .contentShape(Circle())
     }
 }
@@ -418,7 +424,11 @@ struct AidenNewChatCardLayout: Layout {
     var isOpen: Bool
     /// The largest text sizes leave no room for the model beside the buttons.
     var givesModelItsOwnLine = false
-    var gap: CGFloat = AidenSpacing.s
+    private let gap: CGFloat = AidenSpacing.s
+
+    /// How far each control's target goes past the circle or pill it draws
+    /// once the card is open. Touching targets leave the circles `gap` apart.
+    static let reach: CGFloat = AidenSpacing.xs
 
     private struct Frames {
         var size: CGSize
@@ -444,28 +454,32 @@ struct AidenNewChatCardLayout: Layout {
         let addSize = add.sizeThatFits(.unspecified)
         let micSize = mic.sizeThatFits(.unspecified)
         let sendSize = send.sizeThatFits(.unspecified)
-        let trailing = micSize.width + gap + sendSize.width
+        let across = isOpen ? gap - 2 * Self.reach : gap
+        let down = gap - Self.reach
+        let trailing = micSize.width + across + sendSize.width
         let fieldWidth = isOpen ? width : max(0, width - trailing - gap)
         let fieldHeight = field.sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil)).height
-        let modelRoom = givesModelItsOwnLine ? width : max(0, width - addSize.width - trailing - 2 * gap)
+        let modelRoom = givesModelItsOwnLine ? width : max(0, width - addSize.width - trailing - 2 * across)
         let modelFit = model.sizeThatFits(ProposedViewSize(width: modelRoom, height: nil))
         let modelSize = CGSize(width: min(modelFit.width, modelRoom), height: modelFit.height)
 
         let rowHeight = max(addSize.height, micSize.height, sendSize.height)
-        let modelLine = givesModelItsOwnLine && modelSize.width > 0 ? modelSize.height + gap : 0
-        let height = isOpen ? fieldHeight + gap + modelLine + rowHeight : max(fieldHeight, rowHeight)
-        let rowTop = height - rowHeight
+        let modelLine = givesModelItsOwnLine && modelSize.width > 0 ? modelSize.height + across : 0
+        let height = isOpen ? fieldHeight + down + modelLine + rowHeight : max(fieldHeight, rowHeight)
+        // Beside one large line they share its middle; under several, the last line.
+        let slack = height - rowHeight
+        let rowTop = isOpen || slack > rowHeight / 2 ? slack : slack / 2
         let sendX = width - sendSize.width
         return Frames(size: CGSize(width: width, height: height), frames: [
             CGRect(x: 0, y: isOpen ? 0 : (height - fieldHeight) / 2, width: fieldWidth, height: fieldHeight),
             CGRect(x: 0, y: rowTop, width: addSize.width, height: addSize.height),
             CGRect(
-                x: givesModelItsOwnLine ? 0 : addSize.width + gap,
+                x: givesModelItsOwnLine ? 0 : addSize.width + across,
                 y: givesModelItsOwnLine ? rowTop - modelLine : rowTop + (rowHeight - modelSize.height) / 2,
                 width: modelSize.width,
                 height: modelSize.height
             ),
-            CGRect(x: sendX - gap - micSize.width, y: rowTop, width: micSize.width, height: micSize.height),
+            CGRect(x: sendX - across - micSize.width, y: rowTop, width: micSize.width, height: micSize.height),
             CGRect(x: sendX, y: rowTop, width: sendSize.width, height: sendSize.height),
         ])
     }

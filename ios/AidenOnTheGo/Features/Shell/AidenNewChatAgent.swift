@@ -171,12 +171,14 @@ struct AidenNewChatModelPill: View {
                 }
             }
             .aidenType(.control)
-            .fontWeight(.medium)
             .lineLimit(1)
             .aidenValueTransition()
-            .padding(.horizontal, AidenSpacing.l)
+            .padding(.horizontal, AidenSpacing.l + AidenNewChatCardLayout.reach)
             .frame(minHeight: height)
-            .background(palette.softFill, in: RoundedRectangle(cornerRadius: height / 2, style: .continuous))
+            .background(
+                palette.softFill,
+                in: RoundedRectangle(cornerRadius: height / 2, style: .continuous).inset(by: AidenNewChatCardLayout.reach)
+            )
             .contentShape(Rectangle())
             .aidenAnimation(.change, value: [name, level])
         }

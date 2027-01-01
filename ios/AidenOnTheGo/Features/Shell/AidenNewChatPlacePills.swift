@@ -18,12 +18,13 @@ struct AidenNewChatPlacePills: View {
 
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.s))
-            : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: AidenSpacing.xs))
         layout {
             if picker.showsPicker { computerMenu }
             folderMenu
         }
+        .padding(.horizontal, -AidenNewChatPillLabel.reach)
     }
 
     // MARK: Computer
@@ -158,20 +159,24 @@ private struct AidenNewChatPillLabel: View {
     let detail: String?
     var isConnected = false
 
+    /// How far a pill's target goes past its glass on each side.
+    static let reach: CGFloat = 2
+
     @Environment(\.aidenPalette) private var palette
+    @ScaledMetric(relativeTo: .subheadline) private var scaledDot: CGFloat = 6
+
+    /// It stops growing before it reaches the top of its pill.
+    private var dot: CGFloat { min(scaledDot, 9) }
 
     var body: some View {
         HStack(spacing: AidenSpacing.s) {
             Image(systemName: symbol)
+                .symbolRenderingMode(.monochrome)
                 .foregroundStyle(palette.foreground)
                 .contentTransition(.opacity)
-                .overlay(alignment: .bottomTrailing) {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 7, height: 7)
-                        .offset(x: 3, y: 1)
-                        .opacity(isConnected ? 1 : 0)
-                }
+                .overlay(alignment: .topTrailing) { connectedMark(dot + 4).blendMode(.destinationOut) }
+                .compositingGroup()
+                .overlay(alignment: .topTrailing) { connectedMark(dot).foregroundStyle(palette.success) }
                 .accessibilityHidden(true)
             HStack(spacing: 0) {
                 Text(verbatim: title)
@@ -186,12 +191,21 @@ private struct AidenNewChatPillLabel: View {
             .aidenValueTransition()
         }
         .aidenType(.control)
-        .fontWeight(.medium)
-        .padding(.horizontal, AidenSpacing.l)
+        .padding(.leading, AidenSpacing.m + Self.reach)
+        .padding(.trailing, AidenSpacing.l + Self.reach)
+        .padding(.vertical, AidenSpacing.xs + Self.reach)
         .frame(minHeight: AidenSettingsTokens.minimumHitSize)
         .contentShape(Capsule())
         .aidenAnimation(.change, value: [title, detail])
         .aidenAnimation(.fade, value: isConnected)
+    }
+
+    /// Centred on the glyph's corner, which is cut away around it.
+    private func connectedMark(_ size: CGFloat) -> some View {
+        Circle()
+            .frame(width: size, height: size)
+            .offset(x: size / 2 - 3, y: 1 - size / 2)
+            .opacity(isConnected ? 1 : 0)
     }
 }
 
@@ -199,7 +213,7 @@ private extension View {
     /// The glass goes round the menu, not in its label: a menu draws its label
     /// in a view of its own, where glass shows and goes in one frame.
     func aidenPlacePill(following words: [String?]) -> some View {
-        aidenChromeGlass(isInteractive: true, in: Capsule())
+        aidenChromeGlass(isInteractive: true, in: Capsule().inset(by: AidenNewChatPillLabel.reach))
             .aidenAnimation(.change, value: words)
     }
 }
