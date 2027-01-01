@@ -1321,7 +1321,7 @@ struct AidenChatDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { sessionSheetButton }
         } else if model.chat.botId == nil, coordinator != nil {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .principal) {
                 AidenChatTitleCapsule(
                     title: model.chat.displayTitle,
                     status: workspaceTitleStatus,

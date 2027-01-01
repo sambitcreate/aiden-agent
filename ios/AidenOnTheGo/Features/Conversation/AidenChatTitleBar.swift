@@ -217,7 +217,7 @@ struct AidenChatTitleCapsule: View {
         switch style {
         case .plain:
             stack
-                .frame(minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize, alignment: .leading)
                 .contentShape(Rectangle())
         case .capsule:
             stack

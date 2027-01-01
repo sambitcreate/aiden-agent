@@ -120,7 +120,7 @@ struct AidenGitReviewScreen: View {
     }
 
     var body: some View {
-        AidenLargeTitlePage(pageTitle, subtitle: "\(branch)") {
+        AidenLargeTitlePage(pageTitle) {
             AidenGroupedCard {
                 AidenSettingsRow(
                     title: "Branch",
@@ -158,6 +158,7 @@ struct AidenGitReviewScreen: View {
             }
         }
         .aidenAnimation(.change, value: showsCommit)
+        .navigationSubtitle(branch)
     }
 
     private var commitTitle: LocalizedStringKey {
