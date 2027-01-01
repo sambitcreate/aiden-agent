@@ -20761,3 +20761,114 @@ extension AidenChatTests {
         XCTAssertFalse(model.isUploadingAttachment)
     }
 }
+
+// MARK: - Picking a model while a message is out
+
+extension AidenChatTests {
+    /// A Mac with a slider, whose chat sits on the Fast stop. It can answer the
+    /// first turn start as busy.
+    private final class SliderMac: @unchecked Sendable {
+        static let chat = AidenChat(
+            id: "chat-progress-lifecycle", workspaceId: "workspace-1", title: "On a stop",
+            providerId: "acme", modelId: "small",
+            messages: [AidenChatMessage(id: "m-1", role: .user, text: "Earlier", createdAt: Date(timeIntervalSince1970: 1_790_000_000))],
+            createdAt: Date(timeIntervalSince1970: 1_790_000_000), updatedAt: Date(timeIntervalSince1970: 1_790_000_000), revision: "r-1",
+            thinkingLevel: "low"
+        )
+        let turns = AidenRecordedTurnStarts()
+        private let fixture = AidenStreamRecoveryFixture(chat: SliderMac.chat)
+        private let busyOnce: Bool
+
+        init(busyOnce: Bool) {
+            self.busyOnce = busyOnce
+            fixture.allowReconciliation = true
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/v1/server") {
+                let grants = #"["server:read","workspace:read","chat:read","chat:write","chat:agent-slider"]"#
+                return (200, "application/json", Data(#"{"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Mac","appVersion":"1.0","capabilities":\#(grants),"serverCapabilities":\#(grants),"features":[],"connectionMode":"lan","serverTime":"2026-11-24T12:00:00Z"}"#.utf8))
+            }
+            if path.hasSuffix("/models") {
+                return (200, "application/json", Data(#"{"providers":[{"id":"acme","label":"Acme","models":[{"id":"small","label":"Small","thinkingLevels":["low","medium"],"defaultThinkingLevel":"medium"},{"id":"large","label":"Large"}]}],"defaults":{"providerId":"acme","modelId":"small","thinkingLevel":"low"},"agentSlider":{"stops":[{"id":"fast","label":"Fast","providerId":"acme","modelId":"small","thinkingLevel":"low","availability":"ready"},{"id":"mid","label":"Mid","providerId":"acme","modelId":"small","thinkingLevel":"medium","availability":"ready"},{"id":"big","label":"Big","providerId":"acme","modelId":"large","availability":"ready"}],"homeStopId":"mid"}}"#.utf8))
+            }
+            guard request.httpMethod == "POST", path.hasSuffix("/turns") else { return fixture.response(request) }
+            if turns.record(request) == 1, busyOnce {
+                return (429, "application/json", Data(#"{"error":{"code":"rate_limited","message":"A turn is already starting","requestId":"busy","retryable":true,"details":{"retryAfterSeconds":4}}}"#.utf8))
+            }
+            return (202, "application/json", Data(#"{"turnId":"turn-recovery","streamId":"stream-recovery","status":"queued","message":{"id":"accepted-\#(turns.count)","role":"user","text":"Hello","createdAt":"2026-11-24T12:00:00Z"}}"#.utf8))
+        }
+
+        func savesLevel(_ turn: Int) throws -> Bool? {
+            try JSONDecoder().decode(AidenTurnStart.self, from: XCTUnwrap(turns.values[turn].body)).saveSelection
+        }
+    }
+
+    @MainActor
+    private func sliderModel(_ mac: SliderMac, preferences: AidenModelPreferenceStore) async throws -> AidenChatViewModel {
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, modelPreferenceStore: preferences, initialChat: SliderMac.chat,
+            responseOverride: { mac.response($0) }, extraCapabilities: [.chatAgentSlider]
+        )
+        await model.load(observeProgress: false)
+        XCTAssertEqual(model.agentSliderState?.currentStop?.id, "fast")
+        return model
+    }
+
+    /// The message ran at Fast without asking the Mac to keep it. Moving off and
+    /// back to Fast while it was out is a pick the Mac hasn't heard yet.
+    @MainActor
+    func testAPickMadeWhileAMessageIsOutIsSavedByTheNextOne() async throws {
+        try await assertAPickMadeMeanwhileIsSavedNext(waitsForResend: false)
+    }
+
+    @MainActor
+    func testAPickMadeWhileAMessageWaitsToBeResentIsSavedByTheNextOne() async throws {
+        try await assertAPickMadeMeanwhileIsSavedNext(waitsForResend: true)
+    }
+
+    @MainActor
+    private func assertAPickMadeMeanwhileIsSavedNext(waitsForResend: Bool) async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SliderMac(busyOnce: waitsForResend)
+        let preferences = AidenModelPreferenceStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "AidenPickWhileOut.\(UUID())")))
+        let model = try await sliderModel(mac, preferences: preferences)
+        let sleeper = AidenGatedSleep()
+        model.rateLimitedSendRetrySleep = { try await sleeper.sleep($0) }
+        model.draft = "Hello"
+        XCTAssertTrue(model.canSend)
+        if waitsForResend {
+            await model.send()
+            try await waitUntil { sleeper.requested == [.seconds(4)] }
+            model.selectAgentSliderStop(id: "mid")
+            model.selectAgentSliderStop(id: "fast")
+            sleeper.release()
+            try await waitUntil { mac.turns.count == 2 && model.pendingSend == nil && !model.isStarting }
+        } else {
+            let held = expectation(description: "the message is out")
+            AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/turns") { held.fulfill() }
+            let sending = Task { await model.send() }
+            await fulfillment(of: [held], timeout: 5)
+            model.selectAgentSliderStop(id: "mid")
+            model.selectAgentSliderStop(id: "fast")
+            AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+            await sending.value
+        }
+        let first = mac.turns.count
+        XCTAssertNil(try mac.savesLevel(0))
+        XCTAssertEqual(
+            preferences.chatSelection(for: "instance-progress-lifecycle", chatID: model.chat.id)?.thinkingLevel, "low",
+            "The pick is still this chat's own, waiting to be sent"
+        )
+
+        try await waitForStreamWorkToEnd(model)
+        model.draft = "Again"
+        try await waitUntil { model.canSend }
+        await model.send()
+        guard mac.turns.count == first + 1 else { return XCTFail("The next message never left") }
+        XCTAssertEqual(try mac.savesLevel(first), true, "The newer pick was taken for the one already sent")
+        XCTAssertNil(preferences.chatSelection(for: "instance-progress-lifecycle", chatID: model.chat.id))
+        model.stopProgressObservation()
+    }
+}
