@@ -18,7 +18,13 @@ struct AidenAgentSliderStopView: Equatable, Identifiable, Sendable {
     /// The model, the effort, or why the stop can't run, as one line.
     var detail: String {
         if let reasonText, !isAvailable { return reasonText }
-        return [modelLabel, effortLabel].compactMap { $0 }.joined(separator: " · ")
+        return Self.pair(modelLabel, effortLabel)
+    }
+
+    /// A model and its effort on one line. A line that wraps breaks after the
+    /// dot, never before it.
+    static func pair(_ model: String?, _ effort: String?) -> String {
+        [model, effort].compactMap { $0 }.joined(separator: "\u{00A0}· ")
     }
 
     /// Which stop, and why it can't run ("Research: Sign in to Anthropic on your computer").

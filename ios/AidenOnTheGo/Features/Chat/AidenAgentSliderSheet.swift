@@ -112,8 +112,9 @@ struct AidenAgentSliderSheet: View {
     private var fitted: PresentationDetent { fittedHeight.map { .height($0) } ?? .medium }
 
     private var customDetail: String {
-        let effort = AidenAgentSliderResolver.effortLabel(model.selectedThinkingLevel)
-        return [model.selectedModelDisplayLabel, effort].compactMap { $0 }.joined(separator: " · ")
+        AidenAgentSliderStopView.pair(
+            model.selectedModelDisplayLabel, AidenAgentSliderResolver.effortLabel(model.selectedThinkingLevel)
+        )
     }
 
     private var done: some ToolbarContent {

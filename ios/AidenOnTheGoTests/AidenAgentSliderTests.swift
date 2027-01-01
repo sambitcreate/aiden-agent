@@ -34,7 +34,7 @@ final class AidenAgentSliderTests: XCTestCase {
 
         let views = AidenAgentSliderResolver.views(for: slider, catalog: catalog)
         XCTAssertEqual(views.map(\.isAvailable), [true, true, true, false, false, false])
-        XCTAssertEqual(views[1].detail, "Fixture Model · Medium")
+        XCTAssertEqual(views[1].detail, "Fixture Model\u{00A0}· Medium", "a wrapped line never starts with the dot")
         XCTAssertEqual(views[0].detail, "Quick")
         // Words come from the Mac's display names: the phone never shows an id.
         XCTAssertEqual(views[3].detail, "Sign in to Other Provider on your computer")
