@@ -12,14 +12,10 @@ struct AidenAppSettingsView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     @Bindable var appearance: AidenAppearanceStore
 
-    @State private var readAloudStatus: AidenReadAloudStatus?
-    @State private var readAloudFailed = false
+    @State private var readAloud = AidenComputerReadingModel<AidenReadAloudStatus>()
     @State private var readAloudRefresh = 0
-    @State private var readAloudInstanceId: String?
     @State private var memory = AidenMemorySettingsModel()
-    @State private var sliderCatalog: AidenModelCatalog?
-    @State private var sliderFailed = false
-    @State private var sliderInstanceId: String?
+    @State private var slider = AidenComputerReadingModel<AidenModelCatalog>()
     @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw = AidenWorkspacePermission.ask.rawValue
     @AppStorage(AidenVoiceInputMode.defaultsKey) private var voiceInputModeRaw = AidenVoiceInputMode.onDevice.rawValue
     @AppStorage(AidenToolActivityPreference.defaultsKey) private var showToolActivity = false
@@ -98,7 +94,7 @@ struct AidenAppSettingsView: View {
     // MARK: Cards
 
     private var agentSliderRow: some View {
-        let value = AidenSettingsSummary.agentSliderValue(catalog: sliderCatalog, failed: sliderFailed)
+        let value = AidenSettingsSummary.agentSliderValue(catalog: slider.value, failed: slider.failure != nil && !slider.isLoading)
         return NavigationLink {
             AidenAgentSliderSettingsView(coordinator: coordinator)
         } label: {
@@ -192,7 +188,7 @@ struct AidenAppSettingsView: View {
 
     /// Read Aloud's state, which a tap checks again, over what it sends where.
     private var readAloudSection: some View {
-        AidenGroupedCard(footer: "\(AidenSettingsSummary.readAloudFooter(ready: readAloudStatus?.ready == true))") {
+        AidenGroupedCard(footer: "\(AidenSettingsSummary.readAloudFooter(ready: isReadAloudReady))") {
             AidenSettingsRow(
                 icon: "speaker.wave.2",
                 title: "Read Aloud",
@@ -252,36 +248,25 @@ struct AidenAppSettingsView: View {
         })
     }
 
+    /// A status the computer can no longer vouch for isn't Ready.
+    private var isReadAloudReady: Bool {
+        readAloud.failure == nil && readAloud.value?.ready == true
+    }
+
     private var readAloudValue: String {
-        if readAloudStatus?.ready == true { return String(localized: "Ready") }
-        if readAloudFailed { return String(localized: "Unavailable") }
+        if isReadAloudReady { return String(localized: "Ready") }
+        if readAloud.failure != nil { return String(localized: "Unavailable") }
         return String(localized: "Set up on computer")
     }
 
     // MARK: Loading
 
     private func loadAgentSlider() async {
-        guard offersAgentSlider, let context = try? coordinator.requestContext() else {
-            sliderCatalog = nil
-            sliderFailed = offersAgentSlider
-            return
-        }
-        // Another computer's slider starts from the skeleton; the same
-        // computer keeps its value on screen while it is read again.
-        let instanceId = coordinator.server?.instanceId
-        if sliderInstanceId != instanceId {
-            sliderCatalog = nil
-            sliderInstanceId = instanceId
-        }
-        sliderFailed = false
-        do {
-            let catalog = try await coordinator.remoteClient(for: context).modelCatalog()
-            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
-            sliderCatalog = catalog
-        } catch {
-            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
-            sliderFailed = sliderCatalog == nil
-        }
+        guard offersAgentSlider else { return }
+        await slider.load(
+            computer: coordinator.server?.instanceId,
+            coordinator.reader { try await $0.modelCatalog() }
+        )
     }
 
     /// The selected computer's client, or nil when it can't be asked.
@@ -293,23 +278,10 @@ struct AidenAppSettingsView: View {
     // TODO: mobile configuration is deferred; only the desktop may enable TTS.
     private func loadReadAloudStatus() async {
         guard scenePhase == .active else { return }
-        let instanceId = coordinator.server?.instanceId
-        if readAloudInstanceId != instanceId {
-            readAloudStatus = nil
-            readAloudFailed = false
-            readAloudInstanceId = instanceId
-        }
-        guard let context = try? coordinator.requestContext() else { readAloudStatus = nil; return }
-        do {
-            let value = try await coordinator.remoteClient(for: context).readAloudStatus()
-            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
-            readAloudStatus = value
-            readAloudFailed = false
-        } catch {
-            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
-            readAloudStatus = nil
-            readAloudFailed = true
-        }
+        await readAloud.load(
+            computer: coordinator.server?.instanceId,
+            coordinator.reader { try await $0.readAloudStatus() }
+        )
     }
 }
 

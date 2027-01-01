@@ -5259,7 +5259,7 @@ extension AidenRemoteClient {
 }
 
 // Playback-only contract. TODO: mobile enablement/configuration is a future feature.
-struct AidenReadAloudSource: Codable, Sendable {
+struct AidenReadAloudSource: Codable, Equatable, Sendable {
     let chatId: String
     let messageId: String
     let sourceRevision: String
@@ -5271,8 +5271,8 @@ struct AidenReadAloudStart: Encodable, Sendable {
 }
 struct AidenReadAloudStop: Encodable, Sendable { let requestId: String }
 struct AidenReadAloudAcknowledgement: Decodable { let ok: Bool }
-struct AidenReadAloudError: Codable, Sendable { let message: String }
-struct AidenReadAloudJob: Codable, Sendable {
+struct AidenReadAloudError: Codable, Equatable, Sendable { let message: String }
+struct AidenReadAloudJob: Codable, Equatable, Sendable {
     // Server gives each segment 60 seconds; allow 120 seconds without progress.
     static let maximumStalledPolls = 240
     static func nextStalledPollCount(previousReady: Int, currentReady: Int, stalled: Int) -> Int {
@@ -5290,7 +5290,7 @@ struct AidenReadAloudJob: Codable, Sendable {
         ["preparing", "generating", "buffering", "paused", "completed", "cancelled", "failed"].contains(phase)
     }
 }
-struct AidenReadAloudStatus: Codable, Sendable {
+struct AidenReadAloudStatus: Codable, Equatable, Sendable {
     let enabled: Bool
     let ready: Bool
     let settingsRevision: String
