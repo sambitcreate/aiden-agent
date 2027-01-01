@@ -91,6 +91,13 @@ struct AidenMachineRoster: Equatable {
         labels[instanceId]?.name ?? fallback
     }
 
+    /// What a list of chats calls each computer. Empty when there's only one to
+    /// come from, so its name isn't said on every row.
+    var rowNames: [String: String] {
+        guard visible.count > 1 else { return [:] }
+        return Dictionary(visible.map { ($0.instanceId, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// A chat on a hidden machine can still open, from a notification, so this
     /// counts more than `visible`.
     func chatSubtitle(for instanceId: String) -> String? {

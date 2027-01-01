@@ -199,6 +199,15 @@ enum AidenHomeBotRoster {
         }
         return Array(sorted.prefix(max(0, limit)))
     }
+
+    /// A Bot's name, then its computer's when another Bot beside it has the
+    /// same name.
+    static func words(
+        for entry: AidenHomeDigest.BotEntry, among bots: [AidenHomeDigest.BotEntry], computers: [String: String]
+    ) -> [String] {
+        let isShared = bots.filter { $0.bot.name == entry.bot.name }.count > 1
+        return [entry.bot.name, isShared ? computers[entry.instanceId] : nil].compactMap { $0 }
+    }
 }
 
 /// Home's greeting: the time of day, and the person's name when Aiden knows it.

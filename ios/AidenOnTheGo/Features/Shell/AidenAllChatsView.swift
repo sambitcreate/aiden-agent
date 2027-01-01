@@ -94,11 +94,8 @@ struct AidenAllChatsView<Compose: View>: View {
         let entries = AidenChatsList.entries(
             snapshots: Array(store.snapshots.values), hiddenMachines: store.hiddenMachines
         ).filter { filter == .all || filter == .machine($0.id.instanceId) }
-        let computers = filter == .all && store.roster.visible.count > 1
-            ? Dictionary(store.roster.visible.map { ($0.instanceId, $0.name) }, uniquingKeysWith: { first, _ in first })
-            : [:]
         return Page(
-            chats: .make(entries: entries, computers: computers, now: now),
+            chats: .make(entries: entries, computers: filter == .all ? store.roster.rowNames : [:], now: now),
             status: .resolve(
                 machines: store.roster.statusMachines(under: filter),
                 hasChats: !entries.isEmpty,

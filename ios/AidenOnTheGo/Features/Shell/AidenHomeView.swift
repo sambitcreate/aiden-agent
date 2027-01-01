@@ -257,6 +257,7 @@ struct AidenHomeView: View {
             inbox: store.homeInbox,
             snapshots: store.snapshots,
             hiddenMachines: hidden,
+            computers: store.roster.rowNames,
             digest: digest,
             answered: store.homeInbox.answeredRows(store.answeredPrompts),
             recentLimit: actions.openAllChats == nil ? nil : AidenHomeSections.recentLimit,
@@ -276,13 +277,19 @@ struct AidenHomeView: View {
             isExplained: coordinator.connectionIssue.map { !$0.isOutOfReach || actions.openAllChats == nil } ?? false
         )
         let isEmpty = hasComputers && sections.items.isEmpty
+        let sprites = AidenHomeBotRoster.sprites(bots)
         return AidenHomePage(
             isAway: digest.hasNewSince(previousVisit),
             status: hasComputers ? status : nil,
             botsState: botsState,
-            bots: AidenHomeBotRoster.sprites(bots).compactMap { entry in
+            bots: sprites.compactMap { entry in
                 AidenHomeBots.route(entry, snapshots: store.snapshots).map {
-                    .init(entry: entry, route: $0, isOnline: store.snapshots[entry.instanceId]?.isOnline ?? false)
+                    .init(
+                        entry: entry,
+                        words: AidenHomeBotRoster.words(for: entry, among: sprites, computers: store.roster.rowNames),
+                        route: $0,
+                        isOnline: store.snapshots[entry.instanceId]?.isOnline ?? false
+                    )
                 }
             },
             needsComputer: !hasComputers,
@@ -331,6 +338,7 @@ struct AidenHomeView: View {
 struct AidenHomePage: Equatable {
     struct Bot: Equatable, Identifiable {
         let entry: AidenHomeDigest.BotEntry
+        let words: [String]
         let route: AidenAppRoute
         let isOnline: Bool
 
@@ -425,7 +433,7 @@ private struct AidenHomeList: View {
                     HStack(spacing: AidenSpacing.s) {
                         face(of: bot.entry.bot, on: bot.entry.instanceId)
                             .opacity(bot.isOnline ? 1 : 0.5)
-                        Text(verbatim: bot.entry.bot.name)
+                        Text(verbatim: bot.words.joined(separator: " · "))
                             .aidenType(.control)
                             .foregroundStyle(palette.secondary)
                             .lineLimit(1)
@@ -434,7 +442,7 @@ private struct AidenHomeList: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(AidenPressStyle())
-                .accessibilityLabel(bot.entry.bot.name)
+                .accessibilityLabel(bot.words.joined(separator: ", "))
                 .accessibilityValue(
                     bot.isOnline ? AidenBotAttention.reason(bot.entry.bot) ?? "" : String(localized: "Offline")
                 )

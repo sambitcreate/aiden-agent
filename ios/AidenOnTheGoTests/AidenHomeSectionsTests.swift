@@ -64,6 +64,7 @@ final class AidenHomeSectionsTests: XCTestCase {
 
     private func make(
         _ snapshots: [AidenHostInboxSnapshot],
+        computers: [String: String] = [:],
         news: [AidenHomeDigest.Row] = [],
         answered: Set<AidenHostObjectID> = [],
         recentLimit: Int? = AidenHomeSections.recentLimit
@@ -72,6 +73,7 @@ final class AidenHomeSectionsTests: XCTestCase {
             inbox: AidenUnifiedInbox.make(snapshots: snapshots, filter: .all, hiddenMachines: [], openChat: nil, now: now),
             snapshots: Dictionary(uniqueKeysWithValues: snapshots.map { ($0.instanceId, $0) }),
             hiddenMachines: [],
+            computers: computers,
             digest: AidenHomeDigest(rows: news),
             answered: answered,
             recentLimit: recentLimit,
@@ -110,6 +112,35 @@ final class AidenHomeSectionsTests: XCTestCase {
             chat("old", minutesAgo: 90), chat("new", minutesAgo: 10),
         ])])
         XCTAssertEqual(outline(sections), ["needsYou: approve ask", "running: run", "recent: new old +0"])
+    }
+
+    func testEveryRowNamesItsComputerWhenThereAreSeveral() {
+        let courier = bot("courier", state: "running")
+        let scout = bot("scout")
+        let snapshots = [
+            snapshot([approval("approve", waiting: 5), chat("idle")], bots: [scout]),
+            snapshot([running("run", started: 4)], on: "laptop", bots: [courier]),
+        ]
+        let named = make(
+            snapshots, computers: ["studio": "Studio Mac", "laptop": "Laptop"],
+            news: [news(scout, .update, "Read the news", minutesAgo: 3)]
+        )
+        XCTAssertEqual(row("approve", in: named)?.detail, "Aiden Agent · Studio Mac")
+        XCTAssertEqual(row("run", in: named, on: "laptop")?.detail, "Laptop")
+        XCTAssertEqual(row("courier", in: named, on: "laptop")?.detail, "Laptop")
+        XCTAssertEqual(row("idle", in: named)?.detail, "Studio Mac")
+        XCTAssertEqual(row("scout", in: named)?.detail, "Read the news · Studio Mac")
+        XCTAssertNil(row("idle", in: make(snapshots))?.detail)
+    }
+
+    func testBotsThatShareANameSayWhichComputerTheyAreOn() {
+        let bots = [("studio", "scout"), ("laptop", "scout"), ("studio", "courier")]
+            .map { AidenHomeDigest.BotEntry(instanceId: $0.0, bot: bot($0.1)) }
+        let names = ["studio": "Studio Mac", "laptop": "Laptop"]
+        XCTAssertEqual(
+            bots.map { AidenHomeBotRoster.words(for: $0, among: bots, computers: names) },
+            [["Scout", "Studio Mac"], ["Scout", "Laptop"], ["Courier"]]
+        )
     }
 
     func testAnEmptySectionHasNoHeading() {
