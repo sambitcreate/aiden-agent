@@ -136,3 +136,29 @@ fn the_window_answers_while_git_switches_or_creates_a_branch() {
     app.wait_until("Git's refusal", |a| !busy(a) && !a.state().live_toasts().is_empty());
     assert_eq!(git(&repository, &["branch", "--show-current"]), "fresh");
 }
+
+/// What the person types into the picker of the workspace they went to meanwhile stays.
+#[test]
+fn a_switch_that_ends_in_another_workspace_leaves_that_ones_picker_alone() {
+    let options = Options::default().with_workspace("Aiden E2E workspace").with_workspace("Second");
+    let mut app = AppHarness::launch(options);
+    let repository = app.workspace_dir().to_path_buf();
+    git(&repository, &["init", "-b", "main"]);
+    git(&repository, &["commit", "--allow-empty", "-m", "Fixture"]);
+    let checkouts = HeldCheckout::in_repository(&repository);
+    app.finish_lm_studio_onboarding();
+    app.with_app(|s| s.enter_workspace(E2E_WORKSPACE_ID));
+    app.pump();
+    app.with_app(|s| s.create_and_checkout_branch("fresh"));
+    assert!(busy(&app));
+    app.with_app(|s| {
+        s.enter_workspace(&format!("{E2E_WORKSPACE_ID}-2"));
+        s.environment_ui.branch_picker_open = true;
+        s.environment_ui.branch_search = rune::TextEdit::new("typed here");
+    });
+    checkouts.release();
+    app.wait_until("the switch to end", |a| !busy(a));
+    assert_eq!(git(&repository, &["branch", "--show-current"]), "fresh");
+    assert!(app.state().environment_ui.branch_picker_open);
+    assert_eq!(app.state().environment_ui.branch_search.text, "typed here");
+}

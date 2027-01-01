@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aiden_github::api::{
     CancelToken, GitHubApi, GitHubApiError, GitHubApiOptions, GitHubApiResult, GitHubGraphQlFieldError,
-    GitHubGraphQlRequest, GitHubRestRequest, GitHubTransport, HttpRequest, HttpResponse, TransportError,
+    GitHubGraphQlRequest, GitHubRestRequest, GitHubTransport, HttpRequest, HttpResponse, TransportError, UreqTransport,
 };
 use aiden_github::credentials::{
     GitHubCredential, GitHubCredentialMissingReason, GitHubCredentialProvider, GitHubCredentialResult,
@@ -463,6 +463,34 @@ fn oversized_responses_and_timeouts_fail_without_hanging() {
         GitHubApiResult::Failed { message, .. } => assert!(message.contains("did not answer"), "{message}"),
         other => panic!("expected Failed, got {other:?}"),
     }
+}
+
+/// The real transport, against a server that begins its answer and then says nothing more: the time
+/// limit was over, and GitHub was reached (`AbortSignal.timeout` covers the body too).
+#[test]
+fn an_answer_that_stalls_half_way_is_a_timeout() {
+    use std::io::{Read as _, Write as _};
+    let server = aiden_core::spawn_lock::with_spawn_lock(|| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}/repos", server.local_addr().unwrap());
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let serving = thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        assert!(stream.read(&mut [0; 4_096]).unwrap() > 0);
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"half\":").unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+    });
+    let request = HttpRequest {
+        url,
+        method: "GET".to_owned(),
+        headers: BTreeMap::new(),
+        body: None,
+        timeout_ms: 500,
+        max_response_bytes: 1_000,
+        cancel: None,
+    };
+    assert_eq!(UreqTransport.send(request).unwrap_err(), TransportError::Timeout);
+    drop(done);
+    serving.join().unwrap();
 }
 
 /// ts: a caller abort rejects instead of becoming a GitHub failure

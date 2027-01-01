@@ -1223,9 +1223,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s.shell.inbox_state.window_active = focused;
             // NOTE DS-git: `onWindowActivated` restarts the Git safety-net reads and refetches
             // what went stale while the window was away (`subscribeGitQuerySync`).
+            let now = s.now();
+            s.git_queries.window_focused(focused, now);
             if focused {
-                let now = s.now();
-                s.git_queries.window_activated(now);
                 s.expired_cache_window_focused();
                 s.services
                     .github

@@ -183,7 +183,7 @@ fn format_file_error(file: &str, error: &ArtifactFileError) -> String {
         ArtifactFileError::TooLarge => too_large_file(file),
         ArtifactFileError::Aborted => "Cancelled.".to_owned(),
         ArtifactFileError::NotText(_) => format!("{file} is not a text file."),
-        ArtifactFileError::Unreadable(msg) if msg.contains("more than 20,000 lines") => {
+        ArtifactFileError::Unreadable(msg) if msg.contains("more than 50,000 lines") => {
             format!(
                 "{file} has more than {} lines, more than an artifact can read.",
                 format_with_commas(MAX_EDITOR_LINES)

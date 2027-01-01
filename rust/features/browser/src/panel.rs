@@ -844,6 +844,8 @@ fn device_toolbar<H: BrowserHost>(
         .items_center()
         .gap(3.0)
         .px(7.0)
+        // `overflow-x: auto`.
+        .scroll_x()
         .child(preset)
         .child(width)
         .child(text("×").font(t.small).color(p.text2))

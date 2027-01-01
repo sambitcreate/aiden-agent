@@ -8,6 +8,7 @@ mod review_spending;
 mod safe_ids;
 pub(crate) mod second_model;
 mod settings;
+mod stop_hooks;
 mod worktree;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, ToolScenarioHandle};

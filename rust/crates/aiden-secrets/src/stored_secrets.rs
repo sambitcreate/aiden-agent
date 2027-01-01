@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
@@ -57,6 +58,23 @@ pub fn remember_stored_secrets<S: AsRef<str>>(
     if registered.entry(source.to_owned()).or_default().insert(id.to_owned(), digest) != Some(digest) {
         let secrets = secrets.into_iter().filter(|secret| !is_placeholder(secret.as_ref().trim()));
         replace_secret_group(&group(source, id), secrets);
+    }
+}
+
+/// Masks `secrets` until the answer is dropped, while the file that will hold them is written.
+#[must_use]
+pub(crate) fn mask_while_saving<'a>(secrets: impl IntoIterator<Item = &'a str>) -> SavingSecrets {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let group = format!("saving:{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    replace_secret_group(&group, secrets.into_iter().filter(|secret| !is_placeholder(secret.trim())));
+    SavingSecrets(group)
+}
+
+pub(crate) struct SavingSecrets(String);
+
+impl Drop for SavingSecrets {
+    fn drop(&mut self) {
+        clear_secret_group(&self.0);
     }
 }
 

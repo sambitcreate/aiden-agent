@@ -1,6 +1,6 @@
 //! A page's button or refresh that is on its way.
 
-use aiden_feature_transcript::artifacts_panel::{artifact_action_ended, artifact_refresh_ended};
+use aiden_feature_transcript::artifacts_panel::{ActionSaid, artifact_action_ended, artifact_refresh_ended};
 
 use super::*;
 
@@ -16,29 +16,36 @@ fn merge_page(id: &str) -> WorkspaceArtifactView {
 }
 
 /// `press` and `run` (artifacts-panel.tsx:672-745): one button at a time, and its answer replaces the
-/// line that says it runs.
+/// toast that says it runs, whatever page is open by then.
 #[test]
-fn one_page_button_runs_at_a_time_and_its_answer_shows_on_its_own_page() {
+fn one_page_button_runs_at_a_time_and_its_answer_is_a_toast() {
     let mut host = PanelHost::new(vec![merge_page("art1"), merge_page("art2")]);
     host.workspace.as_mut().unwrap().permission = WorkspaceArtifactPermission::Full;
     let mut h = mount_panel(host);
     press_role(&mut h, "button", "Merge #12");
-    assert!(has_text(&h, "Merge pull request\u{2026}"));
+    assert_eq!(h.state().toast(), ("Merge pull request\u{2026}".to_owned(), None));
     press_role(&mut h, "button", "Merge #12");
-    assert!(has_text(&h, "Another button on this page is still running."));
+    assert_eq!(h.state().toast().0, "Another button on this page is still running.");
     assert_eq!(h.state().runs.len(), 1);
 
     let refreshes = h.state().refreshes.len();
-    update_panel(&mut h, |s| artifact_action_ended(s, Err("Merge pull request failed: closed".to_owned())));
-    assert!(has_text(&h, "Merge pull request failed: closed"));
+    let toasts = h.state().toasts.placements().len();
+    let said = |ok, output: &str| Ok(ActionSaid { ok, output: output.to_owned() });
+    update_panel(&mut h, |s| artifact_action_ended(s, said(false, "closed")));
+    let running = |h: &Harness<PanelHost>| {
+        let shown = h.state().toasts.placements();
+        shown.iter().any(|at| h.state().toasts.spec(at.id).is_some_and(|toast| toast.title.ends_with('\u{2026}')))
+    };
+    assert!(!running(&h), "the answer took its place");
+    assert_eq!(h.state().toasts.placements().len(), toasts);
     assert_eq!(h.state().refreshes.len(), refreshes + 1, "the page reads its data again");
 
     press_role(&mut h, "button", "Merge #12");
     assert_eq!(h.state().runs.len(), 2);
     update_panel(&mut h, |s| s.selected_id = Some("art2".to_owned()));
-    update_panel(&mut h, |s| artifact_action_ended(s, Ok(Some("Merged".to_owned()))));
-    assert!(!has_text(&h, "Merged"), "another page is open");
-    assert!(!has_text(&h, "Merge pull request\u{2026}"));
+    update_panel(&mut h, |s| artifact_action_ended(s, said(true, "Merged")));
+    assert_eq!(h.state().toast(), ("Merge pull request".to_owned(), Some("Merged".to_owned())));
+    assert!(!running(&h));
 }
 
 /// `useArtifactRefresh` (artifacts-panel.tsx:451-478): no second refresh while one runs, a failure

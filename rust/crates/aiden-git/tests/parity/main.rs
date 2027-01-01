@@ -11,6 +11,7 @@ mod git_mutation_safety;
 mod git_mutations;
 mod git_read_cache;
 mod repository_identity;
+mod review_and_push;
 mod support;
 mod turn_checkpoints;
 mod worktree_states;

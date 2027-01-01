@@ -91,6 +91,25 @@ async fn a_stopped_turn_is_recorded_too() {
     assert_eq!(*log.lock().unwrap(), ["before chat-1 s1", "write_file", "after s1"]);
 }
 
+/// `wasCancelled` and `timeline.finish` in `llm-client.ts` come before the recording.
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_a_finished_turn_is_recorded_leaves_the_reply_complete() {
+    let (mut rig, log) = recording(vec![text("All of it.")], true);
+    let deleting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = deleting.clone();
+    drop(rig.service.clone().with_is_chat_deleting(Arc::new(move |_| asked.load(std::sync::atomic::Ordering::SeqCst))));
+    rig.start("s1", "chat-1", "go").await.unwrap();
+    while log.lock().unwrap().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    rig.stop("s1", "doc-1", CancelOrigin::UserStop);
+    deleting.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_, end) = rig.until_end().await;
+    assert_eq!((content(&end).as_str(), end.cancelled, end.cancellation_origin), ("All of it.", false, None));
+    let timeline = end.timeline_snapshot.unwrap();
+    assert_eq!(timeline.get("status").and_then(Value::as_str), Some("completed"));
+}
+
 /// A folder that takes long holds up its own chat only, and a Stop does not wait for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_the_recording_before_the_turn() {

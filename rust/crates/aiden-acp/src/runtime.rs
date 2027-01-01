@@ -33,7 +33,7 @@ use crate::harness::{
 };
 use crate::host::{AcpActivityTerminalStatus, AcpHostRegistry, AcpTurnHost};
 use crate::launcher::{AcpLaunchObservers, AcpLaunchedProcess, AcpProcessLauncher};
-use crate::mcp_bridge::{AcpMcpBridge, BridgeInvocation, McpBridgeHandler, McpCallToolResult};
+use crate::mcp_bridge::{AcpMcpBridge, BRIDGE_TOOL_NAMING_NOTE, BridgeInvocation, McpBridgeHandler, McpCallToolResult};
 use crate::permissions::answer_permission;
 use crate::pi_events::PiEventWriter;
 use crate::prompt::{
@@ -534,7 +534,7 @@ impl AcpHarnessRuntime {
                 return self.run(model, context, options, writer, cancel).await;
             }
 
-            let instructions = self.instructions_for(&context);
+            let instructions = self.instructions_for(&context, binding.bridge.is_some());
             let instruction_fp = host_instructions_fingerprint(Some(&instructions));
             let needs_instruction_rebuild = {
                 let st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -734,7 +734,7 @@ impl AcpHarnessRuntime {
     ) -> Result<bool, AcpHarnessError> {
         let conversation = conversation_messages(context);
         let current_turn = binding.state.lock().unwrap_or_else(|e| e.into_inner()).turn.clone();
-        let inst_fp = host_instructions_fingerprint(Some(&self.instructions_for(context)));
+        let inst_fp = host_instructions_fingerprint(Some(&self.instructions_for(context, binding.bridge.is_some())));
         let inst_changed = {
             let st = binding.state.lock().unwrap_or_else(|e| e.into_inner());
             current_turn.is_some() && st.host_instructions_fingerprint.as_deref() != Some(inst_fp.as_str())
@@ -866,12 +866,17 @@ impl AcpHarnessRuntime {
         self.flush_buffered(binding);
     }
 
-    fn instructions_for(&self, context: &TranscriptContext) -> String {
+    /// `instructionsFor`: the definition's preamble, how bridged tools are named (the same text every
+    /// turn, so the delivered instructions stay the same), then Aiden's system prompt.
+    fn instructions_for(&self, context: &TranscriptContext, bridged: bool) -> String {
         let mut parts = Vec::new();
         if let Some(pre) = self.definition.host_instructions_preamble()
             && !pre.trim().is_empty()
         {
             parts.push(pre.to_owned());
+        }
+        if bridged {
+            parts.push(BRIDGE_TOOL_NAMING_NOTE.to_owned());
         }
         let current = host_instructions_for(context);
         if !current.trim().is_empty() {

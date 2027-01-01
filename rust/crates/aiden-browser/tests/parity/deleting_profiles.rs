@@ -163,7 +163,11 @@ fn a_page_that_opens_across_the_deletion_of_its_profile_is_closed_again() {
     end.send(Ok(())).expect("the page waits");
     assert_eq!(late.join().expect("open"), Err("Browser profile not found.".to_owned()));
     assert!(service.get_state("ws").tabs.is_empty());
-    assert!(engine.asked().last().is_some_and(|asked| asked.starts_with("close tab-")), "{:?}", engine.asked());
+    let asked = engine.asked();
+    let [.., erased, closed, erased_again] = asked.as_slice() else { panic!("{asked:?}") };
+    assert!(closed.starts_with("close tab-"), "{asked:?}");
+    // The page may have kept a cookie after the first erase.
+    assert_eq!([erased, erased_again], [&format!("erase {profile}"); 2]);
 }
 
 #[test]

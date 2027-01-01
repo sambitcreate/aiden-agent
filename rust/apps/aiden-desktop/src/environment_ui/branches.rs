@@ -76,8 +76,11 @@ impl App {
             },
             move |s, done| {
                 s.environment_ui.git_busy = false;
+                let still_open = s.active_environment_workspace().is_some_and(|ws| ws.id == workspace_id);
                 match done {
-                    Ok(()) => changed(s),
+                    // The picker of the workspace the person went to meanwhile is not this change's.
+                    Ok(()) if still_open => changed(s),
+                    Ok(()) => {}
                     Err(message) => s.toast_error_now(&message, None),
                 }
                 s.git_changed(&workspace_id);

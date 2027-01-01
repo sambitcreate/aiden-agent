@@ -7,9 +7,10 @@ use aiden_artifacts::types::{
     WorkspaceArtifactPermission, WorkspaceArtifactSourceAccess, resolve_workspace_artifact_command,
 };
 use aiden_artifacts::view::{pick_workspace_artifact, workspace_artifact_page_access};
+use aiden_ui::toast::{ToastId, ToastKind, ToastSpec};
 use rune::Tx;
 
-use super::{ArtifactsPanelHost, ArtifactsPanelUi, PendingActionDialog};
+use super::{ArtifactsPanelHost, PendingActionDialog};
 use crate::visuals::{AidenUiEvaluatedAction, strip_ipc_error_prefix};
 
 /// A page's button whose command runs.
@@ -32,6 +33,15 @@ pub struct ArtifactWork {
     /// The pages whose approval is being written.
     approvals: BTreeSet<String>,
     action: Option<ArtifactAction>,
+    /// The toast that says so.
+    progress: Option<ToastId>,
+}
+
+/// What a button's command answered (`WorkspaceArtifactActionResult`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionSaid {
+    pub ok: bool,
+    pub output: String,
 }
 
 impl ArtifactWork {
@@ -120,24 +130,31 @@ pub fn handle_artifact_page_action(host: &mut dyn ArtifactsPanelHost, action: Ai
             host.artifacts_on_ui_action(&view, AidenUiEvaluatedAction::Compose { text }, tx);
         }
         AidenUiEvaluatedAction::Run { name, args } => {
-            if refuse_second_action(host.artifacts_ui_mut()) {
-                return;
-            }
-            let ws_ref = ws.as_ref();
-            let access = workspace_artifact_page_access(&view, Some(&ws_ref));
-            if access != Some(WorkspaceArtifactSourceAccess::Run) {
-                // Waiting for approval or workspace access off: never runs.
+            if refuse_second_action(host) {
                 return;
             }
             let Some(def) = view.artifact.actions.iter().find(|a| a.name == name) else {
-                host.artifacts_ui_mut().notice =
-                    Some(format!("This page has no button named \u{201c}{name}\u{201d}. Ask Aiden to change it."));
+                let words = format!("This page has no button named \u{201c}{name}\u{201d}. Ask Aiden to change it.");
+                refuse(host, ToastKind::Error, words);
                 return;
             };
+            let ws_ref = ws.as_ref();
+            match workspace_artifact_page_access(&view, Some(&ws_ref)) {
+                Some(WorkspaceArtifactSourceAccess::Run) => {}
+                Some(WorkspaceArtifactSourceAccess::NeedsApproval) => {
+                    refuse(host, ToastKind::Error, "Allow this page\u{2019}s commands first.".to_owned());
+                    return;
+                }
+                Some(WorkspaceArtifactSourceAccess::Blocked) | None => {
+                    let words = "Workspace access is off, so this page\u{2019}s buttons can\u{2019}t run.";
+                    refuse(host, ToastKind::Error, words.to_owned());
+                    return;
+                }
+            }
             let preview = match resolve_workspace_artifact_command(def, &args) {
                 Ok(cmd) => cmd.preview().to_owned(),
                 Err(err) => {
-                    host.artifacts_ui_mut().notice = Some(err);
+                    refuse(host, ToastKind::Error, err);
                     return;
                 }
             };
@@ -165,43 +182,50 @@ pub fn handle_artifact_page_action(host: &mut dyn ArtifactsPanelHost, action: Ai
     }
 }
 
-fn running_notice(action: &ArtifactAction) -> String {
-    format!("{}\u{2026}", action.label)
+/// `toast.error(...)`: why a button does not run.
+fn refuse(host: &mut dyn ArtifactsPanelHost, kind: ToastKind, title: String) {
+    host.artifacts_toast(ToastSpec { kind, title, ..ToastSpec::default() }, None);
 }
 
 /// Whether another button's command still runs; the person hears so.
-pub(super) fn refuse_second_action(ui: &mut ArtifactsPanelUi) -> bool {
-    let running = ui.work.action().is_some();
+pub(super) fn refuse_second_action(host: &mut dyn ArtifactsPanelHost) -> bool {
+    let running = host.artifacts_ui().work.action().is_some();
     if running {
-        ui.notice = Some("Another button on this page is still running.".to_owned());
+        refuse(host, ToastKind::Info, "Another button on this page is still running.".to_owned());
     }
     running
 }
 
 /// Runs a page's button, one at a time.
 pub(super) fn start_action(host: &mut dyn ArtifactsPanelHost, action: ArtifactAction) {
-    let ui = host.artifacts_ui_mut();
-    if refuse_second_action(ui) {
+    if refuse_second_action(host) {
         return;
     }
-    ui.notice = Some(running_notice(&action));
-    ui.work.action = Some(action.clone());
+    let progress = ToastSpec {
+        kind: ToastKind::Loading,
+        title: format!("{}\u{2026}", action.label),
+        duration_ms: Some(f64::INFINITY),
+        ..ToastSpec::default()
+    };
+    let progress = host.artifacts_toast(progress, None);
+    let work = &mut host.artifacts_ui_mut().work;
+    work.progress = progress;
+    work.action = Some(action.clone());
     host.artifacts_run_action(&action);
 }
 
-/// The running button's command ended. What it said shows on its own page only; the page reads its
-/// data again either way.
-pub fn artifact_action_ended(host: &mut dyn ArtifactsPanelHost, result: Result<Option<String>, String>) {
-    let Some(action) = host.artifacts_ui_mut().work.action.take() else { return };
-    let here = on_screen(host, &action.workspace_id, &action.artifact_id);
-    let ui = host.artifacts_ui_mut();
-    if here {
-        ui.notice = match result {
-            Ok(output) => output.filter(|output| !output.is_empty()),
-            Err(error) => Some(strip_ipc_error_prefix(&error).to_owned()),
-        };
-    } else if ui.notice.as_deref() == Some(running_notice(&action).as_str()) {
-        ui.notice = None;
-    }
+/// The running button's command ended. Its toast says what came of it; the page reads its data again
+/// either way.
+pub fn artifact_action_ended(host: &mut dyn ArtifactsPanelHost, result: Result<ActionSaid, String>) {
+    let work = &mut host.artifacts_ui_mut().work;
+    let progress = work.progress.take();
+    let Some(action) = work.action.take() else { return };
+    let (kind, title, output) = match result {
+        Ok(ActionSaid { ok: true, output }) => (ToastKind::Success, action.label.clone(), output),
+        Ok(ActionSaid { ok: false, output }) => (ToastKind::Error, format!("{} failed", action.label), output),
+        Err(error) => (ToastKind::Error, strip_ipc_error_prefix(&error).to_owned(), String::new()),
+    };
+    let description = Some(output).filter(|output| !output.is_empty());
+    host.artifacts_toast(ToastSpec { kind, title, description, ..ToastSpec::default() }, progress);
     host.artifacts_refresh(&action.workspace_id, &action.artifact_id);
 }

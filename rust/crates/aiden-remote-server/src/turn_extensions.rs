@@ -10,7 +10,7 @@
 //! (`questionPromptsUnavailable`), so the chat's tool list never changes with who started it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 use aiden_agent_runtime::RuntimeExtension;
 use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
@@ -20,7 +20,8 @@ use aiden_extensions::ask_user_question::{
     should_enable_ask_user_question_extension,
 };
 use aiden_extensions::chat_turn_tool_policy::{
-    ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_turn_audience_for, chat_turn_tool_refusal,
+    ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, TurnToolRefusal, chat_turn_args_tool_refusal,
+    chat_turn_audience_for, chat_turn_tool_refusal, first_turn_tool_refusal,
 };
 use aiden_json::{Object, Value};
 use aiden_remote_host::host_runs::AskOutcome;
@@ -35,10 +36,6 @@ struct TurnAudience {
     owner_document_id: String,
     question_prompts_unavailable: bool,
 }
-
-/// `chatTurnToolRefusal`'s per-turn check (`aiden_chat_orchestration::service::TurnToolRefusalFn`):
-/// the refusal message for a tool name, `None` when the tool may run.
-pub type TurnToolRefusalFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// A host's remote per-turn extensions: the question coordinator and each chat's remote turn
 /// audience.
@@ -268,9 +265,10 @@ impl RemoteTurnExtensions {
         vec![create_ask_user_question_extension(handler)]
     }
 
-    /// `chatTurnToolRefusal(chatToolSurface, chatTurnAudienceFor(options, params))`: a remote turn
-    /// is a remote audience, and a device without question prompts refuses `ask_user_question`.
-    pub fn turn_tool_refusal(&self, chat_id: &str) -> Option<TurnToolRefusalFn> {
+    /// `firstTurnToolRefusal([chatTurnToolRefusal(surface, audience), chatTurnArgsToolRefusal(audience)])`
+    /// (llm-client.ts:4254-4264): a remote turn is a remote audience, so it may not suggest a goal,
+    /// and a device without question prompts refuses `ask_user_question`.
+    pub fn turn_tool_refusal(&self, chat_id: &str) -> Option<TurnToolRefusal> {
         let audience = lock(&self.audiences).get(chat_id).cloned()?;
         let surface = ChatToolSurface { usage_source: Some("chat".to_owned()), ..ChatToolSurface::default() };
         let turn = chat_turn_audience_for(
@@ -281,7 +279,9 @@ impl RemoteTurnExtensions {
             },
             &ChatTurnAudienceParams::default(),
         );
-        let refusal = chat_turn_tool_refusal(surface, turn);
-        Some(Arc::new(move |name: &str| refusal(name, &Value::Null)))
+        Some(first_turn_tool_refusal(Arc::new(RwLock::new(vec![
+            chat_turn_tool_refusal(surface, turn.clone()),
+            chat_turn_args_tool_refusal(turn),
+        ]))))
     }
 }

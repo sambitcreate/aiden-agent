@@ -139,7 +139,7 @@ pub fn link_open_dialog<S: 'static>(
     let frame = DialogFrame {
         key: LINK_OPEN_DIALOG_KEY,
         title: LINK_OPEN_TITLE,
-        description: Some(&description),
+        description: Some(description.as_str()).filter(|host| !host.is_empty()),
         size: DialogSize::Default,
         layer: DialogLayer::Modal,
         viewport,
@@ -192,7 +192,13 @@ pub fn link_open_dialog<S: 'static>(
 
     let state = DialogState::new();
     let primary_target = if in_app { LinkOpenTarget::Browser } else { LinkOpenTarget::External };
-    let primary_label = if in_app { "Open in Aiden browser" } else { "Open in system browser" };
+    let primary_label = if url.starts_with("mailto:") {
+        "Open in mail app"
+    } else if in_app {
+        "Open in Aiden browser"
+    } else {
+        "Open in system browser"
+    };
     let rem = rememberable && remember;
     let cancel_footer = on_cancel.clone();
     let footer = dialog_footer(

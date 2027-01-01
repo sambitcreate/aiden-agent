@@ -3,13 +3,13 @@ use std::collections::HashSet;
 
 use aiden_json::json;
 use aiden_subagents::authority_v2::{
-    CreateSubagentAuthorityV2Input, ResolveSubagentCapabilitiesV2Input, SUBAGENT_AUTHORITY_VERSION, SubagentBudgetV2,
-    SubagentCapabilitySetV2, SubagentLaunchRequestV2, SubagentLaunchTaskV2, SubagentMcpDestructiveProfileV2,
-    SubagentMcpIdempotencyProfileV2, SubagentMcpMutationClassificationV2, SubagentMcpMutationEffectProfileV2,
-    SubagentMcpOpenWorldProfileV2, SubagentMcpScopeV2, SubagentMcpTaskSupportV2, SubagentMcpToolScopeV2,
-    SubagentRolloutPolicyV2, WorkspaceEgressApproval, assert_subagent_launch_rollout_v2, create_subagent_authority_v2,
-    intersect_subagent_budgets_v2, parse_subagent_launch_request_v2, resolve_subagent_capabilities_v2,
-    subagent_capabilities_are_subset_v2, subagent_mcp_effect_profile_fingerprint_v2,
+    CreateSubagentAuthorityV2Input, ResolveSubagentCapabilitiesV2Input, SUBAGENT_AUTHORITY_VERSION,
+    SubagentAuthorityV2, SubagentBudgetV2, SubagentCapabilitySetV2, SubagentLaunchRequestV2, SubagentLaunchTaskV2,
+    SubagentMcpDestructiveProfileV2, SubagentMcpIdempotencyProfileV2, SubagentMcpMutationClassificationV2,
+    SubagentMcpMutationEffectProfileV2, SubagentMcpOpenWorldProfileV2, SubagentMcpScopeV2, SubagentMcpTaskSupportV2,
+    SubagentMcpToolScopeV2, SubagentRolloutPolicyV2, WorkspaceEgressApproval, assert_subagent_launch_rollout_v2,
+    create_subagent_authority_v2, intersect_subagent_budgets_v2, parse_subagent_launch_request_v2,
+    resolve_subagent_capabilities_v2, subagent_capabilities_are_subset_v2, subagent_mcp_effect_profile_fingerprint_v2,
 };
 use aiden_subagents::wire::{SubagentContextModeV2, SubagentExecutionModeV2, SubagentRole};
 
@@ -628,6 +628,28 @@ fn authority_records_are_deeply_immutable_and_budgets_only_narrow() {
     bad_self.depth = 2;
     bad_self.parent_run_id = Some("run-1".to_owned());
     assert!(create_subagent_authority_v2(bad_self).unwrap_err().contains("own parent"));
+}
+
+/// rust-only: the store's own tests hold main's `parseSubagentAuthorityV2` to this.
+#[test]
+fn a_stored_authority_of_another_version_or_with_unknown_keys_is_refused() {
+    let authority = create_subagent_authority_v2(authority_input()).unwrap();
+    let saved = serde_json::to_value(&authority).unwrap();
+    let read = |value: &serde_json::Value| serde_json::from_value::<SubagentAuthorityV2>(value.clone());
+    assert_eq!(read(&saved).unwrap(), authority);
+    for (at, key, value) in [
+        ("", "version", serde_json::json!(3)),
+        ("", "sandbox", serde_json::json!("strict")),
+        ("", "parentRunId", serde_json::Value::Null),
+        ("", "depth", serde_json::json!(9)),
+        ("/capabilities", "camera", serde_json::json!(true)),
+        ("/budgets", "maxCost", serde_json::json!(5)),
+        ("/budgets", "maxTurns", serde_json::json!(0)),
+    ] {
+        let mut changed = saved.clone();
+        changed.pointer_mut(at).unwrap()[key] = value;
+        assert!(read(&changed).is_err(), "{at}/{key}");
+    }
 }
 
 /// ts: authority creation rejects every malformed or unknown thinking level

@@ -342,6 +342,33 @@ async fn output_cap_deadline_and_cancelling_stop_every_command() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
+/// The deadline ends commands that ignore a polite stop too: one behind another in a pipeline, and one
+/// left in the background by a shell that has ended (`createProcessGroupTerminator`).
+#[tokio::test]
+async fn a_stop_ends_commands_that_ignore_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let stubborn = "trap '' TERM; echo $$ > stubborn; while :; do sleep 0.1; done";
+    let behind = vec![cmd(&["sleep", "30"]), cmd(&["sh", "-c", stubborn])];
+    let left = format!("({}) >/dev/null 2>&1 & sleep 30", stubborn.replace("$$", "$(sh -c 'echo $PPID')"));
+    for pipeline in [behind, vec![cmd(&["sh", "-c", &left])]] {
+        let run = run_argv_plan(ArgvPlanOptions {
+            steps: vec![step(WorkspaceArtifactConnector::Semi, pipeline)],
+            cwd: dir.path().to_path_buf(),
+            env: git_env(),
+            timeout_ms: 1_000,
+            max_output_bytes: 1_000,
+            signal: None,
+        });
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), run).await.expect("the plan ends");
+        assert!(ended.timed_out);
+        let pid = std::fs::read_to_string(dir.path().join("stubborn")).unwrap();
+        let state = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+        let state = String::from_utf8_lossy(&state).trim().to_owned();
+        assert!(state.is_empty() || state.starts_with('Z'), "{pid} still runs: {state}");
+        std::fs::remove_file(dir.path().join("stubborn")).unwrap();
+    }
+}
+
 /// rust-only: a plan can go away with its runtime, which in main lives as long as the app.
 #[test]
 fn a_plan_that_goes_away_leaves_nothing_running() {

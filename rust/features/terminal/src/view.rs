@@ -386,8 +386,18 @@ pub fn terminal_drawer_with<H: TerminalHost>(
     let can_split = props.can_open && props.panes.len() < MAX_TERMINAL_PANES && !props.tabs.is_empty();
     let has_active = props.active_pane_id.is_some();
 
-    let mut tabs_row =
-        row().key("terminal-tabs").role("tablist").label("Terminal tabs").grow(1.0).min_w(0.0).items_center().gap(6.0);
+    // `-mx-1 p-1 overflow-x-auto`: the row scrolls sideways, with room for the focus ring.
+    let mut tabs_row = row()
+        .key("terminal-tabs")
+        .role("tablist")
+        .label("Terminal tabs")
+        .grow(1.0)
+        .min_w(0.0)
+        .mx(-4.0)
+        .padding(4.0)
+        .items_center()
+        .gap(6.0)
+        .scroll_x();
 
     for (pane_id, label, fg_cmd) in &props.tabs {
         let selected = props.active_pane_id == Some(*pane_id);

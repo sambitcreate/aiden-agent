@@ -282,10 +282,15 @@ fn run_artifacts_tab_e2e() {
     app.wait_until("the first workspace's page", |a| {
         a.state().composer_snap.active_workspace_id.as_deref() == Some(demo.as_str()) && shows_page(a)
     });
-    app.h.update(move |s, _| s.navigate(Route::Chat { chat_id: second_chat }));
+    // Git work in the panel does not keep it.
+    app.h.update(move |s, _| {
+        s.navigate(Route::Chat { chat_id: second_chat });
+        s.environment_ui.git_busy = true;
+    });
     app.wait_until("the tab to close on the workspace without pages", |a| {
         a.state().composer_snap.active_workspace_id.as_deref() == Some(second.as_str()) && !in_strip(a)
     });
+    app.h.update(|s, _| s.environment_ui.git_busy = false);
     app.pump();
     assert!(app.role("tabpanel", "Artifacts").is_none());
     assert_ne!(app.state().environment_ui.active_tab, EnvironmentTab::Artifacts);
