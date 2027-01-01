@@ -919,7 +919,11 @@ struct AidenChatAlertMachine: Equatable, Sendable {
         case .recoveryFailed(let message):
             lastWarning = message
             guard message != dismissedWarning else { return }
-            state = .recovering(message)
+            switch state {
+            case .none, .recovering, .unread(message): state = .recovering(message)
+            // Not read yet. The next retry warns once it is.
+            case .error, .unread: break
+            }
         case .recovered:
             if case .recovering = state { state = .none }
             lastWarning = nil

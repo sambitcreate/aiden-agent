@@ -850,19 +850,19 @@ final class AidenChatAlertMachineTests: XCTestCase {
     }
 
     func testEveryStateAnswersEveryEvent() {
-        let table: [(path: [Machine.Event], recovered: Machine.State)] = [
-            ([], .none),
-            ([.reported("e")], .error("e")),
-            ([.loadFailed("u")], .unread("u")),
-            ([.recoveryFailed("r")], .none),
+        let table: [(path: [Machine.Event], recovered: Machine.State, failed: Machine.State)] = [
+            ([], .none, .recovering("new")),
+            ([.reported("e")], .error("e"), .error("e")),
+            ([.loadFailed("u")], .unread("u"), .unread("u")),
+            ([.recoveryFailed("r")], .none, .recovering("new")),
         ]
-        for (path, recovered) in table {
+        for (path, recovered, failed) in table {
             XCTAssertEqual(machine(path + [.reported("new")]).state, .error("new"), "\(path)")
             XCTAssertEqual(machine(path + [.loadFailed("new")]).state, .unread("new"), "\(path)")
             for event in [Machine.Event.dismissed, .cleared, .runStarted] {
                 XCTAssertEqual(machine(path + [event]).state, .none, "\(event) after \(path)")
             }
-            XCTAssertEqual(machine(path + [.recoveryFailed("new")]).state, .recovering("new"), "\(path)")
+            XCTAssertEqual(machine(path + [.recoveryFailed("new")]).state, failed, "\(path)")
             XCTAssertEqual(machine(path + [.recovered]).state, recovered, "\(path)")
         }
     }
@@ -870,7 +870,8 @@ final class AidenChatAlertMachineTests: XCTestCase {
     func testTheMessageIsTheOneOnScreen() {
         XCTAssertNil(machine([]).message)
         XCTAssertEqual(machine([.reported("e")]).message, "e")
-        XCTAssertEqual(machine([.reported("e"), .recoveryFailed("r")]).message, "r")
+        XCTAssertEqual(machine([.recoveryFailed("r")]).message, "r")
+        XCTAssertEqual(machine([.loadFailed("u")]).message, "u")
     }
 
     func testAnErrorOutlivesTheOutageWhateverItSays() {
@@ -889,6 +890,7 @@ final class AidenChatAlertMachineTests: XCTestCase {
         // Nobody read these.
         XCTAssertEqual(machine([.recoveryFailed("r"), .cleared, .recoveryFailed("r")]).state, .recovering("r"))
         XCTAssertEqual(machine([.reported("r"), .dismissed, .recoveryFailed("r")]).state, .recovering("r"))
+        XCTAssertEqual(machine([.reported("e"), .recoveryFailed("r"), .dismissed, .recoveryFailed("r")]).state, .recovering("r"))
         // Asked for again, and it failed again.
         XCTAssertEqual(machine(read + [.loadFailed("r")]).state, .recovering("r"))
     }

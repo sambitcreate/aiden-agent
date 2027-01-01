@@ -21363,4 +21363,21 @@ extension AidenChatTests {
         try await recoverOnce(model, mac, failing: "No answer")
         XCTAssertEqual(model.presentedError, warning, "A new outage warns again")
     }
+
+    @MainActor
+    func testARecoveryWarningDoesNotReplaceAnErrorNobodyHasReadYet() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        model.presentedError = "Stop was not confirmed."
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "Stop was not confirmed.", "It went away unread")
+
+        try await recoverOnce(model, mac, failing: "No answer")
+        model.presentedError = nil
+        try await recoverOnce(model, mac, failing: "No answer")
+        XCTAssertNotNil(model.presentedError, "The warning waited for the error to be read")
+    }
 }
