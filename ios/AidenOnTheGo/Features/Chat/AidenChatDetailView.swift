@@ -616,6 +616,7 @@ struct AidenChatDetailView: View {
                 }
                 renamePrompt.handle(.dismiss)
             }
+            .disabled(renamePrompt.trimmedTitle == nil)
         }
     }
 
@@ -1298,8 +1299,9 @@ struct AidenChatDetailView: View {
         coordinator != nil && (botToolsModel != nil || model.chat.botId == nil)
     }
 
-    /// The chat header: the title over a status line in the middle, and
-    /// the other side's avatar on the right.
+    /// The chat header: for Bots, the face in the middle and More on the right;
+    /// for Workspace chats, a leading plain title over status and a trailing
+    /// native More menu (including no-workspace chats).
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let coordinator, let botToolsModel {
@@ -1308,24 +1310,34 @@ struct AidenChatDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { sessionSheetButton }
         } else if model.chat.botId == nil, coordinator != nil {
-            ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .topBarLeading) {
                 AidenChatTitleCapsule(
                     title: model.chat.displayTitle,
                     status: workspaceTitleStatus,
+                    style: .plain,
                     accessibilityHint: "Shows this chat’s actions"
                 ) {
                     _ = sessionSheetHandoff.handle(.opened(true))
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) { workspaceAvatarButton }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarTrailing) { workspaceMoreMenu }
         }
     }
 
     /// What the agent is doing, or where the chat lives.
     private var workspaceTitleStatus: AidenChatTitleStatus? {
-        AidenChatTitleStatus.workspace(
+        let lastFailed = !model.isStreaming
+            && model.chat.messages.last(where: { $0.role == .assistant })?.outcome?.status == .failed
+        let liveStart = model.isStreaming
+            ? AidenTurnElapsed.liveStart(timeline: model.activityTimeline, messages: model.chat.messages)
+            : nil
+        return AidenChatTitleStatus.workspace(
             isStreaming: model.isStreaming,
             streamState: model.streamState,
+            hasPendingQuestion: model.pendingQuestion != nil,
+            lastOutcomeFailed: lastFailed,
+            liveStart: liveStart,
             runningToolName: model.tools.last(where: { $0.status == nil })?.name,
             hasLiveText: !model.liveText.isEmpty,
             workspaceName: workspace.flatMap { $0.noWorkspace ? nil : $0.name },
@@ -1334,24 +1346,22 @@ struct AidenChatDetailView: View {
         )
     }
 
-    /// The workspace as the chat's avatar. Like the title, it opens this chat's
-    /// actions, and keeps "More" as its name. A chat with no workspace has no
-    /// avatar and no More button: its title opens the same actions. A bar draws
-    /// a Label's title unless its icon is an Image, so the avatar is the label.
-    @ViewBuilder
-    private var workspaceAvatarButton: some View {
-        if let workspace, !workspace.noWorkspace {
-            Button {
-                _ = sessionSheetHandoff.handle(.opened(true))
-            } label: {
-                AidenWorkspaceInitialsAvatar(name: workspace.name, size: 34)
-                    .contentShape(Circle())
-            }
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("More")
-            .accessibilityHint("\(workspace.name). Shows this chat’s actions")
-            .accessibilityIdentifier("chat-avatar")
+    /// Native More menu for Workspace chats (including chats without a folder).
+    private var workspaceMoreMenu: some View {
+        Menu {
+            AidenSessionMenuContent(
+                config: sessionSheetConfig,
+                actions: AidenSessionActions { runSessionAction($0) }
+            )
+        } label: {
+            Label("More", systemImage: AidenChromeSymbols.overflowMenu)
+                .font(.body.weight(.semibold))
+                .contentShape(Circle())
         }
+        .buttonBorderShape(.circle)
+        .accessibilityLabel("More")
+        .accessibilityHint("Shows this chat’s actions")
+        .accessibilityIdentifier("chat-avatar")
     }
 
     private var sessionSheetButton: some View {
@@ -1454,10 +1464,14 @@ struct AidenChatDetailView: View {
     /// A Bot chat opened as a chat runs like a Workspace chat: its live reply
     /// says what it is doing, and otherwise the line says what the Bot is for.
     private func legacyBotTitleStatus(_ bot: AidenBotDetail?) -> AidenChatTitleStatus {
-        if model.isStreaming || model.streamState == .waitingForApproval,
+        if model.isStreaming || model.streamState == .waitingForApproval || model.pendingQuestion != nil,
            let live = AidenChatTitleStatus.workspace(
                isStreaming: model.isStreaming,
                streamState: model.streamState,
+               hasPendingQuestion: model.pendingQuestion != nil,
+               liveStart: model.isStreaming
+                   ? AidenTurnElapsed.liveStart(timeline: model.activityTimeline, messages: model.chat.messages)
+                   : nil,
                runningToolName: model.tools.last(where: { $0.status == nil })?.name,
                hasLiveText: !model.liveText.isEmpty,
                workspaceName: nil
