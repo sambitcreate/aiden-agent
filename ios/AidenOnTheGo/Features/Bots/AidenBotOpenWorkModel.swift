@@ -66,8 +66,8 @@ struct AidenBotItemDraftMachine<Item: AidenBotDraftedItem>: Equatable, Sendable 
         case addRefused
         /// The person keeps their draft on the Mac's latest copy.
         case keptWithLatest(listRevision: String?)
-        /// A change to an item, made outside its draft, was saved.
-        case itemSaved(Item)
+        /// A change to an item, made outside its draft, was saved over `revision`.
+        case itemSaved(Item, over: String)
         /// Discarded, saved, or its item was deleted from here.
         case ended
     }
@@ -143,13 +143,17 @@ struct AidenBotItemDraftMachine<Item: AidenBotDraftedItem>: Equatable, Sendable 
             state = .editing(latest, .current)
             return [.persist]
 
-        case (.itemSaved(let saved), .editing(let item, let standing)):
+        case (.itemSaved(let saved, let revision), .editing(let item, let standing)):
             guard saved.id == item.id else { return [] }
-            // The answer carries whatever else had changed, so a draft already
-            // behind the Mac's copy stays to be reviewed.
             state = switch standing {
+            // Saved over another copy than the draft's, so it carries changes
+            // the person hasn't reviewed.
+            case _ where revision != item.revision: .editing(item, .changed(saved))
             case .current: .editing(saved, .current)
-            case .changed, .removed: .editing(item, .changed(saved))
+            // A list can show the change before its own answer comes, or what
+            // came after it.
+            case .changed(let latest) where latest.revision == saved.revision: .editing(saved, .current)
+            case .changed, .removed: .editing(saved, standing)
             }
             return []
         case (.itemSaved, .none), (.itemSaved, .adding):

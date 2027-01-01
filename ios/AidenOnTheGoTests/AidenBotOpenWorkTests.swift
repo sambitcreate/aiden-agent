@@ -855,18 +855,28 @@ final class AidenBotItemDraftMachineTests: XCTestCase {
     func testAnotherItemsSaveChangesNothingInAnyState() {
         for (name, start) in states {
             var machine = start
-            XCTAssertEqual(machine.handle(.itemSaved(Item(id: "b", revision: "9"))), [], name); XCTAssertEqual(machine, start, name)
+            XCTAssertEqual(machine.handle(.itemSaved(Item(id: "b", revision: "9"), over: "1")), [], name); XCTAssertEqual(machine, start, name)
         }
-        var editing = machine(after: .began(one, listRevision: nil)); _ = editing.handle(.itemSaved(two)); XCTAssertEqual(editing.state, .editing(two, .current))
+        var editing = machine(after: .began(one, listRevision: nil)); _ = editing.handle(.itemSaved(two, over: "1")); XCTAssertEqual(editing.state, .editing(two, .current))
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
     }
 
-    func testASaveOfTheSameItemDoesNotEndAReview() {
+    func testASaveOverACopyTheDraftDidNotStartFromIsReviewed() {
         let three = Item(id: "a", revision: "3")
         for (name, start) in states where start.base != nil {
-            var machine = start; XCTAssertEqual(machine.handle(.itemSaved(three)), [], name)
-            XCTAssertEqual(machine.state, name == "editing" ? .editing(three, .current) : .editing(one, .changed(three)), name)
+            var machine = start; XCTAssertEqual(machine.handle(.itemSaved(three, over: "2")), [], name)
+            XCTAssertEqual(machine.state, .editing(one, .changed(three)), name)
         }
+    }
+
+    func testASaveOverTheDraftsOwnCopyMovesItAndKeepsOnlyWhatCameAfter() {
+        let expected: [String: Machine.Standing] = ["editing": .current, "changed": .current, "removed": .removed]
+        for (name, start) in states where start.base != nil {
+            var machine = start; XCTAssertEqual(machine.handle(.itemSaved(two, over: "1")), [], name)
+            XCTAssertEqual(machine.state, .editing(two, expected[name] ?? .current), name)
+        }
+        let three = Item(id: "a", revision: "3"); var later = machine(after: .began(one, listRevision: nil), .listed([three], revision: nil))
+        _ = later.handle(.itemSaved(two, over: "1")); XCTAssertEqual(later.state, .editing(two, .changed(three)))
     }
 
     func testARestoredDraftIsUnreviewedUntilTheFirstList() {

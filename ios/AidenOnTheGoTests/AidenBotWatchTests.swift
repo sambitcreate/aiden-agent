@@ -878,6 +878,24 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertFalse(model.canSave, "Saving now would write over it without showing it")
         model.useLatestRevision(); XCTAssertEqual(model.baseline?.revision, "3"); XCTAssertTrue(model.canSave)
     }
+    func testAPauseAnsweredOnlyWhenItIsRetriedDoesNotPutItsOwnDraftInReview() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let paused = watchObject(["revision": "2", "enabled": false]); await host.setList(try list([paused]))
+        await model.setEnabled(watch, false); XCTAssertTrue(model.uncertain); XCTAssertEqual(model.conflict?.revision, "2")
+        await host.setAction(.success(try decode(AidenBotWatch.self, paused))); await model.retryPending()
+        XCTAssertFalse(model.uncertain); XCTAssertNil(model.conflict, "The person's own pause was called someone else's change")
+        XCTAssertEqual(model.baseline?.revision, "2"); XCTAssertEqual(model.draft?.name, "My name"); XCTAssertTrue(model.canSave)
+    }
+    func testAPauseAnsweredAfterSomeoneElsesEditStillAsksForAReviewOfThatEdit() async throws {
+        let (model, host) = try await setup(); let watch = try decode(AidenBotWatch.self, watchObject())
+        model.begin(watch: watch); model.draft?.name = "My name"
+        let theirs = watchObject(["revision": "3", "enabled": false, "prompt": "Written on the computer"]); await host.setList(try list([theirs]))
+        await model.setEnabled(watch, false); XCTAssertTrue(model.uncertain)
+        await host.failReads(URLError(.timedOut))
+        await host.setAction(.success(try decode(AidenBotWatch.self, watchObject(["revision": "2", "enabled": false])))); await model.retryPending()
+        XCTAssertFalse(model.uncertain); XCTAssertEqual(model.conflict?.revision, "3"); XCTAssertFalse(model.canSave)
+    }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "watch-corrupt-\(UUID())")

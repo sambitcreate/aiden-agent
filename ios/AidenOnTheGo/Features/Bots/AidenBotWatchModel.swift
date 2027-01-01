@@ -356,7 +356,7 @@ final class AidenBotWatchModel {
             case let .enabled(id, request):
                 let updated = try await transport.setBotWatchEnabled(botId: botID, id: id, request: request)
                 guard isCurrent(), updated.botId == botID, updated.id == id else { return }
-                send(.itemSaved(updated))
+                send(.itemSaved(updated, over: request.expectedRevision))
                 if settlePending(matching: nonce) {
                     message = updated.enabled ? "Watch resumed." : "Watch paused."
                 }
