@@ -792,6 +792,62 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(posts("/chats", on: "mini"), 0)
     }
 
+    /// The person picks a computer on Home, as its menu does.
+    private func pickByHand(_ instanceId: String, on home: AidenHomeComposerModel, _ flow: AidenNewWorkChatFlow) {
+        flow.homePicker.pick(instanceId)
+    }
+
+    func testAComputerPickedByHandThatDropsGivesWayWhenHomeComesBack() async throws {
+        await connectAll()
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+        home.aim(flow.homePicker)
+        pickByHand("laptop", on: home, flow)
+
+        try await takeOffline("laptop")
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "laptop", "It says it's offline under the person, and stays")
+        XCTAssertNotNil(flow.homePicker.refusalMessage)
+
+        home.aim(flow.homePicker)
+        XCTAssertEqual(flow.homePicker.target?.instanceId, "studio")
+        XCTAssertNil(flow.homePicker.refusalMessage)
+    }
+
+    func testWithNoComputerSendKeepsTheWordsAndSaysWhatToDo() async throws {
+        coordinator = makeCoordinator([])
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = homeComposer(store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults())
+        await home.restored()
+
+        home.session.text = "Hello"
+        home.send(using: flow)
+
+        XCTAssertEqual(home.session.text, "Hello")
+        XCTAssertEqual(home.notice, "Pair a computer to start a chat.")
+        XCTAssertEqual(home.pendingSends, 0)
+    }
+
+    func testWordsTypedBeforeTheSavedDraftIsReadBackAreKept() async throws {
+        let store = temporaryDraftStore()
+        let earlier = homeComposer(store: store, defaults: AidenDemoHosts.isolatedDefaults())
+        await earlier.restored()
+        earlier.session.text = "Saved last time"
+        earlier.textChanged()
+        await earlier.saved()
+
+        let home = homeComposer(store: store, defaults: AidenDemoHosts.isolatedDefaults())
+        home.session.text = "Typed at once"
+        home.textChanged()
+        await home.restored()
+        XCTAssertEqual(home.session.text, "Typed at once")
+        await home.saved()
+
+        let next = homeComposer(store: store, defaults: AidenDemoHosts.isolatedDefaults())
+        await next.restored()
+        XCTAssertEqual(next.session.text, "Typed at once", "What the field holds is what's saved")
+    }
+
     /// The workspace each `POST /chats` on the machine asked for, oldest first.
     private func newChatWorkspaces(on instanceId: String) -> [String?] {
         responder.postBodies(instanceId: instanceId, path: "/chats").map { body in
