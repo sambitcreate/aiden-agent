@@ -66,6 +66,8 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Bots/AidenBotAllowedMachine.swift",
   "AidenOnTheGo/Features/Bots/AidenBotCharacter.swift",
   "AidenOnTheGo/Features/Bots/AidenBotCreateView.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotCreateFlow.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotCreateCatalogMachine.swift",
   "AidenOnTheGo/Features/Bots/AidenBotDisableTool.swift",
   "AidenOnTheGo/Features/Bots/AidenBotGeneratedAvatarLifecycle.swift",
   "AidenOnTheGo/Features/Bots/AidenBotHandoffCard.swift",
@@ -1276,7 +1278,10 @@ test("Bot catalog requests stay scoped through create, advanced settings, chat, 
   const read = (path) => readFile(new URL(`../ios/${path}`, import.meta.url), "utf8");
   const [client, create, advanced, chat, cache, clientTests, cacheTests] = await Promise.all([
     read("AidenOnTheGo/Networking/AidenRemoteClient.swift"),
-    read("AidenOnTheGo/Features/Bots/AidenBotCreateView.swift"),
+    Promise.all([
+      read("AidenOnTheGo/Features/Bots/AidenBotCreateFlow.swift"),
+      read("AidenOnTheGo/Features/Bots/AidenBotCreateView.swift"),
+    ]).then((files) => files.join("\n")),
     read("AidenOnTheGo/Features/Bots/AidenBotAdvancedView.swift"),
     Promise.all([
       read("AidenOnTheGo/Features/Remote/AidenBotChatToolsModel.swift"),

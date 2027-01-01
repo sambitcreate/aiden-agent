@@ -10,6 +10,7 @@ extension AidenBotFileDocumentMachine: BotPageMachine {}
 extension AidenBotChatToolsMachine: BotPageMachine {}
 extension AidenBotRoutinesMachine: BotPageMachine {}
 extension AidenBotRoutineSaveMachine: BotPageMachine {}
+extension AidenBotCreateCatalogMachine: BotPageMachine {}
 
 // MARK: - A Bot's file
 
@@ -214,5 +215,69 @@ final class AidenBotRoutineSaveMachineTests: XCTestCase {
         expectRefused(.deleteAsked, "deleteAsked", in: busy)
         expectRefused(.landed, "landed", in: ["editing": Machine(), "done": creating.after(.landed)])
         expectRefused(.stopped, "stopped", in: ["editing": Machine(), "done": creating.after(.landed)])
+    }
+}
+
+// MARK: - New Bot's models
+
+final class AidenBotCreateCatalogMachineTests: XCTestCase {
+    private typealias Machine = AidenBotCreateCatalogMachine
+
+    private let studio = AidenNewWorkTarget(instanceId: "studio")
+    private let laptop = AidenNewWorkTarget(instanceId: "laptop")
+
+    private func offer(_ revision: String = "1", allowsNoModel: Bool = false, hasModel: Bool = true) throws -> Machine.Offer {
+        let catalog = try BotPageFixtures.catalog(revision: revision)
+        return .init(
+            catalog: catalog,
+            recommended: hasModel
+                ? try aidenBotEditorResolvedDraft(mode: .create(defaultAccess: .recommended), catalog: catalog, bot: nil)
+                : nil,
+            allowsNoModel: allowsNoModel
+        )
+    }
+
+    private func ready() throws -> Machine {
+        Machine(target: studio).after(.started(studio), .offered(1, try offer(), isSaved: false))
+    }
+
+    func testAnOldTokenChangesNothingInAnyState() throws {
+        expectIgnored([.offered(99, try offer("2"), isSaved: false), .failed(99, "No"), .stopped(99)], in: [
+            "loading": Machine(target: studio).after(.started(studio)), "ready": try ready(),
+            "failed": Machine(target: studio).after(.started(studio), .failed(1, "No")),
+        ])
+    }
+
+    func testOneComputersModelsNeverLandOnAnother() throws {
+        let moved = Machine(target: studio).after(.started(studio), .started(laptop))
+        XCTAssertNil(moved.after(.offered(1, try offer(), isSaved: false)).catalog)
+        let fromReady = try ready().after(.started(laptop))
+        XCTAssertNil(fromReady.catalog)
+        XCTAssertNil(fromReady.draft, "the last one's pick doesn't come along")
+        XCTAssertNotNil(try ready().after(.started(studio)).catalog, "a page over the sheet closed")
+    }
+
+    func testTryAgainTakesTheErrorAway() {
+        let failed = Machine(target: studio).after(.started(studio), .failed(1, "No"))
+        XCTAssertEqual(failed.failure, "No")
+        XCTAssertNil(failed.after(.askedAgain).failure)
+        XCTAssertNil(failed.after(.connected).failure)
+    }
+
+    func testAComputerWithNoModelSaysWhetherABotCanStartThere() throws {
+        let start = Machine(target: studio).after(.started(studio))
+        XCTAssertTrue(start.after(.offered(1, try offer(allowsNoModel: true, hasModel: false), isSaved: false)).needsModel)
+        let unusable = start.after(.offered(1, try offer(hasModel: false), isSaved: false))
+        XCTAssertFalse(unusable.needsModel)
+        XCTAssertNil(unusable.draft)
+        XCTAssertNotNil(unusable.catalog)
+    }
+
+    func testASavedCopyNeverReplacesTheComputersAnswerAndAFailureKeepsIt() throws {
+        let again = try ready().after(.askedAgain)
+        XCTAssertEqual(again.after(.offered(2, try offer("saved"), isSaved: true)).catalog?.revision, "1")
+        XCTAssertEqual(again.after(.failed(2, "No")), again.after(.stopped(2)))
+        XCTAssertNil(again.after(.failed(2, "No")).failure)
+        XCTAssertEqual(try ready().after(.connected), try ready())
     }
 }
