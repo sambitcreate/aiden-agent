@@ -88,16 +88,18 @@ enum AidenScannedCode: Equatable, Sendable {
     }
 
     /// The name to connect to, before the computer has said its own: a paired
-    /// computer with this identity, or one nearby that has both its identity
-    /// and its address, or the address. What a nearby computer says about
-    /// itself isn't authenticated, so the identity alone could be anyone's.
+    /// computer with this identity and key, or one nearby with this identity
+    /// and address, or the address. The code and what a nearby computer says
+    /// about itself aren't authenticated, so the identity alone could be anyone's.
     static func connectingName(
         for payload: AidenRemotePairing.PairingPayload,
         paired: [AidenInstallation],
         nearby: [AidenDiscoveredAgent]
     ) -> String {
         let bootstrap = payload.bootstrap
-        if let known = paired.first(where: { $0.id == bootstrap.instanceId }) { return known.name }
+        if let known = paired.first(where: {
+            $0.id == bootstrap.instanceId && $0.serverSpkiSha256 == bootstrap.serverSpkiSha256
+        }) { return known.name }
         if let host = bootstrap.endpoint.host?.lowercased(),
            let found = nearby.first(where: {
                $0.id == bootstrap.instanceId

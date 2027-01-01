@@ -11,13 +11,14 @@ private enum Code {
         _ instanceId: String = "studio",
         host: String = "studio.local:7842",
         expiresIn seconds: TimeInterval = 120,
-        version: String = "aiden-pairing-v1"
+        version: String = "aiden-pairing-v1",
+        key: String? = nil
     ) -> String {
         let blank = String(repeating: "A", count: 43)
         let expiry = ISO8601DateFormatter().string(from: now.addingTimeInterval(seconds))
         return """
         {"kind":"\(version)","bootstrap":{"protocolVersion":1,"instanceId":"\(instanceId)",\
-        "endpoint":"https://\(host)/api/aiden/v1","serverSpkiSha256":"sha256/\(blank)=",\
+        "endpoint":"https://\(host)/api/aiden/v1","serverSpkiSha256":"\(key ?? "sha256/\(blank)=")",\
         "secret":"\(blank)","expiresAt":"\(expiry)"},"trust":{"mode":"system"}}
         """
     }
@@ -55,7 +56,14 @@ final class AidenScannedCodeTests: XCTestCase {
         XCTAssertEqual(AidenScannedCode.connectingName(for: code, paired: [], nearby: [impostor]), "studio.local:7842")
         #if DEBUG
         let paired = AidenDemoHosts.installation(instanceId: "studio", name: "Front Room")
-        XCTAssertEqual(AidenScannedCode.connectingName(for: code, paired: [paired], nearby: [nearby]), "Front Room")
+        let itsOwn = try payload(Code.aiden("studio", host: "new.local:7842", key: paired.serverSpkiSha256))
+        let claimed = try payload(Code.aiden("studio", host: "new.local:7842", key: "sha256/\(String(repeating: "B", count: 42))A="))
+        XCTAssertEqual(
+            AidenScannedCode.connectingName(for: claimed, paired: [paired], nearby: []),
+            "new.local:7842",
+            "a code can claim the identity, but not the key"
+        )
+        XCTAssertEqual(AidenScannedCode.connectingName(for: itsOwn, paired: [paired], nearby: []), "Front Room")
         #endif
     }
 }
