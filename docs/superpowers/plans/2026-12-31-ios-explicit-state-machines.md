@@ -69,12 +69,12 @@ After wave 0, in parallel with the foundation kit work and with wave 2, and befo
 - [x] `chat-workspace-chat-list-load` in AidenWorkspaceChatsModel.swift
 - [x] `chat-jump-button` in AidenChatScrollPolicy.swift
 - [x] `chat-gallery-save`, `chat-full-size-image-load` in AidenChatImages.swift
-- [ ] `bots-peers-visit-and-load`, `bots-peers-draft-review`, `bots-peer-exchange-stop`, `bots-peer-evidence` in AidenBotPeersModel.swift
-- [ ] `bots-open-work-load`, `bots-open-work-evidence`, `bots-open-work-draft-review` in AidenBotOpenWorkModel.swift
-- [ ] `bots-watch-auxiliary`, `bots-watch-draft-review` in AidenBotWatchModel.swift
-- [ ] `bots-routine-models-draft-review` in AidenBotRoutineModelsModel.swift
-- [ ] `bots-resume-consent` in AidenBotResumeModel.swift
-- [ ] `bots-generated-avatar` in AidenBotGeneratedAvatarLifecycle.swift
+- [x] `bots-peers-visit-and-load`, `bots-peers-draft-review`, `bots-peer-exchange-stop`, `bots-peer-evidence` in AidenBotPeersModel.swift. `bots-peer-exchange-stop` was left as it is: the request is already a durable mutation, and the two facts beside it can both hold.
+- [x] `bots-open-work-load`, `bots-open-work-evidence`, `bots-open-work-draft-review` in AidenBotOpenWorkModel.swift
+- [x] `bots-watch-auxiliary`, `bots-watch-draft-review` in AidenBotWatchModel.swift. The one side job stays a single flag: nothing asks which job runs.
+- [x] `bots-routine-models-draft-review` in AidenBotRoutineModelsModel.swift
+- [x] `bots-resume-consent` in AidenBotResumeModel.swift
+- [x] `bots-generated-avatar` in AidenBotGeneratedAvatarLifecycle.swift
 - [x] `models-live-activity-content-phase`, `models-live-activity-run-card` in AgentRunActivityAttributes.swift, AidenRemoteLiveActivityManager.swift
 - [x] `models-foreground-intent-claim` in AidenAppIntents.swift
 - [x] `models-bot-search-run` in AidenSearchModel.swift

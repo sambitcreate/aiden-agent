@@ -45,6 +45,14 @@ private actor PeerHost: AidenBotPeersTransport {
     func releaseMutation(_ value: AidenPeerMutationResult) { heldMutation?.resume(returning: value); heldMutation = nil }
     func holdNextSettings() { holdSettings = true }
     func releaseSettings() { heldSettings?.resume(returning: settings); heldSettings = nil }
+    func releaseSettings(_ value: AidenPeerSettings) { heldSettings?.resume(returning: value); heldSettings = nil }
+    func forgetHeldSettings() { heldSettings = nil }
+    var holdEvidence = false; var heldEvidence: CheckedContinuation<AidenPeerEvidence, Error>?
+    func holdNextEvidence() { holdEvidence = true }
+    func releaseEvidence(_ result: Result<AidenPeerEvidence, Error>) { heldEvidence?.resume(with: result); heldEvidence = nil }
+    var holdExchange = false; var heldExchange: CheckedContinuation<AidenPeerExchangeDetail, Error>?
+    func holdNextExchange() { holdExchange = true }
+    func releaseExchange(_ result: Result<AidenPeerExchangeDetail, Error>) { heldExchange?.resume(with: result); heldExchange = nil }
     func botPeerSettings(botId: String) async throws -> AidenPeerSettings {
         settingsReads += 1
         if holdSettings { holdSettings = false; return try await withCheckedThrowingContinuation { heldSettings = $0 } }
@@ -55,8 +63,16 @@ private actor PeerHost: AidenBotPeersTransport {
         exchangeReads += 1
         return try peerDecode(AidenPeerExchangeList.self, ["botId": botId, "revision": "list_v1", "exchanges": []])
     }
-    func botPeerExchange(botId: String, exchangeId: String) async throws -> AidenPeerExchangeDetail { exchangeReads += 1; if let readError { throw readError }; return detail }
-    func botPeerEvidence(botId: String, exchangeId: String, kind: AidenOpenWorkEvidenceKind) async throws -> AidenPeerEvidence { evidenceReads += 1; if let readError { throw readError }; return evidence }
+    func botPeerExchange(botId: String, exchangeId: String) async throws -> AidenPeerExchangeDetail {
+        exchangeReads += 1
+        if holdExchange { holdExchange = false; return try await withCheckedThrowingContinuation { heldExchange = $0 } }
+        if let readError { throw readError }; return detail
+    }
+    func botPeerEvidence(botId: String, exchangeId: String, kind: AidenOpenWorkEvidenceKind) async throws -> AidenPeerEvidence {
+        evidenceReads += 1
+        if holdEvidence { holdEvidence = false; return try await withCheckedThrowingContinuation { heldEvidence = $0 } }
+        if let readError { throw readError }; return evidence
+    }
     func mutateBotPeers(_ request: AidenPeerMutation) async throws -> AidenPeerMutationResult {
         mutations.append(request)
         if !mutationErrors.isEmpty { throw mutationErrors.removeFirst() }
@@ -506,6 +522,119 @@ private actor PeerHost: AidenBotPeersTransport {
         XCTAssertEqual(calls.count, 1); XCTAssertFalse(m.canWrite); XCTAssertNil(try journal.load(scope("exchange_one")))
     }
 
+    func testLeavingEndsTheReadAndItsLateReplyLeavesTheNextVisitsReadAlone() async throws {
+        let host = try PeerHost(); let m = model(host); await host.holdNextSettings()
+        let first = Task { await m.load() }; while await host.heldSettings == nil { await Task.yield() }
+        XCTAssertTrue(m.loading)
+        m.setActive(false); XCTAssertFalse(m.loading); XCTAssertFalse(m.canWrite)
+        await m.load(); let readsWhileAway = await host.settingsReads; XCTAssertEqual(readsWhileAway, 1)
+        let old = try settings { $0["revision"] = "old_visit" }
+        let abandoned = await host.heldSettings; await host.forgetHeldSettings()
+        m.setActive(true); XCTAssertFalse(m.loading); await host.holdNextSettings()
+        let second = Task { await m.load() }; while await host.heldSettings == nil { await Task.yield() }
+        abandoned?.resume(returning: old); await first.value
+        XCTAssertTrue(m.loading, "The old visit's reply ended this visit's read"); XCTAssertNil(m.settings)
+        await host.releaseSettings(); await second.value
+        XCTAssertFalse(m.loading); XCTAssertEqual(m.settings?.revision, "peers_v2"); XCTAssertNil(m.message)
+    }
+    func testOnlyTheNewestReadPublishesAndEndsLoading() async throws {
+        let host = try PeerHost(); let m = model(host); await host.holdNextSettings()
+        let first = Task { await m.load() }; while await host.heldSettings == nil { await Task.yield() }
+        await m.load(); XCTAssertFalse(m.loading); XCTAssertEqual(m.settings?.revision, "peers_v2")
+        await host.releaseSettings(try settings { $0["revision"] = "older" }); await first.value
+        XCTAssertEqual(m.settings?.revision, "peers_v2"); XCTAssertFalse(m.needsReview)
+    }
+    func testReviewNoticeStaysUntilThePersonChoosesEvenWhenTheComputerGoesBack() async throws {
+        let host = try PeerHost(); let m = model(host); await m.load(); let original = try XCTUnwrap(m.settings)
+        await host.setSettings(try settings { $0["revision"] = "elsewhere"; $0["routingDescription"] = "Written elsewhere" }); await m.load()
+        XCTAssertTrue(m.needsReview, "A newer copy is reviewed even when nothing was typed"); XCTAssertEqual(m.draft, original.routingDescription)
+        XCTAssertEqual(m.baseline?.revision, original.revision); XCTAssertEqual(m.settings?.revision, "elsewhere")
+        m.draft = "Typed during the review"; XCTAssertTrue(m.needsReview)
+        await host.setSettings(original); await m.load()
+        XCTAssertTrue(m.needsReview, "Only the person's choice settles a review"); XCTAssertEqual(m.settings?.revision, original.revision)
+        m.useSaved(); XCTAssertFalse(m.needsReview); XCTAssertEqual(m.draft, original.routingDescription); XCTAssertEqual(m.baseline, original)
+    }
+    func testARetryRefusedBeforeAnythingWasReadStillAsksForAReview() async throws {
+        let host = try PeerHost(); let journal = store(); defer { try? FileManager.default.removeItem(at: journal.root) }
+        let first = model(host, journal); await first.load(); first.draft = "Kept"; await host.failMutation(URLError(.networkConnectionLost)); await first.describe()
+        let restored = model(host, journal); XCTAssertNil(restored.settings); XCTAssertEqual(restored.draft, "Kept")
+        await host.setMutationReply(.rejected(code: .conflict, error: "Changed", snapshot: nil)); await restored.retry()
+        XCTAssertTrue(restored.needsReview); XCTAssertNotNil(restored.pending); XCTAssertNil(restored.settings)
+        restored.keepDraft(); XCTAssertTrue(restored.needsReview, "There is nothing to keep the draft against yet")
+    }
+    func testARefusedStopNeedsAFreshReadBeforeAnother() async throws {
+        let host = try PeerHost(); let m = exchangeModel(host); await m.load(); XCTAssertTrue(m.canStop)
+        await host.setStopReply(.rejected(code: .conflict, error: "Changed", exchange: nil)); await m.stop()
+        XCTAssertTrue(m.needsRefresh); XCTAssertNil(m.pending); XCTAssertFalse(m.canStop)
+        m.setActive(false); m.setActive(true); XCTAssertTrue(m.needsRefresh)
+        await host.setReadError(URLError(.notConnectedToInternet)); await m.load(); XCTAssertTrue(m.needsRefresh)
+        await host.setReadError(nil); await m.load(); XCTAssertFalse(m.needsRefresh); XCTAssertTrue(m.canStop)
+    }
+    func testClosingOrReplacingEvidenceDropsTheReadThatWasOut() async throws {
+        let host = try PeerHost(); let m = exchangeModel(host); await m.load(); let evidence = await host.evidence
+        for leave in [{ m.clearEvidence() }, { m.setActive(false); m.setActive(true) }] {
+            await host.holdNextEvidence(); let read = Task { await m.loadEvidence(.source) }
+            while await host.heldEvidence == nil { await Task.yield() }
+            leave(); await host.releaseEvidence(.success(evidence)); await read.value
+            XCTAssertNil(m.evidence)
+        }
+        await m.loadEvidence(.source); XCTAssertNotNil(m.evidence)
+        await host.holdNextEvidence(); let again = Task { await m.loadEvidence(.source) }
+        while await host.heldEvidence == nil { await Task.yield() }
+        XCTAssertNil(m.evidence, "Opening another piece takes the last one away at once")
+        await host.releaseEvidence(.success(evidence)); await again.value; XCTAssertNotNil(m.evidence)
+    }
+    func testAnOldEvidenceReadsFailureStaysSilentOnceClosedOrReplaced() async throws {
+        let host = try PeerHost(); let m = exchangeModel(host); await m.load()
+        await host.holdNextEvidence(); let closed = Task { await m.loadEvidence(.source) }
+        while await host.heldEvidence == nil { await Task.yield() }
+        m.clearEvidence(); await host.releaseEvidence(.failure(try error("not_found", status: 404))); await closed.value
+        XCTAssertNil(m.message, "Evidence the person already closed can't fail")
+
+        await host.holdNextEvidence(); let replaced = Task { await m.loadEvidence(.source) }
+        while await host.heldEvidence == nil { await Task.yield() }
+        await m.loadEvidence(.source); XCTAssertNotNil(m.evidence)
+        await host.releaseEvidence(.failure(try error("not_found", status: 404))); await replaced.value
+        XCTAssertNotNil(m.evidence); XCTAssertNil(m.message, "An older read's failure shows over evidence that loaded")
+    }
+    func testAnOldExchangeReadsFailureStaysSilentAfterANewerOneLoads() async throws {
+        let host = try PeerHost(); let m = exchangeModel(host); await host.holdNextExchange()
+        let first = Task { await m.load() }; while await host.heldExchange == nil { await Task.yield() }
+        await m.load(); XCTAssertNotNil(m.detail)
+        await host.releaseExchange(.failure(URLError(.timedOut))); await first.value
+        XCTAssertNotNil(m.detail); XCTAssertNil(m.message, "An older read's failure shows over an exchange that loaded")
+    }
+    func testAReadSentBeforeASavedChangeDoesNotBringTheOldSettingsBack() async throws {
+        let host = try PeerHost(); let m = model(host); await m.load(); let old = try XCTUnwrap(m.settings)
+        await host.holdNextSettings(); let read = Task { await m.load() }
+        while await host.heldSettings == nil { await Task.yield() }
+        m.draft = "Saved while refreshing"; await m.describe()
+        XCTAssertNil(m.pending); let saved = try XCTUnwrap(m.settings); XCTAssertNotEqual(saved, old)
+        let catalogReads = await host.catalogReads
+        await host.releaseSettings(old); await read.value
+        XCTAssertEqual(m.settings, saved); XCTAssertFalse(m.needsReview, "The person's own save was called someone else's change")
+        XCTAssertFalse(m.loading); let after = await host.catalogReads; XCTAssertEqual(after, catalogReads + 1, "The rest of the page is still read")
+    }
+    func testARefreshDuringAChangeKeepsItsAcceptedReply() async throws {
+        let host = try PeerHost(); let m = model(host); await m.load(); let old = try XCTUnwrap(m.settings)
+        m.draft = "Saved during a refresh"; await host.holdNextMutation(); let write = Task { await m.describe() }
+        while await host.heldMutation == nil { await Task.yield() }; let nonce = try XCTUnwrap(m.pending?.nonce)
+        await m.load(); XCTAssertEqual(m.settings, old, "The computer hadn't applied it yet"); XCTAssertNotNil(m.pending)
+        let saved = try settings { $0["lastMutationId"] = nonce.uuidString; $0["revision"] = "saved"; $0["routingDescription"] = "Saved during a refresh" }
+        await host.releaseMutation(.accepted(snapshot: saved, mutationId: nonce, replayed: false)); await write.value
+        XCTAssertNil(m.pending, "A refresh threw away the computer's answer to the change"); XCTAssertEqual(m.settings, saved); XCTAssertFalse(m.needsReview)
+    }
+    func testARefreshBehindAnOpenConfirmationDoesNotVoidTheTap() async throws {
+        for approve in [true, false] {
+            let host = try PeerHost(); if approve { await host.setSettings(try settings { $0["pairs"] = [] }) }
+            let m = model(host); await m.load(); let visit = m.visitToken; let revision = try XCTUnwrap(m.catalog?.revision)
+            let bot = try XCTUnwrap(m.catalog?.bots.first); let pair = m.settings?.pairs.first
+            await m.load()
+            if approve { await m.approve(bot, catalogRevision: revision, visit: visit) } else { await m.revoke(try XCTUnwrap(pair), visit: visit) }
+            let sent = await host.mutations; XCTAssertEqual(sent.map(\.action), [approve ? .approve : .revoke])
+        }
+    }
+
     func testWrongJournalScopeAndResourceNamespaceFailClosedBeforeMutation() async throws {
         let host = try PeerHost(); let journal = store(); defer { try? FileManager.default.removeItem(at: journal.root) }
         let m = AidenBotPeersModel(botID: bot, transport: host, store: journal, scope: scope(bot: "another_bot"))
@@ -515,5 +644,169 @@ private actor PeerHost: AidenBotPeersTransport {
     }
     func testCapabilityNegotiatesAloneAndNeverAppearsInInitialPairingVocabulary() {
         XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.botPeers)); XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.botPeers)); XCTAssertTrue(AidenRemoteCoordinator.capabilitiesAskedForAlone.contains([.botPeers]))
+    }
+}
+
+final class AidenBotVisitMachineTests: XCTestCase {
+    private typealias Machine = AidenBotVisitMachine
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(after events: Machine.Event...) -> Machine {
+        var machine = Machine()
+        events.forEach { machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, machine: Machine)] {
+        [("idle", Machine()), ("reading", machine(after: .readBegan)), ("away", machine(after: .left))]
+    }
+
+    func testAnEndedReadThatIsNotTheCurrentOneChangesNothingInAnyState() {
+        for (name, start) in states {
+            var machine = start
+            machine.handle(.readEnded(99))
+            XCTAssertEqual(machine, start, name)
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testOnlyAReadWhileAwayIsRefused() {
+        for (name, start) in states {
+            var machine = start
+            machine.handle(.readBegan)
+            if name == "away" {
+                XCTAssertEqual(machine, start)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [.init(machine: "AidenBotVisitMachine", state: "away", event: "readBegan")])
+            } else {
+                XCTAssertEqual(machine.visit, start.visit, name); XCTAssertNotNil(machine.read, name); XCTAssertNotEqual(machine.read, start.read, name)
+                XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+            }
+        }
+    }
+
+    func testLeavingDropsTheReadAndTheNextVisitIsAnother() {
+        for (name, start) in states where name != "away" {
+            var machine = start
+            machine.handle(.cameToFront); XCTAssertEqual(machine, start, "\(name): still the same visit")
+            machine.handle(.left); XCTAssertNil(machine.visit); XCTAssertNil(machine.read)
+            let away = machine; machine.handle(.left); XCTAssertEqual(machine, away)
+            machine.handle(.cameToFront)
+            XCTAssertNotEqual(machine.visit, start.visit, name); XCTAssertNil(machine.read, name)
+            if let read = start.read { let returned = machine; machine.handle(.readEnded(read)); XCTAssertEqual(machine, returned) }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testANewerReadReplacesTheOneThatWasOut() throws {
+        var machine = machine(after: .readBegan); let first = try XCTUnwrap(machine.read)
+        machine.handle(.readBegan); let second = try XCTUnwrap(machine.read); XCTAssertNotEqual(first, second)
+        machine.handle(.readEnded(first)); XCTAssertEqual(machine.read, second)
+        machine.handle(.readEnded(second)); XCTAssertNil(machine.read); XCTAssertNotNil(machine.visit)
+    }
+}
+
+final class AidenBotSettingsReviewMachineTests: XCTestCase {
+    private struct Saved: AidenBotReviewedSettings { let revision: String; var note = "" }
+    private typealias Machine = AidenBotSettingsReviewMachine<Saved>
+    private let one = Saved(revision: "1"); private let two = Saved(revision: "2")
+
+    override func setUp() {
+        super.setUp()
+        _ = AidenMachineTrace.take(from: Machine.self)
+    }
+
+    private func machine(base: Saved? = nil, after events: Machine.Event...) -> Machine {
+        var machine = Machine(base: base)
+        events.forEach { _ = machine.handle($0) }
+        return machine
+    }
+
+    private var states: [(name: String, machine: Machine)] {
+        [
+            ("unread", Machine()), ("unread with a kept draft", Machine(base: one)),
+            ("in step", machine(after: .read(one, sentAt: 0))),
+            ("review", machine(after: .read(one, sentAt: 0), .read(two, sentAt: 0))),
+            ("review with nothing read", machine(base: one, after: .conflicted)),
+            ("review with nothing at all", machine(after: .conflicted)),
+        ]
+    }
+
+    func testAReadCopyStartsADraftOrIsComparedWithTheOneItStartedFrom() {
+        for (name, start) in states {
+            for copy in [one, two] {
+                var machine = start
+                let effects = machine.handle(.read(copy, sentAt: 0))
+                XCTAssertEqual(machine.latest, copy, name)
+                if start.base == nil {
+                    XCTAssertEqual(effects, [.showDraft(of: copy), .persist], name); XCTAssertEqual(machine.base, copy, name)
+                } else {
+                    XCTAssertEqual(effects, [], name); XCTAssertEqual(machine.base, one, name)
+                }
+                XCTAssertEqual(machine.needsReview, start.needsReview || machine.base?.revision != copy.revision, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAReadFromBeforeAnAnswerChangesNothingInAnyState() {
+        for (name, start) in states {
+            for answer in [Machine.Event.saved(two, reviewsDraft: false), .saved(two, reviewsDraft: true), .refused(with: two)] {
+                var machine = start; let mark = machine.readMark; _ = machine.handle(answer); let answered = machine
+                XCTAssertEqual(machine.handle(.read(one, sentAt: mark)), [], name); XCTAssertEqual(machine, answered, name)
+                _ = machine.handle(.read(one, sentAt: machine.readMark)); XCTAssertEqual(machine.latest, one, name)
+            }
+        }
+        XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testARefusalsCopyIsTakenLikeAReads() {
+        for (name, start) in states {
+            var read = start; var refused = start
+            XCTAssertEqual(refused.handle(.refused(with: two)), read.handle(.read(two, sentAt: 0)), name)
+            XCTAssertEqual(refused.state, read.state, name)
+        }
+    }
+
+    func testTheSameRevisionKeepsTheCopyTheDraftStartedFrom() {
+        var machine = machine(after: .read(one, sentAt: 0)); let renamed = Saved(revision: "1", note: "renamed pair")
+        XCTAssertEqual(machine.handle(.read(renamed, sentAt: 0)), [])
+        XCTAssertEqual(machine.state, .inStep(renamed, base: one))
+    }
+
+    func testAConflictAsksForAReviewAndChangesNeitherCopyInAnyState() {
+        for (name, start) in states {
+            var machine = start
+            XCTAssertEqual(machine.handle(.conflicted), [], name)
+            XCTAssertTrue(machine.needsReview, name); XCTAssertEqual(machine.latest, start.latest, name); XCTAssertEqual(machine.base, start.base, name)
+        }
+    }
+
+    func testASavedChangeSettlesEveryStateUnlessTheDraftIsOverOtherWords() {
+        for (name, start) in states {
+            var settled = start; XCTAssertEqual(settled.handle(.saved(two, reviewsDraft: false)), [], name)
+            XCTAssertEqual(settled.state, .inStep(two, base: two), name)
+            var reviewed = start; XCTAssertEqual(reviewed.handle(.saved(two, reviewsDraft: true)), [], name)
+            XCTAssertEqual(reviewed.state, .needsReview(latest: two, base: start.base), name)
+        }
+    }
+
+    func testAChoiceNeedsACopyToChoose() {
+        for (name, start) in states {
+            for (event, choice, effects) in [("keptDraft", Machine.Event.keptDraft, [Machine.Effect.persist]), ("usedSaved", .usedSaved, start.latest.map { [.showDraft(of: $0), .persist] } ?? [])] {
+                var machine = start
+                let result = machine.handle(choice)
+                if let latest = start.latest {
+                    XCTAssertEqual(result, effects, name); XCTAssertEqual(machine.state, .inStep(latest, base: latest), name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [], name)
+                } else {
+                    XCTAssertEqual(result, [], name); XCTAssertEqual(machine, start, name)
+                    XCTAssertEqual(AidenMachineTrace.take(from: Machine.self).map(\.event), [event], name)
+                }
+            }
+        }
     }
 }
