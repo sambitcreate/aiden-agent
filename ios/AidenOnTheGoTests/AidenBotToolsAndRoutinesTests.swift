@@ -153,6 +153,19 @@ final class AidenBotToolsAndRoutinesTests: XCTestCase {
         XCTAssertNil(tools.errorMessage)
     }
 
+    func testAnotherReadNeverPutsASavedCopyOverWhatTheComputerSaid() async throws {
+        let tools = makeTools()
+        await tools.load(coordinator: coordinator)
+        try await keep(policyRevision: "older")
+        let release = responder.hold(instanceId: "studio", path: "/bots/\(Self.botID)")
+        let reads = asked("GET /bots/\(Self.botID)")
+        let refresh = Task { await tools.refresh(coordinator: coordinator) }
+        try await waitUntil("the Bot to be read again") { self.asked("GET /bots/\(Self.botID)") == reads + 1 }
+        XCTAssertEqual(grant(tools)?.botPolicyRevision, "bot_policy_revision_4")
+        release()
+        _ = await refresh.value
+    }
+
     // MARK: Routines
 
     func testASavedAndADeletedRoutineChangeTheListAtOnce() async throws {

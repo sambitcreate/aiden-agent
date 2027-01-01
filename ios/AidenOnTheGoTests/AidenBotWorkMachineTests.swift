@@ -119,6 +119,15 @@ final class AidenBotChatToolsMachineTests: XCTestCase {
         )
     }
 
+    func testASavedCopyShowsUntilTheComputerAnswersAndNeverAfter() throws {
+        let saved = Machine().after(.asked, .savedCopy(1, try copy()))
+        XCTAssertEqual(saved.shown.bot?.name, "Older")
+        XCTAssertNil(saved.liveContext)
+        let again = try live().after(.asked, .savedCopy(2, try copy()))
+        XCTAssertEqual(again.shown.catalog?.revision, "live")
+        XCTAssertEqual(again.liveContext, context)
+    }
+
     /// The phone kept nothing for this Bot: what shows isn't taken away.
     func testAnEmptySavedCopyTakesNothingAway() throws {
         let failed = try live().after(.asked, .failed(2, "No"), .asked, .savedCopy(3, .init()))

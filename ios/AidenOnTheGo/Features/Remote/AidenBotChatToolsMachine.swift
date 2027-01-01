@@ -82,8 +82,8 @@ struct AidenBotChatToolsMachine: Equatable, Sendable {
             state = .loading(lastToken, over: settled)
             return [.read(lastToken)]
 
-        case (.savedCopy(let token, let copy), .loading(let current, over: .live(let bot, let catalog, let context))) where current == token:
-            state = .loading(token, over: .live(copy.bot ?? bot, copy.catalog ?? catalog, context))
+        // What the computer already said is newer than any saved copy of it.
+        case (.savedCopy(let token, _), .loading(let current, over: .live)) where current == token:
             return []
         case (.savedCopy(let token, let copy), .loading(let current, let settled)) where current == token:
             var next = shown
