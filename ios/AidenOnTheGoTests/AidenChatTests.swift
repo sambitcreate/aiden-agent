@@ -1117,6 +1117,18 @@ final class AidenChatTests: XCTestCase {
         XCTAssertNil(player.errorMessage)
     }
 
+    @MainActor func testReadAloudAnInterruptionOfTheLastMessageDoesntStopTheNext() async {
+        let mac = ReadAloudMac()
+        mac.holdsAnswers = true
+        let player = AidenReadAloudPlayback(makeSound: ReadAloudSounds().make)
+        player.start(client: mac.client, chatID: "chat", messageID: "first") { true }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil)
+        player.start(client: mac.client, chatID: "chat", messageID: "second") { true }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(player.activeMessageID, "second")
+        player.stop()
+    }
+
     func testEveryReadAloudStateAnswersTheEventsItAllowsAndIgnoresAnEarlierReading() {
         typealias Machine = AidenReadAloudMachine
         _ = AidenMachineTrace.take(from: Machine.self)
@@ -1125,18 +1137,18 @@ final class AidenChatTests: XCTestCase {
         XCTAssertEqual(reading.handle(.start(messageID: "first")), [.showError(nil), .read(1)])
         XCTAssertEqual(reading.state, .reading(1, messageID: "first"))
 
-        for event in [Machine.Event.stop, .finished(0), .failed(0, message: "No"), .finished(1), .failed(1, message: "No")] {
+        for event in [Machine.Event.stop, .interrupted(1), .finished(0), .failed(0, message: "No"), .finished(1), .failed(1, message: "No")] {
             var machine = silent
             XCTAssertEqual(machine.handle(event), [], "\(event)")
             XCTAssertEqual(machine, silent, "\(event)")
         }
-        for event in [Machine.Event.finished(0), .failed(0, message: "No"), .finished(2)] {
+        for event in [Machine.Event.interrupted(0), .finished(0), .failed(0, message: "No"), .finished(2)] {
             var machine = reading
             XCTAssertEqual(machine.handle(event), [], "\(event)")
             XCTAssertEqual(machine, reading, "\(event)")
         }
         for (event, effects) in [
-            (Machine.Event.stop, [Machine.Effect.release]), (.finished(1), [.release]),
+            (Machine.Event.stop, [Machine.Effect.release]), (.interrupted(1), [.release]), (.finished(1), [.release]),
             (.failed(1, message: "No"), [.showError("No"), .release]), (.failed(1, message: nil), [.release]),
         ] {
             var machine = reading

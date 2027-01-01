@@ -19,6 +19,8 @@ struct AidenReadAloudMachine: Equatable, Sendable {
     enum Event: Equatable, Sendable {
         case start(messageID: String)
         case stop
+        /// A call, or the headphones came out.
+        case interrupted(ReadingID)
         case finished(ReadingID)
         /// `message` is nil when the chat it belongs to is no longer shown.
         case failed(ReadingID, message: String?)
@@ -26,7 +28,7 @@ struct AidenReadAloudMachine: Equatable, Sendable {
         var reading: ReadingID? {
             switch self {
             case .start, .stop: nil
-            case .finished(let id), .failed(let id, _): id
+            case .interrupted(let id), .finished(let id), .failed(let id, _): id
             }
         }
     }
@@ -60,11 +62,11 @@ struct AidenReadAloudMachine: Equatable, Sendable {
             return end() + read(messageID)
         case (.stop, .silent):
             return []
-        case (.stop, .reading), (.finished, .reading):
+        case (.stop, .reading), (.interrupted, .reading), (.finished, .reading):
             return end()
         case (.failed(_, let message), .reading):
             return (message.map { [.showError($0)] } ?? []) + end()
-        case (.finished, .silent), (.failed, .silent):
+        case (.interrupted, .silent), (.finished, .silent), (.failed, .silent):
             AidenMachineTrace.refused(event, in: state, by: Self.self)
             return []
         }
@@ -151,11 +153,11 @@ final class AidenReadAloudPlayback {
         cancelRemote = { Task { try? await client.stopReadAloud(chatId: chatID, requestId: requestID) } }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.stop() }
+            Task { @MainActor in self?.send(.interrupted(reading)) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             if (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                Task { @MainActor in self?.stop() }
+                Task { @MainActor in self?.send(.interrupted(reading)) }
             }
         })
         task.start(reading) { [weak self] in
