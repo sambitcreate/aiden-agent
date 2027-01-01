@@ -279,6 +279,8 @@ pub fn popup_menu<S: 'static>(
         .fill(p.popover)
         .anchored(anchor.to_owned(), side, align, 6.0)
         .raise()
+        // In a chat whose rows change at once, its menu still comes and goes on its own motion.
+        .animated_changes()
         .modal_tx(true, move |s: &mut S, tx: &mut Tx| {
             dismiss(s);
             tx.focus(trigger.clone(), tx.focus_visible());

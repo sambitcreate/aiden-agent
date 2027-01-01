@@ -59,3 +59,30 @@ fn skip_goes_on_without_an_answer_and_close_ends_the_whole_questionnaire() {
         assert_eq!(question_answers(&h), [(QUESTION_WAIT.to_owned(), body)]);
     }
 }
+
+/// rust-only (`remote-bot-chat-view.tsx` swaps both in one commit): the saved reply takes the place of
+/// the streamed one at once, never one fading out under the other
+#[test]
+fn the_saved_reply_of_a_paired_bot_takes_the_place_of_the_streamed_one_at_once() {
+    let mut h = mount(host(), &session(json!({ "state": "running" })));
+    emit(&mut h, "partial", json!({ "text": "Eggs and milk." }));
+    h.settle();
+    let seq = h.state().view.snapshot().expect("open").seq;
+    h.update(|s, _| {
+        let entry = json!({ "entry": {
+            "type": "message", "id": "m-9", "role": "assistant", "text": "Eggs and milk.",
+            "createdAt": "2026-12-17T01:09:00.000Z"
+        } });
+        let frames = [("entry", entry), ("partial", json!({ "text": "" }))];
+        for (at, (kind, payload)) in frames.into_iter().enumerate() {
+            let frame = json!({
+                "protocolVersion": 1, "botId": "bot_1", "epoch": "e1", "seq": seq + 1 + at as u64, "type": kind,
+                "payload": payload,
+            });
+            s.view.on_event(&RemoteBotSessionEvent::from_wire(&frame).expect("a readable frame"));
+        }
+    });
+    let shown = h.elements();
+    let replies: Vec<_> = shown.iter().filter(|e| e.text.as_deref() == Some("Eggs and milk.")).collect();
+    assert_eq!(replies.iter().map(|e| (e.exiting, e.opacity)).collect::<Vec<_>>(), [(false, 1.0)]);
+}

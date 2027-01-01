@@ -197,6 +197,28 @@ impl Fold {
     }
 }
 
+/// Brings the feed to [`follow`]: what comes together is seen together.
+struct FoldSink {
+    fold: Arc<Mutex<Fold>>,
+    arrived: Arc<Notify>,
+}
+
+impl SessionBotLiveSink for FoldSink {
+    fn send(&self, event: SessionBotLiveEvent) -> Result<(), String> {
+        self.send_all(vec![event], &|| false)
+    }
+
+    fn send_all(&self, events: Vec<SessionBotLiveEvent>, _closed: &dyn Fn() -> bool) -> Result<(), String> {
+        let mut fold = locked(&self.fold);
+        for event in events {
+            fold.apply(event);
+        }
+        drop(fold);
+        self.arrived.notify_one();
+        Ok(())
+    }
+}
+
 impl BotLiveFeed {
     pub fn new(projection: SessionBotLiveProjection, ui: UiSender) -> Self {
         Self { projection, mail: Arc::default(), task: Mutex::new(None), ui }
@@ -286,15 +308,7 @@ async fn follow<Open, S, Q>(
     loop {
         let fold = Arc::new(Mutex::new(Fold { current: None, early: Vec::new(), stale: false }));
         let arrived = Arc::new(Notify::new());
-        let sink: LiveSink = {
-            let fold = Arc::clone(&fold);
-            let arrived = Arc::clone(&arrived);
-            Arc::new(move |event: SessionBotLiveEvent| -> Result<(), String> {
-                locked(&fold).apply(event);
-                arrived.notify_one();
-                Ok(())
-            })
-        };
+        let sink: LiveSink = Arc::new(FoldSink { fold: Arc::clone(&fold), arrived: Arc::clone(&arrived) });
         let (initial, _open) = match subscribe(sink).await {
             Ok(answer) => answer,
             Err(_) if shown && retries < MAX_RESUBSCRIBE_RETRIES => {

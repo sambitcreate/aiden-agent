@@ -1143,7 +1143,7 @@ pub(crate) fn route_view_with_inset(s: &App, cx: &Cx<App>, pathname: &str, colla
     };
     let dark = cx.system_dark();
     let look = host_look(s, dark);
-    let page = match route {
+    match route {
         DesktopBotsRoute::Home => home::view(s, &look),
         DesktopBotsRoute::Create => bots_create_page(s, &look, s.viewport()),
         DesktopBotsRoute::Bot { .. } => {
@@ -1155,8 +1155,7 @@ pub(crate) fn route_view_with_inset(s: &App, cx: &Cx<App>, pathname: &str, colla
         DesktopBotsRoute::RemoteBot { host_id, bot_id } => {
             remote_bot_chat_route_view(s, &host_id, &bot_id, header_pads(s, collapsed_header_inset, false))
         }
-    };
-    super::approval_keys::heard_first(page)
+    }
 }
 
 /// `McpBotAppSlot`: the apps of each turn in the open Bot's chat, by transcript row.

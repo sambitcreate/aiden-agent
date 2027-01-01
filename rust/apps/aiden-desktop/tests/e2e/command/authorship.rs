@@ -591,6 +591,9 @@ fn a_carried_draft_keeps_who_wrote_it() {
             app.send("Hello");
             app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
             let old_chat = app.state().open_chat_id().expect("the chat").to_owned();
+            // The person picks another model for this chat and has not sent with it yet.
+            let provider = app.state().chat_model_selection_for(&old_chat).provider_id;
+            app.with_app(|s| aiden_feature_models::ModelsHost::choose_model(s, &provider, "picked-just-now"));
             app.h.focus(COMPOSER_INPUT_KEY);
             if typed {
                 app.type_text(text);
@@ -620,6 +623,11 @@ fn a_carried_draft_keeps_who_wrote_it() {
             });
             app.pump();
             assert_ne!(app.state().open_chat_id(), Some(old_chat.as_str()), "{case}");
+            if !main_checkout {
+                // `copyVisibleHistory` takes the chat's model along (`main/services/chat-store-core.ts:2587`).
+                let copied = app.state().chat_model_selection_for(app.state().open_chat_id().expect("the copy"));
+                assert_eq!((copied.provider_id, copied.model.as_str()), (provider, "picked-just-now"), "{case}");
+            }
             assert_eq!(
                 (app.state().composer.edit.text.as_str(), app.state().composer.is_typed()),
                 (text, typed),

@@ -714,6 +714,40 @@ fn desktop_live_ribbon_answers_the_open_chats_approval() {
     drop(fake);
 }
 
+/// Rust-only e2e (`typingRedirectBlockedByOverlay`, renderer/lib/composer-type-focus.ts:130): the
+/// "Set up Aiden Live" dialog lies over the whole window, and the keys of an approval that waits behind
+/// it answer nothing until it is closed.
+#[test]
+fn desktop_live_setup_keeps_the_approval_keys_from_the_card_behind_it() {
+    let (allow, deny) =
+        if cfg!(target_os = "macos") { ("Meta+Enter", "Meta+Backspace") } else { ("Ctrl+Enter", "Ctrl+Backspace") };
+    let (mut app, fake) = setup_app(false);
+    app.h.update(|app, tx| {
+        let mut approval = aiden_feature_approvals::PendingApproval::new("approval-1", "run_command", "Run ls");
+        approval.can_allow = true;
+        app.approvals.present(approval, 1);
+        aiden_desktop::live::trigger_from_shortcut(app, tx);
+    });
+    app.wait_until("the Live setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
+    let idle = |app: &AppHarness| {
+        let approvals = &app.state().approvals;
+        approvals.pending.is_some() && *approvals.reply.state() == aiden_feature_approvals::ReplyState::Idle
+    };
+    for key in [deny, allow] {
+        app.h.update(|_, tx| tx.blur());
+        app.press(key);
+        app.pump();
+        assert!(idle(&app), "{key} answered the card behind the dialog");
+    }
+    assert!(app.role("dialog", "Set up Aiden Live").is_some());
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+
+    app.click_button("Not now");
+    app.wait_until("the dialog to close", |a| a.role("dialog", "Set up Aiden Live").is_none());
+    app.press(deny);
+    app.wait_until("the card's answer", |a| !idle(a));
+}
+
 /// Rust-only e2e: Live's goodbye ends the session, turning Aiden Live off ends one, and quitting
 /// the app ends one.
 #[test]

@@ -169,6 +169,39 @@ async fn the_end_of_a_turn_waits_for_no_window_and_loses_no_text() {
     stream.projection.close(None).await;
 }
 
+/// What each flush brought, for a subscriber that takes one flush as one change.
+#[derive(Default)]
+struct Changes(Mutex<Vec<Vec<SessionBotLiveEvent>>>);
+
+impl SessionBotLiveSink for Changes {
+    fn send(&self, event: SessionBotLiveEvent) -> Result<(), String> {
+        self.send_all(vec![event], &|| false)
+    }
+
+    fn send_all(&self, events: Vec<SessionBotLiveEvent>, _closed: &dyn Fn() -> bool) -> Result<(), String> {
+        self.0.lock().unwrap().push(events);
+        Ok(())
+    }
+}
+
+/// main's flush is a `setTimeout` that cannot run between the two (`live-projection.ts:2103, 2530-2543`);
+/// here it may run on another thread at any moment, and the reply must still never stand there twice.
+#[tokio::test(start_paused = true)]
+async fn a_finished_reply_and_the_end_of_its_streamed_text_are_one_change() {
+    let mut stream = Stream::new(Some(0), None, false);
+    let changes = Arc::new(Changes::default());
+    let subscription = stream.projection.subscribe("bot:a", Arc::clone(&changes) as _).await.unwrap();
+    stream.says("Final reply.").await;
+    let answer = json!({ "role": "assistant", "stopReason": "stop", "timestamp": 2_000, "content": [{ "type": "text", "text": "Final reply." }] });
+    stream.entries.push(entry(2, ASSISTANT_ENTRY_KIND, None, vec![answer]));
+    changes.0.lock().unwrap().clear();
+    stream.conversation.emit_frame(stream.entries.clone(), live("", &[])).await;
+    let seen: Vec<_> = changes.0.lock().unwrap().iter().map(|events| told(events)).collect();
+    assert!(seen.iter().any(|change| *change == ["entry", "partial:-"]), "{seen:?}");
+    subscription.unsubscribe();
+    stream.projection.close(None).await;
+}
+
 /// A Stop, a new subscriber and a closed chat: held text is told before them, and never after the end.
 #[tokio::test(start_paused = true)]
 async fn stop_and_a_new_subscriber_get_the_held_text_and_a_closed_feed_sends_nothing() {

@@ -84,3 +84,46 @@ fn the_first_answer_of_a_question_holds_the_keyboard() {
     h.type_text("Green");
     assert_eq!(h.state().edits.question_custom.text, "Green", "the field takes the keyboard when it opens");
 }
+
+/// React swaps the streamed reply for the saved one in one commit: the words never stand there twice,
+/// one fading out and one fading in (`bot-transcript-entries.tsx` animates neither).
+#[test]
+fn the_saved_reply_takes_the_place_of_the_streamed_one_at_once() {
+    let mut snap = snapshot();
+    snap.state = BotSessionState::Running { submission_id: "s1".to_owned() };
+    snap.entries = vec![user("u1", "Is there milk?")];
+    snap.partial = Some("Eggs and milk.".to_owned());
+    let mut h = mount_pane(pane_with(snap));
+    h.settle();
+    h.update(|s, _| {
+        let seq = s.pane.snapshot.as_ref().expect("open").seq;
+        for (at, kind) in [
+            BotLiveEventKind::Entry(assistant("a1", "Eggs and milk.")),
+            BotLiveEventKind::Partial(None),
+            BotLiveEventKind::State(BotSessionState::Idle),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (bot_id, epoch) = ("bot-1".to_owned(), "epoch-1".to_owned());
+            s.pane.on_live_event(&BotLiveEvent { bot_id, epoch, seq: seq + 1 + at as u64, kind });
+        }
+    });
+    let shown = h.elements();
+    let replies: Vec<_> = shown.iter().filter(|e| e.text.as_deref() == Some("Eggs and milk.")).collect();
+    assert_eq!(replies.iter().map(|e| (e.exiting, e.opacity)).collect::<Vec<_>>(), [(false, 1.0)]);
+}
+
+/// The menu of a message keeps the motion it had before the rows lost theirs.
+#[test]
+fn a_messages_menu_still_fades_in() {
+    let mut snap = snapshot();
+    snap.entries = vec![assistant("a1", "Eggs and milk.")];
+    let mut h = mount_pane(pane_with(snap));
+    h.settle();
+    h.update(|s, _| s.pane.message_menu = Some("a1".to_owned()));
+    let menu = h.by_role("menu", "Message actions").expect("the menu");
+    assert!(menu.info.opacity < 1.0, "{}", menu.info.opacity);
+    h.settle();
+    assert_eq!(h.by_role("menu", "Message actions").expect("the menu").info.opacity, 1.0);
+}

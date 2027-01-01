@@ -52,7 +52,8 @@ fn files_nobody_sent_come_back_after_a_crash() {
     app.h.update(|s, _| s.new_chat(None));
     app.pump();
     app.h.update(|s, _| s.paste_image(&icon()));
-    app.pump();
+    // It is read beside the window.
+    app.wait_until("the picture's chip", |a| attached(a) == ["Pasted image.png"]);
     let picture = app.state().composer.attachments[0].clone();
     app.wait_until("both files are on disk, with no pause in typing", |a| names_files(a, 2));
     for file in kept(&app) {

@@ -194,4 +194,68 @@ impl ProjectionCore {
             self.schedule_flush(Arc::clone(sub), bot_id.to_owned());
         }
     }
+
+    /// Run `change` and let what it emits reach every subscriber in one flush, whichever thread the
+    /// flush runs on.
+    pub(super) fn together(self: &Arc<Self>, bot_id: &str, change: impl FnOnce()) {
+        let subs: Vec<_> =
+            self.subscribers.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).cloned().unwrap_or_default();
+        for sub in &subs {
+            sub.lock().unwrap_or_else(|e| e.into_inner()).holds += 1;
+        }
+        change();
+        for sub in subs {
+            let flush = {
+                let mut s = sub.lock().unwrap_or_else(|e| e.into_inner());
+                s.holds -= 1;
+                let waits = s.holds == 0 && !s.scheduled && !s.closed && (s.overflowed || !s.pending.is_empty());
+                s.scheduled |= waits;
+                waits
+            };
+            if flush {
+                self.schedule_flush(sub, bot_id.to_owned());
+            }
+        }
+    }
+
+    fn schedule_flush(self: &Arc<Self>, sub: Arc<Mutex<LiveSubscriber>>, bot_id: String) {
+        let core = Arc::clone(self);
+        let flush_fn: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+            let (overflowed, events, sink) = {
+                let mut s = sub.lock().unwrap_or_else(|e| e.into_inner());
+                s.scheduled = false;
+                if s.closed || s.holds > 0 {
+                    return;
+                }
+                let overflowed = std::mem::take(&mut s.overflowed);
+                s.pending_bytes = 0;
+                (overflowed, std::mem::take(&mut s.pending), Arc::clone(&s.sink))
+            };
+            let sent = if overflowed {
+                let feed = core.feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&bot_id).cloned();
+                let Some(feed) = feed else { return };
+                let snapshot = feed.snapshot();
+                sink.send(SessionBotLiveEvent {
+                    bot_id: bot_id.clone(),
+                    epoch: snapshot.epoch.clone(),
+                    seq: snapshot.seq,
+                    body: SessionBotLiveEventBody::Snapshot { snapshot: Box::new(snapshot) },
+                })
+            } else {
+                sink.send_all(events, &|| sub.lock().unwrap_or_else(|e| e.into_inner()).closed)
+            };
+            if let Err(err) = sent {
+                sub.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+                core.report(&bot_id, err);
+            }
+        });
+        if let Some(ref sched) = self.deps.schedule {
+            sched(flush_fn);
+        } else {
+            tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                flush_fn();
+            });
+        }
+    }
 }

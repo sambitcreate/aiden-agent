@@ -4,7 +4,7 @@
 
 use aiden_feature_approvals::ApprovalsHost;
 use aiden_shell_core::route::Route;
-use rune::{El, Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, Tx};
 
 use crate::app::App;
 
@@ -44,8 +44,8 @@ fn on_show(app: &App) -> bool {
 }
 
 /// A dialog, a menu or a list is open over the chat (`typingRedirectBlockedByOverlay`,
-/// `renderer/lib/composer-type-focus.ts:130`). A new layer that can open while a chat is on screen is
-/// added here, or to the part of the window that draws it.
+/// `renderer/lib/composer-type-focus.ts:130`). Whatever owns the keyboard (Rune's `modal`: each dialog,
+/// menu and popover) is asked for by [`heard_last`]; this also holds while the keyboard is elsewhere.
 fn covered(app: &App) -> bool {
     let environment = &app.environment_ui;
     let artifacts = &app.artifacts_ui;
@@ -95,7 +95,16 @@ pub(crate) fn handle_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     aiden_feature_approvals::answer_with_key(app, ev, target, tx)
 }
 
-/// The page hears the two keys before a focused control in it does.
-pub(crate) fn heard_first(page: El) -> El {
-    page.on_key_preview(|app: &mut App, ev: &KeyEvent, tx: &mut Tx| handle_key(app, ev, tx))
+/// The keys that reached the window's own handler (`AppSpec::on_key`), for the chat's and the Bot's
+/// card. While something has the keyboard, the window's root has heard the key before it and left it
+/// alone, or a dialog, a menu or a popover kept it from the root, as Rune's `modal` does for all of
+/// them: either way it is not the card's. So only a key pressed with no focus is answered here, and a
+/// new dialog needs no entry in a list (main asks its stack of layers, `renderer/lib/layer-stack.ts:109`).
+pub(crate) fn heard_last(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    tx.focused_path().is_none() && heard_first(app, ev, tx)
+}
+
+/// The keys as the window's root hears them, before the control that has the keyboard.
+pub(crate) fn heard_first(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::bots::approval_keys::handle_key(app, ev, tx) || handle_key(app, ev, tx)
 }

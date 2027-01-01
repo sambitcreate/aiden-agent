@@ -1,5 +1,7 @@
 //! Formulas in a Bot's chat (`bot-transcript-entries.tsx` draws replies with `Markdown`).
 
+use aiden_feature_bots_pages::turns::BotTranscriptEntry;
+
 use super::*;
 
 const BOX: &str = "bcp-composer";
@@ -33,8 +35,13 @@ fn a_bots_formulas_are_typeset() {
     app.press("Enter");
     let typeset = |a: &AppHarness| a.all("img").iter().any(|n| n.name() == Some(TEX));
     app.wait_until("the formula is typeset", typeset);
-    // The turn is over: the sidebar's line of the last message is plain text and shows the source.
-    app.wait_until("the turn is over", |a| !a.state().bots_ui.chat_pane.is_running());
+    // The saved reply takes the streamed one's place. "Not running" alone is also true before the turn starts.
+    app.wait_until("the reply is saved", |a| {
+        let pane = &a.state().bots_ui.chat_pane;
+        let saved = |entry: &BotTranscriptEntry| matches!(entry, BotTranscriptEntry::Assistant { text, .. } if text.contains(TEX));
+        !pane.is_running() && pane.entries().last().is_some_and(saved)
+    });
+    // The sidebar's line of the last message is plain text and shows the source.
     app.wait_until("the sidebar's preview", |a| !sources(a).is_empty());
     let shown = sources(&app);
     assert!(shown.iter().all(|path| path.contains("sidebar")), "source is left: {shown:?}");

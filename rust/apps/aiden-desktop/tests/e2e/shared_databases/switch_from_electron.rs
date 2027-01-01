@@ -52,6 +52,13 @@ fn words_typed_in_electron_wait_in_their_chats_once_and_electrons_files_stay_as_
     open_chat(&mut app, "chat-a");
     assert!(composer(&app).starts_with("the latest wording\nline 0 of a long message\n"), "{}", composer(&app));
 
+    // A message taller than the box goes on where the person clicks into it.
+    let waited = composer(&app).to_owned();
+    app.click_key(COMPOSER_INPUT_KEY);
+    app.type_text("~");
+    let edited = composer(&app);
+    assert_eq!((edited.len(), edited.replacen('~', "", 1)), (waited.len() + 1, waited));
+
     // The person clears one of them here: Electron's copy does not come back.
     app.fill(COMPOSER_INPUT_KEY, "");
     let mut app = app.relaunch();

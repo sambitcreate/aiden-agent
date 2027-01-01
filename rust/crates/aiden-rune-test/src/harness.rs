@@ -40,9 +40,10 @@ impl Node {
         self.info.key.as_deref().unwrap_or(&self.info.path)
     }
 
-    /// Centre in window points.
+    /// Centre in window points. Of a text entry it is the centre of what shows: a tall one scrolls in
+    /// its own box, where Electron's `<textarea>` is that box.
     pub fn center(&self) -> (f32, f32) {
-        let [x, y, w, h] = self.info.rect;
+        let [x, y, w, h] = if self.info.role == "textbox" { self.info.visible } else { self.info.rect };
         (x + w / 2.0, y + h / 2.0)
     }
 
@@ -332,7 +333,9 @@ impl<S: 'static> Harness<S> {
 
     /// Clicks the element with key `key` at its centre.
     pub fn click(&mut self, key: &str) -> bool {
-        let Some((x, y)) = self.rt.find(key).or_else(|| self.by_key(key).map(|n| n.center())) else {
+        let node = self.by_key(key);
+        let entry = node.as_ref().filter(|n| n.info.role == "textbox").map(Node::center);
+        let Some((x, y)) = entry.or_else(|| self.rt.find(key)).or_else(|| node.map(|n| n.center())) else {
             return false;
         };
         self.click_at(x, y);
@@ -602,6 +605,29 @@ mod tests {
         for (got, want) in got.iter().zip(encoded(dark)) {
             assert!((got - want).abs() <= 0.5 / 255.0, "{got} vs {want}: {got:?}");
         }
+    }
+
+    /// A text entry taller than the box it scrolls in is pressed on the part that shows; one that is
+    /// scrolled away, or under something else, takes no press.
+    #[test]
+    fn a_tall_text_entry_takes_a_press_on_the_part_that_shows() {
+        fn view(covered: &bool, _: &mut Cx<bool>) -> El {
+            let entry = rune::el().key("entry").role("textbox").w(200.0).h(2000.0).focusable(true);
+            let area = rune::col().key("box").w(200.0).h(100.0).scroll(rune::ScrollSpec::default()).child(entry);
+            let cover = covered.then(|| rune::el().key("cover").absolute(0.0, 0.0).size(200.0, 100.0).raise());
+            rune::el()
+                .w_full()
+                .h_full()
+                .child(area)
+                .children(cover.map(|c| c.on_press(|_: &mut bool, _: &mut rune::Tx| {})))
+        }
+        let mut h = Harness::mount(false, view, (400.0, 300.0), false);
+        let entry = h.by_key("entry").expect("the entry");
+        assert_eq!((entry.info.rect[3], entry.center()), (2000.0, (100.0, 50.0)));
+        assert!(h.hittable(&entry) && h.click("entry"));
+        assert_eq!(h.focused().as_deref(), Some("entry"));
+        h.update(|covered, _| *covered = true);
+        assert!(!h.hittable(&h.by_key("entry").expect("the entry")), "it is covered");
     }
 
     #[test]
