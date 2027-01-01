@@ -132,12 +132,12 @@ With the UI slice named in each item, by the SAME builder, as that slice's first
 - [ ] `bots-memory-load`, `bots-memory-edits` in AidenBotMemoryView.swift
 - [ ] `bots-routines-list`, `bots-routine-editor-save`, `bots-routine-directory-load` in AidenBotRoutinesView.swift, AidenBotRoutineModelsView.swift
 - [ ] `remote-bot-chat-tools-load`, `remote-bot-files-document` in AidenBotChatToolsView.swift
-- [ ] `remote-directory-rename-draft` in AidenWorkspaceDirectoryView.swift
-- [ ] `remote-folder-browser-load` in AidenFolderBrowserView.swift
-- [ ] `remote-git-review-load`, `remote-git-mutation`, `remote-git-diff-compare`, `remote-workspace-file-document`, `remote-workspace-file-index`, `remote-workspace-folder-pages` in AidenWorkspaceEnvironmentView.swift
-- [ ] `remote-git-push` in AidenWorkspaceGitView.swift
-- [ ] `remote-visual-viewer-page` in AidenVisualViewer.swift
-- [ ] `remote-workspace-access-switch` in AidenWorkspaceAccessModel.swift
+- [x] `remote-directory-rename-draft` in AidenWorkspaceDirectoryView.swift
+- [x] `remote-folder-browser-load` in AidenFolderBrowserView.swift
+- [x] `remote-git-review-load`, `remote-git-mutation`, `remote-git-diff-compare`, `remote-workspace-file-document`, `remote-workspace-file-index`, `remote-workspace-folder-pages` in AidenWorkspaceEnvironmentView.swift
+- [x] `remote-git-push` in AidenWorkspaceGitView.swift
+- [x] `remote-visual-viewer-page` in AidenVisualViewer.swift
+- [x] `remote-workspace-access-switch`. The switch is gone: access is chosen in Workspace Settings, and its draft asks before Save
 - [ ] `remote-mac-speech-models`, `remote-settings-per-computer-readings` in AidenMacTranscriptionSettingsView.swift, AidenAppSettingsView.swift
 - [ ] `chat-agent-slider-settings-load` in AidenAgentSliderSettingsView.swift
 - [ ] `remote-approval-mode-load`, `remote-approval-rules-writes`, `remote-approval-picker-load` in AidenApprovalSettingsModel.swift, AidenApprovalSettingsView.swift
@@ -353,7 +353,7 @@ After every UI slice has landed and the full unit suite is green. Each is its ow
 | `remote-mac-speech-models` | AidenMacTranscriptionSettingsView | Reading the computer's speech models and following a download until it ends. | loading, shown(status, idle), shown(status, polling), failed(message, status?) |
 | `remote-settings-per-computer-readings` | AidenAppSettingsView (loadAgentSlider, loadReadAloudStatus) | A value read from the selected computer for one settings row; two copies of the same machine. | loading(computer), shown(computer, value), failed(computer), notConnected |
 | `remote-memory-switch` | AidenMemorySettingsModel | Settings' Memory switch for one computer: read, optimistic flip, save, rollback. | noComputer, loading(computer), unavailable(computer, message), shown(settings, message?), saving(settings, wanted) |
-| `remote-workspace-access-switch` | AidenWorkspaceAccessModel (used by AidenChatsView) | A workspace's access switch: chosen, confirmed, saving, saved or refused. | settled(saved), confirming(saved, choice), saving(saved, choice, arrived?) |
+| `remote-workspace-access-switch` | AidenWorkspaceAccessModel, since removed | A workspace's access switch: chosen, confirmed, saving, saved or refused. | settled(saved), confirming(saved, choice), saving(saved, choice, arrived?) |
 | `remote-folder-browser-load` | AidenFolderBrowserView and AidenFolderPageView | Reading the approved roots, one folder's page, and further pages. | roots: loading \| loaded(context, roots) \| failed(message), page: loading \| loaded(page) \| loadingMore(page) \| failed(message), add: idle \| refused(message) |
 | `remote-providers-load` | AidenProvidersView | Reading the providers of the connected computer. | loading, loaded(catalog), failed(message, catalog?), notConnected |
 | `remote-provider-creation-save` | AidenProviderCreationView | Saving a new provider, with the same request key on a retry of the same form. | editing(message?), saving(request, key), retryable(request, key, message), finished |

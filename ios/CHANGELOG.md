@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **2026-12-31 — Calmer workspaces.**
+  - Workspaces is a plain list by computer, with Archived folded under it. **+** opens one sheet with a new workspace, a scratch copy and the folders you approved.
+  - A workspace's page holds Files, Git and Artifacts in one card over its chats. What Aiden may do there is set in Workspace Settings, which asks before a change is saved.
+  - Git shows the branch, what the commit takes, and Push and Compare after it. Commit and Push still ask first. Branches and Compare are lists instead of menus.
+  - A file opens as numbered lines that scroll sideways. Words typed while a file saves are kept, and so are words when a reload fails. A late save can't land on another file.
+  - A workspace whose chats can't be loaded says so with Try again, instead of loading for good.
+  - Committing again after a lost answer can't make a second commit.
+
 - **2026-12-20 — Models open without a freeze.** The composer's model chip and the Agent Slider's **Other models** open a searchable list by provider instead of a menu. A model with thinking levels opens a page of them. The menu built every model and every level before it appeared, so a long catalog stalled the app; the list builds only the rows on screen. Provider artwork is decoded once instead of on every draw. No Remote wire or revision change.
 
 - **2026-12-20 — Mobile push contract & Live Activity push decoding (Remote revision 76).** Added the phone-only `push:alerts` capability, `AidenPushSeal` AES-256-GCM sealed preview decryption (verified against `protocol/aiden-remote/v1/fixtures/push-seal.json`), `AidenRemoteClient` push registration/test/Live-Activity token methods (`PUT`/`DELETE /device/push`, `POST /device/push/test`, `PUT`/`DELETE /device/push/live-activities/{runId}`), and compact non-identifying APNs push `ContentState` decoding in `AgentRunActivityAttributes` with `attributesTitle` fallback. Kept the per-Bot Schedules switch visible even when Scheduled tasks is globally off. Contract-test revision assertions now expect 76.
