@@ -1515,6 +1515,49 @@ final class AidenNativeIntegrationTests: XCTestCase {
         XCTAssertTrue(over)
     }
 
+    /// Turning off Reply text on Lock Screen takes it off with the card's next
+    /// update, whatever that is.
+    @MainActor
+    func testReplyTextLeavesTheCardOnceItIsTurnedOff() async throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw XCTSkip("Live Activities are disabled on this device.")
+        }
+        for update in ["stale", "answered", "replied"] {
+            let mac = "reply-text-\(UUID().uuidString)"
+            var preferences = AidenNotificationPreferences()
+            preferences.showMessageText = true
+            preferences.replyTextOnLockScreen = true
+            let manager = AidenRemoteLiveActivityManager(preferences: { preferences })
+            await manager.start(instanceID: mac, chatID: "c1", title: "One", streamID: "s1", machineName: "Mac")
+            let card = try XCTUnwrap(Activity<AgentRunActivityAttributes>.activities.first {
+                $0.attributes.instanceID == mac
+            })
+            await manager.appendResponse("private reply", instanceID: mac, streamID: "s1")
+            switch update {
+            case "answered":
+                await manager.approvalRequired(instanceID: mac, streamID: "s1", target: .init(approvalID: mac, runID: nil))
+            case "replied":
+                await manager.questionRequired(instanceID: mac, streamID: "s1")
+            default:
+                await manager.updateStatus(instanceID: mac, streamID: "s1", state: .running)
+            }
+            let shown = await deliveredContent(of: card, expecting: "the reply", where: { !$0.responseExcerpt.isEmpty })
+            XCTAssertEqual(shown?.responseExcerpt, "private reply", update)
+
+            preferences.replyTextOnLockScreen = false
+            switch update {
+            case "answered": await manager.approvalAnswered(approvalID: mac, decision: .allow)
+            case "replied": await manager.questionAnswered(instanceID: mac, chatID: "c1", landed: true)
+            default: await manager.markAllStale()
+            }
+            let next = await deliveredContent(of: card, expecting: "the \(update) update", where: {
+                update == "stale" ? $0.isStale : $0.status == .thinking
+            })
+            XCTAssertEqual(next?.responseExcerpt, "", update)
+            await manager.endAll(forInstanceID: mac)
+        }
+    }
+
     /// A run the phone took for finished can still be going on the Mac. When
     /// the chat attaches to it again its row works again.
     @MainActor

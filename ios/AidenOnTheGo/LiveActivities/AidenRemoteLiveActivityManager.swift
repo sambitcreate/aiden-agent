@@ -427,7 +427,7 @@ final class AidenRemoteLiveActivityManager {
         for activity in systemActivities where isLive(activity) {
             guard shownContent(of: activity).approval?.approvalID == approvalID else { continue }
             currentActivity = activity
-            await change(activity, .approvalAnswered(decision), keepsExcerpt: true)
+            await change(activity, .approvalAnswered(decision))
         }
         for (instanceID, rows) in machine.rows {
             for (streamID, row) in rows where row.content.approval?.approvalID == approvalID {
@@ -445,7 +445,7 @@ final class AidenRemoteLiveActivityManager {
             && activity.attributes.sessionID == chatID && !machine.isMerging(activity.id) {
             guard shownContent(of: activity).status == .waitingForAnswer else { continue }
             currentActivity = activity
-            await change(activity, event, keepsExcerpt: true)
+            await change(activity, event)
         }
         // A Reply can launch a fresh process: read the rows off the summary.
         if let summary = summary(for: instanceID) { rehydrateRows(from: summary) }
@@ -465,7 +465,7 @@ final class AidenRemoteLiveActivityManager {
 
     func markAllStale() async {
         for activity in systemActivities where isLive(activity) {
-            await change(activity, .wentStale, keepsExcerpt: true)
+            await change(activity, .wentStale)
         }
         for summary in systemSummaries where isLive(summary) {
             rehydrateRows(from: summary)
@@ -534,7 +534,7 @@ final class AidenRemoteLiveActivityManager {
                 )
             } catch {
                 guard isCurrent() else { return }
-                await change(activity, .wentStale, keepsExcerpt: true)
+                await change(activity, .wentStale)
             }
         }
         for summary in systemSummaries where summary.attributes.instanceID == instanceID && isLive(summary) {
@@ -724,15 +724,10 @@ final class AidenRemoteLiveActivityManager {
     private func change(
         _ activity: Activity<AgentRunActivityAttributes>,
         _ event: AgentRunActivityStateReducer.Event,
-        urgency: UpdateUrgency = .immediate,
-        keepsExcerpt: Bool = false
+        urgency: UpdateUrgency = .immediate
     ) async {
         _ = shownContent(of: activity)
-        let change = Machine.Change(
-            event: event,
-            at: Date(),
-            dropsExcerpt: !keepsExcerpt && !includesResponseExcerpts
-        )
+        let change = Machine.Change(event: event, at: Date(), dropsExcerpt: !includesResponseExcerpts)
         await run(send(.cardChanged(activity.id, change)), card: activity, urgency: urgency)
     }
 
