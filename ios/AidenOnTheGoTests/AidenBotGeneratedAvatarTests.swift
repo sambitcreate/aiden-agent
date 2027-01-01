@@ -1219,6 +1219,15 @@ final class AidenBotGeneratedAvatarTests: XCTestCase {
         mac.reply = .accept; await model.revertToSemanticAvatar()
         XCTAssertNil(model.errorMessage, "This phone's own photo was called a change made on the computer"); XCTAssertEqual(mac.deletes, 2); XCTAssertNil(mac.shown)
     }
+    @MainActor
+    func testCancellingACandidateDuringAReloadLetsTheReloadFinish() async throws {
+        let mac = try await PhotoMac(current: .systemRed); let model = mac.model!
+        await model.sessionDidChangeAndRefresh(); await model.ingestCopiedCandidate(data: mac.candidate)
+        try mac.show(.systemGreen, revision: "c")
+        await holding(PhotoMac.avatarPath + "/" + PhotoMac.revision("c"), { await model.sessionDidChangeAndRefresh() }) { model.cancelCandidate() }
+        XCTAssertNil(model.errorMessage, "Nothing failed"); XCTAssertEqual(mac.shown, PhotoMac.revision("c")); XCTAssertFalse(model.isBusy)
+        await model.ingestCopiedCandidate(data: mac.candidate); XCTAssertTrue(model.canUseCandidate, "The next photo can't be used")
+    }
 
     private static func fixtureURL() throws -> URL {
         try XCTUnwrap(
@@ -1413,7 +1422,7 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
             ("idle", machine()),
             ("loading", machine(after: .loadBegan)),
             ("loading behind", machine(after: .loadBegan, .connectionLost)),
-            ("loading dropped", machine(after: .loadBegan, .cancelled)),
+            ("loading after Cancel", machine(after: .loadBegan, .cancelled)),
             ("load failed", machine(after: .loadBegan, .loadFailed(1, "m"))),
             ("preparing", machine(after: .picked)),
             ("unusable", machine(after: .picked, .prepareFailed(1, "m"))),
@@ -1482,6 +1491,18 @@ final class AidenBotGeneratedAvatarMachineTests: XCTestCase {
             reset.handle(.picked); XCTAssertFalse(held.contains(reset.preparingToken ?? 0), "\(name): a token is never used twice")
         }
         XCTAssertEqual(AidenMachineTrace.take(from: Machine.self), [])
+    }
+
+    func testAPickDoesNotDropAReadButAChangeDoes() {
+        for event in [Machine.Event.picked, .cancelled] {
+            var machine = machineWithCandidate(after: .loadBegan, event)
+            XCTAssertEqual(machine.readToken, 2); XCTAssertEqual(machine.load, .reading(2, .behind))
+            machine.handle(.loadEnded(2)); XCTAssertEqual(machine.load, .idle)
+        }
+        for event in [Machine.Event.uploadBegan, .removalBegan] {
+            var machine = machineWithCandidate(after: .loadBegan, .connectionLost, event); XCTAssertNil(machine.readToken)
+            let started = machine; machine.handle(.loadFailed(2, "m")); XCTAssertEqual(machine, started)
+        }
     }
 
     func testACandidateStaysThroughAReadHoweverItEnds() {

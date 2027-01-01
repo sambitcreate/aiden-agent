@@ -191,7 +191,6 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
             case shown
             /// Its answer still counts, but the page no longer waits for it.
             case behind
-            case dropped
         }
 
         case idle
@@ -302,13 +301,6 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
         }
     }
 
-    func takesRead(_ token: Token) -> Bool {
-        switch load {
-        case .reading(token, .shown), .reading(token, .behind): true
-        case .reading, .idle, .failed: false
-        }
-    }
-
     func takesChange(_ token: Token) -> Bool {
         change == .uploading(token, isDropped: false) || change == .removing(token, isDropped: false)
     }
@@ -350,9 +342,11 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
             notice = message
         case .uploadBegan:
             guard change == .none, candidate != nil else { return refuse(event) }
+            dropRead()
             change = .uploading(next(), isDropped: false)
         case .removalBegan:
             guard change == .none else { return refuse(event) }
+            dropRead()
             change = .removing(next(), isDropped: false)
         case .notSent(let token, let message):
             if takesChange(token) { notice = message }
@@ -406,13 +400,16 @@ struct AidenBotGeneratedAvatarMachine: Equatable, Sendable {
         }
     }
 
-    /// Another pick, or none, takes over from everything that was going on.
+    /// A change reads the Bot itself, and an older read's answer could undo it.
+    private mutating func dropRead() {
+        if case .reading = load { load = .idle }
+    }
+
+    /// Another pick, or none, takes over from the last one and its upload. The
+    /// saved photo is still read.
     private mutating func drop() {
-        switch load {
-        case .reading(let token, _): load = .reading(token, .dropped)
-        case .failed: load = .idle
-        case .idle: break
-        }
+        stopWaitingForRead()
+        if load == .failed { load = .idle }
         switch change {
         case .uploading(let token, _): change = .uploading(token, isDropped: true)
         case .removing(let token, _): change = .removing(token, isDropped: true)
@@ -539,7 +536,7 @@ final class AidenBotGeneratedAvatarModel {
               coordinator.holds(context) else { return }
         capturedContext = context
         defer { send(.loadEnded(read)) }
-        let isWanted = { @MainActor in self.photo.takesRead(read) && self.isCurrent(context) }
+        let isWanted = { @MainActor in self.photo.readToken == read && self.isCurrent(context) }
         do {
             let client = try coordinator.remoteClient(for: context)
             let detail = try await client.bot(id: botID)
