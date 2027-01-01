@@ -242,14 +242,17 @@ final class AidenAgentSliderThumbMotionTests: XCTestCase {
     final class Thumb {
         var x: CGFloat = 126
         var leap = AidenAgentSliderLeap()
+        var limits: ClosedRange<CGFloat>?
         @ObservationIgnored let drawn = AidenAgentSliderDrawnThumb()
+        @ObservationIgnored let glide = AidenAgentSliderGlide()
     }
 
     private struct Host: View {
         let thumb: Thumb
         var body: some View {
             Circle().frame(width: 44, height: 44).aidenAgentSliderPlace(
-                x: thumb.x, leap: thumb.leap, drawn: thumb.drawn, reduceMotion: false
+                x: thumb.x, limits: thumb.limits, leap: thumb.leap,
+                drawn: thumb.drawn, glide: thumb.glide, reduceMotion: false
             )
         }
     }
@@ -320,6 +323,43 @@ final class AidenAgentSliderThumbMotionTests: XCTestCase {
         XCTAssertLessThan(caught, 290, "it had already closed")
         halt(thumb, at: caught)
         try await holdsStill(thumb, at: caught)
+    }
+
+    private final class Felt: AidenHapticEmitting {
+        var times: [ContinuousClock.Instant] = []
+        func activate(scope: UUID) {}
+        func deactivate(scope: UUID) {}
+        func emit(_ event: AidenHapticEvent, scope: UUID?, dedupeKey: String?) {
+            XCTAssertEqual(event, .soft)
+            times.append(.now)
+        }
+    }
+
+    /// The spring closes the last point long after the thumb looks still.
+    func testALandingIsFeltOnceAsTheThumbArrivesAndNotWhenItIsCaught() async throws {
+        let thumb = try await show()
+        let felt = Felt()
+        for target in [127, 300] as [CGFloat] {
+            felt.times = []
+            var settled: ContinuousClock.Instant?
+            thumb.glide.run(reduceMotion: false, haptics: felt) { thumb.x = target } landed: { settled = .now }
+            XCTAssertEqual(felt.times.count, 0)
+            try await wait { !felt.times.isEmpty }
+            XCTAssertEqual(thumb.drawn.x ?? 0, target, accuracy: 3)
+            try await wait { settled != nil }
+            XCTAssertEqual(felt.times.count, 1)
+            if target == 127 {
+                let early = try XCTUnwrap(settled) - XCTUnwrap(felt.times.first)
+                XCTAssertGreaterThan(early, .milliseconds(150), "it was there already, and the landing came late")
+            }
+        }
+
+        felt.times = []
+        thumb.glide.run(reduceMotion: false, haptics: felt) { thumb.x = 126 }
+        try await wait { (thumb.drawn.x ?? 300) < 290 }
+        thumb.glide.interrupt()
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(felt.times.count, 0, "a caught thumb landed")
     }
 
     private func halt(_ thumb: Thumb, at x: CGFloat) {

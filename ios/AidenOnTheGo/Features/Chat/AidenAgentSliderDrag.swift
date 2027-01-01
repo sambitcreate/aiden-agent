@@ -21,6 +21,9 @@ struct AidenAgentSliderRail: Equatable, Sendable {
         Self.inset + spacing * CGFloat(index)
     }
 
+    /// From the first stop to the last.
+    var range: ClosedRange<CGFloat> { Self.inset...max(Self.inset, position(of: stops.count - 1)) }
+
     /// The nearest stop to `x` that `accepts` takes. `current` keeps the title
     /// until another is clearly nearer, so a still finger on a midpoint doesn't flicker.
     func nearest(to x: CGFloat, keeping current: Int? = nil, where accepts: (Int) -> Bool = { _ in true }) -> Int? {
@@ -66,6 +69,12 @@ struct AidenAgentSliderRail: Equatable, Sendable {
         return overshoot < 0 ? -give : give
     }
 
+    /// `x`, or past `range` no further than the track gives.
+    static func held(_ x: CGFloat, in range: ClosedRange<CGFloat>) -> CGFloat {
+        let inside = min(max(x, range.lowerBound), range.upperBound)
+        return inside + lean(x - inside)
+    }
+
     private static let hysteresis: CGFloat = 0.08
     private static let magnet: CGFloat = 10
     private static let give: CGFloat = 6
@@ -101,7 +110,8 @@ struct AidenAgentSliderDrag: Equatable, Sendable {
         /// finger has clearly come back.
         fileprivate(set) var stopped: Side?
 
-        fileprivate var range: ClosedRange<CGFloat> {
+        /// Where the thumb can go without the finger taking it past a peg.
+        var range: ClosedRange<CGFloat> {
             let stretches = rail.stretches
             if let stretch, stretches.indices.contains(stretch) { return stretches[stretch] }
             guard let first = stretches.first, let last = stretches.last else { return start...start }

@@ -37,25 +37,46 @@ struct AidenAgentSliderShown: Equatable {
 @MainActor
 final class AidenAgentSliderGlide {
     private var current = 0
+    /// Felt once the thumb gets there.
+    private var landing: (() -> Void)?
+    /// The part of the track a thumb let go at speed stays on.
+    private(set) var range: ClosedRange<CGFloat>?
 
     /// A finger came down, so what was under way never lands.
-    func interrupt() { current += 1 }
+    func interrupt() {
+        current += 1
+        landing = nil
+        range = nil
+    }
+
+    /// The thumb was drawn this far from where it was sent. The spring goes on
+    /// closing the last point for a while, and a landing felt after that is late.
+    /// Called as a view updates, so what it sets off waits for the update to end.
+    fileprivate func drew(_ distance: CGFloat) {
+        guard let landing, abs(distance) < 1.5 else { return }
+        self.landing = nil
+        Task { landing() }
+    }
 
     func run(
         reduceMotion: Bool,
         haptics: (any AidenHapticEmitting)?,
+        within range: ClosedRange<CGFloat>? = nil,
         _ change: () -> Void,
         landed: @escaping () -> Void = {}
     ) {
-        current += 1
+        interrupt()
         let mine = current
+        landing = haptics.map { haptics in { haptics.play(.soft) } }
+        self.range = range
         withAnimation(
             AidenMotion.settle.animation(reduceMotion: reduceMotion),
             completionCriteria: .logicallyComplete,
             change
         ) {
             guard self.current == mine else { return }
-            haptics?.play(.soft)
+            self.landing?()
+            self.landing = nil
             landed()
         }
     }
@@ -95,9 +116,18 @@ struct AidenAgentSliderTrack: View {
     /// Between a place on screen and a distance along the rail.
     private func mirrored(_ x: CGFloat) -> CGFloat { isRightToLeft ? width - x : x }
 
+    /// Where on screen a thumb on its way to `x` stays. Nil under a finger,
+    /// which the drag holds to the track itself.
+    private func limits(to x: CGFloat) -> ClosedRange<CGFloat>? {
+        guard drag.thumb == nil else { return nil }
+        let range = glide.range.flatMap { $0.contains(x) ? $0 : nil } ?? rail.range
+        return isRightToLeft ? mirrored(range.upperBound)...mirrored(range.lowerBound) : range
+    }
+
     var body: some View {
         let rail = rail
         let isCustom = state.position.isCustom && !drag.isHoldingThumb
+        let thumb = drag.thumb ?? rail.position(of: state.position.thumbIndex)
         ZStack {
             Capsule().fill(AidenSettingsTokens.track(palette))
             ForEach(Array(state.views.enumerated()), id: \.element.id) { index, view in
@@ -111,9 +141,11 @@ struct AidenAgentSliderTrack: View {
                 .scaleEffect(drag.isHoldingThumb && !reduceMotion ? 1.06 : 1)
                 .aidenAnimation(.press, value: drag.isHoldingThumb)
                 .aidenAgentSliderPlace(
-                    x: mirrored(drag.thumb ?? rail.position(of: state.position.thumbIndex)) + nudge,
+                    x: mirrored(thumb) + nudge,
+                    limits: limits(to: thumb),
                     leap: leap,
                     drawn: drawn,
+                    glide: glide,
                     reduceMotion: reduceMotion
                 )
         }
@@ -144,12 +176,10 @@ struct AidenAgentSliderTrack: View {
         .onChange(of: state.position) {
             if !drag.isHoldingThumb { shown.stop = nil }
         }
-        .onChange(of: rail) {
-            // Another set of stops, or another width, under the finger: the
-            // drag is off rather than landing somewhere it never showed.
-            follow(.cancelled)
-            shown.refused = nil
-        }
+        // Another set of stops, or another width, under the finger: the drag
+        // is off rather than landing somewhere it never showed.
+        .onChange(of: rail) { callOff() }
+        .onChange(of: state.views.map(\.id)) { callOff() }
         .focusable()
         .focused($isFocused)
         .onKeyPress(.leftArrow) { step(isRightToLeft ? 1 : -1); return .handled }
@@ -169,6 +199,11 @@ struct AidenAgentSliderTrack: View {
     }
 
     // MARK: Finger
+
+    private func callOff() {
+        follow(.cancelled)
+        shown.refused = nil
+    }
 
     private func press(at x: CGFloat) {
         glide.interrupt()
@@ -194,7 +229,7 @@ struct AidenAgentSliderTrack: View {
             case .land(let stop, let refused):
                 // The drag ends inside the animation, so the spring starts
                 // where the thumb is, at the finger's speed.
-                finish(on: stop) { drag = next }
+                finish(on: stop, within: drag.hold?.range) { drag = next }
                 shown.stop = stop == state.position.stopIndex ? nil : stop
                 // It was felt and announced as it stopped the thumb.
                 if let refused { shown.say(refused) } else { shown.refused = nil }
@@ -202,7 +237,8 @@ struct AidenAgentSliderTrack: View {
             case .rest:
                 let home = rail.position(of: state.position.thumbIndex)
                 if let before, abs(before - home) > 0.5 {
-                    glide.run(reduceMotion: reduceMotion, haptics: haptics) { drag = next }
+                    // A touch that was taken away isn't the person letting go.
+                    glide.run(reduceMotion: reduceMotion, haptics: event == .cancelled ? nil : haptics) { drag = next }
                 } else {
                     drag = next
                 }
@@ -235,7 +271,13 @@ struct AidenAgentSliderTrack: View {
 
     private func tap(at x: CGFloat) {
         guard let index = rail.nearest(to: x) else { return }
-        if state.views[index].isAvailable { land(on: index) } else { refuse(index) }
+        if state.views[index].isAvailable {
+            land(on: index)
+        } else {
+            // The stop is what was felt, so a thumb this touch caught goes home quietly.
+            glide.run(reduceMotion: reduceMotion, haptics: nil) { drag = AidenAgentSliderDrag() }
+            refuse(index)
+        }
     }
 
     private func land(on index: Int?) {
@@ -247,8 +289,8 @@ struct AidenAgentSliderTrack: View {
         finish(on: index) { drag = AidenAgentSliderDrag() }
     }
 
-    private func finish(on index: Int?, _ change: () -> Void) {
-        glide.run(reduceMotion: reduceMotion, haptics: haptics) {
+    private func finish(on index: Int?, within range: ClosedRange<CGFloat>? = nil, _ change: () -> Void) {
+        glide.run(reduceMotion: reduceMotion, haptics: haptics, within: range) {
             change()
             if let index, state.views.indices.contains(index), index != state.position.stopIndex {
                 onSelect(state.views[index].id)
@@ -350,20 +392,25 @@ struct AidenAgentSliderLeap: Equatable {
 final class AidenAgentSliderDrawnThumb {
     fileprivate var place: CGFloat?
     fileprivate var behind: CGFloat = 0
+    fileprivate var target: CGFloat = 0
     fileprivate(set) var remaining: CGFloat = 0
     var x: CGFloat? { place.map { $0 + behind } }
 }
 
 extension View {
-    /// Puts the thumb at `x`, less what is left of its last leap.
+    /// Puts the thumb at `x`, less what is left of its last leap. A spring
+    /// that starts at the finger's speed can carry it past `limits`, where it
+    /// gives a little, as the track does to a push.
     func aidenAgentSliderPlace(
         x: CGFloat,
+        limits: ClosedRange<CGFloat>?,
         leap: AidenAgentSliderLeap,
         drawn: AidenAgentSliderDrawnThumb,
+        glide: AidenAgentSliderGlide,
         reduceMotion: Bool
     ) -> some View {
         modifier(AidenAgentSliderThumbPlace(
-            x: x, distance: leap.distance, count: leap.count, drawn: drawn,
+            x: x, distance: leap.distance, target: x, limits: limits, count: leap.count, drawn: drawn, glide: glide,
             closing: AidenMotion.settle.animation(reduceMotion: reduceMotion)
         ))
     }
@@ -376,16 +423,22 @@ extension View {
 private struct AidenAgentSliderThumbPlace: ViewModifier {
     var x: CGFloat
     var distance: CGFloat
+    @AnimatableIgnored var target: CGFloat
+    @AnimatableIgnored var limits: ClosedRange<CGFloat>?
     @AnimatableIgnored var count: CGFloat
     @AnimatableIgnored var drawn: AidenAgentSliderDrawnThumb
+    @AnimatableIgnored var glide: AidenAgentSliderGlide
     @AnimatableIgnored var closing: Animation?
 
     func body(content: Content) -> some View {
+        let x = limits.map { AidenAgentSliderRail.held(x, in: $0) } ?? x
         drawn.place = x
+        drawn.target = target
+        glide.drew(x + drawn.behind - target)
         return content
             .animation(closing) { thumb in
                 thumb.modifier(AidenAgentSliderLeapOffset(
-                    closed: count, count: count, distance: distance, drawn: drawn
+                    closed: count, count: count, distance: distance, drawn: drawn, glide: glide
                 ))
             }
             .position(x: x, y: AidenAgentSliderRail.thumbSize / 2)
@@ -399,11 +452,13 @@ private struct AidenAgentSliderLeapOffset: ViewModifier {
     @AnimatableIgnored var count: CGFloat
     @AnimatableIgnored var distance: CGFloat
     @AnimatableIgnored var drawn: AidenAgentSliderDrawnThumb
+    @AnimatableIgnored var glide: AidenAgentSliderGlide
 
     func body(content: Content) -> some View {
         let remaining = count - closed
         drawn.remaining = remaining
         drawn.behind = distance * remaining
+        if let x = drawn.x { glide.drew(x - drawn.target) }
         return content.offset(x: distance * remaining)
     }
 }
