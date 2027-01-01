@@ -21307,4 +21307,27 @@ extension AidenChatTests {
         try await recoverOnce(model, mac, failing: nil)
         XCTAssertEqual(model.presentedError, "Stop was not confirmed.")
     }
+
+    /// Opening an empty chat while its run is out of reach fails twice with
+    /// the same words: once for the transcript and once for the run.
+    @MainActor
+    func testAnEmptyChatsLoadErrorGoesAwayWithTheOutageThatCausedIt() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = OutageMac()
+        let model = try await makeProgressLifecycleModel(mode: .denied, responseOverride: { mac.response($0) })
+        for loadsFirst in [false, true] {
+            mac.fail("No answer")
+            if loadsFirst { await model.load(observeProgress: false) }
+            try await recoverOnce(model, mac, failing: "No answer")
+            if !loadsFirst { await model.load(observeProgress: false) }
+            XCTAssertEqual(model.presentedError, "No answer")
+            try await recoverOnce(model, mac, failing: nil)
+            XCTAssertNil(model.presentedError, "loadsFirst: \(loadsFirst)")
+        }
+
+        mac.fail("No answer")
+        await model.load(observeProgress: false)
+        try await recoverOnce(model, mac, failing: nil)
+        XCTAssertEqual(model.presentedError, "No answer", "Nothing was recovering")
+    }
 }
