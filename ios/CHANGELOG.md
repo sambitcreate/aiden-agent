@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **2027-01-01 — One composer wherever a chat starts.** Client-only; no Remote wire or revision change.
+  - Home's field is one line until it's tapped, then opens with the keyboard into a card: the words, and under them **+**, the model and its thinking level, the microphone and Send. Compose opens the same card in its sheet, which keeps **Start chat** for a chat with no words yet.
+  - Two glass pills over the card say which computer and which folder, with the branch. Each opens a short menu with the current choice checked; **All computers…** and **All folders…** open a searchable list that also holds New workspace (with its name and permission) and Scratch. The computer pill shows only when more than one is paired.
+  - The model can be chosen, and photos and files added, before the chat exists. They go with the first message, and come back with the words if the chat can't start.
+  - Fixed: Home could send to a computer other than the one shown, after a picked computer dropped or an earlier send finished elsewhere.
+  - Fixed: the line under Home's composer could name the wrong computer while a chat started, or lose the reason words came back.
+
 - **2026-12-20 — Models open without a freeze.** The composer's model chip and the Agent Slider's **Other models** open a searchable list by provider instead of a menu. A model with thinking levels opens a page of them. The menu built every model and every level before it appeared, so a long catalog stalled the app; the list builds only the rows on screen. Provider artwork is decoded once instead of on every draw. No Remote wire or revision change.
 
 - **2026-12-20 — Mobile push contract & Live Activity push decoding (Remote revision 76).** Added the phone-only `push:alerts` capability, `AidenPushSeal` AES-256-GCM sealed preview decryption (verified against `protocol/aiden-remote/v1/fixtures/push-seal.json`), `AidenRemoteClient` push registration/test/Live-Activity token methods (`PUT`/`DELETE /device/push`, `POST /device/push/test`, `PUT`/`DELETE /device/push/live-activities/{runId}`), and compact non-identifying APNs push `ContentState` decoding in `AgentRunActivityAttributes` with `attributesTitle` fallback. Kept the per-Bot Schedules switch visible even when Scheduled tasks is globally off. Contract-test revision assertions now expect 76.
