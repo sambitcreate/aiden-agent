@@ -1792,5 +1792,75 @@ extension AidenInboxTests {
         XCTAssertTrue(landed)
         XCTAssertNotNil(model.chats.first?.inbox.doneAt)
     }
+
+    /// The swipe hides only what it was made on: a reply that lands while its
+    /// write is still out shows, whatever else was done to the row meanwhile.
+    @MainActor
+    func testAReplyLandingDuringASwipeStillShowsOnARowOpenedMeanwhile() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        let cursor = "cur_next.\(String(repeating: "a", count: 43))"
+        let first = fixture.row("row", age: 5, unread: true)
+        fixture.serve([first.merging(["lastAssistantAt": first["updatedAt"]!, "lastAssistantMessageId": "msg_1"]) { $1 }], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+
+        model.markViewed(chatID: "row")
+        let second = fixture.row("row", age: 1, unread: true)
+        fixture.serve([second.merging(["lastAssistantAt": second["updatedAt"]!, "lastAssistantMessageId": "msg_2"]) { $1 }], next: cursor, on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+
+        XCTAssertEqual(model.chats.first?.inbox.lastAssistantMessageId, "msg_2", "The new reply was dropped")
+        XCTAssertEqual(model.chats.first?.unread, true, "The new reply has no dot")
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+
+        fixture.responder.reply(
+            instanceId: "studio", path: "/chat-summaries", query: "limit=100&cursor=\(cursor)",
+            status: 200, json: fixture.page([fixture.row("older", age: 9)])
+        )
+        await model.loadMoreChats(host: studio)
+        XCTAssertEqual(model.chats.map(\.id), ["row", "older"])
+        XCTAssertEqual(model.chats.first?.inbox.lastAssistantMessageId, "msg_2", "Load more brought the old reply back")
+        XCTAssertEqual(model.chats.first?.unread, true)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+        release()
+        _ = await swipe.value
+    }
+
+    /// The chat's run starting or ending is no more news of the swipe than
+    /// opening it is.
+    @MainActor
+    func testAPageLandingDuringASwipeKeepsARowWhoseRunChangedMeanwhileMoved() async throws {
+        let fixture = AidenInboxTabFixture(machines: ["studio"])
+        await fixture.connectAll()
+        let studio = try fixture.connection("studio")
+        let model = AidenHomeModel(chatCache: fixture.cache)
+        fixture.serve([fixture.row("row", age: 5)], on: "studio")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+        fixture.serveTriage(of: "row", on: "studio", revision: 1, doneAt: AidenInboxTabFixture.doneAt)
+        let release = fixture.responder.hold(instanceId: "studio", path: "/chats/row/triage")
+        let swipe = Task { await model.setTriage(.done(true), chatID: "row", host: studio, now: fixture.now) }
+        await fixture.waitUntil("the swipe to go out") { fixture.requests("POST /chats/row/triage", on: "studio") == 1 }
+        // The swipe has to be saved first, or the change that follows still counts as the swipe's own.
+        for _ in 0..<2_000 where await fixture.cache.loadChatSummaries(instanceId: "studio")?.summaries.first?.inbox.doneAt == nil {
+            await Task.yield()
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        model.setActivity(.active, forChatID: "row")
+        _ = await model.pollChats(host: studio, walkingPages: false, now: fixture.now)
+
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt, "The page brought the row back")
+        XCTAssertEqual(model.chats.first?.activity, .idle, "The page is newer than the change")
+        release()
+        let landed = await swipe.value
+        XCTAssertTrue(landed)
+        XCTAssertNotNil(model.chats.first?.inbox.doneAt)
+    }
 }
 #endif

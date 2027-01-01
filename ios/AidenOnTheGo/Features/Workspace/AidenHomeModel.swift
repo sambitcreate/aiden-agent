@@ -124,6 +124,12 @@ struct AidenHomeRowEdit: Equatable, Sendable {
     /// The newest edit of the row as a whole, which later ones keep.
     let wholeGeneration: UInt64
 
+    /// The newest reply the row was opened on, for a change of the row as a whole.
+    var viewedThrough: AidenChatInboxSignals? {
+        guard !activityOnly, !triageOnly, let summary, !summary.unread else { return nil }
+        return summary.inbox
+    }
+
     /// `persisted` is the newest edit the cache has taken: an activity change
     /// over one it hasn't is still that edit too.
     init(
@@ -733,7 +739,8 @@ final class AidenHomeModel {
         // and any newer cross-owner detail updates that followed admission.
         chats = state.snapshot?.summaries ?? []
         for (id, edit) in localSummaryEdits where edit.token > max(state.fullToken, state.rowTokens[id] ?? 0) || writesOut[id] != nil {
-            if edit.triageOnly, let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
+            let knowsOnlyTheSwipe = edit.token <= max(state.fullToken, state.rowTokens[id] ?? 0)
+            if edit.triageOnly || knowsOnlyTheSwipe, let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary {
                 if (row.inbox.triageRevision ?? 0) >= (chats[index].inbox.triageRevision ?? 0) {
                     chats[index].inbox.pinnedAt = row.inbox.pinnedAt
                     chats[index].inbox.doneAt = row.inbox.doneAt
@@ -741,7 +748,9 @@ final class AidenHomeModel {
                     chats[index].inbox.triageRevision = row.inbox.triageRevision
                     chats[index].inbox.invalidateHostPlacement()
                 }
-                if let boundary = edit.readThrough, boundary.coversReply(in: chats[index].inbox) { chats[index].unread = false }
+                if let boundary = edit.readThrough ?? edit.viewedThrough, boundary.coversReply(in: chats[index].inbox) {
+                    chats[index].unread = false
+                }
             } else if edit.activityOnly {
                 if let index = chats.firstIndex(where: { $0.id == id }), let row = edit.summary { chats[index].activity = row.activity }
             } else {
@@ -1106,7 +1115,10 @@ final class AidenHomeModel {
         var readOverPage: [String] = []
         for (id, edit) in localSummaryEdits where edit.generation > requestEditGeneration || writesOut[id] != nil {
             let editIsNewer = edit.token > max(state.fullToken, state.rowTokens[id] ?? 0)
-            if edit.triageOnly || edit.readThrough != nil {
+            // The page was asked for after the edit, so all it can miss is the
+            // swipe still out.
+            let knowsOnlyTheSwipe = !editIsNewer && writesOut[id] != nil && edit.summary != nil
+            if edit.triageOnly || edit.readThrough != nil || knowsOnlyTheSwipe {
                 guard var pageRow = loadedPage.summaries.first(where: { $0.id == id }),
                       let index = chats.firstIndex(where: { $0.id == id }) else { continue }
                 // Keep a newer detail or a write from another home model.
@@ -1129,7 +1141,7 @@ final class AidenHomeModel {
                     pageRow.inbox.triageRevision = local.inbox.triageRevision
                     pageRow.inbox.invalidateHostPlacement()
                 }
-                if let readThrough = edit.readThrough, readThrough.coversReply(in: pageRow.inbox), pageRow.unread {
+                if let readThrough = edit.readThrough ?? edit.viewedThrough, readThrough.coversReply(in: pageRow.inbox), pageRow.unread {
                     pageRow.unread = false
                     pageRow.inbox.invalidateHostPlacement()
                 }
