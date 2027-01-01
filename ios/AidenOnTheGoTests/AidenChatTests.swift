@@ -21090,3 +21090,120 @@ extension AidenChatTests {
         XCTAssertTrue(model.isAgentRosterStale)
     }
 }
+
+// MARK: - What the composer suggests
+
+extension AidenChatTests {
+    /// A Mac whose two workspaces hold different files and skills.
+    private final class SuggestionsMac: @unchecked Sendable {
+        let worktree = AidenNewWorktreeMacFixture()
+        private let state = Mutex<(asked: [String], down: Bool)>(([], false))
+        var asked: [String] { state.withLock { $0.asked } }
+        var isDown: Bool {
+            get { state.withLock { $0.down } }
+            set { state.withLock { $0.down = newValue } }
+        }
+
+        func response(_ request: URLRequest) -> (Int, String, Data)? {
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/v1/server") {
+                let grants = #"["server:read","workspace:read","chat:read","chat:write","files:read","skills:invoke","agents:read"]"#
+                return (200, "application/json", Data(#"{"protocolVersion":1,"instanceId":"instance-progress-lifecycle","name":"Mac","appVersion":"1.0","capabilities":\#(grants),"serverCapabilities":\#(grants),"features":["chat-skills-v1","chat-agents-v1"],"connectionMode":"lan","serverTime":"2026-11-24T12:00:00Z"}"#.utf8))
+            }
+            guard ["files", "skills", "agents"].contains(request.url?.lastPathComponent) else { return worktree.response(request) }
+            let down = state.withLock { state in
+                state.asked.append(path.replacingOccurrences(of: "/api/aiden/v1/", with: ""))
+                return state.down
+            }
+            if down {
+                return (503, "application/json", Data(#"{"error":{"code":"internal_error","message":"Try again","requestId":"r","retryable":true}}"#.utf8))
+            }
+            switch request.url?.lastPathComponent {
+            case "files":
+                let name = path.contains(AidenNewWorktreeMacFixture.worktreeWorkspaceId) ? "worktree.swift" : "main.swift"
+                return (200, "application/json", Data(#"{"snapshotId":"snapshot-1","entries":[{"id":"file_\#(String(repeating: "f", count: 43))","displayPath":"\#(name)","name":"\#(name)","kind":"file","size":1}],"truncated":false,"maxEntries":4000,"maxDepth":20}"#.utf8))
+            case "skills":
+                return (200, "application/json", Data(#"{"skills":[{"invocationId":"sk1_\#(String(repeating: "s", count: 43))","name":"review","description":"","source":"workspace","available":true}]}"#.utf8))
+            default:
+                return (200, "application/json", Data(#"{"version":1,"chatId":"chat-progress-lifecycle","availability":"unavailable","unavailableReason":"unsupported","epoch":"e","revision":1,"updatedAt":"2026-09-14T12:00:00Z","agents":[]}"#.utf8))
+            }
+        }
+
+        func times(_ read: String) -> Int { asked.filter { $0.hasSuffix(read) }.count }
+    }
+
+    @MainActor
+    private func suggestionsModel(_ mac: SuggestionsMac) async throws -> AidenChatViewModel {
+        let model = try await makeProgressLifecycleModel(
+            mode: .denied, responseOverride: { mac.response($0) }, extraCapabilities: [.filesRead, .skillsInvoke]
+        )
+        await model.load(observeProgress: false)
+        return model
+    }
+
+    @MainActor
+    private func suggestedNames(_ model: AidenChatViewModel) -> [String] {
+        model.composerSuggestions.map {
+            switch $0 {
+            case .file(let entry): entry.name
+            case .skill(let entry): entry.name
+            case .agent(let agent): agent.label
+            }
+        }
+    }
+
+    @MainActor
+    func testSuggestionsAreReadOnceAndAFailedReadWaitsForThePaletteToOpenAgain() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        mac.isDown = true
+        let model = try await suggestionsModel(mac)
+        for (trigger, read, name) in [("@", "workspaces/workspace-1/files", "main.swift"), ("/", "skills", "review")] {
+            mac.isDown = true
+            model.draft = trigger
+            try await waitUntil { mac.times(read) == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            model.draft = trigger + name.prefix(1)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(mac.times(read), 1, "Typing on asked again after the read failed")
+            XCTAssertEqual(suggestedNames(model), [])
+
+            mac.isDown = false
+            model.draft = ""
+            model.draft = trigger
+            try await waitUntil { self.suggestedNames(model) == [name] }
+            model.draft = ""
+            model.draft = trigger + name.prefix(2)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(mac.times(read), 2, "What was read is kept")
+            XCTAssertEqual(suggestedNames(model), [name])
+            model.draft = ""
+        }
+        XCTAssertEqual(mac.times("agents"), 2)
+        XCTAssertNil(model.presentedError)
+        model.setAllowsMutations(false)
+    }
+
+    /// The person closed the palette and will open it again while its read is out.
+    @MainActor
+    func testAReadThatFailsAfterThePaletteClosedIsRetriedOnTheNextOpen() async throws {
+        defer { AidenChatProgressLifecycleURLProtocol.reset() }
+        let mac = SuggestionsMac()
+        mac.isDown = true
+        let model = try await suggestionsModel(mac)
+        let held = expectation(description: "the files are being read")
+        AidenChatProgressLifecycleURLProtocol.holdNextRequest(endingIn: "/files") { held.fulfill() }
+        model.draft = "@"
+        await fulfillment(of: [held], timeout: 5)
+        model.draft = ""
+        model.draft = "@m"
+        XCTAssertEqual(mac.times("files"), 1, "One read at a time")
+        mac.isDown = false
+        AidenChatProgressLifecycleURLProtocol.releaseHeldRequest()
+        try await Task.sleep(for: .milliseconds(200))
+        model.draft = "@ma"
+        try await waitUntil { self.suggestedNames(model) == ["main.swift"] }
+        XCTAssertEqual(mac.times("files"), 2)
+        model.setAllowsMutations(false)
+    }
+}
