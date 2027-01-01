@@ -492,6 +492,7 @@
 		C3C010000000000000000001 /* AidenChatDetailMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C010000000000000000002 /* AidenChatDetailMachines.swift */; };
 		C3C020000000000000000001 /* AidenChatCardMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C020000000000000000002 /* AidenChatCardMachines.swift */; };
 		C3C030000000000000000001 /* AidenBotChatViewMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C030000000000000000002 /* AidenBotChatViewMachines.swift */; };
+		C3C040000000000000000001 /* AidenAttachmentPickerMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C040000000000000000002 /* AidenAttachmentPickerMachines.swift */; };
 		A710739233F64F4FA4C2B700 /* ComposerVoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A710739233F64F4FA4C2B710 /* ComposerVoiceInputController.swift */; };
 		A711739233F64F4FA4C2B700 /* AidenAttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A711739233F64F4FA4C2B710 /* AidenAttachmentPicker.swift */; };
 		A711739233F64F4FA4C2B701 /* AidenQuickPhotoStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = A711739233F64F4FA4C2B711 /* AidenQuickPhotoStrip.swift */; };
@@ -1056,6 +1057,7 @@
 		C3C010000000000000000002 /* AidenChatDetailMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatDetailMachines.swift; sourceTree = "<group>"; };
 		C3C020000000000000000002 /* AidenChatCardMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatCardMachines.swift; sourceTree = "<group>"; };
 		C3C030000000000000000002 /* AidenBotChatViewMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotChatViewMachines.swift; sourceTree = "<group>"; };
+		C3C040000000000000000002 /* AidenAttachmentPickerMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAttachmentPickerMachines.swift; sourceTree = "<group>"; };
 		A710739233F64F4FA4C2B710 /* ComposerVoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerVoiceInputController.swift; sourceTree = "<group>"; };
 		A711739233F64F4FA4C2B710 /* AidenAttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAttachmentPicker.swift; sourceTree = "<group>"; };
 		A711739233F64F4FA4C2B711 /* AidenQuickPhotoStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenQuickPhotoStrip.swift; sourceTree = "<group>"; };
@@ -1832,6 +1834,7 @@
 				A7C100000000000000000014 /* AidenChatDetailView.swift */,
 				C3C010000000000000000002 /* AidenChatDetailMachines.swift */,
 				C3C020000000000000000002 /* AidenChatCardMachines.swift */,
+				C3C040000000000000000002 /* AidenAttachmentPickerMachines.swift */,
 				A710739233F64F4FA4C2B710 /* ComposerVoiceInputController.swift */,
 				13C000000000000000000002 /* ComposerVoiceLevelMetering.swift */,
 			);
@@ -2381,6 +2384,7 @@
 				C3C010000000000000000001 /* AidenChatDetailMachines.swift in Sources */,
 				C3C020000000000000000001 /* AidenChatCardMachines.swift in Sources */,
 				C3C030000000000000000001 /* AidenBotChatViewMachines.swift in Sources */,
+				C3C040000000000000000001 /* AidenAttachmentPickerMachines.swift in Sources */,
 				A710739233F64F4FA4C2B700 /* ComposerVoiceInputController.swift in Sources */,
 				13C000000000000000000102 /* ComposerVoiceLevelMetering.swift in Sources */,
 				A711739233F64F4FA4C2B700 /* AidenAttachmentPicker.swift in Sources */,

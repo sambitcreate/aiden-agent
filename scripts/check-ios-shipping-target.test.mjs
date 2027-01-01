@@ -156,6 +156,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Chat/AidenChatDetailView.swift",
   "AidenOnTheGo/Features/Chat/AidenChatDetailMachines.swift",
   "AidenOnTheGo/Features/Chat/AidenChatCardMachines.swift",
+  "AidenOnTheGo/Features/Chat/AidenAttachmentPickerMachines.swift",
   "AidenOnTheGo/Features/Chat/ComposerVoiceInputController.swift",
   "AidenOnTheGo/Features/Conversation/AidenChatDock.swift",
   "AidenOnTheGo/Features/Conversation/AidenChatTitleBar.swift",
@@ -441,6 +442,7 @@ const chatFeatureSourcePaths = [
   "AidenOnTheGo/Features/Chat/AidenChatDetailView.swift",
   "AidenOnTheGo/Features/Chat/AidenChatDetailMachines.swift",
   "AidenOnTheGo/Features/Chat/AidenChatCardMachines.swift",
+  "AidenOnTheGo/Features/Chat/AidenAttachmentPickerMachines.swift",
   "AidenOnTheGo/Features/Chat/AidenChatRows.swift",
   "AidenOnTheGo/Features/Chat/AidenActivityFeed.swift",
   "AidenOnTheGo/Features/Chat/AidenChatImages.swift",
@@ -1154,8 +1156,11 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
     chat,
     /AidenComposerModelChipLabel\(\s*provider: model\.selectedProvider,\s*modelID: model\.selectedModel\?\.id/u,
   );
-  assert.match(chat, /if let provider \{[\s\S]*?AidenProviderIcon\([\s\S]*?modelID: modelID/u);
-  assert.match(chat, /Section \{[\s\S]*?header: \{[\s\S]*?AidenProviderIcon/u);
+  assert.match(
+    chat,
+    /struct AidenComposerModelChipLabel: View[\s\S]*?ViewThatFits\(in: \.horizontal\)[\s\S]*?face\(\.full\)/u,
+  );
+  assert.match(chat, /struct AidenModelPickerSection: Identifiable, Equatable/u);
   assert.match(chat, /contextMenu[\s\S]*?Label\("Copy", systemImage: "doc\.on\.doc"\)/u);
   assert.match(
     chat,
@@ -1187,15 +1192,15 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   );
   assert.match(
     chat,
-    /Text\(AidenApprovalPresentation\.denyTitle\(for: kind\)\)[\s\S]*?Text\(AidenApprovalPresentation\.allowTitle\(for: kind\)\)/u,
+    /Button\(AidenApprovalPresentation\.denyTitle\(for: kind\), action: onDeny\)[\s\S]*?Button\(AidenApprovalPresentation\.allowTitle\(for: kind\)\)/u,
   );
   assert.match(
     chat,
     /String\(localized: "This request can only be approved on your paired computer\."\)/u,
   );
   assert.doesNotMatch(chat, /(?:request can only|task must) be approved on your Mac/iu);
-  assert.match(chat, /glassEffect\(\.regular\.interactive\(\), in: Capsule\(\)\)/u);
-  assert.match(chat, /glassEffect\(\.regular\.tint\(tint\)\.interactive\(\), in: Capsule\(\)\)/u);
+  assert.match(chat, /AidenCapsuleButtonStyle\(kind: \.soft, fullWidth: true\)/u);
+  assert.match(chat, /AidenCapsuleButtonStyle\(kind: \.primary, fullWidth: true\)/u);
   assert.doesNotMatch(chat, /Label\("Approval needed", systemImage: "hand\.raised"\)/u);
   assert.doesNotMatch(chat, /Button\("Deny", role: \.destructive\)/u);
   assert.match(chat, /safeAreaBar\(edge: \.bottom, spacing: 0\) \{ dock \}/u);

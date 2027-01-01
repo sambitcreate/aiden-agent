@@ -508,4 +508,77 @@ final class AidenChatViewMachinesTests: XCTestCase {
         XCTAssertTrue(machine.state.path.isEmpty)
         XCTAssertEqual(machine.handle(.connectionIdentityChanged(isAgentsSheet: true)), [.dismissSheet])
     }
+
+    // MARK: - chat-attachment-picker-overlay, library & thumbnail
+
+    func testAttachmentOverlayFencesMountAndCloseTokens() {
+        var machine = AidenAttachmentOverlayMachine()
+        XCTAssertEqual(machine.handle(.modeChanged(.menu, reduceMotion: false)), [.scheduleMountReveal(token: 1, mode: .menu)])
+        XCTAssertFalse(machine.isVisuallyPresented)
+        XCTAssertEqual(machine.renderedMode, .menu)
+
+        // Stale mount token ignored; matching token reveals.
+        XCTAssertEqual(machine.handle(.mountFrameArrived(token: 99)), [])
+        XCTAssertFalse(machine.isVisuallyPresented)
+        XCTAssertEqual(machine.handle(.mountFrameArrived(token: 1)), [])
+        XCTAssertTrue(machine.isVisuallyPresented)
+
+        // Closing schedules finish; reopening before close finishes fences the stale close token.
+        XCTAssertEqual(machine.handle(.modeChanged(.closed, reduceMotion: false)), [.scheduleCloseFinish(token: 2, mode: .menu)])
+        XCTAssertFalse(machine.isVisuallyPresented)
+        XCTAssertEqual(machine.handle(.modeChanged(.photos, reduceMotion: false)), [.scheduleMountReveal(token: 3, mode: .photos)])
+        XCTAssertEqual(machine.handle(.closeFinished(token: 2)), [])
+        XCTAssertEqual(machine.renderedMode, .photos)
+        XCTAssertEqual(machine.handle(.mountFrameArrived(token: 3)), [])
+        XCTAssertTrue(machine.isVisuallyPresented)
+
+        // Reduce motion hides non-quickPhotos immediately without close delay.
+        XCTAssertEqual(machine.handle(.modeChanged(.closed, reduceMotion: true)), [])
+        XCTAssertEqual(machine.state, .hidden)
+    }
+
+    func testAttachmentLibraryFencesStaleLoadsAndEmitsSelectionEffect() {
+        var machine = AidenAttachmentPickerLibraryMachine()
+        _ = AidenMachineTrace.take(from: AidenAttachmentPickerLibraryMachine.self)
+
+        // Toggling while closed is refused.
+        XCTAssertEqual(machine.handle(.toggleAsset(id: "a1", capacity: 3)), [])
+        XCTAssertEqual(AidenMachineTrace.take(from: AidenAttachmentPickerLibraryMachine.self).count, 1)
+
+        _ = machine.handle(.beginShowingPhotos)
+        let gen1 = machine.libraryGeneration
+        _ = machine.handle(.backToMenu)
+        // Stale load from gen1 after returning to menu is ignored.
+        _ = machine.handle(.libraryLoaded(generation: gen1, assetIDs: ["a1"], authorized: true, limited: false))
+        XCTAssertEqual(machine.mode, .menu)
+
+        _ = machine.handle(.beginShowingPhotos)
+        let gen2 = machine.libraryGeneration
+        _ = machine.handle(.libraryLoaded(generation: gen2, assetIDs: ["a1", "a2"], authorized: true, limited: true))
+        XCTAssertEqual(machine.libraryStatus, .ready(limited: true))
+
+        XCTAssertEqual(machine.handle(.toggleAsset(id: "a1", capacity: 1)), [.selectionChanged])
+        XCTAssertEqual(machine.selectedAssetIDs, ["a1"])
+        // Over capacity does not emit selectionChanged.
+        XCTAssertEqual(machine.handle(.toggleAsset(id: "a2", capacity: 1)), [])
+        XCTAssertEqual(machine.selectedAssetIDs, ["a1"])
+    }
+
+    func testPhotoThumbnailMachineFencesStaleCompletionsOnReuse() {
+        var machine = AidenPhotoThumbnailMachine()
+        XCTAssertEqual(machine.handle(.appear(assetID: "p1")), [.startRequest(assetID: "p1", token: 1)])
+        // Reuse swaps asset -> cancels previous, clears image, starts token 2.
+        XCTAssertEqual(
+            machine.handle(.assetChanged(assetID: "p2")),
+            [.cancelRequest, .clearImage, .startRequest(assetID: "p2", token: 2)]
+        )
+        // Stale completion for token 1 ignored.
+        XCTAssertEqual(machine.handle(.completed(token: 1, succeeded: true)), [])
+        XCTAssertEqual(machine.state, .requesting(assetID: "p2", token: 2))
+
+        XCTAssertEqual(machine.handle(.completed(token: 2, succeeded: true)), [])
+        XCTAssertEqual(machine.state, .loaded(assetID: "p2"))
+        XCTAssertEqual(machine.handle(.disappear), [])
+        XCTAssertEqual(machine.state, .idle)
+    }
 }
