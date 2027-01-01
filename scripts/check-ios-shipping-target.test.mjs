@@ -571,6 +571,7 @@ const uiTestSources = [
   "AidenNewChatUITests.swift",
   "AidenTabSwitchUITests.swift",
   "AidenUsageUITests.swift",
+  "AidenScheduledUITests.swift",
   "AidenWorkspaceDetailRunUITests.swift",
   "AidenWorkspacesGitUITests.swift",
 ];

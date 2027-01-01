@@ -5,28 +5,28 @@ import SwiftUI
 enum AidenScheduledListContent: Equatable {
     /// The paired phone may not read this computer's schedules.
     case noAccess
-    /// Nothing cached yet and the first load is out: placeholder rows.
+    /// Nothing read yet: placeholder rows.
     case loading
-    /// Loaded, and the computer has no tasks.
+    /// The tasks couldn't be read and none are saved here, so the page can't
+    /// say whether there are any.
+    case unread(String)
+    /// Read, and the computer has no tasks.
     case empty
     /// The tasks, by name.
     case tasks
 
-    static func resolve(canRead: Bool, isLoading: Bool, taskCount: Int) -> Self {
+    static func resolve(canRead: Bool, isOffline: Bool, hasRead: Bool, failure: String?, taskCount: Int) -> Self {
         guard canRead else { return .noAccess }
         if taskCount > 0 { return .tasks }
-        return isLoading ? .loading : .empty
+        if hasRead { return .empty }
+        if isOffline { return .unread(String(localized: "The computer is offline.")) }
+        return failure.map { .unread($0) } ?? .loading
     }
 }
 
-/// Scheduled: Ask Aiden in a no-workspace chat (primary path) or set up with
-/// controls manually, matching Desktop's two-path workflow. Each task shows its
-/// name and its switch, or "Running" or "Failed".
+/// Scheduled: each task with when it runs and its switch. A new one starts in
+/// a chat with Aiden, which proposes it for review, or from + with controls.
 struct AidenScheduledTasksView: View {
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var suggestionIconWidth: CGFloat = AidenSettingsTokens.iconColumnWidth
     @State private var model: AidenScheduledTasksModel
     /// The computer whose schedules show.
     @State private var picker: AidenNewWorkPicker
@@ -37,10 +37,9 @@ struct AidenScheduledTasksView: View {
     @State private var openTaskID: String?
     @State private var isCreating = false
     @State private var chatStart = AidenScheduledChatStart()
+    /// Which prompt's chat is being opened, for its row's spinner.
+    @State private var startingPrompt: String?
     @State private var isShowingSettings = false
-
-    /// How many placeholder rows a cold load shows.
-    private static let placeholderRows = 4
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -54,107 +53,80 @@ struct AidenScheduledTasksView: View {
     }
 
     private var content: AidenScheduledListContent {
-        .resolve(canRead: model.canReadSchedules, isLoading: model.isLoading, taskCount: model.tasks.count)
+        .resolve(
+            canRead: model.canReadSchedules, isOffline: !model.isConnected && !model.isConnecting,
+            hasRead: model.hasRead, failure: model.loadFailure, taskCount: model.tasks.count
+        )
     }
 
     private var canChange: Bool { model.canManageSchedules && model.isConnected }
-    private var showsAskAidenContent: Bool {
+    private var showsAskAiden: Bool {
         (content == .tasks || content == .empty) && onAskAiden != nil && picker.target != nil
     }
-    private var canAskAiden: Bool { showsAskAidenContent && !chatStart.isStarting }
 
     var body: some View {
-        AidenLargeTitlePage("Scheduled") {
+        AidenLargeTitlePage("Scheduled", titleDisplayMode: .large) {
             if picker.showsPicker {
-                AidenGroupedCard {
-                    AidenNewWorkMachinePicker(picker: picker)
-                        .disabled(chatStart.isStarting)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                        .padding(.vertical, AidenSettingsTokens.rowVPadding)
-                }
-            }
-            if showsAskAidenContent {
-                askAidenBanner
+                AidenNewWorkMachinePicker(picker: picker)
+                    .disabled(chatStart.isStarting)
+                    .padding(.horizontal, AidenSettingsTokens.captionHPadding)
             }
             switch content {
             case .noAccess:
-                ContentUnavailableView(
+                AidenPlainNotice(
                     "Schedule access required",
-                    systemImage: "lock.shield",
-                    description: Text("Turn on schedule access for this phone in Aiden Agent on your computer to see its tasks.")
+                    message: String(localized: "Turn on schedule access for this phone in Aiden Agent on your computer to see its tasks.")
                 )
             case .loading:
-                AidenGroupedCard {
-                    ForEach(0..<Self.placeholderRows, id: \.self) { index in
-                        AidenScheduledTaskPlaceholderRow(nameWidth: [140, 168, 112, 150][index % 4])
+                AidenRuledRows {
+                    ForEach(0..<4, id: \.self) { index in
+                        AidenSkeletonRow(showsIcon: false, titleWidth: [0.4, 0.48, 0.34, 0.44][index])
+                            .padding(.horizontal, AidenSettingsTokens.captionHPadding - AidenSettingsTokens.rowHPadding)
                     }
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Loading tasks")
+            case .unread(let reason):
+                AidenLoadFailureLine("Couldn't load your scheduled tasks.", reason: reason) { await model.load() }
             case .empty:
-                ContentUnavailableView(
+                AidenPlainNotice(
                     "No scheduled tasks",
-                    systemImage: "calendar.badge.clock",
-                    description: Text(
-                        showsAskAidenContent
-                            ? "Ask Aiden in a chat, or start from a suggestion below."
-                            : "Create a task to run Aiden on a schedule."
-                    )
+                    message: showsAskAiden
+                        ? String(localized: "Ask Aiden in a chat, or start from a suggestion below.")
+                        : String(localized: "Create a task to run Aiden on a schedule.")
                 )
-                if showsAskAidenContent {
-                    suggestionsSection
-                }
             case .tasks:
-                AidenSettingsSection(footer: footer) {
-                    ForEach(model.tasksByName) { task in
-                        AidenScheduledTaskRow(
-                            task: task,
-                            icon: nil,
-                            enabled: model.pendingEnabled[task.id],
-                            canToggle: canChange && !model.isMutating,
-                            onOpen: { openTaskID = task.id },
-                            onToggle: { value in Task { await model.setEnabled(task, value) } }
-                        )
+                VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                    AidenRuledRows {
+                        ForEach(model.tasksByName) { task in
+                            AidenScheduledTaskRow(
+                                name: task.name,
+                                detail: AidenScheduledTaskPresentation.cadence(schedule: task.schedule),
+                                status: .resolve(task, enabled: model.pendingEnabled[task.id]),
+                                canToggle: canChange && !model.isMutating,
+                                onOpen: { openTaskID = task.id },
+                                onToggle: { value in Task { await model.setEnabled(task, value) } }
+                            )
+                        }
                     }
-                }
-                if model.canManageSchedules {
-                    AidenGroupedCard {
-                        AidenSettingsRow(title: "Schedule settings", accessory: .chevron, action: { isShowingSettings = true })
-                        .disabled(!model.isConnected || model.isMutating)
+                    if let note {
+                        AidenCardListNote("\(note)")
+                            .padding(.horizontal, AidenSettingsTokens.captionHPadding)
                     }
                 }
             }
+            if content == .empty, showsAskAiden { suggestions }
+            if showsAskAiden || (content == .tasks && model.canManageSchedules) { actions }
         }
+        .aidenAnimation(.change, value: content)
+        .aidenAnimation(.change, value: model.tasksByName.map(\.id))
+        .aidenAnimation(.change, value: note)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                if onAskAiden != nil {
-                    Menu {
-                        Button {
-                            startAskAiden(prefill: AidenScheduledTaskSuggestion.defaultAskAidenPrompt)
-                        } label: {
-                            Label("Ask Aiden in chat", systemImage: "sparkles")
-                        }
-                        .disabled(!canAskAiden)
-                        .accessibilityIdentifier("scheduled.create.askAiden")
-
-                        Button {
-                            isCreating = true
-                        } label: {
-                            Label("Set up with controls", systemImage: "slider.horizontal.3")
-                        }
-                        .disabled(!canChange || model.isMutating || chatStart.isStarting)
-                        .accessibilityIdentifier("scheduled.create.manual")
-                    } label: {
-                        Label("New scheduled task", systemImage: "plus")
-                    }
-                    .disabled((!canAskAiden && (!canChange || model.isMutating)) || chatStart.isStarting)
-                    .accessibilityIdentifier("scheduled.create.menu")
-                } else {
-                    Button { isCreating = true } label: {
-                        Label("New scheduled task", systemImage: "plus")
-                    }
-                    .disabled(!canChange || model.isMutating)
-                }
+                Button("New scheduled task", systemImage: "plus") { isCreating = true }
+                    .disabled(!canChange || model.isMutating || chatStart.isStarting)
+                    .accessibilityHint("Set up with controls")
+                    .accessibilityIdentifier("scheduled.create.manual")
             }
         }
         .navigationDestination(item: $openTaskID) { id in
@@ -182,6 +154,10 @@ struct AidenScheduledTasksView: View {
             }
             await model.load()
         }
+        .onChange(of: model.isConnected) { _, isConnected in
+            // The page can be open before its computer is back.
+            if isConnected { Task { await model.load() } }
+        }
         .onChange(of: model.canReadSchedules) { _, _ in
             Task { await model.reconcileAccess() }
         }
@@ -199,182 +175,56 @@ struct AidenScheduledTasksView: View {
         }
     }
 
-    /// Mirrors Desktop's top "Describe it in your own words" card so both
-    /// Ask Aiden (primary) and Manual setup are clear right on the page.
-    private var askAidenBanner: some View {
-        AidenGroupedCard {
-            VStack(alignment: .leading, spacing: AidenSpacing.m) {
-                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                    Text("Describe it in your own words")
-                        .font(.headline)
-                        .foregroundStyle(palette.foreground)
-                    Text("Ask Aiden in a chat to create, change, pause, or remove scheduled work. Aiden proposes the timing and access for you to review before anything is saved.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: AidenSpacing.s) {
-                        askAidenBannerButtons
-                    }
-                    VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                        askAidenBannerButtons
-                    }
-                }
-            }
-            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-            .padding(.vertical, AidenSpacing.l)
-        }
-    }
-
-    @ViewBuilder
-    private var askAidenBannerButtons: some View {
-        Button {
-            startAskAiden(prefill: AidenScheduledTaskSuggestion.defaultAskAidenPrompt)
-        } label: {
-            HStack(spacing: AidenSpacing.xs) {
-                if chatStart.isStarting {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(palette.onFillAccent)
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.footnote.weight(.semibold))
-                }
-                Text("Ask Aiden")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, AidenSpacing.l)
-            .padding(.vertical, AidenSpacing.s)
-            .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-        }
-        .buttonStyle(AidenSolidFillButtonStyle(shape: Capsule()))
-        .disabled(!canAskAiden)
-        .accessibilityIdentifier("scheduled.banner.askAiden")
-
-        if canChange {
-            Button {
-                isCreating = true
-            } label: {
-                Text("Set up manually")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .padding(.horizontal, AidenSpacing.l)
-                    .padding(.vertical, AidenSpacing.s)
-                    .frame(minHeight: AidenSettingsTokens.minimumHitSize)
-            }
-            .buttonStyle(AidenScheduledSecondaryPillButtonStyle(colorScheme: colorScheme))
-            .disabled(model.isMutating || chatStart.isStarting)
-            .accessibilityIdentifier("scheduled.banner.manual")
-        }
-    }
-
-    private var suggestionsSection: some View {
-        AidenSettingsSection("Suggestions") {
-            ForEach(AidenScheduledTaskSuggestion.all) { suggestion in
-                Button {
-                    startAskAiden(prefill: suggestion.prefillPrompt)
-                } label: {
-                    HStack(alignment: .top, spacing: AidenSpacing.m) {
-                        Image(systemName: suggestion.systemImage)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                            .frame(width: suggestionIconWidth, alignment: .center)
-                            .padding(.top, 2)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                                    Text(suggestion.title)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(palette.foreground)
-                                    Text(suggestion.cadenceLabel)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(palette.secondary)
-                                }
-                            } else {
-                                HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
-                                    Text(suggestion.title)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(palette.foreground)
-                                    Spacer(minLength: AidenSpacing.xs)
-                                    Text(suggestion.cadenceLabel)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(palette.secondary)
-                                }
-                            }
-                            Text(suggestion.subtitle)
-                                .font(.footnote)
-                                .foregroundStyle(palette.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-                    .padding(.vertical, AidenSpacing.m)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(AidenSettingsRowButtonStyle())
-                .aidenSeparatorInset(AidenSettingsTokens.rowHPadding + suggestionIconWidth + AidenSpacing.m)
-                .disabled(!canAskAiden)
-                .accessibilityHint("Starts a prefilled chat with Aiden.")
-                .accessibilityIdentifier("scheduled.suggestion.\(suggestion.id)")
-            }
-        }
-    }
-
-    private func startAskAiden(prefill: String) {
-        guard let onAskAiden, let target = picker.target else { return }
-        chatStart.start({ await onAskAiden(target, prefill) }, say: { model.presentedError = $0 })
-    }
-
-    /// Why the switches can't be flipped, when they can't; otherwise the last outcome, if any.
-    private var footer: LocalizedStringKey? {
-        if !model.isConnected { return "Offline. The switches work again once the computer is back." }
-        if !model.canWriteSchedules { return "View only. This phone can see the tasks but not change them." }
-        if let message = model.outcomeMessage { return "\(message)" }
-        return nil
-    }
-}
-
-/// A task row's shape while the list loads: a name bar and a switch-sized pill.
-private struct AidenScheduledTaskPlaceholderRow: View {
-    let nameWidth: CGFloat
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: AidenSpacing.m) {
-            AidenBotSkeletonBlock(width: nameWidth, height: 14, radius: 7, reduceMotion: reduceMotion)
-            Spacer(minLength: AidenSpacing.m)
-            AidenBotSkeletonBlock(width: 51, height: 31, radius: 15.5, reduceMotion: reduceMotion)
-        }
-        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
-        .padding(.vertical, AidenSettingsTokens.rowVPadding)
-        .frame(minHeight: AidenSettingsTokens.rowMinHeight)
-    }
-}
-
-private struct AidenScheduledSecondaryPillButtonStyle: ButtonStyle {
-    @Environment(\.aidenPalette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
-    let colorScheme: ColorScheme
-
-    func makeBody(configuration: Configuration) -> some View {
-        let baseOpacity = colorScheme == .dark ? 0.18 : 0.12
-        let pressedOpacity = colorScheme == .dark ? 0.26 : 0.18
-        configuration.label
-            .foregroundStyle(isEnabled ? palette.foreground : palette.secondary)
-            .background(
-                Capsule().fill(
-                    palette.foreground.opacity(
-                        isEnabled ? (configuration.isPressed ? pressedOpacity : baseOpacity) : baseOpacity * 0.6
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            AidenSectionCaption("Suggestions")
+            AidenRuledRows {
+                ForEach(AidenScheduledTaskSuggestion.all) { suggestion in
+                    askRow(
+                        suggestion.title,
+                        detail: "\(suggestion.cadenceLabel)\n\(suggestion.subtitle)",
+                        prompt: suggestion.prefillPrompt
                     )
+                    .accessibilityHint("Starts a prefilled chat with Aiden.")
+                    .accessibilityIdentifier("scheduled.suggestion.\(suggestion.id)")
+                }
+            }
+        }
+    }
+
+    private var actions: some View {
+        AidenRuledRows {
+            if showsAskAiden {
+                askRow(
+                    String(localized: "Ask Aiden to set one up"),
+                    detail: String(localized: "Create, change, pause, or remove scheduled work in a chat. Aiden proposes the timing and access for you to review before anything is saved."),
+                    prompt: AidenScheduledTaskSuggestion.defaultAskAidenPrompt
                 )
-            )
-            .contentShape(Capsule())
+                .accessibilityIdentifier("scheduled.banner.askAiden")
+            }
+            if content == .tasks, model.canManageSchedules {
+                AidenPageLinkRow(title: String(localized: "Task settings")) { isShowingSettings = true }
+                    .disabled(!model.isConnected || model.isMutating)
+                    .accessibilityIdentifier("scheduled.settings")
+            }
+        }
+    }
+
+    private func askRow(_ title: String, detail: String, prompt: String) -> some View {
+        AidenPageLinkRow(title: title, detail: detail, isBusy: chatStart.isStarting && startingPrompt == prompt) {
+            guard let onAskAiden, let target = picker.target else { return }
+            startingPrompt = prompt
+            chatStart.start({ await onAskAiden(target, prompt) }, say: { model.presentedError = $0 })
+        }
+        .disabled(chatStart.isStarting)
+    }
+
+    /// Why the switches can't be flipped or don't count, when that's so;
+    /// otherwise the last outcome, if any.
+    private var note: String? {
+        if !model.isConnected { return String(localized: "Offline. The switches work again once the computer is back.") }
+        if !model.canWriteSchedules { return String(localized: "View only. This phone can see the tasks but not change them.") }
+        if model.settings?.enabled == false { return String(localized: "Scheduled tasks are off on this computer, so none of these run. Turn them on in Task settings.") }
+        return model.outcomeMessage
     }
 }

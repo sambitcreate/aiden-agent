@@ -174,17 +174,18 @@ private struct AidenGalleryWorkspace: View {
     var body: some View {
         AidenLargeTitlePage("Workspace", subtitle: "Aiden Agent · feature/mobile") {
             AidenSearchScopeBar(selection: $scope)
-            AidenSettingsSection("Scheduled") {
+            AidenSectionCaption("Scheduled")
+            AidenRuledRows {
                 AidenScheduledTaskRow(
-                    name: "Morning brief", detail: "Next: tomorrow 8:00 AM",
-                    status: .toggle(isOn: tasks["brief"] ?? false),
+                    name: "Morning brief", detail: "Weekdays at 8:00 AM",
+                    status: .init(isOn: tasks["brief"] ?? false),
                     onOpen: {}, onToggle: { tasks["brief"] = $0 }
                 )
-                AidenScheduledTaskRow(name: "Back up notes", detail: "Running now", status: .running, onOpen: {}, onToggle: { _ in })
-                AidenScheduledTaskRow(name: "Triage new issues", detail: "Last run failed 2h ago", status: .toggle(isOn: false, lastRunFailed: true), onOpen: {}, onToggle: { _ in })
+                AidenScheduledTaskRow(name: "Back up notes", detail: "Every hour", status: .init(isOn: true, word: .running), onOpen: {}, onToggle: { _ in })
+                AidenScheduledTaskRow(name: "Triage new issues", detail: "Every day at 2:00 AM", status: .init(isOn: false, word: .failed), onOpen: {}, onToggle: { _ in })
                 AidenScheduledTaskRow(
-                    name: "Weekly report", detail: "Off",
-                    status: .toggle(isOn: tasks["report"] ?? false),
+                    name: "Weekly report", detail: "Mondays at 9:00 AM",
+                    status: .init(isOn: tasks["report"] ?? false),
                     onOpen: {}, onToggle: { tasks["report"] = $0 }
                 )
             }

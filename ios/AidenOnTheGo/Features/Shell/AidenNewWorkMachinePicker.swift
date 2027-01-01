@@ -302,6 +302,7 @@ struct AidenNewWorkMachinePicker: View {
     let picker: AidenNewWorkPicker
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// A menu row can't say why it's disabled unless it's a toggle: a `Picker` row
     /// drops the line under the name.
@@ -337,7 +338,8 @@ struct AidenNewWorkMachinePicker: View {
                                 Text(picked.label.name)
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(palette.foreground)
-                                    .lineLimit(1)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                                    .multilineTextAlignment(.leading)
                                 if let detail = picked.detail {
                                     Text(detail)
                                         .font(.caption)

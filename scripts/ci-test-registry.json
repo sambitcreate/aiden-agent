@@ -2492,6 +2492,10 @@
       "reason": "Extended New chat sheet UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {
+      "test": "AidenScheduledUITests",
+      "reason": "Extended Scheduled screen UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
       "test": "AidenTabSwitchUITests",
       "reason": "Extended tab-switching latency and state UI scenarios deferred from jobs.ios to stay within the 50-minute simulator budget."
     },

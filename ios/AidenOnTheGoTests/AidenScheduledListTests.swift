@@ -58,10 +58,19 @@ final class AidenScheduledListTests: XCTestCase {
         }
     }
 
+    private func refuseTheList() {
+        responder.reply(
+            instanceId: "studio", path: "/scheduled-tasks", status: 500,
+            json: Data(#"{"error":{"code":"internal_error","message":"The list could not be read.","requestId":"r1","retryable":true}}"#.utf8)
+        )
+    }
+
     private let pausePath = "/scheduled-tasks/task_morning_brief/pause"
     private let resumePath = "/scheduled-tasks/task_morning_brief/resume"
 
     // MARK: Rows
+
+    private typealias Status = AidenScheduledTaskRow.Status
 
     func testRowsReadByNameAndSayWhenATaskIsRunningOrItsLastRunFailed() async throws {
         let model = try await makeModel()
@@ -73,10 +82,10 @@ final class AidenScheduledListTests: XCTestCase {
         let status = { (id: String) in
             AidenScheduledTaskRow.Status.resolve(try self.task(id, in: model), enabled: model.pendingEnabled[id])
         }
-        XCTAssertEqual(try status("task_morning_brief"), .toggle(isOn: true))
-        XCTAssertEqual(try status("task_backup_notes"), .toggle(isOn: false))
-        XCTAssertEqual(try status("task_inbox_triage"), .running)
-        XCTAssertEqual(try status("task_test_sweep"), .toggle(isOn: true, lastRunFailed: true))
+        XCTAssertEqual(try status("task_morning_brief"), Status(isOn: true))
+        XCTAssertEqual(try status("task_backup_notes"), Status(isOn: false))
+        XCTAssertEqual(try status("task_inbox_triage"), Status(isOn: true, word: .running))
+        XCTAssertEqual(try status("task_test_sweep"), Status(isOn: true, word: .failed))
     }
 
     func testATaskWhoseLastRunFailedCanBePausedAndResumedFromItsSwitch() async throws {
@@ -86,25 +95,79 @@ final class AidenScheduledListTests: XCTestCase {
 
         await model.setEnabled(try task(id, in: model), false)
         XCTAssertEqual(posts("/scheduled-tasks/\(id)/pause"), 1)
-        XCTAssertEqual(try status(), .toggle(isOn: false, lastRunFailed: true))
+        XCTAssertEqual(try status(), Status(isOn: false, word: .failed))
 
         // Turning it back on, as after the Mac paused it for the failure, still
         // leaves a switch the person can turn off again.
         await model.setEnabled(try task(id, in: model), true)
         XCTAssertEqual(posts("/scheduled-tasks/\(id)/resume"), 1)
-        XCTAssertEqual(try status(), .toggle(isOn: true, lastRunFailed: true))
+        XCTAssertEqual(try status(), Status(isOn: true, word: .failed))
         await model.setEnabled(try task(id, in: model), false)
         XCTAssertEqual(posts("/scheduled-tasks/\(id)/pause"), 2)
         XCTAssertFalse(try task(id, in: model).enabled)
     }
 
-    func testThePageShowsPlaceholdersOnlyUntilTheFirstTasksArrive() {
+    func testThePageSaysThereAreNoTasksOnlyOnceItKnows() {
         typealias Content = AidenScheduledListContent
-        XCTAssertEqual(Content.resolve(canRead: true, isLoading: true, taskCount: 0), .loading)
-        XCTAssertEqual(Content.resolve(canRead: true, isLoading: false, taskCount: 0), .empty)
-        // A refresh keeps the rows it has rather than flashing placeholders.
-        XCTAssertEqual(Content.resolve(canRead: true, isLoading: true, taskCount: 3), .tasks)
-        XCTAssertEqual(Content.resolve(canRead: false, isLoading: true, taskCount: 3), .noAccess)
+        func content(canRead: Bool = true, isOffline: Bool = false, hasRead: Bool = false, failure: String? = nil, tasks: Int = 0) -> Content {
+            .resolve(canRead: canRead, isOffline: isOffline, hasRead: hasRead, failure: failure, taskCount: tasks)
+        }
+        XCTAssertEqual(content(), .loading)
+        XCTAssertEqual(content(hasRead: true), .empty)
+        XCTAssertEqual(content(failure: "Timed out."), .unread("Timed out."))
+        guard case .unread = content(isOffline: true) else { return XCTFail("offline with nothing saved isn't an empty list") }
+        XCTAssertEqual(content(isOffline: true, hasRead: true, tasks: 3), .tasks)
+        XCTAssertEqual(content(canRead: false, hasRead: true, tasks: 3), .noAccess)
+    }
+
+    func testAFirstReadThatFailsIsNotAnEmptyList() async throws {
+        let coordinator = AidenDemoHosts.coordinator(
+            .full,
+            responder: responder,
+            machinePreferences: AidenMachinePreferencesStore(defaults: AidenDemoHosts.isolatedDefaults())
+        )
+        await coordinator.start()
+        refuseTheList()
+        let model = AidenScheduledTasksModel(
+            coordinator: coordinator,
+            cache: AidenScheduledTaskCache(root: root),
+            notifier: AidenScheduledRunNotifier(defaults: AidenDemoHosts.isolatedDefaults(), center: SilentAlertCenter())
+        )
+        await model.load()
+        XCTAssertFalse(model.hasRead)
+        XCTAssertNotNil(model.loadFailure, "the page says it in place")
+        XCTAssertNil(model.presentedError, "and not in an alert as well")
+
+        responder.reply(instanceId: "studio", path: "/scheduled-tasks", status: 200, json: Data(#"{"tasks":[]}"#.utf8))
+        await model.load()
+        XCTAssertTrue(model.hasRead)
+        XCTAssertNil(model.loadFailure)
+    }
+
+    func testATasksPageNamesItsWorkspace() async throws {
+        let model = try await makeModel()
+        XCTAssertEqual(model.workspaceName(try task("task_morning_brief", in: model).workspaceId), "Aiden Agent")
+        XCTAssertEqual(model.workspaceName(nil), "No workspace")
+        XCTAssertEqual(model.workspaceName("workspace_gone"), "Unavailable workspace")
+    }
+
+    func testAPastRunSaysOnlyWhatWentWrong() {
+        func status(_ status: String, code: String? = nil) -> AidenRowStatus? {
+            AidenScheduledTaskPresentation.status(of: AidenScheduledRun(
+                id: "run", taskId: "task", status: status, startedAt: .now, finishedAt: .now, summary: nil, errorCode: code
+            ))
+        }
+        XCTAssertNil(status("succeeded"))
+        XCTAssertEqual(status("failed", code: "execution_failed"), AidenRowStatus("Failed", tone: .danger))
+        XCTAssertEqual(status("failed", code: "blocked"), AidenRowStatus("Blocked", tone: .warning))
+        XCTAssertEqual(status("skipped")?.text, "Skipped", "a newer computer's word still shows")
+    }
+
+    func testTimesNearTodayReadAsDays() {
+        let english = Locale(identifier: "en_US")
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: .now)!
+        XCTAssertTrue(AidenScheduledTaskPresentation.moment(.now, locale: english).hasPrefix("Today at "))
+        XCTAssertTrue(AidenScheduledTaskPresentation.moment(tomorrow, locale: english).hasPrefix("Tomorrow at "))
     }
 
     // MARK: Switches
@@ -384,10 +447,7 @@ final class AidenScheduledListTests: XCTestCase {
     func testAFailedReadSaysWhyAndKeepsTheTasks() async throws {
         let model = try await makeModel()
         let names = model.tasksByName.map(\.name)
-        responder.reply(
-            instanceId: "studio", path: "/scheduled-tasks", status: 500,
-            json: Data(#"{"error":{"code":"internal_error","message":"The list could not be read.","requestId":"r1","retryable":true}}"#.utf8)
-        )
+        refuseTheList()
         await model.load()
         XCTAssertNotNil(model.presentedError)
         XCTAssertEqual(model.tasksByName.map(\.name), names)
