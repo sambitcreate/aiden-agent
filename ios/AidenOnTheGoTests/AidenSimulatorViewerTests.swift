@@ -1320,9 +1320,13 @@ final class AidenSimulatorMachineTests: XCTestCase {
             XCTAssertEqual(machine.phase, [.connecting, .streaming].contains(start.phase) ? .idle : start.phase, label)
 
             machine = start
-            XCTAssertEqual(machine.handle(.shutDown(phone)), [.release, .clearFrame, .markShutDown(phone)], label)
+            XCTAssertEqual(machine.handle(.shutDown(phone, isPicked: true)), [.release, .clearFrame, .markShutDown(phone)], label)
             XCTAssertEqual(machine.phase, .shutDown("iPhone"), label)
             XCTAssertNil(machine.run, label)
+
+            machine = start
+            XCTAssertEqual(machine.handle(.shutDown(phone, isPicked: false)), [.markShutDown(phone)], label)
+            XCTAssertEqual(machine, start, label)
         }
     }
 
@@ -1843,18 +1847,21 @@ final class AidenSimulatorViewerModelTests: XCTestCase {
         await aidenEventually("the boot nobody asked for") { mac.requests == ["shutdown", "open"] }
     }
 
-    func testPinsThatAShutdownTakesDownTheDeviceChosenMeanwhile() async throws {
+    func testAShutdownLeavesTheDeviceChosenMeanwhileAlone() async throws {
         let model = try await streamingViewer()
         mac.hold()
         let shutDown = Task { await model.shutDown() }
         await aidenEventually("the request") { mac.requests == ["shutdown"] }
         model.select("tablet")
         await aidenEventually("the tablet's stream") { transport.streams.count == 2 }
+        transport.streams[1].say(.frame(try picture()))
+        await aidenEventually("the tablet's picture") { model.phase == .streaming }
         mac.release()
         await shutDown.value
-        XCTAssertEqual(model.selectedDeviceId, "tablet")
-        XCTAssertEqual(model.phase, .shutDown("iPhone"))
-        XCTAssertTrue(transport.streams[1].isCancelled)
+        XCTAssertEqual(model.phase, .streaming)
+        XCTAssertNotNil(model.frame)
+        XCTAssertFalse(transport.streams[1].isCancelled)
+        XCTAssertEqual(model.listing.devices.first { $0.id == "phone" }?.booted, false)
     }
 
     func testAListingThatCantBeReadLeavesAWorkingStreamShowing() async throws {

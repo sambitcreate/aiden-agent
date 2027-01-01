@@ -263,7 +263,8 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
         case inputUnavailable(RunID, message: String)
         case inputDue(RunID)
         case listingFailed(message: String)
-        case shutDown(AidenSimulatorDevice)
+        /// The Mac shut a device down. Another may have been picked since.
+        case shutDown(AidenSimulatorDevice, isPicked: Bool)
 
         var run: RunID? {
             switch self {
@@ -407,7 +408,9 @@ struct AidenSimulatorViewerMachine: Equatable, Sendable {
         case (.listingFailed(let message), .away), (.listingFailed(let message), .still):
             phase = .failed(message)
             return []
-        case (.shutDown(let device), _):
+        case (.shutDown(let device, isPicked: false), _):
+            return [.markShutDown(device)]
+        case (.shutDown(let device, isPicked: true), _):
             if state != .away { state = .still(nil) }
             phase = .shutDown(device.name)
             return [.release, .clearFrame, .markShutDown(device)]
@@ -611,7 +614,7 @@ final class AidenSimulatorViewerModel: Identifiable {
         defer { isShuttingDown = false }
         do {
             try await client.shutdownSimulator(deviceId: device.id)
-            send(.shutDown(device))
+            send(.shutDown(device, isPicked: device.id == selectedDeviceId))
         } catch {
             alertMessage = AidenSimulatorViewerCopy.message(for: error)
         }
