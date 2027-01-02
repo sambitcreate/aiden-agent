@@ -575,6 +575,7 @@ const testSources = [
   "AidenStreamingPerformanceTests.swift",
   "AidenToolStepGroupingTests.swift",
   "AidenChatMarkdownTests.swift",
+  "AidenTranscriptUpgradeTests.swift",
   "AidenTranscriptPlaceTests.swift",
   "AidenVisualViewerTests.swift",
   "AidenSandboxedHTMLTests.swift",

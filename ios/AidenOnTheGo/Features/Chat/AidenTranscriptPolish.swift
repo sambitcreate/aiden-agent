@@ -38,6 +38,13 @@ enum AidenTurnElapsed {
         "Working for \(format(now.timeIntervalSince(start)))"
     }
 
+    /// True only while the owning tab is visible and the scene is active, so
+    /// hidden tabs or backgrounded scenes render a static snapshot with zero
+    /// periodic timer wakes.
+    static func shouldTickLiveTimer(isTabShowing: Bool, scenePhase: ScenePhase) -> Bool {
+        isTabShowing && scenePhase == .active
+    }
+
     /// Compact `42s`, `1m 5s`, `2m`, `1h 3m` duration. Negative clock skew
     /// between the Mac and the phone clamps to zero.
     static func format(_ seconds: TimeInterval) -> String {
@@ -55,6 +62,7 @@ enum AidenTurnElapsed {
 /// month/day (and year when it differs) plus time.
 enum AidenMessageTimestamp {
     private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
+    private static let relativeDayWordCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     static func label(
         for date: Date,
@@ -393,19 +401,726 @@ enum AidenMessageAccessibilityAction: Hashable {
     }
 }
 
-/// Live "Working for Xs" row while a turn runs; ticks once per second.
+/// Live "Working for Xs" row while a turn runs; ticks once per second only
+/// while the owning tab is showing and the app scene is `.active`, rendering a
+/// static snapshot when hidden or backgrounded.
 struct AidenLiveElapsedLabel: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenTabPresence) private var tabPresence
+    @Environment(\.scenePhase) private var scenePhase
     let start: Date
+    @State private var frozenNow = Date()
+
+    private var isLive: Bool {
+        AidenTurnElapsed.shouldTickLiveTimer(
+            isTabShowing: tabPresence.isShowing,
+            scenePhase: scenePhase
+        )
+    }
 
     var body: some View {
-        TimelineView(.periodic(from: start, by: 1)) { context in
-            Text(AidenTurnElapsed.workingLabel(since: start, now: context.date))
-                .monospacedDigit()
+        Group {
+            if isLive {
+                TimelineView(.periodic(from: start, by: 1)) { context in
+                    Text(AidenTurnElapsed.workingLabel(since: start, now: context.date))
+                        .monospacedDigit()
+                }
+            } else {
+                Text(AidenTurnElapsed.workingLabel(since: start, now: frozenNow))
+                    .monospacedDigit()
+            }
         }
         .font(.caption)
         .foregroundStyle(palette.secondary)
         .accessibilityIdentifier("aiden.live.workingFor")
+        .onChange(of: isLive) { _, active in
+            if !active { frozenNow = Date() }
+        }
+    }
+}
+
+// MARK: - User Bubble Fold (>12 lines -> 8 lines with calm fade)
+
+/// Folds long user messages past `overLines` (12) down to `showLines` (8)
+/// with a calm vertical fade and a "Show More" / "Show Less" toggle.
+/// AX5 safe (scales line thresholds from Dynamic Type body metrics) and keeps
+/// the full message text available to VoiceOver even when visually folded.
+enum AidenUserBubbleFold {
+    static let overLines = 12
+    static let showLines = 8
+    static let lineSpacing: CGFloat = 2
+    static let fadeHeight: CGFloat = 44
+    static let controlMinHeight: CGFloat = AidenSettingsTokens.minimumHitSize
+
+    struct Metrics: Equatable, Sendable {
+        let lineHeight: CGFloat
+
+        private static let cachedBySize: [DynamicTypeSize: Metrics] = Dictionary(
+            uniqueKeysWithValues: DynamicTypeSize.allCases.map { size in
+                let traits = UITraitCollection(
+                    preferredContentSizeCategory: UIContentSizeCategory(size)
+                )
+                let height = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
+                return (size, Metrics(lineHeight: height))
+            }
+        )
+
+        static func cached(for dynamicTypeSize: DynamicTypeSize) -> Metrics {
+            cachedBySize[dynamicTypeSize] ?? Metrics(dynamicTypeSize: dynamicTypeSize)
+        }
+
+        init(dynamicTypeSize: DynamicTypeSize) {
+            let traits = UITraitCollection(
+                preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)
+            )
+            lineHeight = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
+        }
+
+        init(lineHeight: CGFloat) {
+            self.lineHeight = max(lineHeight, 1)
+        }
+
+        func height(lines: Int) -> CGFloat {
+            CGFloat(lines) * lineHeight + CGFloat(max(lines - 1, 0)) * AidenUserBubbleFold.lineSpacing
+        }
+
+        /// Text up to this tall renders whole; half-line slack avoids folding
+        /// an exact 12-line message on sub-pixel rounding.
+        var limit: CGFloat {
+            height(lines: AidenUserBubbleFold.overLines) + lineHeight / 2
+        }
+
+        /// Folded clip height for 8 lines, cut halfway into the line gap.
+        var foldedHeight: CGFloat {
+            height(lines: AidenUserBubbleFold.showLines) + AidenUserBubbleFold.lineSpacing / 2
+        }
+    }
+
+    static func folds(height: CGFloat, metrics: Metrics) -> Bool {
+        height > metrics.limit
+    }
+}
+
+struct AidenUserBubbleFoldView<Content: View>: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
+    let accessibilityText: String?
+    private let externalExpanded: Binding<Bool>?
+    @ViewBuilder let content: () -> Content
+    @State private var localExpanded = false
+
+    init(
+        accessibilityText: String? = nil,
+        isExpanded: Binding<Bool>? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.accessibilityText = accessibilityText
+        self.externalExpanded = isExpanded
+        self.content = content
+    }
+
+    private var isExpanded: Bool {
+        externalExpanded?.wrappedValue ?? localExpanded
+    }
+
+    private func toggle() {
+        haptics?.play(.selection)
+        withAidenMotion(.change, reduceMotion: reduceMotion) {
+            if let externalExpanded {
+                externalExpanded.wrappedValue.toggle()
+            } else {
+                localExpanded.toggle()
+            }
+        }
+    }
+
+    var body: some View {
+        let metrics = AidenUserBubbleFold.Metrics.cached(for: dynamicTypeSize)
+        AidenFoldProposalLayout(height: metrics.limit) {
+            ViewThatFits(in: .vertical) {
+                content()
+                    .fixedSize(horizontal: false, vertical: true)
+                foldedBody(metrics: metrics)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func foldedBody(metrics: AidenUserBubbleFold.Metrics) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if reduceMotion {
+                    clippedContent(metrics: metrics)
+                        .id(isExpanded)
+                        .transition(.opacity)
+                } else {
+                    clippedContent(metrics: metrics)
+                }
+            }
+            .modifier(AidenFullTextVoiceOverModifier(fullText: accessibilityText, isFolded: !isExpanded))
+
+            Button(action: toggle) {
+                HStack(spacing: AidenSpacing.xs) {
+                    Text(isExpanded ? "Show Less" : "Show More")
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.secondary)
+                .frame(
+                    maxWidth: .infinity,
+                    minHeight: AidenUserBubbleFold.controlMinHeight,
+                    alignment: .bottomLeading
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "Show Less" : "Show More")
+            .accessibilityIdentifier(isExpanded ? "aiden.userBubble.showLess" : "aiden.userBubble.showMore")
+        }
+    }
+
+    @ViewBuilder
+    private func clippedContent(metrics: AidenUserBubbleFold.Metrics) -> some View {
+        if isExpanded {
+            content()
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.identity)
+        } else {
+            content()
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(height: metrics.foldedHeight, alignment: .top)
+                .clipped()
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(
+                            colors: [.black, .black.opacity(0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: AidenUserBubbleFold.fadeHeight)
+                    }
+                }
+                .contentShape(Rectangle())
+                .transition(.identity)
+        }
+    }
+}
+
+private struct AidenFullTextVoiceOverModifier: ViewModifier {
+    let fullText: String?
+    let isFolded: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isFolded, let fullText, !fullText.isEmpty {
+            content.accessibilityRepresentation {
+                Text(verbatim: fullText)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct AidenFoldProposalLayout: Layout {
+    var height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(.init(width: proposal.width, height: height)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: .init(width: bounds.width, height: height)
+        )
+    }
+}
+
+// MARK: - Transcript Day & Pause Divider
+
+/// Centered day/pause divider policy for transcript timestamps: shows
+/// "<Day> <Time>" on the first message or day boundaries, and "<Time>" alone
+/// after a >= 1-hour conversation pause. Uses cached formatters only.
+enum AidenTranscriptDayDividerPolicy {
+    static let pauseGap: TimeInterval = 60 * 60
+
+    struct Divider: Equatable, Sendable {
+        let dayLabel: String?
+        let timeLabel: String
+
+        var accessibilityLabel: String {
+            if let dayLabel { return "\(dayLabel), \(timeLabel)" }
+            return timeLabel
+        }
+    }
+
+    private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
+    private static let relativeDayWordCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+
+    static func divider(
+        for date: Date,
+        after previousDate: Date?,
+        now: Date = .now,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> Divider? {
+        let time = formattedTime(date, calendar: calendar, locale: locale)
+        guard let previousDate, calendar.isDate(date, inSameDayAs: previousDate) else {
+            let day = formattedDay(date, now: now, calendar: calendar, locale: locale)
+            return Divider(dayLabel: day, timeLabel: time)
+        }
+        guard date.timeIntervalSince(previousDate) >= pauseGap else { return nil }
+        return Divider(dayLabel: nil, timeLabel: time)
+    }
+
+    static func formattedDay(
+        _ date: Date,
+        now: Date,
+        calendar: Calendar,
+        locale: Locale
+    ) -> String {
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: date),
+            to: calendar.startOfDay(for: now)
+        ).day ?? 0
+        switch days {
+        case 0, 1:
+            return relativeDay(daysAgo: days, calendar: calendar, locale: locale)
+        case 2..<7:
+            return formatted(date, template: "EEEE", calendar: calendar, locale: locale)
+        default:
+            return formatted(date, template: "EEEMMMd", calendar: calendar, locale: locale)
+        }
+    }
+
+    static func formattedTime(_ date: Date, calendar: Calendar, locale: Locale) -> String {
+        formatted(date, template: "jmm", calendar: calendar, locale: locale)
+    }
+
+    private static func relativeDay(daysAgo: Int, calendar: Calendar, locale: Locale) -> String {
+        let key = "rel|\(daysAgo)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        if let cached = relativeDayWordCache.withLock({ $0[key] }) { return cached }
+        let word = formatterCache.withLock { cache -> String in
+            let formatter = cache[key] ?? {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = calendar.timeZone
+                created.locale = locale
+                created.dateStyle = .medium
+                created.timeStyle = .none
+                created.doesRelativeDateFormatting = true
+                created.formattingContext = .beginningOfSentence
+                if cache.count >= 64 { cache.removeAll() }
+                cache[key] = created
+                return created
+            }()
+            let anchor = Date()
+            let synthetic = calendar.date(byAdding: .day, value: -daysAgo, to: anchor) ?? anchor
+            return formatter.string(from: synthetic)
+        }
+        relativeDayWordCache.withLock { cache in
+            if cache.count >= 64 { cache.removeAll() }
+            cache[key] = word
+        }
+        return word
+    }
+
+    private static func formatted(
+        _ date: Date,
+        template: String,
+        calendar: Calendar,
+        locale: Locale
+    ) -> String {
+        let key = "tpl|\(template)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        return formatterCache.withLock { cache in
+            let formatter = cache[key] ?? {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = calendar.timeZone
+                created.locale = locale
+                created.formattingContext = .beginningOfSentence
+                created.setLocalizedDateFormatFromTemplate(template)
+                if cache.count >= 64 { cache.removeAll() }
+                cache[key] = created
+                return created
+            }()
+            return formatter.string(from: date)
+        }
+    }
+}
+
+/// Calm centered day/pause divider ("Today 2:41 PM" or "3:55 PM") rendered in
+/// `palette.secondary` with semibold day and monospaced-digit time.
+struct AidenTranscriptDayDivider: View {
+    @Environment(\.aidenPalette) private var palette
+    let divider: AidenTranscriptDayDividerPolicy.Divider
+
+    init(divider: AidenTranscriptDayDividerPolicy.Divider) {
+        self.divider = divider
+    }
+
+    var body: some View {
+        Group {
+            if let dayLabel = divider.dayLabel {
+                Text(dayLabel).fontWeight(.semibold) + Text(" \(divider.timeLabel)")
+            } else {
+                Text(divider.timeLabel)
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(palette.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(divider.accessibilityLabel)
+        .accessibilityIdentifier("aiden.transcript.dayDivider")
+    }
+}
+
+// MARK: - Zero-Height-Shift Reply Copy Glyph
+
+/// 44x44pt zero-height-shift copy glyph: a hidden `"doc.on.doc"` template holds
+/// the exact box height while swapping to `"checkmark"` via `.symbolEffect(.replace)`.
+struct AidenReplyCopyGlyph: View {
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    let copied: Bool
+    var onTap: (() -> Void)? = nil
+
+    @Environment(AidenHapticCenter.self) private var haptics: AidenHapticCenter?
+
+    init(copied: Bool = false, onTap: (() -> Void)? = nil) {
+        self.copied = copied
+        self.onTap = onTap
+    }
+
+    var body: some View {
+        Group {
+            if let onTap {
+                Button {
+                    haptics?.play(.selection)
+                    onTap()
+                } label: {
+                    glyph
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "Copied" : "Copy response")
+                .accessibilityIdentifier("aiden.reply.copy")
+            } else {
+                glyph
+                    .accessibilityLabel(copied ? "Copied" : "Copy response")
+            }
+        }
+        .onChange(of: copied) { _, isCopied in
+            if isCopied {
+                AccessibilityNotification.Announcement("Copied").post()
+            }
+        }
+    }
+
+    private var glyph: some View {
+        Image(systemName: "doc.on.doc")
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                    .aidenAnimation(.fade, value: copied)
+            }
+            .font(.subheadline)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(palette.secondary)
+            .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
+            .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Consecutive User / Queued Bubble Corners
+
+/// Tightens the inner trailing corners to 6pt where consecutive user or queued
+/// messages stack together, keeping outer corners smooth and continuous.
+struct AidenUserBubbleCorners: Hashable, Sendable {
+    /// Compact vertical gap between consecutive user/queued bubbles in one run.
+    static let stackSpacing: CGFloat = 4
+    static let tightRadius: CGFloat = 6
+    static let defaultRadius: CGFloat = 18
+
+    var joinsAbove: Bool = false
+    var joinsBelow: Bool = false
+
+    static let single = AidenUserBubbleCorners()
+
+    func shape(radius: CGFloat = Self.defaultRadius) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: radius,
+            bottomLeadingRadius: radius,
+            bottomTrailingRadius: joinsBelow ? Self.tightRadius : radius,
+            topTrailingRadius: joinsAbove ? Self.tightRadius : radius,
+            style: .continuous
+        )
+    }
+
+    struct Member: Equatable, Sendable {
+        var isQueued: Bool = false
+        var hasAttachmentsAbove: Bool = false
+        var endsRun: Bool = false
+    }
+
+    /// Computes grouped trailing corners for a sequence of transcript rows,
+    /// where `nil` marks a non-user row (assistant reply, divider, tool row).
+    static func plan(_ members: [Member?]) -> [AidenUserBubbleCorners?] {
+        members.indices.map { index in
+            guard let member = members[index] else { return nil }
+            func joins(_ above: Member?, _ below: Member?) -> Bool {
+                guard let above, let below else { return false }
+                return above.isQueued == below.isQueued && !above.endsRun && !below.hasAttachmentsAbove
+            }
+            let above = index > 0 ? members[index - 1] : nil
+            let below = index + 1 < members.count ? members[index + 1] : nil
+            return AidenUserBubbleCorners(
+                joinsAbove: joins(above, member),
+                joinsBelow: joins(member, below)
+            )
+        }
+    }
+}
+
+// MARK: - Proportional Trailing Bubble & Readable iPad Column
+
+/// Sizes a trailing-aligned user message bubble to at most `fraction` of the
+/// available column width (default 0.82), keeping bubbles visually balanced
+/// across iPhone and iPad widths without hard-coded pixel caps.
+struct AidenUserBubbleWidthLayout: Layout {
+    var fraction: CGFloat = 0.82
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let clamped = min(max(fraction, 0.1), 1.0)
+        let availableWidth = proposal.width ?? subview.sizeThatFits(.unspecified).width
+        let child = subview.sizeThatFits(.init(width: availableWidth * clamped, height: proposal.height))
+        return CGSize(width: availableWidth, height: child.height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let subview = subviews.first else { return }
+        let clamped = min(max(fraction, 0.1), 1.0)
+        let childProposal = ProposedViewSize(width: bounds.width * clamped, height: proposal.height)
+        let size = subview.sizeThatFits(childProposal)
+        subview.place(
+            at: CGPoint(x: bounds.maxX - size.width, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: childProposal
+        )
+    }
+}
+
+extension View {
+    /// Centers transcript content inside a readable column (680pt on iPad,
+    /// full width on iPhone).
+    func aidenReadableColumn(maxWidth: CGFloat = AidenSettingsTokens.readableWidth) -> some View {
+        frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - User-Message Send Arrival Choreography
+
+/// Softened vertical lift helper for composer-to-transcript send transitions,
+/// keeping arriving words from dipping below the composer when a day divider
+/// inserts above the newly sent bubble.
+struct AidenSendLift: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case pending
+        case holding
+        case releasing(since: TimeInterval)
+        case off
+    }
+
+    static let defaultHold: TimeInterval = 0.3
+    static let defaultSoftness: CGFloat = 24
+
+    private(set) var phase: Phase
+    private(set) var lowestGap: CGFloat = 0
+    private(set) var value: CGFloat = 0
+
+    init(enabled: Bool = true) {
+        phase = enabled ? .pending : .off
+    }
+
+    var isLifting: Bool { value > 0.5 }
+
+    static func softened(_ gap: CGFloat, softness: CGFloat = defaultSoftness) -> CGFloat {
+        guard softness > 0.5 else { return max(0, gap) }
+        let x = Double(gap / softness)
+        return softness * CGFloat(max(0, x) + log1p(exp(-abs(x))))
+    }
+
+    mutating func step(
+        gap: CGFloat?,
+        elapsed: TimeInterval,
+        interrupted: Bool = false,
+        hold: TimeInterval = defaultHold,
+        softness: CGFloat = defaultSoftness
+    ) -> CGFloat {
+        if phase == .pending {
+            guard let gap, gap > 0.5, hold > 0 else {
+                phase = .off
+                value = 0
+                return 0
+            }
+            phase = .holding
+            lowestGap = gap
+        }
+        guard phase != .off else {
+            value = 0
+            return 0
+        }
+        let effectiveGap = gap ?? lowestGap
+        if phase == .holding, interrupted || effectiveGap > lowestGap + 0.5 || elapsed >= hold {
+            phase = .releasing(since: elapsed)
+        }
+        lowestGap = min(lowestGap, effectiveGap)
+        var weight: CGFloat = 1
+        if case .releasing(let since) = phase {
+            let t = CGFloat(min(1, max(0, (elapsed - since) / max(hold / 2, 0.01))))
+            weight = 1 - t * t * (3 - 2 * t)
+        }
+        value = Self.softened(lowestGap, softness: softness) * weight
+        if value < 0.05 {
+            phase = .off
+            value = 0
+        }
+        return value
+    }
+}
+
+/// Tracks recently sent user message IDs within a bounded arrival window so
+/// only messages the user just sent animate from the composer edge while
+/// history, paginated pages, and reused rows render statically.
+@MainActor
+@Observable
+final class AidenSendArrivalTracker {
+    static let defaultWindow: TimeInterval = 0.6
+
+    private(set) var activeIDs: Set<String> = []
+    @ObservationIgnored private var timestamps: [String: TimeInterval] = [:]
+    @ObservationIgnored private let window: TimeInterval
+    @ObservationIgnored private let now: () -> TimeInterval
+
+    init(
+        window: TimeInterval = defaultWindow,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.window = window
+        self.now = now
+    }
+
+    func markSent(_ messageID: String) {
+        pruneExpired()
+        timestamps[messageID] = now()
+        activeIDs.insert(messageID)
+    }
+
+    func shouldAnimate(_ messageID: String) -> Bool {
+        guard let sentAt = timestamps[messageID] else { return false }
+        if now() - sentAt > window {
+            complete(messageID)
+            return false
+        }
+        return activeIDs.contains(messageID)
+    }
+
+    func complete(_ messageID: String) {
+        timestamps.removeValue(forKey: messageID)
+        activeIDs.remove(messageID)
+    }
+
+    func reset() {
+        timestamps.removeAll()
+        activeIDs.removeAll()
+    }
+
+    private func pruneExpired() {
+        let cutoff = now() - window
+        let expired = timestamps.compactMap { $0.value < cutoff ? $0.key : nil }
+        for id in expired {
+            timestamps.removeValue(forKey: id)
+            activeIDs.remove(id)
+        }
+    }
+}
+
+extension AnyTransition {
+    /// Composer-to-transcript send arrival for newly inserted user message rows.
+    /// Rises smoothly from the bottom edge under normal motion, or fades cleanly
+    /// under `aidenReduceMotion`.
+    static func aidenUserSendArrival(reduceMotion: Bool) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .opacity
+                .combined(with: .offset(y: 18))
+                .combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)),
+            removal: .opacity
+        )
+    }
+}
+
+extension View {
+    /// Applies the composer-to-transcript rise-and-settle arrival on a newly
+    /// sent user bubble (100% public SwiftUI APIs, honoring `aidenReduceMotion`).
+    func aidenUserSendArrival(
+        active: Bool,
+        onComplete: (() -> Void)? = nil
+    ) -> some View {
+        modifier(AidenUserSendArrivalModifier(active: active, onComplete: onComplete))
+    }
+}
+
+private struct AidenUserSendArrivalModifier: ViewModifier {
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    let active: Bool
+    let onComplete: (() -> Void)?
+    @State private var settled: Bool
+
+    init(active: Bool, onComplete: (() -> Void)?) {
+        self.active = active
+        self.onComplete = onComplete
+        _settled = State(initialValue: !active)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(settled ? 1 : 0)
+            .scaleEffect(settled || reduceMotion ? 1 : 0.96, anchor: .bottomTrailing)
+            .offset(y: settled || reduceMotion ? 0 : 18)
+            .onAppear {
+                guard active, !settled else { return }
+                withAidenMotion(reduceMotion ? .fade : .settle, reduceMotion: reduceMotion) {
+                    settled = true
+                }
+                onComplete?()
+            }
+            .onChange(of: active) { _, nowActive in
+                if !nowActive { settled = true }
+            }
     }
 }
 

@@ -1,5 +1,7 @@
 import Foundation
 import MarkdownUI
+import os
+import SwiftUI
 
 /// Splits Markdown into independently parseable chunks at blank-line block
 /// boundaries, so a growing (streamed) document can reuse the parse of every
@@ -246,12 +248,16 @@ final class AidenMarkdownContentCache {
         let split = AidenMarkdownBlockSplitter.split(markdown)
         guard !split.settled.isEmpty else {
             let text = streaming ? AidenStreamingMarkdownTail.displayText(markdown) : markdown
+            let openCode = streaming ? AidenStreamingMarkdownTail.openCodeBlock(in: text) : nil
+            let rendered = openCode == nil
+                ? AidenMarkdownBareURLCleaner.clean(text, preservesTrailingOpenURL: streaming)
+                : text
             return [AidenMarkdownChunk(
                 index: 0,
                 text: text,
-                content: streaming ? parse(text) : cachedContent(for: text),
+                content: streaming ? parse(rendered) : cachedContent(for: rendered),
                 leadingGap: 0,
-                openCode: streaming ? AidenStreamingMarkdownTail.openCodeBlock(in: text) : nil
+                openCode: openCode
             )]
         }
         var pieces = split.settled.map { (text: String($0), sealed: true) }
@@ -265,13 +271,22 @@ final class AidenMarkdownContentCache {
             let gap = index == 0
                 ? 0
                 : AidenMarkdownChunkSpacing.gap(after: pieces[index - 1].text, before: piece.text)
+            let openCode = streaming && !piece.sealed
+                ? AidenStreamingMarkdownTail.openCodeBlock(in: piece.text)
+                : nil
+            let rendered = openCode == nil
+                ? AidenMarkdownBareURLCleaner.clean(
+                    piece.text,
+                    preservesTrailingOpenURL: streaming && !piece.sealed
+                )
+                : piece.text
             chunks.append(AidenMarkdownChunk(
                 index: index,
                 text: piece.text,
-                content: piece.sealed || !streaming ? cachedContent(for: piece.text) : parse(piece.text),
+                content: piece.sealed || !streaming ? cachedContent(for: rendered) : parse(rendered),
                 leadingGap: gap,
                 // Only the open tail is looked at, so sealed chunks cost nothing extra.
-                openCode: streaming && !piece.sealed ? AidenStreamingMarkdownTail.openCodeBlock(in: piece.text) : nil
+                openCode: openCode
             ))
         }
         return chunks
@@ -837,5 +852,1008 @@ enum AidenStreamingMarkdownTail {
         guard !isInsideCodeSpan(text, at: open) else { return nil }
         if open > 0, text[open - 1] == "!" { return (open - 1, "") }
         return (open, String(text[(open + 1)..<close]))
+    }
+}
+
+// MARK: - Per-Delta Streaming Reveal Tracking
+
+/// One newly arrived delta inside a streaming prose tail, fading in over
+/// `duration` (0.18s, matching `AidenMotion.fade`).
+struct AidenStreamingTextArrival: Equatable, Sendable {
+    /// Character offset in the block where this delta begins.
+    var offset: Int
+    var time: TimeInterval
+    var duration: TimeInterval = AidenMarkdownChunkReveal.deltaFadeDuration
+}
+
+extension AidenMarkdownChunkReveal {
+    static let deltaFadeDuration: TimeInterval = 0.18
+}
+
+/// Tracks incremental character arrivals inside the active streaming tail chunk
+/// so only newly arrived deltas fade in while earlier text stays steady.
+/// Held in `@State` (non-observed) so recording a render never causes a loop.
+final class AidenStreamingDeltaTracker {
+    var now: () -> TimeInterval
+
+    private var trackedChunkIndex: Int?
+    private var previousLength: Int?
+    private var arrivals: [AidenStreamingTextArrival] = []
+
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
+
+    /// Records the current tail's character length and returns any still-active
+    /// arrivals. The first render of a message records its length without
+    /// fading; subsequent growth appends a new arrival starting at the previous
+    /// length. Switching chunks or shrinking resets the tracker cleanly.
+    func record(
+        chunkIndex: Int,
+        characterCount: Int,
+        isStreaming: Bool,
+        duration: TimeInterval = AidenMarkdownChunkReveal.deltaFadeDuration
+    ) -> [AidenStreamingTextArrival] {
+        guard isStreaming else {
+            reset()
+            return []
+        }
+        let currentTime = now()
+        if trackedChunkIndex != chunkIndex {
+            let hadPriorChunk = trackedChunkIndex != nil
+            trackedChunkIndex = chunkIndex
+            previousLength = characterCount
+            if hadPriorChunk, characterCount > 0 {
+                arrivals = [AidenStreamingTextArrival(offset: 0, time: currentTime, duration: duration)]
+            } else {
+                arrivals = []
+            }
+            return arrivals
+        }
+        arrivals.removeAll { currentTime - $0.time >= $0.duration || $0.offset >= characterCount }
+        if let prev = previousLength {
+            if characterCount > prev {
+                arrivals.append(AidenStreamingTextArrival(offset: prev, time: currentTime, duration: duration))
+            } else if characterCount < prev {
+                arrivals.removeAll()
+            }
+        }
+        previousLength = characterCount
+        return arrivals
+    }
+
+    func activeArrivals(at time: TimeInterval? = nil) -> [AidenStreamingTextArrival] {
+        let t = time ?? now()
+        return arrivals.filter { t - $0.time < $0.duration }
+    }
+
+    func reset() {
+        trackedChunkIndex = nil
+        previousLength = nil
+        arrivals.removeAll()
+    }
+}
+
+// MARK: - Clean Bare HTTPS URL Display for Markdown
+
+/// Rewrites bare `https://` URLs outside code blocks, inline code spans, and
+/// explicit Markdown link labels into `[display](url)` so readers see clean
+/// hosts/paths (stripping `https://`, `www.`, and bare root `/`) while `http://`
+/// stays explicit and the underlying destination URL is untouched.
+enum AidenMarkdownBareURLCleaner {
+    static func clean(_ markdown: String, preservesTrailingOpenURL: Bool = false) -> String {
+        guard markdown.contains("https://") || markdown.contains("HTTPS://") else { return markdown }
+        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        var result: [String] = []
+        result.reserveCapacity(lines.count)
+        var openFence: (marker: Character, length: Int)?
+        var inCodeSpanRun: Int?
+
+        for (lineIndex, rawLine) in lines.enumerated() {
+            let line = String(rawLine)
+            let isLastLine = lineIndex == lines.count - 1
+            if let fence = openFence {
+                result.append(line)
+                if closesFence(line, marker: fence.marker, length: fence.length) {
+                    openFence = nil
+                }
+                continue
+            }
+            if line.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                inCodeSpanRun = nil
+                result.append(line)
+                continue
+            }
+            if inCodeSpanRun == nil, let opened = opensFence(line) {
+                openFence = opened
+                result.append(line)
+                continue
+            }
+            if inCodeSpanRun == nil,
+               line.hasPrefix("    ") || line.hasPrefix("\t") || looksLikeReferenceDefinition(line) {
+                result.append(line)
+                continue
+            }
+            result.append(cleanLine(
+                line,
+                inCodeSpanRun: &inCodeSpanRun,
+                preservesTrailingOpenURL: preservesTrailingOpenURL && isLastLine
+            ))
+        }
+        return result.joined(separator: "\n")
+    }
+
+    private static func opensFence(_ line: String) -> (marker: Character, length: Int)? {
+        let trimmed = line.drop(while: { $0 == " " })
+        let indent = line.count - trimmed.count
+        guard indent <= 3, let first = trimmed.first, first == "`" || first == "~" else { return nil }
+        let length = trimmed.prefix(while: { $0 == first }).count
+        guard length >= 3 else { return nil }
+        let rest = trimmed.dropFirst(length)
+        if first == "`", rest.contains("`") { return nil }
+        return (first, length)
+    }
+
+    private static func closesFence(_ line: String, marker: Character, length: Int) -> Bool {
+        let trimmed = line.drop(while: { $0 == " " })
+        guard line.count - trimmed.count <= 3 else { return false }
+        let run = trimmed.prefix(while: { $0 == marker }).count
+        guard run >= length else { return false }
+        return trimmed.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
+    }
+
+    /// CommonMark link reference and footnote definitions (`[id]: https://...`)
+    /// must keep their raw destination URL intact.
+    private static func looksLikeReferenceDefinition(_ line: String) -> Bool {
+        let trimmed = line.drop(while: { $0 == " " })
+        guard line.count - trimmed.count <= 3, trimmed.first == "[" else { return false }
+        guard let close = trimmed.firstIndex(of: "]") else { return false }
+        let afterClose = trimmed.index(after: close)
+        return afterClose < trimmed.endIndex && trimmed[afterClose] == ":"
+    }
+
+    private static func cleanLine(
+        _ line: String,
+        inCodeSpanRun: inout Int?,
+        preservesTrailingOpenURL: Bool
+    ) -> String {
+        let chars = Array(line)
+        var output = ""
+        output.reserveCapacity(line.count)
+        var i = 0
+
+        while i < chars.count {
+            let ch = chars[i]
+            if inCodeSpanRun == nil, ch == "\\", i + 1 < chars.count {
+                output.append(ch)
+                output.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if ch == "`" {
+                let runStart = i
+                while i < chars.count, chars[i] == "`" { i += 1 }
+                let runLength = i - runStart
+                if inCodeSpanRun == nil {
+                    inCodeSpanRun = runLength
+                } else if inCodeSpanRun == runLength {
+                    inCodeSpanRun = nil
+                }
+                output.append(contentsOf: chars[runStart..<i])
+                continue
+            }
+            if inCodeSpanRun != nil {
+                output.append(ch)
+                i += 1
+                continue
+            }
+
+            // Skip Markdown images `![alt](destination)` verbatim without rewriting destination.
+            if ch == "!", i + 1 < chars.count, chars[i + 1] == "[",
+               let (_, _, destEnd) = parseMarkdownLink(chars, from: i + 1) {
+                output.append(contentsOf: chars[i...destEnd])
+                i = destEnd + 1
+                continue
+            }
+
+            // Skip existing Markdown links `[label](destination)` — cleaning only
+            // when the label itself equals the bare HTTPS URL.
+            if ch == "[", let (labelEnd, destStart, destEnd) = parseMarkdownLink(chars, from: i) {
+                let label = String(chars[(i + 1)..<labelEnd])
+                let dest = String(chars[destStart..<destEnd])
+                if label == dest, let cleaned = AidenLinkPolicy.cleanBareURLDisplay(dest) {
+                    output.append("[\(cleaned)](\(dest))")
+                } else {
+                    output.append(contentsOf: chars[i...destEnd])
+                }
+                i = destEnd + 1
+                continue
+            }
+
+            // Angle-bracket autolink `<https://...>`
+            if ch == "<", hasHTTPSPrefix(chars, at: i + 1),
+               let close = chars[(i + 1)...].firstIndex(of: ">") {
+                let rawURL = String(chars[(i + 1)..<close])
+                if !rawURL.contains(where: \.isWhitespace),
+                   let cleaned = AidenLinkPolicy.cleanBareURLDisplay(rawURL) {
+                    output.append("[\(cleaned)](\(rawURL))")
+                    i = close + 1
+                    continue
+                }
+            }
+
+            // Bare `https://...` URL
+            if hasHTTPSPrefix(chars, at: i), (i == 0 || isBareURLBoundary(chars[i - 1])) {
+                let end = scanBareURLEnd(chars, from: i)
+                let rawURL = String(chars[i..<end])
+                let isOpenAtEnd = preservesTrailingOpenURL && end == chars.count
+                if !isOpenAtEnd,
+                   let url = URL(string: rawURL),
+                   url.host != nil,
+                   let cleaned = AidenLinkPolicy.cleanBareURLDisplay(rawURL) {
+                    output.append("[\(cleaned)](\(rawURL))")
+                } else {
+                    output.append(contentsOf: chars[i..<end])
+                }
+                i = end
+                continue
+            }
+
+            output.append(ch)
+            i += 1
+        }
+        return output
+    }
+
+    private static func hasHTTPSPrefix(_ chars: [Character], at index: Int) -> Bool {
+        let target: [Character] = ["h", "t", "t", "p", "s", ":", "/", "/"]
+        guard index + target.count <= chars.count else { return false }
+        for offset in 0..<target.count {
+            if chars[index + offset].lowercased() != String(target[offset]) { return false }
+        }
+        return true
+    }
+
+    private static func isBareURLBoundary(_ prev: Character) -> Bool {
+        prev.isWhitespace || "([{\"'*—–:`".contains(prev)
+    }
+
+    private static func scanBareURLEnd(_ chars: [Character], from start: Int) -> Int {
+        var end = start
+        var openParens = 0
+        while end < chars.count {
+            let ch = chars[end]
+            if ch.isWhitespace || ch == "<" || ch == ">" || ch == "\"" || ch == "'" || ch == "\\" || ch == "`" { break }
+            if ch == "(" {
+                openParens += 1
+            } else if ch == ")" {
+                if openParens == 0 { break }
+                openParens -= 1
+            }
+            end += 1
+        }
+        while end > start, ".,;:!?".contains(chars[end - 1]) {
+            end -= 1
+        }
+        return end
+    }
+
+    private static func parseMarkdownLink(_ chars: [Character], from start: Int) -> (Int, Int, Int)? {
+        guard start < chars.count, chars[start] == "[" else { return nil }
+        var bracketCursor = start + 1
+        var closeBracket: Int?
+        while bracketCursor < chars.count {
+            if chars[bracketCursor] == "\\", bracketCursor + 1 < chars.count {
+                bracketCursor += 2
+                continue
+            }
+            if chars[bracketCursor] == "]" {
+                closeBracket = bracketCursor
+                break
+            }
+            bracketCursor += 1
+        }
+        guard let closeBracket,
+              closeBracket + 1 < chars.count,
+              chars[closeBracket + 1] == "("
+        else { return nil }
+        var depth = 1
+        var cursor = closeBracket + 2
+        while cursor < chars.count {
+            if chars[cursor] == "\\", cursor + 1 < chars.count {
+                cursor += 2
+                continue
+            }
+            if chars[cursor] == "(" { depth += 1 }
+            else if chars[cursor] == ")" {
+                depth -= 1
+                if depth == 0 { return (closeBracket, closeBracket + 2, cursor) }
+            }
+            cursor += 1
+        }
+        return nil
+    }
+}
+
+// MARK: - Palette-Aware 4.5:1 Syntax Highlighting
+
+/// WCAG >= 4.5:1 contrast-verified syntax palette derived from the active
+/// `AidenPalette` and `ColorScheme` against `AidenMarkdownMetrics.codeBackground`.
+struct AidenSyntaxPalette: Equatable, Sendable {
+    enum TokenKind: CaseIterable, Equatable, Sendable {
+        case keyword
+        case string
+        case comment
+        case number
+        case type
+        case annotation
+    }
+
+    static let minimumContrast = 4.5
+
+    let keywordHex: String
+    let stringHex: String
+    let commentHex: String
+    let numberHex: String
+    let typeHex: String
+    let annotationHex: String
+
+    private struct CacheKey: Hashable {
+        let accentHex: String
+        let successHex: String
+        let secondaryHex: String
+        let warningHex: String
+        let activityHex: String
+        let dangerHex: String
+        let isDark: Bool
+    }
+
+    private static let cache = OSAllocatedUnfairLock<[CacheKey: AidenSyntaxPalette]>(initialState: [:])
+
+    static func cached(palette: AidenPalette, colorScheme: ColorScheme) -> AidenSyntaxPalette {
+        let key = CacheKey(
+            accentHex: palette.accentHex,
+            successHex: palette.successHex,
+            secondaryHex: palette.secondaryHex,
+            warningHex: palette.warningHex,
+            activityHex: palette.activityHex,
+            dangerHex: palette.dangerHex,
+            isDark: colorScheme == .dark
+        )
+        if let hit = cache.withLock({ $0[key] }) { return hit }
+        let created = AidenSyntaxPalette(palette: palette, colorScheme: colorScheme)
+        cache.withLock { store in
+            if store.count >= 64 { store.removeAll() }
+            store[key] = created
+        }
+        return created
+    }
+
+    init(palette: AidenPalette, colorScheme: ColorScheme) {
+        let grounds = Self.codeBackgroundGrounds(for: colorScheme)
+        let target = colorScheme == .dark ? "#FFFFFF" : "#000000"
+
+        // Derive every token role from the theme's own semantic hues so every
+        // preset keeps its distinct mood while guaranteeing >= 4.5:1 contrast.
+        let keywordSeed = palette.accentHex
+        let stringSeed = palette.successHex
+        let commentSeed = palette.secondaryHex
+        let numberSeed = palette.warningHex
+        let typeSeed = palette.activityHex
+        let annotationSeed = Color.mixHex(palette.dangerHex, palette.accentHex, fraction: 0.35)
+
+        keywordHex = Self.contrastSafeHex(keywordSeed, on: grounds, target: target)
+        stringHex = Self.contrastSafeHex(stringSeed, on: grounds, target: target)
+        commentHex = Self.contrastSafeHex(commentSeed, on: grounds, target: target)
+        numberHex = Self.contrastSafeHex(numberSeed, on: grounds, target: target)
+        typeHex = Self.contrastSafeHex(typeSeed, on: grounds, target: target)
+        annotationHex = Self.contrastSafeHex(annotationSeed, on: grounds, target: target)
+    }
+
+    func hex(for kind: TokenKind) -> String {
+        switch kind {
+        case .keyword: keywordHex
+        case .string: stringHex
+        case .comment: commentHex
+        case .number: numberHex
+        case .type: typeHex
+        case .annotation: annotationHex
+        }
+    }
+
+    func color(for kind: TokenKind) -> Color {
+        Color(aidenHex: hex(for: kind))
+    }
+
+    /// Reference sRGB grounds for `AidenMarkdownMetrics.codeBackground`:
+    /// dark uses `#14171F` (`rgb(0.08, 0.09, 0.12)`); light checks both standard
+    /// `tertiarySystemGroupedBackground` (`#F2F2F7`) and high-contrast light
+    /// (`#E5E5EA` / `#FFFFFF`) so contrast holds under normal and increased contrast.
+    static func codeBackgroundGrounds(for colorScheme: ColorScheme) -> [String] {
+        colorScheme == .dark ? ["#14171F"] : ["#F2F2F7", "#E5E5EA", "#FFFFFF"]
+    }
+
+    static func primaryCodeBackgroundHex(for colorScheme: ColorScheme) -> String {
+        colorScheme == .dark ? "#14171F" : "#F2F2F7"
+    }
+
+    private static func contrastSafeHex(_ seed: String, on grounds: [String], target: String) -> String {
+        let base = Color.mixHex(seed, seed, fraction: 0)
+        if grounds.allSatisfy({ Color.contrastRatio(base, $0) >= minimumContrast }) {
+            return base
+        }
+        for step in 1...100 {
+            let candidate = Color.mixHex(base, target, fraction: Double(step) / 100)
+            if grounds.allSatisfy({ Color.contrastRatio(candidate, $0) >= minimumContrast }) {
+                return candidate
+            }
+        }
+        return target
+    }
+}
+
+/// Fast regex-free tokenizer with incremental prefix reuse for streaming code
+/// blocks. Supports Swift, TypeScript, JavaScript, Python, JSON, Bash/Shell,
+/// Go, Rust, SQL, HTML/XML, and CSS.
+enum AidenSyntaxHighlighter {
+    static let maxHighlightedLineUTF8Bytes = 1_000
+    static let maxHighlightedUTF8Bytes = 128 * 1024
+
+    static let plainTextLanguages: Set<String> = [
+        "text", "txt", "plaintext", "plain", "none", "nohighlight", "no-highlight",
+        "raw", "ascii", "output", "log", "md", "markdown", "mdx", "csv", "tsv", "rtf",
+    ]
+
+    struct HighlightResult: Sendable {
+        var text: AttributedString
+        var safePrefixUTF8Count: Int
+        var safePrefixText: AttributedString
+        var reusedPrefixBytes: Int = 0
+    }
+
+    struct ReuseState: Sendable {
+        var source: String
+        var language: String?
+        var palette: AidenSyntaxPalette
+        var safePrefixUTF8Count: Int
+        var safePrefixText: AttributedString
+    }
+
+    static func isPlainText(language: String?) -> Bool {
+        guard let name = normalizedLanguage(language) else { return true }
+        return plainTextLanguages.contains(name)
+    }
+
+    static func highlight(
+        _ code: String,
+        language: String?,
+        palette: AidenPalette,
+        colorScheme: ColorScheme,
+        maxUTF8Bytes: Int = maxHighlightedUTF8Bytes
+    ) -> AttributedString {
+        let syntaxPalette = AidenSyntaxPalette.cached(palette: palette, colorScheme: colorScheme)
+        return highlightWithSafePrefix(
+            code,
+            language: language,
+            syntaxPalette: syntaxPalette,
+            maxUTF8Bytes: maxUTF8Bytes,
+            computeSafePrefix: false
+        ).text
+    }
+
+    static func highlightIncremental(
+        _ code: String,
+        language: String?,
+        syntaxPalette: AidenSyntaxPalette,
+        maxUTF8Bytes: Int = maxHighlightedUTF8Bytes,
+        reusing previous: ReuseState?
+    ) -> HighlightResult {
+        guard !isPlainText(language: language) else {
+            return HighlightResult(
+                text: AttributedString(code),
+                safePrefixUTF8Count: 0,
+                safePrefixText: AttributedString()
+            )
+        }
+        if let previous,
+           previous.language == language,
+           previous.palette == syntaxPalette,
+           previous.safePrefixUTF8Count > 0,
+           code.utf8.count >= previous.safePrefixUTF8Count,
+           code.utf8.prefix(previous.safePrefixUTF8Count)
+               .elementsEqual(previous.source.utf8.prefix(previous.safePrefixUTF8Count)) {
+            let splitUTF8 = code.utf8.index(code.utf8.startIndex, offsetBy: previous.safePrefixUTF8Count)
+            let suffix = String(code[splitUTF8...])
+            let remainingBudget = max(0, maxUTF8Bytes - previous.safePrefixUTF8Count)
+            let suffixResult = highlightWithSafePrefix(
+                suffix,
+                language: language,
+                syntaxPalette: syntaxPalette,
+                maxUTF8Bytes: remainingBudget,
+                computeSafePrefix: remainingBudget > 0
+            )
+            var fullText = previous.safePrefixText
+            fullText.append(suffixResult.text)
+            var newSafeText = previous.safePrefixText
+            if suffixResult.safePrefixUTF8Count > 0 {
+                newSafeText.append(suffixResult.safePrefixText)
+            }
+            return HighlightResult(
+                text: fullText,
+                safePrefixUTF8Count: previous.safePrefixUTF8Count + suffixResult.safePrefixUTF8Count,
+                safePrefixText: newSafeText,
+                reusedPrefixBytes: previous.safePrefixUTF8Count
+            )
+        }
+        return highlightWithSafePrefix(
+            code,
+            language: language,
+            syntaxPalette: syntaxPalette,
+            maxUTF8Bytes: maxUTF8Bytes,
+            computeSafePrefix: true
+        )
+    }
+
+    static func highlightWithSafePrefix(
+        _ code: String,
+        language: String?,
+        syntaxPalette: AidenSyntaxPalette,
+        maxUTF8Bytes: Int = maxHighlightedUTF8Bytes,
+        computeSafePrefix: Bool = true
+    ) -> HighlightResult {
+        guard !code.isEmpty, maxUTF8Bytes > 0, let parsed = Language(hint: language) else {
+            return HighlightResult(
+                text: AttributedString(code),
+                safePrefixUTF8Count: 0,
+                safePrefixText: AttributedString()
+            )
+        }
+        var mutableCode = code
+        mutableCode.makeContiguousUTF8()
+        let endLimit = highlightEndIndex(in: mutableCode, maxUTF8Bytes: maxUTF8Bytes)
+        var result = AttributedString(mutableCode)
+        var lastSafeNewlineEnd: String.Index?
+
+        scanTokens(in: mutableCode, upTo: endLimit, language: parsed) { range, kind in
+            if let attrRange = Range(range, in: result) {
+                result[attrRange].foregroundColor = syntaxPalette.color(for: kind)
+            }
+        } onSafeNewline: { newlineEnd in
+            lastSafeNewlineEnd = newlineEnd
+        }
+
+        if computeSafePrefix,
+           let safeEnd = lastSafeNewlineEnd,
+           let attrRange = Range(mutableCode.startIndex..<safeEnd, in: result),
+           let utf8End = safeEnd.samePosition(in: mutableCode.utf8) {
+            let utf8Count = mutableCode.utf8.distance(from: mutableCode.utf8.startIndex, to: utf8End)
+            return HighlightResult(
+                text: result,
+                safePrefixUTF8Count: utf8Count,
+                safePrefixText: safeEnd == mutableCode.endIndex ? result : AttributedString(result[attrRange])
+            )
+        }
+        return HighlightResult(text: result, safePrefixUTF8Count: 0, safePrefixText: AttributedString())
+    }
+
+    private static func normalizedLanguage(_ hint: String?) -> String? {
+        guard let hint,
+              let token = hint.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace).first
+        else { return nil }
+        return token.lowercased()
+    }
+
+    private static func highlightEndIndex(in code: String, maxUTF8Bytes: Int) -> String.Index {
+        guard maxUTF8Bytes > 0, !code.isEmpty else { return code.startIndex }
+        let utf8 = code.utf8
+        guard utf8.count > maxUTF8Bytes else { return code.endIndex }
+        var rawEnd = utf8.index(utf8.startIndex, offsetBy: maxUTF8Bytes)
+        while rawEnd > utf8.startIndex, (utf8[rawEnd] & 0xC0) == 0x80 {
+            rawEnd = utf8.index(before: rawEnd)
+        }
+        let lookback = utf8.index(rawEnd, offsetBy: -maxHighlightedLineUTF8Bytes, limitedBy: utf8.startIndex) ?? utf8.startIndex
+        if let newline = utf8[lookback..<rawEnd].lastIndex(of: 0x0A) {
+            return utf8.index(after: newline)
+        }
+        return rawEnd
+    }
+
+    private static func skipLineIfOverBudget(
+        in code: String,
+        from start: String.Index,
+        limit endLimit: String.Index
+    ) -> String.Index? {
+        let utf8 = code.utf8
+        guard let windowEnd = utf8.index(start, offsetBy: maxHighlightedLineUTF8Bytes + 1, limitedBy: endLimit) else {
+            return nil
+        }
+        if utf8[start..<windowEnd].contains(0x0A) { return nil }
+        if let nl = utf8[windowEnd..<endLimit].firstIndex(of: 0x0A) {
+            return utf8.index(after: nl)
+        }
+        return endLimit
+    }
+
+    private static func scanTokens(
+        in code: String,
+        upTo endLimit: String.Index,
+        language: Language,
+        onToken: (Range<String.Index>, AidenSyntaxPalette.TokenKind) -> Void,
+        onSafeNewline: (String.Index) -> Void
+    ) {
+        var index = code.startIndex
+        var atLineStart = true
+        while index < endLimit {
+            if atLineStart {
+                if let afterLongLine = skipLineIfOverBudget(in: code, from: index, limit: endLimit) {
+                    // Never advance `onSafeNewline` across a skipped >1KB line:
+                    // it may have opened a multi-line comment or literal.
+                    index = afterLongLine
+                    continue
+                }
+                atLineStart = false
+            }
+
+            let ch = code[index]
+
+            // HTML / XML comments and tags
+            if language.isMarkup, ch == "<" {
+                if hasPrefix(code, at: index, limit: endLimit, "<!--") {
+                    var end = code.index(index, offsetBy: 4, limitedBy: endLimit) ?? endLimit
+                    while end < endLimit {
+                        if hasPrefix(code, at: end, limit: endLimit, "-->") {
+                            end = code.index(end, offsetBy: 3, limitedBy: endLimit) ?? endLimit
+                            break
+                        }
+                        end = code.index(after: end)
+                    }
+                    onToken(index..<end, .comment)
+                    index = end
+                    continue
+                }
+                let nextIdx = code.index(after: index)
+                if nextIdx < endLimit {
+                    var nameStart = nextIdx
+                    if code[nameStart] == "/" || code[nameStart] == "!" {
+                        nameStart = code.index(after: nameStart)
+                    }
+                    if nameStart < endLimit, code[nameStart].isLetter {
+                        var nameEnd = nameStart
+                        while nameEnd < endLimit,
+                              code[nameEnd].isLetter || code[nameEnd].isNumber || "-_:".contains(code[nameEnd]) {
+                            nameEnd = code.index(after: nameEnd)
+                        }
+                        onToken(nameStart..<nameEnd, .keyword)
+                        index = nameEnd
+                        continue
+                    }
+                }
+            }
+
+            // SQL `--` comments
+            if ch == "-", language.dashComments, peek(code, after: index, limit: endLimit) == "-" {
+                let end = min(lineEnd(code, from: index), endLimit)
+                onToken(index..<end, .comment)
+                index = end
+                continue
+            }
+
+            // Line comments (`//` or `#`)
+            if ch == "/", language.slashComments, peek(code, after: index, limit: endLimit) == "/" {
+                let end = min(lineEnd(code, from: index), endLimit)
+                onToken(index..<end, .comment)
+                index = end
+                continue
+            }
+            if ch == "#", language.hashComments {
+                let end = min(lineEnd(code, from: index), endLimit)
+                onToken(index..<end, .comment)
+                index = end
+                continue
+            }
+
+            // Block comments (`/* ... */`)
+            if ch == "/", language.slashComments, peek(code, after: index, limit: endLimit) == "*" {
+                var end = code.index(index, offsetBy: 2, limitedBy: endLimit) ?? endLimit
+                while end < endLimit {
+                    if code[end] == "*", peek(code, after: end, limit: endLimit) == "/" {
+                        end = code.index(end, offsetBy: 2, limitedBy: endLimit) ?? endLimit
+                        break
+                    }
+                    end = code.index(after: end)
+                }
+                onToken(index..<end, .comment)
+                index = end
+                continue
+            }
+
+            // Annotations / attributes / decorators (`@MainActor`, `@property`, `#[derive]`, `@media`)
+            if ch == "@", language.atAnnotations {
+                var end = code.index(after: index)
+                while end < endLimit, code[end].isLetter || code[end].isNumber || code[end] == "_" || code[end] == "-" {
+                    end = code.index(after: end)
+                }
+                if end > code.index(after: index) {
+                    onToken(index..<end, .annotation)
+                    index = end
+                    continue
+                }
+            }
+            if ch == "#", language.rustAttributes, peek(code, after: index, limit: endLimit) == "[" {
+                var end = code.index(after: index)
+                while end < endLimit, code[end] != "]", !isNewline(code[end]) {
+                    end = code.index(after: end)
+                }
+                if end < endLimit, code[end] == "]" { end = code.index(after: end) }
+                onToken(index..<end, .annotation)
+                index = end
+                continue
+            }
+
+            // Python triple-quoted multi-line strings (`"""..."""` or `'''...'''`)
+            if language.tripleQuoteStrings, ch == "\"" || ch == "'",
+               hasPrefix(code, at: index, limit: endLimit, String(repeating: ch, count: 3)) {
+                let delimiter = String(repeating: ch, count: 3)
+                var end = code.index(index, offsetBy: 3, limitedBy: endLimit) ?? endLimit
+                while end < endLimit {
+                    if code[end] == "\\", code.index(after: end) < endLimit {
+                        end = code.index(end, offsetBy: 2, limitedBy: endLimit) ?? endLimit
+                        continue
+                    }
+                    if hasPrefix(code, at: end, limit: endLimit, delimiter) {
+                        end = code.index(end, offsetBy: 3, limitedBy: endLimit) ?? endLimit
+                        break
+                    }
+                    end = code.index(after: end)
+                }
+                onToken(index..<end, .string)
+                index = end
+                continue
+            }
+
+            // Multi-line backtick template / raw strings (JS/TS/Go)
+            if ch == "`", language.backtickStrings {
+                var end = code.index(after: index)
+                while end < endLimit, code[end] != "`" {
+                    if code[end] == "\\", code.index(after: end) < endLimit {
+                        end = code.index(after: end)
+                    }
+                    end = code.index(after: end)
+                }
+                if end < endLimit, code[end] == "`" { end = code.index(after: end) }
+                onToken(index..<end, .string)
+                index = end
+                continue
+            }
+
+            // Single-line strings (`"..."`, `'...'`)
+            if ch == "\"" || (ch == "'" && language.singleQuoteStrings) {
+                let quote = ch
+                var end = code.index(after: index)
+                while end < endLimit, code[end] != quote, !isNewline(code[end]) {
+                    if code[end] == "\\", code.index(after: end) < endLimit {
+                        end = code.index(after: end)
+                    }
+                    end = code.index(after: end)
+                }
+                if end < endLimit, code[end] == quote { end = code.index(after: end) }
+                // JSON keys `"key":` highlight as `.type` to distinguish from string values.
+                if language.isJSON, quote == "\"" {
+                    var look = end
+                    while look < endLimit, code[look] == " " || code[look] == "\t" {
+                        look = code.index(after: look)
+                    }
+                    onToken(index..<end, (look < endLimit && code[look] == ":") ? .type : .string)
+                } else {
+                    onToken(index..<end, .string)
+                }
+                index = end
+                continue
+            }
+
+            // Numbers (and CSS hex colors `#RRGGBB`)
+            if ch.isNumber {
+                var end = code.index(after: index)
+                while end < endLimit, code[end].isHexDigit || "xXoObB._".contains(code[end]) {
+                    end = code.index(after: end)
+                }
+                onToken(index..<end, .number)
+                index = end
+                continue
+            }
+            if language.isCSS, ch == "#", let next = peek(code, after: index, limit: endLimit), next.isHexDigit {
+                var end = code.index(after: index)
+                while end < endLimit, code[end].isHexDigit { end = code.index(after: end) }
+                onToken(index..<end, .number)
+                index = end
+                continue
+            }
+
+            // Identifiers, keywords, and types
+            if ch.isLetter || ch == "_" {
+                var end = code.index(after: index)
+                while end < endLimit,
+                      code[end].isLetter || code[end].isNumber || code[end] == "_" || (language.isCSS && code[end] == "-") {
+                    end = code.index(after: end)
+                }
+                let word = code[index..<end]
+                let lookup = language.caseInsensitiveKeywords ? word.lowercased() : String(word)
+                if language.keywords.contains(lookup) {
+                    onToken(index..<end, .keyword)
+                } else if language.isCSS, end < endLimit, code[end] == ":" {
+                    onToken(index..<end, .type)
+                } else if word.first?.isUppercase == true, !language.isJSON {
+                    onToken(index..<end, .type)
+                }
+                index = end
+                continue
+            }
+
+            let next = code.index(after: index)
+            if isNewline(ch) {
+                onSafeNewline(next)
+                atLineStart = true
+            }
+            index = next
+        }
+    }
+
+    private static func isNewline(_ ch: Character) -> Bool {
+        ch == "\n" || ch == "\r\n" || ch == "\r"
+    }
+
+    private static func peek(_ code: String, after index: String.Index, limit: String.Index) -> Character? {
+        let next = code.index(after: index)
+        return next < limit ? code[next] : nil
+    }
+
+    private static func hasPrefix(_ code: String, at index: String.Index, limit: String.Index, _ prefix: String) -> Bool {
+        guard let end = code.index(index, offsetBy: prefix.count, limitedBy: limit) else { return false }
+        return code[index..<end] == prefix
+    }
+
+    private static func lineEnd(_ code: String, from index: String.Index) -> String.Index {
+        code[index...].firstIndex(where: isNewline) ?? code.endIndex
+    }
+
+    private struct Language {
+        var keywords: Set<String>
+        var slashComments = false
+        var hashComments = false
+        var dashComments = false
+        var singleQuoteStrings = false
+        var backtickStrings = false
+        var tripleQuoteStrings = false
+        var atAnnotations = false
+        var rustAttributes = false
+        var caseInsensitiveKeywords = false
+        var isJSON = false
+        var isMarkup = false
+        var isCSS = false
+
+        init?(hint: String?) {
+            guard let name = AidenSyntaxHighlighter.normalizedLanguage(hint),
+                  !AidenSyntaxHighlighter.plainTextLanguages.contains(name)
+            else { return nil }
+            switch name {
+            case "swift":
+                keywords = Self.swiftKeywords
+                slashComments = true
+                atAnnotations = true
+            case "js", "jsx", "ts", "tsx", "javascript", "typescript":
+                keywords = Self.jsKeywords
+                slashComments = true
+                singleQuoteStrings = true
+                backtickStrings = true
+                atAnnotations = true
+            case "py", "python":
+                keywords = Self.pythonKeywords
+                hashComments = true
+                singleQuoteStrings = true
+                tripleQuoteStrings = true
+                atAnnotations = true
+            case "json", "jsonc":
+                keywords = Self.jsonKeywords
+                slashComments = name == "jsonc"
+                isJSON = true
+            case "sh", "bash", "zsh", "shell", "yaml", "yml", "toml":
+                keywords = Self.shellKeywords
+                hashComments = true
+                singleQuoteStrings = true
+            case "go", "golang":
+                keywords = Self.goKeywords
+                slashComments = true
+                backtickStrings = true
+            case "rs", "rust":
+                keywords = Self.rustKeywords
+                slashComments = true
+                rustAttributes = true
+            case "sql", "sqlite", "postgres", "postgresql", "mysql":
+                keywords = Self.sqlKeywords
+                dashComments = true
+                slashComments = true
+                singleQuoteStrings = true
+                caseInsensitiveKeywords = true
+            case "html", "htm", "xml", "svg":
+                keywords = []
+                singleQuoteStrings = true
+                isMarkup = true
+            case "css", "scss", "less":
+                keywords = Self.cssKeywords
+                slashComments = true
+                singleQuoteStrings = true
+                atAnnotations = true
+                isCSS = true
+            default:
+                keywords = Self.allKeywords
+                slashComments = true
+                hashComments = true
+                singleQuoteStrings = true
+                atAnnotations = true
+            }
+        }
+
+        static let swiftKeywords: Set<String> = [
+            "func", "let", "var", "if", "else", "guard", "return", "for", "while", "switch", "case",
+            "break", "continue", "struct", "class", "enum", "protocol", "extension", "import", "init",
+            "self", "Self", "static", "private", "public", "internal", "fileprivate", "final", "throws",
+            "async", "await", "try", "catch", "do", "defer", "in", "where", "nil", "true", "false",
+            "some", "any", "typealias", "inout", "mutating", "nonisolated", "override", "default", "actor",
+        ]
+
+        static let jsKeywords: Set<String> = [
+            "function", "const", "let", "var", "if", "else", "return", "for", "while", "switch",
+            "case", "break", "continue", "class", "extends", "import", "export", "from", "default",
+            "new", "this", "static", "async", "await", "try", "catch", "finally", "throw", "typeof",
+            "instanceof", "in", "of", "null", "undefined", "true", "false", "interface", "type",
+            "enum", "implements", "readonly", "yield", "as", "satisfies",
+        ]
+
+        static let pythonKeywords: Set<String> = [
+            "def", "class", "if", "elif", "else", "return", "for", "while", "break", "continue",
+            "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda", "pass",
+            "yield", "global", "nonlocal", "in", "is", "not", "and", "or", "None", "True", "False",
+            "async", "await", "self", "match", "case",
+        ]
+
+        static let jsonKeywords: Set<String> = ["true", "false", "null"]
+
+        static let shellKeywords: Set<String> = [
+            "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac",
+            "function", "local", "export", "return", "echo", "exit", "set", "source", "in", "true", "false",
+        ]
+
+        static let goKeywords: Set<String> = [
+            "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough",
+            "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range",
+            "return", "select", "struct", "switch", "type", "var", "nil", "true", "false",
+        ]
+
+        static let rustKeywords: Set<String> = [
+            "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+            "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
+            "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
+            "trait", "true", "type", "unsafe", "use", "where", "while",
+        ]
+
+        static let sqlKeywords: Set<String> = [
+            "select", "from", "where", "join", "inner", "left", "right", "outer", "on", "as",
+            "insert", "into", "values", "update", "set", "delete", "create", "table", "index",
+            "alter", "drop", "group", "by", "order", "having", "limit", "offset", "distinct",
+            "and", "or", "not", "null", "is", "in", "like", "between", "case", "when", "then",
+            "else", "end", "union", "all", "exists", "primary", "key", "foreign", "references",
+            "asc", "desc", "true", "false", "with", "returning",
+        ]
+
+        static let cssKeywords: Set<String> = [
+            "important", "inherit", "initial", "unset", "none", "auto", "flex", "grid", "block",
+            "inline", "relative", "absolute", "fixed", "sticky", "solid", "dashed", "hidden", "visible",
+        ]
+
+        static let allKeywords = swiftKeywords
+            .union(jsKeywords)
+            .union(pythonKeywords)
+            .union(goKeywords)
+            .union(rustKeywords)
     }
 }
