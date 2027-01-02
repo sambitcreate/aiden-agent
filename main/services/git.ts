@@ -126,19 +126,33 @@ export class GitServiceError extends Error {
   }
 }
 
-/** Whether `folder` or any folder above it holds a `.git` file or directory. */
-async function hasGitEntryAtOrAbove(folder: string): Promise<boolean> {
+async function hasAncestorEntry(folder: string, names: readonly string[]): Promise<boolean> {
   for (let current = folder; ; current = path.dirname(current)) {
-    try {
-      await fs.lstat(path.join(current, ".git"));
-      return true;
-    } catch (error) {
-      // An entry Aiden cannot inspect might be a repository; never call it absent.
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return true;
+    for (const name of names) {
+      try {
+        await fs.lstat(path.join(current, name));
+        return true;
+      } catch (error) {
+        // An entry Aiden cannot inspect might be a repository; never call it absent.
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") return true;
+      }
     }
     if (path.dirname(current) === current) return false;
   }
+}
+
+/** Whether `folder` or any folder above it holds a `.git` file or directory. */
+async function hasGitEntryAtOrAbove(folder: string): Promise<boolean> {
+  return hasAncestorEntry(folder, [".git"]);
+}
+
+/**
+ * Whether `folder` or any folder above it holds a `.git` or `HEAD` entry
+ * (worktree, submodule, or bare repository marker).
+ */
+async function hasGitMarkerAtOrAbove(folder: string): Promise<boolean> {
+  return hasAncestorEntry(folder, [".git", "HEAD"]);
 }
 
 /**
@@ -1393,6 +1407,13 @@ export class GitService {
    */
   private readonly verifiedRepoIdentities = new Map<string, VerifiedRepoIdentityProof>();
   /**
+   * Canonical paths confirmed by Git (`rev-parse` exit 128 + "not a git
+   * repository") to sit outside any repository. Gated on every read by a
+   * pure-filesystem ancestor walk for `.git` and `HEAD`, so `git init` or any
+   * new/unreadable ancestor marker immediately falls back to Git.
+   */
+  private readonly nonRepositoryFolders = new Map<string, true>();
+  /**
    * Credential-free remote identity learned by ordinary status reads, keyed by
    * repository working directory. Raw remote URLs are never retained.
    */
@@ -2229,6 +2250,21 @@ export class GitService {
     } catch {
       return null;
     }
+    if (this.nonRepositoryFolders.has(canonicalCwd)) {
+      const hasMarker = await hasGitMarkerAtOrAbove(canonicalCwd);
+      if (signal?.aborted) {
+        throw new GitServiceError("aborted", "Git operation was cancelled.");
+      }
+      if (!hasMarker) {
+        this.nonRepositoryFolders.delete(canonicalCwd);
+        this.nonRepositoryFolders.set(canonicalCwd, true);
+        return null;
+      }
+      this.nonRepositoryFolders.delete(canonicalCwd);
+    }
+    if (signal?.aborted) {
+      throw new GitServiceError("aborted", "Git operation was cancelled.");
+    }
     const probe = await this.run(
       canonicalCwd,
       ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir"],
@@ -2236,6 +2272,18 @@ export class GitService {
     );
     if (probe.exitCode !== 0) {
       this.verifiedRepoIdentities.delete(canonicalCwd);
+      if (
+        probe.exitCode === 128 &&
+        /not a git repository/iu.test(probe.stderr) &&
+        !signal?.aborted &&
+        !(await hasGitMarkerAtOrAbove(canonicalCwd))
+      ) {
+        this.nonRepositoryFolders.delete(canonicalCwd);
+        this.nonRepositoryFolders.set(canonicalCwd, true);
+        trimBounded(this.nonRepositoryFolders, this.cacheEntries);
+      } else {
+        this.nonRepositoryFolders.delete(canonicalCwd);
+      }
       return null;
     }
     const raw = probe.stdout.replace(/\r?\n$/u, "");
@@ -2245,6 +2293,7 @@ export class GitService {
     if (lines.length === 3) {
       if (lines[0].trim() !== "true") {
         this.verifiedRepoIdentities.delete(canonicalCwd);
+        this.nonRepositoryFolders.delete(canonicalCwd);
         return null;
       }
       topLevelPath = lines[1];
@@ -2257,6 +2306,7 @@ export class GitService {
       });
       if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") {
         this.verifiedRepoIdentities.delete(canonicalCwd);
+        this.nonRepositoryFolders.delete(canonicalCwd);
         return null;
       }
       const [topLevelResult, commonDirResult] = await Promise.all([
@@ -2275,6 +2325,7 @@ export class GitService {
         path.isAbsolute(commonPath) ? commonPath : path.resolve(canonicalCwd, commonPath),
       ),
     ]);
+    this.nonRepositoryFolders.delete(canonicalCwd);
     return { cwd: canonicalCwd, topLevel, commonDir };
   }
 
@@ -2479,8 +2530,9 @@ export class GitService {
         "The repository changed during discovery. Refresh and try again.",
       );
     });
+    if (discovered === null) return null;
     // Unsupported discovery is only a hint; admit an independent current tuple.
-    return discovered?.readIdentity ? discovered : this.repository(cwd, signal);
+    return discovered.readIdentity ? discovered : this.repository(cwd, signal);
   }
 
   private async resolveRepositoryForRead(
@@ -2922,6 +2974,7 @@ export class GitService {
     for (const key of candidates) {
       this.infoCache.delete(key);
       this.branchCache.delete(key);
+      this.nonRepositoryFolders.delete(key);
     }
   }
 
@@ -3023,6 +3076,16 @@ export class GitService {
         throw new GitServiceError("command_failed", "Git could not read this folder.");
       }
       return result;
+    }
+    if (this.nonRepositoryFolders.has(canonical)) {
+      const hasMarker = await hasGitMarkerAtOrAbove(canonical);
+      if (signal?.aborted) {
+        throw new GitServiceError("aborted", "Git operation was cancelled.");
+      }
+      if (!hasMarker) {
+        return { root: canonical, info: { isRepo: false } };
+      }
+      this.nonRepositoryFolders.delete(canonical);
     }
     const probe = await this.run(canonical, ["rev-parse", "--show-toplevel"], {
       allowExitCodes: [128],
